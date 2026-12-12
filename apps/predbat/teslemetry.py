@@ -1107,7 +1107,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         which covers house load down to the reserve whatever the tariff says, as the real-rate path
         does. The test is the same windows sync_tariff builds the tariff from, so a charge window
         committed ahead of its start already switches to autonomous, and the export band and
-        autonomous arrive together once the export starts (GH#5960).
+        autonomous arrive together once the export starts (GH#5960). The export state itself follows
+        the pushed band rather than the raw window, so on the last minutes of a clock-skewed window,
+        which rounding takes out of the band (GH#4887), it is idle rather than autonomous over a flat
+        tariff.
 
         Reserve stops being an overloaded charge signal and is simply the reserve
         Predbat asked for, in every state; the charge and export target percentages are advisory
@@ -1120,6 +1123,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         """
         charge = self.schedule.get("charge", {})
         discharge = self.schedule.get("discharge", {})
+        charge_window, export_band = self._signal_windows(minutes_now)
         if self.in_window(minutes_now, charge):
             target = int(charge.get("soc", 100))
             if soc >= target - SIGNAL_HOLD_DEADBAND_PERCENT:
@@ -1132,14 +1136,13 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             # Charging: grid charging on for the tariff's cheap band to act on, at the reserve Predbat asked for
             reserve, _ = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="charging")
             return {"export_rule": "pv_only", "grid_charging": True, "reserve": reserve, "mode": "autonomous"}
-        if self.in_window(minutes_now, discharge):
+        if export_band:
             reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="export")
             target = int(discharge.get("soc", 10))
             return {"export_rule": "battery_ok" if soc > target else "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "autonomous"}
         reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="idle")
         grid_charging = bool(band_grid)
-        charge_window, export_window = self._signal_windows(minutes_now)
-        mode = "autonomous" if (charge_window or export_window) else "self_consumption"
+        mode = "autonomous" if (charge_window or export_band) else "self_consumption"
         return {"export_rule": "pv_only", "grid_charging": grid_charging, "reserve": reserve, "mode": mode}
 
     def publish_schedule_entities(self):

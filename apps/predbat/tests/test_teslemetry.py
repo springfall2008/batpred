@@ -1310,6 +1310,18 @@ def test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_start
     assert api.evaluate_schedule_tbc(18 * 60 + 30, 60)["mode"] == "self_consumption"
 
 
+def test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle():
+    """A clock-skewed 18:12-18:33 export has its band end rounded to 18:30 (GH#4887). From then on the
+    state is idle, not exporting, so the device is never autonomous over a flat tariff (GH#6020)."""
+    api = _tbc_api(discharge={"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}, reserve=4)
+    exporting = api.evaluate_schedule_tbc(18 * 60 + 20, 60)
+    assert exporting["mode"] == "autonomous"
+    assert exporting["export_rule"] == "battery_ok"
+    tail = api.evaluate_schedule_tbc(18 * 60 + 31, 60)
+    assert tail["mode"] == "self_consumption"
+    assert tail["export_rule"] == "pv_only"
+
+
 def test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous():
     """TESLA cannot span midnight, so a 23:30-05:30 charge commits as 23:30-23:59 and re-commits after
     midnight (GH#5748). In the 23:59 minute the window is still committed, so the tariff still has its
@@ -1331,6 +1343,7 @@ def test_teslemetry_tbc_mode_matches_the_pushed_tariff():
         (None, {"start_time": "18:10:00", "end_time": "18:30:00", "soc": 13, "enable": 1}),
         ({"start_time": "23:30:00", "end_time": "05:30:00", "soc": 90, "enable": 1}, {"start_time": "16:00:00", "end_time": "19:00:00", "soc": 20, "enable": 1}),
         (None, {"start_time": "23:00:00", "end_time": "01:00:00", "soc": 20, "enable": 1}),
+        (None, {"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}),  # clock-skewed edges
     ]
     for charge, discharge in schedules:
         api = _tbc_api(charge=charge or dict(no_window, soc=100), discharge=discharge or no_window)
@@ -4105,6 +4118,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_tbc_demand_is_self_consumption_when_the_tariff_is_flat()
     test_teslemetry_tbc_demand_is_autonomous_once_a_charge_window_is_committed()
     test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_starts()
+    test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle()
     test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous()
     test_teslemetry_tbc_mode_matches_the_pushed_tariff()
     test_teslemetry_tbc_charge_wins_over_an_overlapping_export()
