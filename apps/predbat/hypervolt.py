@@ -1085,7 +1085,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         for charger in self.ordered_chargers():
             if charger.api_version < 3 and charger.charger_id not in self.api_2_noted:
                 self.api_2_noted.add(charger.charger_id)
-                self.log("Info: hypervolt: charger {} uses the V2 API, which only shows a car as connected while it charges; see the Hypervolt section of docs/car-charging.md".format(charger.charger_id))
+                self.log("Info: hypervolt: charger {} uses the V2 API, which only shows a car as connected while it charges; see the Hypervolt section of docs/ev-chargers.md".format(charger.charger_id))
 
     def explicit_car_sensors(self, charger_id):
         """The entity bindings owned by automatic configuration for this hardware ID."""

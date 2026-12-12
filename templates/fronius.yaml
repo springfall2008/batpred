@@ -10,7 +10,7 @@
 # Before using this template, follow the Fronius inverter setup guide to
 # create the required HA helpers, bridge automations, shell_command
 # configuration and install the Python control script:
-# https://springfall2008.github.io/batpred/inverter-setup/#fronius-gen24
+# https://springfall2008.github.io/batpred/inverter-fronius/#fronius-gen24
 # ------------------------------------------------------------------
 ---
 pred_bat:
@@ -67,7 +67,7 @@ pred_bat:
   num_inverters: 1
 
   # Fronius uses a custom inverter definition — the inverter: block below defines capabilities.
-  # See https://springfall2008.github.io/batpred/inverter-setup/#inverter-control-options
+  # See https://springfall2008.github.io/batpred/inverter-custom/#inverter-control-options
   inverter_type: "FR"
   inverter:
     name: "Fronius GEN24"

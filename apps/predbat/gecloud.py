@@ -2768,8 +2768,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             # export slot 1 target (reached, it stops exporting and carries on as normal) - never a battery inverter's own
             # reserve. The EMS charge target is the charge limit, so a battery inverter's upper limit switch is not bound:
             # repair_ems_baseline holds it at 100% and off.
-            bound["reserve"] = [f"number.{self.prefix}_gecloud_{ems}_discharge_soc_limit_1" for _ in range(num_inverters)]
-            bound["discharge_target_soc"] = [f"number.{self.prefix}_gecloud_{ems}_export_soc_limit_1" for _ in range(num_inverters)]
+            bound["reserve"] = [f"number.{self.prefix}_gecloud_{ems}_discharge_soc_percent_limit_1" for _ in range(num_inverters)]
+            bound["discharge_target_soc"] = [f"number.{self.prefix}_gecloud_{ems}_export_soc_percent_limit_1" for _ in range(num_inverters)]
             bound["charge_limit_enable"] = None
 
             # EMS Produces the data for all inverters
@@ -3076,8 +3076,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             control("discharge_start_time", "select", ems, "export_start_time_slot_1", **time_select)
             control("discharge_end_time", "select", ems, "export_end_time_slot_1", **time_select)
             # As async_automatic_config: reserve and export target on the EMS, no battery inverter upper limit switch
-            control("reserve", "number", ems, "discharge_soc_limit_1")
-            control("discharge_target_soc", "number", ems, "export_soc_limit_1")
+            control("reserve", "number", ems, "discharge_soc_percent_limit_1")
+            control("discharge_target_soc", "number", ems, "export_soc_percent_limit_1")
             entities.pop("charge_limit_enable", None)
             for setting, suffix in (("battery_power", "battery_power"), ("pv_power", "solar_power"), ("load_power", "consumption_power"), ("grid_power", "grid_power")):
                 if index == 0:
