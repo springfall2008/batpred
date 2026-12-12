@@ -1521,7 +1521,7 @@ Predbat does not set **car_charging_soc**. If you want Predbat to plan to a targ
 
 #### Predbat-led charging (hypervolt)
 
-Set `hypervolt_control: True` to let Predbat stop and start each charger from its own car charging plan. It needs `hypervolt_automatic`. While it is active Predbat publishes `switch.predbat_hypervolt_control`, which you can turn off to hand the chargers back at any time; read only mode does the same.
+Set `hypervolt_control: True` to let Predbat stop and start each charger from its own car charging plan. It needs `hypervolt_automatic`. While it is active Predbat publishes `switch.predbat_hypervolt_control`, which you can turn off to hand back stops it owns. With `hypervolt_car_index` set, read-only mode blocks charger writes and leaves outstanding hand-backs pending until you leave read-only mode. Positional control continues to hand chargers back in read-only mode.
 
 - Inside a planned car charging slot, a stopped charger is let charge again.
 - Outside a slot, a charger with a car plugged in is stopped, whether or not the car has started charging, so a car plugged in outside a slot is stopped within a minute.
@@ -1533,7 +1533,7 @@ Set `hypervolt_control: True` to let Predbat stop and start each charger from it
 Things to know:
 
 - Put the charger in `boost` mode and turn off any schedule in the Hypervolt app. A schedule makes the charger wait for its own times even inside a Predbat slot, and the Eco modes only charge from spare solar.
-- While Predbat-led charging is on, Predbat follows its plan over the charge switch: it lets a stopped charger charge inside a planned slot even if you stopped it yourself, and stops a car you started outside a slot within a minute. Turn `switch.predbat_hypervolt_control` off first if you want to stop or start the charger by hand.
+- With `hypervolt_car_index` set, Predbat resumes only stops it owns. The Predbat Hypervolt charging switch can take ownership of a pause. For positional control, turn `switch.predbat_hypervolt_control` off before stopping or starting by hand so Predbat does not reapply its plan over your change.
 - Some cars go to sleep when charging is stopped and do not wake when it is allowed again. If yours does, Predbat-led charging will not suit it.
 
 #### Holding a charger off for an export (hypervolt)
@@ -1547,7 +1547,7 @@ With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a 
 | `username` | String | Yes | - | `hypervolt_username` | Your Hypervolt account email address |
 | `password` | String | Yes | - | `hypervolt_password` | Your Hypervolt account password |
 | `automatic` | Boolean | No | `True` | `hypervolt_automatic` | Register the chargers with Predbat as cars |
-| `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic`; released by read only mode |
+| `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic` |
 | `hypervolt_car_index` | Integer | No | Omitted (charger order from Car 0) | `hypervolt_car_index` | Assign a single Hypervolt to a zero-based car index. Requires `hypervolt_automatic`. For example, `hypervolt_car_index: 1` uses Car 1 |
 
 ---

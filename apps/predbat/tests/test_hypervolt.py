@@ -1701,7 +1701,9 @@ def _publish_fresh_hypervolt_plan(component):
 def test_explicit_car_wiring_and_control():
     """Car 1 follows its own fresh plan while Car 0 keeps its EDF dispatch and sensors."""
     charger = _charger(release_state="released", pilot_status="B")
-    component = _control_component({0: PLAN_INSIDE, 1: PLAN_INSIDE}, [charger], hypervolt_car_index=1)
+    store = _Storage()
+    store.data[(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)] = {"released": [V3_ID], "held_cars": {V3_ID: 1}}
+    component = _control_component({0: PLAN_INSIDE, 1: PLAN_INSIDE}, [charger], storage=store, hypervolt_car_index=1)
     args = component.base.args
     args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch"]
     args["car_charging_energy"] = "sensor.vw_energy"
@@ -1874,6 +1876,148 @@ def test_explicit_supplier_hand_back_waits_for_dispatch():
     _tick_at(restarted, now)
     assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})]
     assert store.data[key]["released"] == []
+
+
+def test_explicit_stop_survives_delayed_telemetry_and_restart():
+    """A timed out stop may still apply after restart and after the supplier has claimed the index."""
+    for failed_reply in (False, True):
+        charger = _charger(release_state="default", pilot_status="C", charging=True)
+        store = _Storage()
+        key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+        now = CONTROL_NOW + datetime.timedelta(minutes=5)
+        end = now + datetime.timedelta(minutes=10)
+        component = _control_component({1: PLAN_OUTSIDE}, [charger], storage=store, hypervolt_car_index=1)
+        _tick_at(component, CONTROL_NOW)
+        _publish_fresh_hypervolt_plan(component)
+        if failed_reply:
+            component.transport.errors["request"] = HypervoltTimeoutError("stop reply lost")
+        _tick_at(component, now)
+        assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+
+        # A new process can still see only the old release state. A session update is not a release-state report.
+        restarted = _control_component({1: []}, [charger], storage=store, hypervolt_car_index=1)
+        _set_supplier_dispatch(restarted, 1, now, end, active=False)
+        apply_session(charger, {"charging": True})
+        _tick_at(restarted, now)
+        assert _requests(restarted) == []
+        assert store.data[key]["released"] == [V3_ID]
+        apply_snapshot(charger, {"release_state": "released"})
+        _tick_at(restarted, now)
+        assert _requests(restarted) == []
+        _set_supplier_dispatch(restarted, 1, now, end)
+        _tick_at(restarted, now)
+        assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})]
+        assert store.data[key]["released"] == []
+
+
+def test_explicit_normal_settlement_waits_for_stop_confirmation():
+    """A start window cannot erase an in-flight stop merely because the previous snapshot still says default."""
+    charger = _charger(release_state="default", pilot_status="C", charging=True)
+    store = _Storage()
+    key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    component = _control_component({1: PLAN_OUTSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    _tick_at(component, CONTROL_NOW)
+    _publish_fresh_hypervolt_plan(component)
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    component.transport.calls.clear()
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_INSIDE})
+    _tick_at(component, now)
+    assert _requests(component) == []
+    assert store.data[key]["pending_stops"] == [V3_ID]
+    apply_snapshot(charger, {"release_state": "released"})
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert store.data[key]["released"] == []
+
+
+def test_explicit_plan_preserves_manual_pause():
+    """A manually paused charger stays paused through an eligible Audi slot and a component restart."""
+    charger = _charger(release_state="released", pilot_status="C")
+    store = _Storage()
+    component = _control_component({1: PLAN_INSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    _tick_at(component, CONTROL_NOW)
+    _publish_fresh_hypervolt_plan(component)
+    _tick_at(component, now)
+    assert _requests(component) == []
+    assert component.released_by_predbat == set()
+    apply_snapshot(charger, {"release_state": "default"})
+    _tick_at(component, now)
+    assert _requests(component) == []
+
+
+def test_explicit_read_only_blocks_held_and_manual_writes():
+    """Read-only wiring can run while an owned stop stays pending and no charging switch writes go out."""
+    store = _Storage()
+    key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+    store.data[key] = {"released": [V3_ID], "held_cars": {V3_ID: 1}, "control_enabled": True}
+    charger = _charger(release_state="released", pilot_status="C")
+    component = _control_component({1: PLAN_INSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    component.base.args["set_read_only"] = True
+    _tick_at(component, CONTROL_NOW)
+    _publish_fresh_hypervolt_plan(component)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    _tick_at(component, now)
+    run_async(component.switch_event(f"switch.predbat_hypervolt_{V3_ID}_charging", "turn_on"))
+    run_async(component.process_events())
+    assert _requests(component) == []
+    assert store.data[key]["released"] == [V3_ID]
+    component.base.args["set_read_only"] = False
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+
+
+def test_explicit_car_keeps_configured_monitoring_sensors():
+    """Keep the VW Shelly and Audi MQTT history while Hypervolt provides Audi's connected and plugged-in state."""
+    component = _control_component({}, hypervolt_car_index=1)
+    monitoring = {"car_charging_energy": ["sensor.vw_shelly_energy", "sensor.audi_mqtt_energy"], "car_charging_now": ["sensor.vw_shelly_power", "sensor.audi_mqtt_power"]}
+    component.base.args.update(monitoring)
+    component.base.args_from_apps_yaml.update(monitoring)
+    _tick_at(component, CONTROL_NOW)
+    assert component.base.args["car_charging_energy"] == monitoring["car_charging_energy"]
+    assert component.base.args["car_charging_now"] == monitoring["car_charging_now"]
+    assert component.base.args["car_charging_planned"] == [None, f"binary_sensor.predbat_hypervolt_{V3_ID}_connected"]
+    assert component.base.args["car_charging_plugged"] == [None, f"binary_sensor.predbat_hypervolt_{V3_ID}_plugged"]
+    assert component.charger_control_assignments()[0][:2] == (1, V3_ID)
+
+
+def test_explicit_ownership_requires_writable_storage():
+    """Do not send a stop that Predbat cannot recover or overwrite an unread ownership record."""
+    store = _Storage()
+    store.fail_loads = 1
+    charger = _charger(release_state="default", pilot_status="C", charging=True)
+    component = _control_component({1: PLAN_OUTSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    _tick_at(component, CONTROL_NOW)
+    _publish_fresh_hypervolt_plan(component)
+    _tick_at(component, now)
+    assert _requests(component) == [] and store.data == {}
+    run_async(component.load_control_state())
+    with patch.object(store, "save", new=AsyncMock(return_value=False)):
+        _tick_at(component, now)
+    assert _requests(component) == [] and store.data == {}
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+
+
+def test_explicit_manual_switch_takes_ownership_of_owned_stop():
+    """A user's stop remains theirs even if the Hypervolt does not acknowledge the manual write."""
+    store = _Storage()
+    key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+    store.data[key] = {"released": [V3_ID], "held_cars": {V3_ID: 1}}
+    charger = _charger(release_state="released", pilot_status="C")
+    component = _control_component({1: PLAN_INSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    component.transport.errors["request"] = HypervoltTimeoutError("manual stop reply lost")
+    run_async(component.switch_event(f"switch.predbat_hypervolt_{V3_ID}_charging", "turn_off"))
+    run_async(component.process_events())
+    assert store.data[key]["released"] == []
+    component.transport.calls.clear()
+    _tick_at(component, CONTROL_NOW)
+    _publish_fresh_hypervolt_plan(component)
+    _tick_at(component, CONTROL_NOW + datetime.timedelta(minutes=5))
+    assert _requests(component) == []
 
 
 def test_legacy_explicit_hold_waits_for_unambiguous_hardware():
@@ -3103,6 +3247,13 @@ def test_hypervolt(my_predbat=None):
     test_explicit_car_cancellation_and_reassignment()
     test_explicit_car_late_dispatch_conflict()
     test_explicit_supplier_hand_back_waits_for_dispatch()
+    test_explicit_stop_survives_delayed_telemetry_and_restart()
+    test_explicit_normal_settlement_waits_for_stop_confirmation()
+    test_explicit_plan_preserves_manual_pause()
+    test_explicit_read_only_blocks_held_and_manual_writes()
+    test_explicit_car_keeps_configured_monitoring_sensors()
+    test_explicit_ownership_requires_writable_storage()
+    test_explicit_manual_switch_takes_ownership_of_owned_stop()
     test_legacy_explicit_hold_waits_for_unambiguous_hardware()
     test_supplier_normal_hand_back_respects_cancellation()
     test_supplier_export_hand_back_respects_cancellation()
