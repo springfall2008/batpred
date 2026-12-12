@@ -3123,6 +3123,13 @@ APPS_SCHEMA = {
     "inverter_can_charge_during_export": {"type": "boolean", "description": "Allows an inverter to charge one battery while another inverter is deliberately exporting."},
     "inverter_freeze_export_discharge_rate": {"type": "float", "zero": True, "description": "Discharge rate used when implementing a freeze-export action on inverters that require a small forced-discharge setting."},
     "pv_ac_limit": {"type": "float", "zero": True, "description": "Maximum AC output from connected PV in watts. Predbat uses it to cap modelled solar generation after inverter conversion."},
+    "site_import_limit": {
+        "type": "sensor|float",
+        "sensor_type": "float",
+        "zero": True,
+        "transient_ok": True,
+        "description": "Whole-site grid import limit in watts, or a power entity (0 means no limit). Predbat plans charging within it but does not enforce it.",
+    },
     "inverter_limit_charge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum AC battery charging power for each inverter in watts."},
     "inverter_limit_charge_dc": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum DC battery charging power for each inverter in watts."},
     "inverter_limit_discharge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum battery discharge power for each inverter in watts."},

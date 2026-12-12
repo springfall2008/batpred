@@ -705,6 +705,7 @@ def reset_inverter(my_predbat):
     my_predbat.num_inverters = 1
     my_predbat.export_limit = 10 / 60.0
     my_predbat.pv_ac_limit = 0
+    my_predbat.site_import_limit = 0
     my_predbat.inverters = [TestInverter()]
     my_predbat.charge_window = []
     my_predbat.export_window = []
@@ -864,6 +865,7 @@ def simple_scenario(
     assert_clipped=0,
     pv_ac_limit=0,
     pv_hours=None,
+    site_import_limit=0,
 ):
     """
     No PV, No Load
@@ -925,6 +927,7 @@ def simple_scenario(
     my_predbat.export_limit = export_limit / 60.0
     my_predbat.inverter_limit = inverter_limit / 60.0
     my_predbat.pv_ac_limit = pv_ac_limit / 60.0
+    my_predbat.site_import_limit = site_import_limit / 60.0
     my_predbat.reserve = reserve
     my_predbat.inverter_loss = inverter_loss
     my_predbat.inverter_freeze_export_discharge_rate = inverter_freeze_export_discharge_rate / MINUTE_WATT

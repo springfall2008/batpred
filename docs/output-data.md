@@ -520,6 +520,7 @@ The sensor state is the total AC inverter limit in kW, with the rest of the deta
 | inverter_limit | Total AC throughput limit in kW - see [inverter_limit](apps-yaml.md#inverter_limit) |
 | export_limit | Total AC export limit in kW - see [export_limit](apps-yaml.md#export_limit). Note this is your inverter's power cap and is a different thing to the predbat.export_limit plan sensor |
 | pv_ac_limit | Modelled AC output limit of an AC-coupled PV system in kW - see [pv_ac_limit](apps-yaml.md#pv_ac_limit) |
+| site_import_limit | Whole-site grid import limit the plan works within in kW, 0 if not set - see [site_import_limit](apps-yaml.md#site_import_limit) |
 | battery_rate_max_charge | Maximum battery charge rate in kW |
 | battery_rate_max_charge_dc | Maximum DC (solar) battery charge rate in kW |
 | battery_rate_max_discharge | Maximum battery discharge rate in kW |

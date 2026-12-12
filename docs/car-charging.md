@@ -373,6 +373,19 @@ SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for
 - **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
 The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
 
+#### Multiple cars and a site import limit
+
+With [site_import_limit](apps-yaml.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order:
+- Car 0 is planned first, at its **car_charging_rate** wherever there is room.
+- Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
+
+Later cars follow the same way, and the battery charges with what is left after all of them.
+
+You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0.
+
+Predbat does not enforce the limit or split the power between the cars itself - your chargers' load balancing or your own automations decide that,
+so on nights when more than one car charges the real split may differ from the plan.
+
 #### One charger shared by more than one car
 
 A single charger sensor listed for both cars shows both cars as plugged in (in **car_charging_planned**) or charging (in **car_charging_now**) whenever either one is.

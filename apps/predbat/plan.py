@@ -60,6 +60,7 @@ from utils import (
     export_limit_exports_no_battery,
     export_limit_is_full_discharge,
     is_entity_id,
+    merge_car_slots,
     round_out_to_period,
 )
 from config import INVERTER_DEF
@@ -2742,6 +2743,10 @@ class Plan:
             pv_forecast_minute_step = self.step_data_history(self.pv_forecast_minute, self.minutes_now, forward=True, cloud_factor=self.metric_cloud_coverage)
             pv_forecast_minute10_step = self.step_data_history(self.pv_forecast_minute10, self.minutes_now, forward=True, cloud_factor=min(self.metric_cloud_coverage + CLOUD_FACTOR_PV10, 1.0) if self.metric_cloud_coverage else None, flip=True)
             pv_forecast_minute90_step = self.step_data_history(self.pv_forecast_minute90, self.minutes_now, forward=True, cloud_factor=self.metric_cloud_coverage)
+
+        # With a site import limit, re-plan the cars against this final house load forecast so cars plus house
+        # stay under the limit in every slot - they were first planned against an earlier forecast (#5490)
+        self.recap_car_slots_for_site_import(load_minutes_step)
 
         # Save step data for debug
         self.load_minutes_step = load_minutes_step
@@ -7143,13 +7148,18 @@ class Plan:
         plan = self.sort_window_by_time(plan)
         return plan
 
-    def plan_car_charging(self, car_n, low_rates):
+    def plan_car_charging(self, car_n, low_rates, load_step=None):
         """
-        Plan when the car will charge, taking into account ready time and pricing
+        Plan when the car will charge, taking into account ready time and pricing.
+
+        With a site import limit, load_step is the house load forecast to plan the car around (kWh per
+        PREDICT_STEP keyed by minutes from now); without one the base forecast is built here (#5490).
         """
         plan = []
         car_soc = self.car_charging_soc[car_n]
         max_price = self.car_charging_plan_max_price[car_n]
+        # Grid import left for this car under the site import limit, None when no limit is set (#5490)
+        headroom = self.car_site_import_headroom(car_n, load_step=load_step)
 
         if self.car_charging_plan_smart[car_n]:
             price_sorted = self.sort_window_by_price(low_rates, reverse_time=True)
@@ -7194,44 +7204,156 @@ class Plan:
             if (max_price != 0) and price > max_price:
                 continue
 
-            # Compute amount of charge
-            length = end - start
-            hours = length / 60
-            kwh = self.car_charging_rate[car_n] * hours
+            # Without a site import limit the car charges at its full rate across the whole window. With one
+            # the window is split into plan slots, each holding only what fits under the limit (#5490)
+            if headroom is None:
+                pieces = [(start, end, self.car_charging_rate[car_n] * (end - start) / 60)]
+            else:
+                pieces = self.car_site_import_pieces(car_n, start, end, headroom)
 
-            kwh_add = kwh * self.car_charging_loss
-            kwh_left = max(self.car_charging_limit[car_n] - car_soc, 0)
+            for piece_start, piece_end, kwh in pieces:
+                kwh_add = kwh * self.car_charging_loss
+                kwh_left = max(self.car_charging_limit[car_n] - car_soc, 0)
+                if kwh_left <= 0:
+                    break
 
-            # Clamp length to required amount (shorten the window)
-            if kwh_add > kwh_left:
-                percent = kwh_left / kwh_add
-                length = int(min(round(((length * percent) / 5) + 0.5, 0) * 5, end - start))
-                end = start + length
-                hours = length / 60
-                kwh = self.car_charging_rate[car_n] * hours
-                kwh_add = min(kwh * self.car_charging_loss, kwh_left)
-                kwh = kwh_add / self.car_charging_loss
+                # Clamp length to required amount (shorten the window)
+                if kwh_add > kwh_left:
+                    length = piece_end - piece_start
+                    percent = kwh_left / kwh_add
+                    new_length = int(min(round(((length * percent) / 5) + 0.5, 0) * 5, length))
+                    kwh = kwh * new_length / length
+                    piece_end = piece_start + new_length
+                    kwh_add = min(kwh * self.car_charging_loss, kwh_left)
+                    kwh = kwh_add / self.car_charging_loss
 
-            # Work out charging amounts
-            if kwh > 0:
-                car_soc = dp3(car_soc + kwh_add)
-                new_slot = {}
-                new_slot["start"] = start
-                new_slot["end"] = end
-                # start is clamped to minutes_now above so the kWh maths only counts time the car
-                # can still charge for, but that makes an in-progress window's start walk forward
-                # by plan_interval_minutes every cycle. Keep the window's real start for display
-                # and for anything driving a charger off the published plan (issue #269).
-                new_slot["start_orig"] = window["start"]
-                new_slot["kwh"] = dp3(kwh)
-                new_slot["average"] = window["average"]
-                new_slot["cost"] = dp2(new_slot["average"] * kwh)
-                new_slot["octopus"] = False
-                plan.append(new_slot)
+                # Work out charging amounts
+                if kwh > 0 and piece_end > piece_start:
+                    car_soc = dp3(car_soc + kwh_add)
+                    new_slot = {}
+                    new_slot["start"] = piece_start
+                    new_slot["end"] = piece_end
+                    # start is clamped to minutes_now above so the kWh maths only counts time the car
+                    # can still charge for, but that makes an in-progress window's start walk forward
+                    # by plan_interval_minutes every cycle. Keep the window's real start for display
+                    # and for anything driving a charger off the published plan (issue #269).
+                    new_slot["start_orig"] = window["start"] if piece_start == start else piece_start
+                    new_slot["kwh"] = dp3(kwh)
+                    new_slot["average"] = window["average"]
+                    new_slot["cost"] = dp2(new_slot["average"] * kwh)
+                    new_slot["octopus"] = False
+                    plan.append(new_slot)
 
         # Return sorted back in time order
         plan = self.sort_window_by_time(plan)
+        if headroom is not None:
+            plan = merge_car_slots(plan)
         return plan
+
+    def car_site_import_headroom(self, car_n, load_step=None):
+        """
+        Grid import left for car car_n under site_import_limit, as kWh per PREDICT_STEP keyed by absolute minute,
+        or None when no site import limit is set (#5490).
+
+        The site import limit less the forecast house load, less what lower-numbered cars already plan to
+        draw - cars share the headroom in car-number order, and the battery gets whatever is left in the
+        prediction. load_step is the house load forecast to use: calculate_plan() passes the plan's own final
+        forecast when it re-caps the cars (recap_car_slots_for_site_import()). Without it - when cars are first
+        planned during the data fetch, before that forecast exists - the base forecast is built here (load
+        history, load_scaling, any load_forecast sensor and manual load adjustments).
+        """
+        if not self.site_import_limit or self.site_import_limit <= 0:
+            return None
+        if load_step is None:
+            load_step = self.step_data_history(
+                self.load_minutes,
+                self.minutes_now,
+                forward=False,
+                scale_fixed=self.load_scaling,
+                type_load=True,
+                load_forecast=self.load_forecast,
+                load_adjust=self.manual_load_adjust,
+            )
+        limit_step = self.site_import_limit * PREDICT_STEP
+        headroom = {}
+        for minute in range(0, self.forecast_minutes, PREDICT_STEP):
+            headroom[self.minutes_now + minute] = limit_step - load_step.get(minute, 0)
+
+        # Take off what the cars before this one will draw, slot by slot and without rounding. A car charging now
+        # outside its plan is modelled with a charging-now slot in front of its planned slots
+        # (car_charging_slots_model()), and in_car_slot() takes the first slot covering a minute, so over the
+        # minutes a charging-now slot covers it replaces any planned slot
+        now_slots = self.car_charging_now_slots
+        for other_car in range(min(car_n, len(self.car_charging_slots))):
+            cancelled = self.car_cancelled_for_export.get(other_car, [])
+            car_now = [(slot["start"], slot["end"], slot["kwh"]) for slot in (now_slots[other_car] if other_car < len(now_slots) else []) if slot["end"] > slot["start"]]
+            car_planned = [(slot["start"], slot["end"], slot["kwh"]) for slot in self.car_charging_slots[other_car] if slot["end"] > slot["start"] and (slot["start"], slot["end"]) not in cancelled]
+            for is_now, (start, end, kwh) in [(True, slot) for slot in car_now] + [(False, slot) for slot in car_planned]:
+                kwh_per_minute = kwh / (end - start)
+                for minute_absolute in headroom:
+                    from_minute = max(start, minute_absolute)
+                    to_minute = min(end, minute_absolute + PREDICT_STEP)
+                    overlap = to_minute - from_minute
+                    if overlap <= 0:
+                        continue
+                    if not is_now:
+                        for now_start, now_end, _ in car_now:
+                            overlap -= max(min(to_minute, now_end) - max(from_minute, now_start), 0)
+                    if overlap > 0:
+                        headroom[minute_absolute] -= kwh_per_minute * overlap
+
+        return {minute_absolute: max(available, 0) for minute_absolute, available in headroom.items()}
+
+    def recap_car_slots_for_site_import(self, load_minutes_step):
+        """
+        Re-plan the cars Predbat planned itself against the plan's final house load forecast, so cars plus house
+        stay within site_import_limit in every slot (#5490).
+
+        Cars are first planned during the data fetch, before the in-day adjustment, load divergence and dynamic
+        baseline shape the final forecast, so their slots were capped against a different house load - higher
+        or lower - than the plan then uses. Re-planning here, in car-number order, makes the two agree; the
+        prediction's battery clamp already uses this forecast. Cars Predbat did not plan (Octopus Intelligent,
+        car_charging_plan_enable off, not plugged in) keep their slots and still take their headroom first if
+        lower-numbered. Nothing happens without a limit.
+        """
+        if not self.site_import_limit or self.site_import_limit <= 0:
+            return
+        planned = self.car_planned_by_predbat
+        for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
+            if car_n not in planned:
+                continue
+            slots = self.plan_car_charging(car_n, self.low_rates_tariff, load_step=load_minutes_step)
+            if slots != self.car_charging_slots[car_n]:
+                self.log("Car {} charging plan re-capped to site_import_limit with the final house load forecast: {}".format(car_n, slots))
+            self.car_charging_slots[car_n] = slots
+
+    def car_site_import_pieces(self, car_n, start, end, headroom):
+        """
+        Split a car charging window into plan_interval_minutes slots, each with the grid kWh the car can
+        draw in it under the site import limit: its full car_charging_rate where there is room, less where
+        the house and earlier cars leave less, nothing where they leave none. Returns (start, end, kWh) tuples.
+
+        A slot's energy is spread evenly across it, so each slot runs at the lowest headroom of any 5-minute
+        step in it - the house load can vary within a slot, and an average would put some steps over the limit.
+        """
+        pieces = []
+        rate_step = self.car_charging_rate[car_n] * PREDICT_STEP / 60.0
+        interval = max(self.plan_interval_minutes, PREDICT_STEP)
+        piece_start = start
+        while piece_start < end:
+            piece_end = min(end, (piece_start // interval + 1) * interval)
+            step_kwh = rate_step
+            for minute_absolute in range(piece_start, piece_end, PREDICT_STEP):
+                key = self.minutes_now + ((minute_absolute - self.minutes_now) // PREDICT_STEP) * PREDICT_STEP
+                step_kwh = min(step_kwh, headroom.get(key, 0))
+            # A window can start or end part way through a 5-minute step: that step's headroom still applies
+            last_key = self.minutes_now + ((piece_end - 1 - self.minutes_now) // PREDICT_STEP) * PREDICT_STEP
+            step_kwh = min(step_kwh, headroom.get(last_key, 0))
+            kwh = step_kwh * (piece_end - piece_start) / PREDICT_STEP
+            if kwh > 0.0001:
+                pieces.append((piece_start, piece_end, kwh))
+            piece_start = piece_end
+        return pieces
 
     def car_charge_slot_kwh(self, minute_start, minute_end, car_n=None):
         """

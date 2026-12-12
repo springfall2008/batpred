@@ -5113,6 +5113,30 @@ class Fetch:
             self.log("Warn: export_more_solar is enabled but has no effect, as it works by enabling Freeze Export on idle solar slots and " + reason)
         self.export_more_solar_warned_reason = reason
 
+    def fetch_site_import_limit(self):
+        """
+        Read site_import_limit, the whole site's grid import cap that Predbat plans within but never enforces (#5490).
+
+        A number in watts, or an entity - an input_number or a sensor in W or kW - read again every cycle so a
+        change takes effect on the next plan. Returns kW per minute like the other power limits, 0 for no limit
+        (also when the entity is unavailable or not a number).
+        """
+        # No float default, so get_arg hands back an unavailable or unknown entity as it is instead of reporting
+        # an error every cycle: the limit is optional, and a source that drops out just means no limit until it
+        # returns (transient_ok in APPS_SCHEMA keeps validate_config quiet the same way)
+        limit_w = self.get_arg("site_import_limit", None, required_unit="W")
+        if isinstance(limit_w, str) and limit_w.strip().lower() in ("unavailable", "unknown", "none", ""):
+            limit_w = 0.0
+        try:
+            limit_w = max(float(limit_w or 0.0), 0.0)
+        except (TypeError, ValueError):
+            self.log("Warn: site_import_limit value {} is not a number, planning with no site import limit".format(limit_w))
+            self.record_status("Warn: site_import_limit value {} is not a number".format(limit_w), had_errors=True)
+            limit_w = 0.0
+        if limit_w > 0:
+            self.log("Site import limit configured: {:.0f} W".format(limit_w))
+        return limit_w / MINUTE_WATT
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5240,6 +5264,7 @@ class Fetch:
         self.inverter_loss = 1.0 - self.get_arg("inverter_loss")
         self.inverter_hybrid = self.get_arg("inverter_hybrid")
         self.pv_ac_limit = self.get_arg("pv_ac_limit", 0.0) / MINUTE_WATT
+        self.site_import_limit = self.fetch_site_import_limit()
         self.inverter_freeze_export_discharge_rate = max(self.get_arg("inverter_freeze_export_discharge_rate", 0.0), 0.0) / MINUTE_WATT
         self.log("Freeze Export discharge rate configured: {:.0f} W".format(self.inverter_freeze_export_discharge_rate * MINUTE_WATT))
         self.base_load = self.get_arg("base_load", 100) / 1000.0
