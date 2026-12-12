@@ -816,6 +816,7 @@ class HAInterface(ComponentBase):
                             self.states_refresh_pending = True
                         self.ws_connected_before = True
                         self.base.update_pending = True  # Force an update when web-socket reconnects
+                        self.base.republish_pending = True  # Home Assistant keeps none of our states when it restarts
                         self.api_started = True
 
                         # Timeout tracking

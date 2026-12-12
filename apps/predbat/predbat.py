@@ -413,6 +413,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.dashboard_index = []
         self.dashboard_index_app = {}
         self.dashboard_values = {}
+        self.republish_pending = False
         self.prefix = self.args.get("prefix", "predbat")
         self.current_status = None
         # The status sensor's state (unclamped) and detail as last written, so a repeated warning can keep both
@@ -2772,6 +2773,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     self.update_pending = True
             finally:
                 self.prediction_started = False
+        if self.republish_pending and not self.ha_interface.states_refresh_pending:
+            # After the state re-read above, so the dashboard is posted once Home Assistant has finished starting
+            # (a post while it is still loading can fail and the flag would be spent), not while that read is owed
+            self.republish_pending = False
+            self.republish_dashboard()
         if self.update_pending and not self.prediction_started:
             # Full update required
             self.update_pending = False
