@@ -8567,6 +8567,11 @@ def _test_discovery_record_ems(my_predbat):
     first, second = records[0]["entities"], records[1]["entities"]
     assert "idle_start_time" not in first and "idle_end_time" not in first, "an EMS's discharge slot 1 is never bound as the idle window"
     assert second["charge_limit"]["entity_id"] == "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"
+    # Bound by the EMS's own setting names as the GE Cloud API reports them ("%" published as "percent"): a name
+    # that misses the "%" binds an entity that is never published, so the reserve reads None and every write fails
+    for setting, ge_name in (("reserve", "Discharge SOC % Limit 1"), ("discharge_target_soc", "Export SOC % Limit 1")):
+        for entities in (first, second):
+            assert entities[setting]["entity_id"] == "number.predbat_gecloud_ems001_" + regname_to_ha(ge_name), "{} bound to {}".format(setting, entities[setting]["entity_id"])
     assert first["battery_power"]["entity_id"] == "sensor.predbat_gecloud_ems001_battery_power"
     assert second["battery_power"] == {"value": 0, "access": "r"}
     for dummied in ("scheduled_charge_enable", "scheduled_discharge_enable", "pause_mode", "inverter_mode"):
@@ -9510,7 +9515,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
             "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
             "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
-            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_limit_1", "number.predbat_gecloud_ems001_discharge_soc_limit_1"],
+            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_percent_limit_1", "number.predbat_gecloud_ems001_discharge_soc_percent_limit_1"],
             "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
             "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
             "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
@@ -9529,7 +9534,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
             "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
             "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
-            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_limit_1", "number.predbat_gecloud_ems001_export_soc_limit_1"],
+            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_percent_limit_1", "number.predbat_gecloud_ems001_export_soc_percent_limit_1"],
             "charge_rate_percent": None,
             "discharge_rate_percent": None,
             "givtcp_rest": None,
@@ -9668,7 +9673,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
             "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
             "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
-            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_limit_1", "number.predbat_gecloud_ems001_discharge_soc_limit_1"],
+            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_percent_limit_1", "number.predbat_gecloud_ems001_discharge_soc_percent_limit_1"],
             "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
             "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
             "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
@@ -9687,7 +9692,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
             "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
             "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
-            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_limit_1", "number.predbat_gecloud_ems001_export_soc_limit_1"],
+            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_percent_limit_1", "number.predbat_gecloud_ems001_export_soc_percent_limit_1"],
             "charge_rate_percent": None,
             "discharge_rate_percent": None,
             "givtcp_rest": None,
