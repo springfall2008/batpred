@@ -867,6 +867,7 @@ class Execute:
             disabled_charge_window = False
             discharging_to_target = False
             disabled_export = False
+            demand_freeze_export = False
 
             # Re-programme charge window based on low rates?
             if self.set_charge_window and self.charge_window_best:
@@ -1323,6 +1324,7 @@ class Execute:
                 else:
                     charge_rate = 0
 
+                demand_freeze_export = True
                 status_freeze_export = " [" + RUN_STATE_FREEZE_EXPORTING + "]"
 
             # Car charging from battery disable? Applies regardless of car_energy_reported_load - that
@@ -1575,12 +1577,22 @@ class Execute:
             # nothing but a second, later charge_stop_service write - on service-template inverters
             # (e.g. Tesla) that write a shared mode-select entity, this trailing call clobbered the
             # mode discharge_start_service had just set (GH#4165, GH#4641).
-            if not isCharging and not isExporting and self.set_charge_window:
+            # A Demand-mode Freeze Export asks for the same freeze service as a planned one, so a service-controlled
+            # inverter is put into its freeze mode (Feed-in First on FoxESS) instead of being left in Self Use, where
+            # the zero charge rate alone does not stop solar charging the battery (GH#3964). It skips the charge-off
+            # call for the same reason exporting does. A car or iBoost hold keeps its charge freeze instead. At 100%
+            # adjust_export_immediate() cannot freeze (it sends the idle stop), so the charge stop is still needed there.
+            # Only a type whose freeze leaves Demand otherwise intact opts in (inv_demand_freeze_via_service): on others
+            # the freeze would drop the reserve (Solis FB00) or stop discharge too (Teslemetry), so they keep the idle stops.
+            demand_freeze_service = demand_freeze_export and self.set_export_window and inverter.inv_support_discharge_freeze and inverter.inv_demand_freeze_via_service and inverter.soc_percent < 100 and not (carHolding or boostHolding)
+            if not isCharging and not isExporting and self.set_charge_window and not demand_freeze_service:
                 if carHolding or boostHolding:
                     self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inverter.soc_percent, freeze=True))
                 else:
                     self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, 0))
-            if not isExporting and self.set_export_window:
+            if demand_freeze_service:
+                self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, inverter.soc_percent, freeze=True))
+            elif not isExporting and self.set_export_window:
                 self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, int(EXPORT_LIMIT_IDLE)))
 
             # Reset reserve as discharge is enable but not running right now
