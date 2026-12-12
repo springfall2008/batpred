@@ -480,6 +480,9 @@ The value is in pence per slot of export time.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
+A move to a later slot at the same export rate that this setting refuses is still made if it is more than 0.01p cheaper on the central forecast, counting the `best_soc_keep` penalty if it takes the battery below that level, and no worse in the PV90 scenario.
+That move is judged without the PV10 scenario: PV10 assumes no replanning, so it charges a later export for running the battery dry under high load, when in practice Predbat would see the load and stop the export.
+The finished plan is then compared with the plan Predbat would have made without such moves, and is used only if it is no worse in PV90 and either more than 0.01p cheaper on the central forecast or no worse on both the central forecast and the overall metric.
 
 **input_number.predbat_metric_min_improvement_plan** (_expert mode_) Predbat recalculates the plan every few minutes, and this sets how much better (in pence, on the plan metric) a newly calculated plan has to be before it replaces the plan already in place.
 The default is 2p, which stops the plan flipping back and forth between options that are almost equally good. A new plan whose metric is no worse and that has fewer separate charge and export blocks is still taken even if it is less than this much better.
