@@ -6064,7 +6064,7 @@ chart.render();
                 unit = self.base.convert_currency_unit(item.get("unit", ""))
                 icon = self.icon2html(item.get("icon", ""))
 
-                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1:
+                if itemtype in ["input_number", "number"] and item.get("step", 1) == 1 and isinstance(value, float) and value.is_integer():
                     value = int(value)
 
                 text += '<tr><td>{}</td><td><a href="./entity?entity_id={}">{}</a></td><td>{}</td><td>{}</td>'.format(icon, entity, friendly, entity, itemtype)

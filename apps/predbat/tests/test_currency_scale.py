@@ -14,7 +14,14 @@ by it when Predbat starts, so a currency with a far smaller minor unit than the 
 threshold that means something, while defaults and non-money settings stay as they were.
 """
 
-from tests.test_infra import TestHAInterface
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+
+from ha import HAInterface
+from tests.test_infra import TestHAInterface, run_async
+from web import WebInterface
 
 
 def _restart(my_predbat, currency_scale=None, overrides=None):
@@ -44,6 +51,35 @@ def _check(label, got, want):
         print("  ERROR: {}: expected {}, got {}".format(label, want, got))
         return True
     return False
+
+
+def _check_classic_config(my_predbat):
+    """Render a fractional money value and submit zero through the classic config page."""
+    item = my_predbat.config_index["metric_min_improvement_swap"]
+    my_predbat.expose_config(item["name"], -0.25)
+    entity = item["entity"]
+    form_id = entity.replace(".", "__")
+    interface = WebInterface(my_predbat, web_port=5052)
+    ha_interface = my_predbat.ha_interface
+
+    failed = False
+    response = run_async(interface.html_config(None))
+    row = response.text.split(f"./entity?entity_id={entity}\"", 1)[-1].split("</tr>", 1)[0]
+    failed |= _check("classic Config current fractional value", '<td class="cfg_default">-0.25 ' in row, True)
+    failed |= _check("classic Config fractional form value", f'name="{form_id}" value="-0.25"' in response.text, True)
+
+    request = SimpleNamespace(post=AsyncMock(return_value={form_id: "0"}))
+    with (
+        patch.object(ha_interface, "set_state_external", HAInterface.set_state_external.__get__(ha_interface)),
+        patch.object(ha_interface, "state_data", {}, create=True),
+        patch.object(my_predbat, "components", SimpleNamespace(number_event=AsyncMock())),
+    ):
+        try:
+            run_async(interface.html_config_post(request))
+        except web.HTTPFound:
+            pass
+    failed |= _check("classic Config stores zero over a fractional value", item["value"], 0)
+    return failed
 
 
 def run_currency_scale_tests(my_predbat):
@@ -83,6 +119,7 @@ def run_currency_scale_tests(my_predbat):
         my_predbat.load_user_config()
         failed |= _check("saved fractional cycle cost", my_predbat.get_arg("metric_battery_cycle"), 75.5)
         failed |= _check("explicit integer fallback preserves fractional cost", my_predbat.get_arg("metric_min_improvement_swap", 0), -7.25)
+        failed |= _check_classic_config(my_predbat)
 
         print("  [currency_scale] a fractional scale keeps fractional bounds")
         _restart(my_predbat, currency_scale=8.5)
