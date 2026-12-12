@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>AI components - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "AI components";
+        var mkdocs_page_input_path = "components-ai.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Components</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">AI components</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#mcp-server-mcp">MCP Server (mcp)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-mcp">What it does (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-mcp">When to enable (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#security-note-mcp">Security note (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-mcp">Configuration Options (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-to-configure-your-mcp-client-mcp">How to configure your MCP client (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#oauth-based-mcp-clients-mcp">OAuth-based MCP clients (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#available-commands-mcp">Available commands (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#asking-an-ai-assistant-to-review-your-setup-mcp">Asking an AI assistant to review your setup (mcp)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#keeping-the-response-small-enough-to-be-useful">Keeping the response small enough to be useful</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#reading-home-assistant-state-mcp">Reading Home Assistant state (mcp)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#ai-chat-agent-chat">AI Chat Agent (chat)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-chat">What it does (chat)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-chat">When to enable (chat)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#security-note-chat">Security note (chat)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-chat">Configuration Options (chat)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#available-tools-chat">Available tools (chat)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#changing-appsyaml-from-chat-chat">Changing apps.yaml from chat (chat)</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Components</li>
+      <li class="breadcrumb-item active">AI components</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="ai-components">AI components</h1>
+<p>The components that connect Predbat to AI assistants. For what components are and how to manage them, see <a href="../components/">Predbat Components</a>.</p>
+<h2 id="mcp-server-mcp">MCP Server (mcp)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-mcp">What it does (mcp)</h3>
+<p>Provides a programmatic API that allows AI assistants (like ChatGPT, Claude, or other MCP-compatible tools) to read and control Predbat. This enables you to use natural language commands to check status, adjust settings, or override plans.</p>
+<h3 id="when-to-enable-mcp">When to enable (mcp)</h3>
+<ul>
+<li>You want to control Predbat through AI assistants</li>
+<li>You're building custom integrations or tools</li>
+<li>You want programmatic access to Predbat data</li>
+</ul>
+<h3 id="security-note-mcp">Security note (mcp)</h3>
+<p>The MCP server requires a secret key for authentication. Keep this secret secure and don't share it publicly. The server will not start until you set your own <code>mcp_secret</code>: with it unset, or left at the published default <code>predbat_mcp_secret</code>, Predbat logs an error and reports the MCP component as failed.</p>
+<p><strong><em>CAUTION</em></strong> Predbat WebUI does not support https currently, so exposing this MCP port externally to your home network would be unwise.</p>
+<h3 id="configuration-options-mcp">Configuration Options (mcp)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mcp_enable</code></td>
+<td>Boolean</td>
+<td>Yes</td>
+<td>false</td>
+<td><code>mcp_enable</code></td>
+<td>Set to <code>true</code> to enable the MCP server</td>
+</tr>
+<tr>
+<td><code>mcp_secret</code></td>
+<td>String</td>
+<td>No</td>
+<td><code>predbat_mcp_secret</code></td>
+<td><code>mcp_secret</code></td>
+<td>Secret key for authentication. The server will not start with the default, so set your own</td>
+</tr>
+<tr>
+<td><code>mcp_port</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>8199</td>
+<td><code>mcp_port</code></td>
+<td>Port number for the MCP server</td>
+</tr>
+</tbody>
+</table>
+<h3 id="how-to-configure-your-mcp-client-mcp">How to configure your MCP client (mcp)</h3>
+<p>Below is an example MCP configuration inside VSCode, but it will be similar in Cline/Claude/Cursor etc.</p>
+<pre><code class="language-json">Example usage in VSCode
+{
+ &quot;servers&quot;: {
+  &quot;predbat-mcp&quot;: {
+   &quot;url&quot;: &quot;http://homeassistant.local:8199/mcp&quot;,
+   &quot;type&quot;: &quot;http&quot;,
+   &quot;description&quot;: &quot;Predbat Model Context Protocol Server&quot;,
+   &quot;headers&quot;: {
+    &quot;Authorization&quot; : &quot;Bearer &lt;your mcp_secret&gt;&quot;,
+   },
+  }
+ },
+ &quot;inputs&quot;: []
+}
+</code></pre>
+<h3 id="oauth-based-mcp-clients-mcp">OAuth-based MCP clients (mcp)</h3>
+<p>Clients that connect through OAuth instead of a fixed <code>Authorization</code> header, such as a claude.ai custom connector, only need the server URL (for example <code>http://homeassistant.local:8199/mcp</code>). The client discovers the rest itself:</p>
+<ul>
+<li>Discovery documents: <code>/.well-known/oauth-protected-resource</code> (also at <code>/.well-known/oauth-protected-resource/mcp</code>) and <code>/.well-known/oauth-authorization-server</code> (also at <code>/.well-known/oauth-authorization-server/mcp</code>)</li>
+<li>Dynamic client registration at <code>/oauth/register</code>, authorization at <code>/oauth/authorize</code> and tokens at <code>/oauth/token</code></li>
+</ul>
+<p>When the client opens the authorization page, enter your <code>mcp_secret</code> to approve it. A client that registers itself is given no secret of its own, so it can only connect through that page.</p>
+<p>The page names the site the approval will be sent to, such as <code>claude.ai</code>. Anyone who can reach the port can register a client, so only enter your secret on a page you reached by connecting the client yourself, and check that site first. Predbat refuses a return address that no real client needs: a plain <code>http://</code> address anywhere but this computer (<code>localhost</code>, <code>127.0.0.1</code>), one with a <code>#</code> fragment or a user name in it, or a <code>javascript:</code>, <code>data:</code> or <code>file:</code> link. It shows an error page instead of sending you there. Desktop clients that listen on <code>localhost</code>, and apps with their own address scheme such as <code>cursor://</code>, are accepted.</p>
+<p>An OAuth token carries scopes. A token with only <code>mcp:read</code> can call the tools that read Predbat but not <code>set_config</code> or <code>set_plan_override</code>, which need <code>mcp:write</code> or <code>mcp:control</code>. The scopes are the ones the client asks for when it opens the authorization page. When it fetches the token it can narrow them, but it cannot add a scope it did not ask for there. A client that asks for none of the three gets all three, as does the <code>Authorization: Bearer &lt;your mcp_secret&gt;</code> header.</p>
+<p>Tokens are signed with a random key that Predbat creates on first start and keeps in its cache, so they survive a restart. Changing <code>mcp_secret</code> replaces the key, which revokes every token issued so far. After upgrading from a version before this change, each OAuth client has to authorise once more. A cloud-hosted client such as claude.ai connects from the internet rather than your home network, so read the security note above before you expose the port.</p>
+<p>Behind a reverse proxy or tunnel that terminates TLS, such as a Cloudflare Tunnel, Predbat itself is reached over plain http, so it takes the URL it advertises from the proxy's headers. The scheme comes from <code>CF-Visitor</code> (sent by Cloudflare), then from the first entry of <code>X-Forwarded-Proto</code>. The host comes from the first entry of <code>X-Forwarded-Host</code>, then from the <code>Host</code> header. If your proxy sends none of these, the discovery documents keep advertising <code>http://</code> and an https-only client such as claude.ai cannot authorise, so configure the proxy to pass <code>X-Forwarded-Proto</code>.</p>
+<p>The discovery documents name the server's base URL (<code>http://&lt;host&gt;:&lt;port&gt;</code>, or <code>https://&lt;host&gt;</code> behind a TLS proxy) as the protected resource, not <code>&lt;base&gt;/mcp</code>. Clients that insist the two match, such as Codex, are tracked in <a href="https://github.com/springfall2008/batpred/issues/4799">#4799</a>.</p>
+<h3 id="available-commands-mcp">Available commands (mcp)</h3>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>What it returns or does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>get_status</code></td>
+<td>Current system status - mode, SoC, live power figures</td>
+</tr>
+<tr>
+<td><code>get_plan</code></td>
+<td>The current battery plan, with forecasts and costs. Returned as a markdown table with the same columns as the plan page, plus a legend describing each one</td>
+</tr>
+<tr>
+<td><code>get_config</code></td>
+<td>Every Predbat setting, with its current value and its default</td>
+</tr>
+<tr>
+<td><code>get_apps</code></td>
+<td>Your <code>apps.yaml</code> configuration, with credentials redacted</td>
+</tr>
+<tr>
+<td><code>get_apps_config</code></td>
+<td>The current value of one <code>apps.yaml</code> key, with a credential-like value redacted</td>
+</tr>
+<tr>
+<td><code>get_log</code></td>
+<td>Lines from <code>predbat.log</code>, filtered by level, search term, regular expression and time window</td>
+</tr>
+<tr>
+<td><code>get_state</code></td>
+<td>Predbat's internal state variables - the same data a debug yaml carries</td>
+</tr>
+<tr>
+<td><code>get_entities</code></td>
+<td>All Predbat entities and their states</td>
+</tr>
+<tr>
+<td><code>search_entities</code></td>
+<td>Search <em>every</em> Home Assistant entity id with a regular expression, not just Predbat's own - requires <code>switch.predbat_ai_ha_state_enable</code></td>
+</tr>
+<tr>
+<td><code>get_entity_state</code></td>
+<td>The current state (and optionally attributes) of one Home Assistant entity - requires <code>switch.predbat_ai_ha_state_enable</code></td>
+</tr>
+<tr>
+<td><code>get_entity_history</code></td>
+<td>One Home Assistant entity's history over a time window, bucketed into fixed-width time slots - requires <code>switch.predbat_ai_ha_state_enable</code></td>
+</tr>
+<tr>
+<td><code>set_config</code></td>
+<td>Change a Predbat setting</td>
+</tr>
+<tr>
+<td><code>set_plan_override</code></td>
+<td>Override the plan for one 30 minute period</td>
+</tr>
+</tbody>
+</table>
+<h3 id="asking-an-ai-assistant-to-review-your-setup-mcp">Asking an AI assistant to review your setup (mcp)</h3>
+<p><code>get_config</code>, <code>get_apps</code> and <code>get_log</code> together give an assistant everything a bug report
+normally has to carry, so you can ask it to look over your setup without opening an issue -
+for example <em>"compare my Predbat settings against their defaults and tell me which changes
+look wrong"</em>, or <em>"find the warnings in the last 24 hours of my log and explain them"</em>.</p>
+<p><code>get_log</code> takes optional arguments:</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>filter</code></td>
+<td><code>all</code>, <code>info</code>, <code>warnings</code> (the default) or <code>errors</code></td>
+</tr>
+<tr>
+<td><code>search</code></td>
+<td>Only return lines containing this text, case-insensitive</td>
+</tr>
+<tr>
+<td><code>pattern</code></td>
+<td>Only return lines matching this Python regular expression, case-insensitive</td>
+</tr>
+<tr>
+<td><code>hours</code></td>
+<td>Only return lines written in the last N hours</td>
+</tr>
+<tr>
+<td><code>start</code></td>
+<td>Only return lines at or after this point in time</td>
+</tr>
+<tr>
+<td><code>end</code></td>
+<td>Only return lines at or before this point in time</td>
+</tr>
+<tr>
+<td><code>max_lines</code></td>
+<td>How many lines to return - the most recent matches are the ones kept, but they come back oldest-first (default 200, maximum 5000)</td>
+</tr>
+<tr>
+<td><code>line_number</code></td>
+<td>Return this one line in full, ignoring every other filter</td>
+</tr>
+<tr>
+<td><code>context</code></td>
+<td>With <code>line_number</code>, also return this many lines either side</td>
+</tr>
+</tbody>
+</table>
+<p>All of these narrow the result together rather than replacing one another, so
+<code>filter: errors</code> with <code>pattern: "inverter [12]"</code> returns only the errors that also mention those
+inverters.</p>
+<p><code>start</code> and <code>end</code> each accept a date, a time, or both:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>2026-08-28</code></td>
+<td>As <code>start</code>, the beginning of that day; as <code>end</code>, the end of it - so <code>end: 2026-08-28</code> includes everything that happened that day</td>
+</tr>
+<tr>
+<td><code>17:00</code> or <code>17:00:30</code></td>
+<td>That time today</td>
+</tr>
+<tr>
+<td><code>2026-08-28 17:00</code></td>
+<td>Exactly that moment</td>
+</tr>
+</tbody>
+</table>
+<p><code>hours</code> still works and can be combined with <code>start</code>, in which case the narrower of the two wins.
+A line with no timestamp of its own - the second and later lines of a traceback - belongs to the
+entry above it, so a multi-line entry is kept or dropped as a whole.</p>
+<h3 id="keeping-the-response-small-enough-to-be-useful">Keeping the response small enough to be useful</h3>
+<p><code>max_lines</code> bounds how many lines come back, not how big they are, and some Predbat log lines are
+enormous - a single Octopus GraphQL response is one 20KB line. Left unchecked, a few hundred of
+those made a tool result of nearly a megabyte, which overflowed the model's context and cost the
+assistant the rest of the conversation.</p>
+<p>So the response has three guards. Beyond <code>max_lines</code>, any single line longer than about a thousand
+characters is cut and marked with how much was left off, and the response as a whole stops at a
+total size budget - <code>truncated_reason</code> says which of the two ended it. A cut line still tells you
+its number, and passing that back as <code>line_number</code> returns it in full:</p>
+<pre><code class="language-text">2026-08-30 09:58:11: OctopusAPI: GraphQL response for get-saving-sessions (status 200): {'data': {'savingSessions': {'events': ... [+19069 chars, get_log line_number=26793]
+</code></pre>
+<p>Line numbers count from the start of the previous (rotated) log through the current one, so they
+stay valid as the log grows but not across a rotation.</p>
+<p><code>get_state</code> exposes the same internal state a <code>predbat_debug.yaml</code> carries, but a variable at a
+time rather than as a 5MB file. Called with no arguments it returns every variable small enough
+to be worth reading - a few hundred of them, together well under a page - and <em>describes</em> the
+handful of large ones (the per-minute series such as <code>load_minutes</code>, <code>rate_import</code> and
+<code>pv_today</code>) in an <code>omitted</code> section giving each one's type, length and value range. Ask for one
+of those by name with <code>keys</code>, narrow by name with <code>filter</code>, or raise the per-variable budget
+with <code>max_bytes</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>keys</code></td>
+<td>Specific variable names to return (omit for every small variable)</td>
+</tr>
+<tr>
+<td><code>filter</code></td>
+<td>Only return variables whose name matches this Python regex</td>
+</tr>
+<tr>
+<td><code>max_bytes</code></td>
+<td>Per-variable size budget before a value is described instead of returned (default 2048, maximum 262144)</td>
+</tr>
+</tbody>
+</table>
+<p><code>get_state</code> and <code>get_apps</code> both redact credentials. <code>get_apps</code> replaces credential-like values
+with <code>xxx</code>, so your API keys are not sent to your AI provider; pass <code>masked: false</code> if you
+deliberately want the raw values. A value counts as a credential if its name contains <code>_key</code>,
+<code>password</code>, <code>secret</code> or <code>token</code>, <strong>or</strong> if the component registry flags it explicitly - which
+covers the credentials a name alone cannot reveal, such as your Octopus account number, a Kraken
+MPAN, a site or plant id, and login identifiers like <code>deye_username</code>, <code>kraken_email</code>, <code>wallbox_username</code>, <code>hypervolt_username</code> and
+<code>myenergi_hub_serial</code> (the myenergi API's digest-auth username). Inverter serial numbers are
+deliberately <em>not</em> redacted: they identify hardware rather than authenticate it, and they are
+what makes an integration bug report diagnosable. <code>get_state</code> applies the same rule <em>and</em> the debug yaml's exclusion list, so it can never
+return anything a debug dump would not - credentials, the Home Assistant interface, loaded
+secrets and the URL caches are not reachable through it at all. <code>get_apps_config</code> uses the same
+credential check as <code>get_apps</code>, but with no <code>masked: false</code> escape hatch at all - there is no
+legitimate reason for an assistant to ever see one raw credential value, so it is simply never
+offered.</p>
+<p><code>get_apps_config</code> and <code>set_apps_config</code> let an assistant read, and change, one <code>apps.yaml</code> setting
+at a time - either a top-level key or, using a dotted path such as <code>forecast_solar[0].azimuth</code>,
+one value inside a nested structure. Both halves accept the same paths, so the model can read back
+what it just wrote, and a path that does not exist is answered with the keys that do - see <a href="#available-tools-chat"><code>set_apps_config</code></a> below for the write side, which is
+chat-only.</p>
+<h3 id="reading-home-assistant-state-mcp">Reading Home Assistant state (mcp)</h3>
+<p>Every other tool above reads <em>Predbat's own</em> entities and configuration. <code>search_entities</code>,
+<code>get_entity_state</code> and <code>get_entity_history</code> are different: they can read <strong>any</strong> entity in your
+Home Assistant install - presence sensors, device names, anything else in the state machine -
+not just the ones Predbat publishes itself. That is a materially larger disclosure to whichever
+third-party model is asking than everything else on this page, so all three can be turned off with
+<code>switch.predbat_ai_ha_state_enable</code>. The switch is <strong>on</strong> by default, so these tools can read every entity unless you turn it off. With the switch off, each tool still
+appears in the tool list but returns a clean failure naming the switch, rather than vanishing -
+so an assistant can tell you which switch to turn on instead of just failing silently. The
+switch is prefixed <code>ai_</code>, not <code>chat_</code>: it controls this for MCP as well as the Chat tab, since an
+MCP client is no less a third party than a chat model is.</p>
+<p><code>search_entities</code> returns only <code>entity_id</code>, <code>state</code> and <code>last_changed</code> - never attributes, which
+can be bulky on a large install - capped at <code>limit</code> matches (default 50, maximum 200) with the
+true match count reported separately so a capped result is visibly capped.</p>
+<p><code>get_entity_history</code> fetches one entity's history between <code>start</code> and <code>end</code> (ISO-8601
+timestamps, assumed UTC if no offset is given) and aggregates it into <code>bucket_minutes</code>-wide
+buckets (default 30). The lookback is capped at 30 days before <code>end</code>, and the bucket count is
+capped at 500 by pulling <code>end</code> in rather than widening the buckets - both are reported in the
+response (<code>lookback_clamped</code>, <code>range_truncated</code>) when they bite. Pass <code>attribute</code> to bucket a
+named attribute instead of the entity's state. Numeric data (including <code>on</code>/<code>off</code>/<code>true</code>/<code>false</code>,
+which map to 1/0) is bucketed as <code>min</code>/<code>max</code>/<code>mean</code>/<code>count</code>/<code>unavailable</code>; anything else is
+bucketed as <code>first</code>/<code>last</code>/<code>changes</code>, since a most-common value would hide a sensor that flipped
+once and stayed there. Which mode applies is decided once per request and reported as <code>mode</code>.</p>
+<hr />
+<h2 id="ai-chat-agent-chat">AI Chat Agent (chat)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-chat">What it does (chat)</h3>
+<p>Adds a Chat tab to the web interface, backed by a large language model served through
+<a href="https://openrouter.ai">OpenRouter</a>. The model can call the same read-only tools the MCP server
+exposes, plus a handful of chat-only tools for searching Predbat's documentation and its own
+installed source code, and can propose the same two write actions MCP has - each one held for
+your approval before it runs when <code>switch.predbat_chat_confirm_writes</code> is on (the default). See
+<a href="../web-interface/#chat-view">the Chat tab</a> for how to use it day to day.</p>
+<p>Each conversation's system prompt (your Predbat snapshot plus the agent's instructions) is
+captured once, when the conversation starts, and replayed byte-for-byte on every later turn rather
+than being rebuilt from live state each time. It is sent with an explicit prompt-caching
+breakpoint, and, on OpenRouter, so is the newest message in the conversation - so there the cached
+prefix grows to cover the history as well as the static prompt. The same requests carry a stable
+session id, which keeps that conversation routed to the provider that warmed its cache rather than
+starting again somewhere else. Together this means a provider that supports prompt caching only
+charges full price
+for a prefix once - later turns charge a fraction of it, since the cached portion is billed at a
+steep discount rather than as fresh input. The first turn itself costs slightly <em>more</em> than it
+otherwise would, because writing the prompt into the cache is itself a billed operation. A
+provider with no prompt-caching support simply ignores the breakpoints and is unaffected either
+way, and a free model on a provider without caching will report no cached tokens however well the
+request is formed. Measured against <code>anthropic/claude-sonnet-5</code> on OpenRouter, with a roughly
+2,600-token system prompt: an uncached turn cost $0.005282, and a turn that hit the cache cost
+$0.000580 - about a ninth as much. Treat those figures as an illustration of the mechanism, not a
+guarantee - the actual saving depends on the model, the provider and the size of your own prompt.</p>
+<p>Caching works best with the default <code>max_history</code> of <code>0</code> (unlimited). A non-zero limit trims the
+request to a sliding window, and because that window's starting point moves as the conversation
+grows, the request no longer shares a byte-identical prefix with the previous turn and the cache
+misses. If you set a limit to bound cost, expect the cache saving on the history to largely
+disappear - the static system prompt may still be cached.</p>
+<h3 id="when-to-enable-chat">When to enable (chat)</h3>
+<ul>
+<li>You want a conversational way to ask about your Predbat setup, without running an MCP client</li>
+<li>You are comfortable with log lines and configuration being sent to a third-party AI provider</li>
+<li>You have (or are willing to create) an OpenRouter account and API key</li>
+</ul>
+<h3 id="security-note-chat">Security note (chat)</h3>
+<p><strong><em>CAUTION</em></strong> The web UI has no login unless you set <strong>web_username</strong> and <strong>web_password</strong>
+(see <a href="../apps-yaml/#web-interface">Web interface in apps.yaml</a>); both are unset by default. Without
+them, anyone who can reach port 5052 can open the Chat tab, read every saved conversation, and
+spend your OpenRouter credit - the same caution about exposing the web/MCP port outside your home
+network applies here, more so. With them set, the Chat tab asks for the login first.</p>
+<ul>
+<li>Tool results - including log lines and configuration - are sent to OpenRouter, and on to
+  whichever provider serves the model you selected. <code>get_apps</code> always redacts credential-like
+  values before they leave; unlike MCP, chat cannot ask for the unmasked <code>masked: false</code> form.</li>
+<li>Conversations are stored on disk and expire after <code>expiry_days</code> of inactivity. Deleting a
+  conversation hides it immediately, but Predbat's storage layer has no delete operation -
+  deletion is a flag, not a removal - so <strong>its stored copy remains readable to anyone with
+  filesystem access until it expires</strong>.</li>
+<li>The agent can read its own installed source (<code>search_source</code>, <code>read_source</code>), but the allowlist
+  is by file extension, not by directory: <code>apps.yaml</code>, <code>secrets.yaml</code>, <code>predbat.log</code> and cached
+  OAuth tokens can all sit in the same directory as the source being searched. <code>get_apps</code> and
+  <code>get_log</code> are the only routes to that content, and both redact and filter what they return.</li>
+<li><code>chat_web_search</code> costs roughly $0.001-0.015 per request. It is an OpenRouter-only plugin - if
+  the active provider is not OpenRouter it is not sent at all, and a warning is logged
+  once.</li>
+<li><code>fetch_url</code> can only reach a small allowlist of hosts (the Predbat docs site and GitHub). This
+  is deliberate, not a limitation to work around.</li>
+<li><code>search_entities</code>, <code>get_entity_state</code> and <code>get_entity_history</code> can read <strong>any</strong> Home Assistant
+  entity, not just Predbat's own - see <a href="#reading-home-assistant-state-mcp">Reading Home Assistant state</a>
+  above. They sit behind <code>switch.predbat_ai_ha_state_enable</code>, which is on by default. That is a
+  materially larger disclosure than everything else on this page, so if you would rather the model
+  saw only Predbat's own data, this is the switch to turn off.</li>
+</ul>
+<h3 id="configuration-options-chat">Configuration Options (chat)</h3>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>providers</code></td>
+<td>Dict</td>
+<td>-</td>
+<td>Named endpoints, each <code>{url, api_key, type, model}</code> - see <a href="../apps-yaml/#ai-chat-agent">apps.yaml</a>. Configuring one is what enables chat; there is no separate <code>chat_enable</code> setting. <code>model</code> sits on the provider rather than here, since a model id only means anything to the endpoint serving it</td>
+</tr>
+<tr>
+<td><code>system_context</code></td>
+<td>String</td>
+<td>none</td>
+<td>Free text describing the installation's hardware and wiring, included in a conversation's system prompt when that conversation's <strong>System context</strong> toggle is on. See <a href="../apps-yaml/#system-context">System context</a></td>
+</tr>
+<tr>
+<td><code>max_tokens</code></td>
+<td>Integer</td>
+<td>0</td>
+<td>Maximum tokens per completion; <code>0</code> leaves it to the model/provider's own default</td>
+</tr>
+<tr>
+<td><code>max_tool_rounds</code></td>
+<td>Integer</td>
+<td>32</td>
+<td>Maximum model round trips (completions) within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls</td>
+</tr>
+<tr>
+<td><code>max_history</code></td>
+<td>Integer</td>
+<td>0</td>
+<td>Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart. Bounds cost, not how much is stored. <code>0</code> means unlimited</td>
+</tr>
+<tr>
+<td><code>max_conversations</code></td>
+<td>Integer</td>
+<td>20</td>
+<td>Conversations kept before the least recently updated are pruned</td>
+</tr>
+<tr>
+<td><code>expiry_days</code></td>
+<td>Integer</td>
+<td>30</td>
+<td>Days of inactivity before a conversation's stored copy expires</td>
+</tr>
+<tr>
+<td><code>turn_timeout</code></td>
+<td>Integer</td>
+<td>1800</td>
+<td>Seconds a whole turn may run, across every round trip</td>
+</tr>
+<tr>
+<td><code>request_timeout</code></td>
+<td>Integer</td>
+<td>300</td>
+<td>Seconds one completion request may take</td>
+</tr>
+<tr>
+<td><code>fetch_allowlist</code></td>
+<td>String list</td>
+<td>docs site, <code>github.com</code>, <code>raw.githubusercontent.com</code></td>
+<td>Hosts <code>fetch_url</code> may reach</td>
+</tr>
+</tbody>
+</table>
+<p>All of these live inside the single <code>chat:</code> block in <code>apps.yaml</code>, which is the component's only
+argument - the defaults above come from <code>CHAT_DEFAULTS</code> in <code>chat.py</code> rather than the component
+registry, so each sits beside the code that reads it.</p>
+<p>Three switches also control the chat agent. All three appear both under
+<a href="../web-interface/#config-view">Config</a> and in the Chat tab's own footer, so you can change your
+mind about a permission without leaving the conversation:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>switch.predbat_chat_confirm_writes</code></td>
+<td>On</td>
+<td>Hold every <code>set_config</code>, <code>set_plan_override</code> and <code>set_apps_config</code> call for your Approve/Reject before it runs</td>
+</tr>
+<tr>
+<td><code>switch.predbat_chat_web_search</code></td>
+<td>Off</td>
+<td>Let the model search the wider web through OpenRouter's plugin - costs money per request, see above. The only one of the three that costs anything, and the only one off by default. Predbat's own <code>search_docs</code> does not go through it</td>
+</tr>
+<tr>
+<td><code>switch.predbat_ai_ha_state_enable</code></td>
+<td>On</td>
+<td>Let <code>search_entities</code>, <code>get_entity_state</code> and <code>get_entity_history</code> read Home Assistant state - see <a href="#reading-home-assistant-state-mcp">Reading Home Assistant state</a> above. Unlike the other two, this is <code>ai_</code>-prefixed rather than <code>chat_</code>-prefixed: it also gates the MCP server, not just this tab</td>
+</tr>
+</tbody>
+</table>
+<h3 id="available-tools-chat">Available tools (chat)</h3>
+<p>Thirteen tools are shared with the <a href="#mcp-server-mcp">MCP server</a> - see
+<a href="#available-commands-mcp">its tool table</a> above for what each one returns or does:</p>
+<p><code>get_status</code>, <code>get_plan</code>, <code>get_config</code>, <code>get_apps</code>, <code>get_apps_config</code>, <code>get_log</code>, <code>get_state</code>,
+<code>get_entities</code>, <code>search_entities</code>, <code>get_entity_state</code>, <code>get_entity_history</code>, <code>set_config</code>,
+<code>set_plan_override</code></p>
+<p><code>search_entities</code>, <code>get_entity_state</code> and <code>get_entity_history</code> are the three that read arbitrary
+Home Assistant state rather than just Predbat's own, and sit behind
+<code>switch.predbat_ai_ha_state_enable</code> (on by default) - see the Security note above and
+<a href="#reading-home-assistant-state-mcp">Reading Home Assistant state</a> in the MCP section. The Chat
+tab's footer carries a live toggle for this switch, next to the model picker.</p>
+<p><code>set_config</code> and <code>set_plan_override</code> are two of the tools that write. With
+<code>switch.predbat_chat_confirm_writes</code> on (the default), each one pauses in the transcript for your
+Approve or Reject before it runs, showing the tool name and the exact arguments the model wants to
+call it with. <code>set_apps_config</code>, below, is the third - and the only one of the three that is
+chat-only rather than shared with MCP.</p>
+<p>Six more tools only exist in chat:</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>What it returns or does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>set_chat_title</code></td>
+<td>Sets the conversation's title - the agent calls this itself, early in a new conversation</td>
+</tr>
+<tr>
+<td><code>search_docs</code></td>
+<td>Searches the published Predbat documentation, returning matching <strong>sections</strong> with an excerpt, a section id and its length (up to 10 results). Internal design documents under <code>superpowers/</code> are excluded</td>
+</tr>
+<tr>
+<td><code>read_docs</code></td>
+<td>Reads one documentation section in full by its section id, paged at 8,000 characters. Served from the cached search index, so it needs no network call - and returns just that section rather than a whole page of navigation and unrelated content</td>
+</tr>
+<tr>
+<td><code>search_source</code></td>
+<td>Searches Predbat's own installed source code - the exact version that is running - with a Python regular expression. Covers <code>.py</code>, <code>.cpp</code>, <code>.h</code>, <code>.hpp</code>, <code>.proto</code>, <code>.sh</code> and <code>.md</code> files only (up to 100 matches, five-second scan budget)</td>
+</tr>
+<tr>
+<td><code>read_source</code></td>
+<td>Reads a numbered slice of one source file found by <code>search_source</code> (up to 400 lines at a time)</td>
+</tr>
+<tr>
+<td><code>fetch_url</code></td>
+<td>Fetches a web page as text, restricted to the hosts in <code>fetch_allowlist</code></td>
+</tr>
+<tr>
+<td><code>set_apps_config</code></td>
+<td>Changes one <code>apps.yaml</code> key - see below</td>
+</tr>
+</tbody>
+</table>
+<h3 id="changing-appsyaml-from-chat-chat">Changing apps.yaml from chat (chat)</h3>
+<p><code>set_apps_config</code> changes a single <code>apps.yaml</code> setting - the same file the
+<a href="../web-interface/#apps-view">web apps.yaml editor</a> edits, through the same mechanism: it loads
+the file with <code>ruamel.yaml</code>, so your comments and formatting survive, and writes it back with only
+the one key changed.</p>
+<p>It is deliberately narrow:</p>
+<ul>
+<li><strong>It can only change a key that already exists.</strong> This is not a way to add new configuration -
+  ask a key that is not already in your <code>apps.yaml</code> and the tool refuses, the same way the web
+  editor does.</li>
+<li><strong>It refuses any credential-like key outright</strong> - anything matching the same <code>_key</code>, <code>password</code>,
+  <code>secret</code> or <code>token</code> heuristic <code>get_apps</code> masks. Neither the model nor an instruction hidden in
+  something it read (a fetched web page, a documentation search result) can use this tool to set
+  or swap an API key. The check runs on every part of a nested path, so
+  <code>forecast_solar[0].api_key</code> is refused just as <code>ha_key</code> is.</li>
+<li><strong>It refuses the keys that decide where your credentials are sent</strong> - <code>ha_url</code>,
+  <code>openrouter_base_url</code> and anything ending <code>_url</code>, <code>_host</code> or <code>_endpoint</code>. Guarding the
+  credential alone is not enough: repointing <code>ha_url</code> leaves <code>ha_key</code> untouched while sending it
+  to somewhere else entirely.</li>
+<li><strong>It can change one value inside a nested structure</strong>, using a path such as
+  <code>forecast_solar[0].azimuth</code> - the same dotted-path syntax the web editor uses. This is how you
+  change one roof's direction without rewriting the whole <code>forecast_solar</code> list. It matters for
+  more than convenience: credentials are masked when the model reads them, so if it wrote a whole
+  list back it would carry that mask into the file and overwrite the real key. Writing a
+  container whose credential has been replaced by the mask is refused for exactly that reason,
+  with an error pointing at the nested path instead.</li>
+<li><strong>It checks the new value's type against <code>apps.yaml</code>'s schema</strong> where the key has one, so a
+  value that would stop Predbat parsing its own configuration next start-up is refused before it
+  is written, not discovered after a restart.</li>
+<li><strong>It backs up your <code>apps.yaml</code> to <code>apps.yaml.backup</code> first</strong>, every time - the same safety net
+  the raw whole-file editor gives you, extended to this tool too.</li>
+</ul>
+<p>Because it is one of the three tools that write, <code>set_apps_config</code> is held for your Approve or
+Reject when <code>switch.predbat_chat_confirm_writes</code> is on (the default, see above) - and unlike the
+other two, the confirmation card shows the key's <strong>current</strong> value alongside the <strong>proposed</strong> one,
+so you can see the actual change rather than just the model's intent. It also warns you there,
+before you approve, that <strong>saving restarts Predbat to apply the change</strong>: the restart drops the
+chat's live connection and ends that turn abruptly, but your conversation is not lost - it is
+saved to Predbat's storage and is still there once Predbat has reconnected.</p>
+<hr />
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../components/" class="btn btn-neutral float-left" title="Components overview"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../components-inverters/" class="btn btn-neutral float-right" title="Inverter cloud components">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../components/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../components-inverters/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

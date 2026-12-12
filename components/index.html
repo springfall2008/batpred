@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Components overview - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Components overview";
+        var mkdocs_page_input_path = "components.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Components</a>
+    <ul class="current">
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Components overview</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#table-of-contents">Table of Contents</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#overview">Overview</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#component-list">Component List</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#database-manager-db">Database Manager (db)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#home-assistant-interface-ha">Home Assistant Interface (ha)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#home-assistant-history-ha_history">Home Assistant History (ha_history)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#web-interface-web">Web Interface (web)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#ai-components">AI components</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#inverter-cloud-components">Inverter cloud components</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#energy-supplier-and-data-components">Energy supplier and data components</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#ev-charger-components">EV charger components</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#ml-load-prediction-load_ml">ML Load Prediction (load_ml)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#managing-components">Managing Components</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#checking-component-status">Checking Component Status</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#restarting-components">Restarting Components</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#editing-component-configuration">Editing Component Configuration</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#viewing-what-a-component-discovered">Viewing what a component discovered</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#component-health">Component Health</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Components</li>
+      <li class="breadcrumb-item active">Components overview</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="predbat-components">Predbat Components</h1>
+<p>This document provides a comprehensive overview of all Predbat components, their purposes, and configuration options.</p>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ul>
+<li><a href="#overview">Overview</a></li>
+<li><a href="#component-list">Component List</a><ul>
+<li><a href="#database-manager-db">Database Manager (db)</a></li>
+<li><a href="#home-assistant-interface-ha">Home Assistant Interface (ha)</a></li>
+<li><a href="#home-assistant-history-ha_history">Home Assistant History (ha_history)</a></li>
+<li><a href="#web-interface-web">Web Interface (web)</a></li>
+<li><a href="../components-ai/#mcp-server-mcp">MCP Server (mcp)</a></li>
+<li><a href="../components-ai/#ai-chat-agent-chat">AI Chat Agent (chat)</a></li>
+<li><a href="../components-inverters/#givenergy-cloud-direct-gecloud">GivEnergy Cloud Direct (gecloud)</a></li>
+<li><a href="../components-inverters/#givenergy-cloud-data-gecloud_data">GivEnergy Cloud Data (gecloud_data)</a></li>
+<li><a href="../components-energy/#octopus-energy-direct-octopus">Octopus Energy Direct (octopus)</a></li>
+<li><a href="../components-energy/#axle-energy-vpp-axle">Axle Energy VPP (axle)</a></li>
+<li><a href="../components-chargers/#ohme-charger-ohme">Ohme Charger (ohme)</a></li>
+<li><a href="../components-chargers/#myenergi-myenergi">myenergi (myenergi)</a></li>
+<li><a href="../components-chargers/#wallbox-charger-wallbox">Wallbox Charger (wallbox)</a></li>
+<li><a href="../components-chargers/#hypervolt-charger-hypervolt">Hypervolt Charger (hypervolt)</a></li>
+<li><a href="../components-inverters/#fox-ess-api-fox">Fox ESS API (fox)</a></li>
+<li><a href="../components-inverters/#tesla-powerwall-teslemetry-api-teslemetry">Tesla Powerwall Teslemetry API (teslemetry)</a></li>
+<li><a href="../components-inverters/#enphase-api-enphase">Enphase API (enphase)</a></li>
+<li><a href="../components-inverters/#solax-cloud-api-solax">Solax Cloud API (Solax)</a></li>
+<li><a href="../components-inverters/#solis-cloud-api-solis">Solis Cloud API (Solis)</a></li>
+<li><a href="../components-inverters/#sigenergy-cloud-api-sigenergy">Sigenergy Cloud API (Sigenergy)</a></li>
+<li><a href="../components-inverters/#deye-cloud-api-deye">DEYE Cloud API (deye)</a></li>
+<li><a href="../components-inverters/#sunsynk-cloud-api-sunsynk">Sunsynk Cloud API (sunsynk)</a></li>
+<li><a href="../components-inverters/#alphaess-cloud-api-alphaess">AlphaESS Cloud API (alphaess)</a></li>
+<li><a href="../components-inverters/#growatt-openapi-growatt">Growatt OpenAPI (growatt)</a></li>
+<li><a href="../components-inverters/#predbat-gateway-gateway">Predbat Gateway (gateway)</a></li>
+<li><a href="../components-energy/#alert-feed-alert_feed">Alert Feed (alert_feed)</a></li>
+<li><a href="../components-energy/#carbon-intensity-api-carbon">Carbon Intensity API (carbon)</a></li>
+<li><a href="../components-energy/#temperature-api-temperature">Temperature API (temperature)</a></li>
+<li><a href="../components-energy/#kraken-energy-kraken">Kraken Energy (kraken)</a></li>
+<li><a href="#ml-load-prediction-load_ml">ML Load Prediction (load_ml)</a></li>
+</ul>
+</li>
+<li><a href="#managing-components">Managing Components</a><ul>
+<li><a href="#checking-component-status">Checking Component Status</a></li>
+<li><a href="#restarting-components">Restarting Components</a></li>
+<li><a href="#editing-component-configuration">Editing Component Configuration</a></li>
+<li><a href="#component-health">Component Health</a></li>
+</ul>
+</li>
+</ul>
+<h2 id="overview">Overview</h2>
+<p>Predbat uses a modular component architecture where each component provides specific functionality such as database management, cloud API integration, web interfaces, and energy provider integrations.
+Each component can be enabled or disabled independently through your <code>apps.yaml</code> configuration file.</p>
+<h2 id="component-list">Component List</h2>
+<h3 id="database-manager-db">Database Manager (db)</h3>
+<p><strong>Can be restarted:</strong> No</p>
+<h4 id="what-it-does-db">What it does (db)</h4>
+<p>Stores and manages all historical data for Predbat, including energy usage, sensor values, and system states. This allows Predbat to keep its own database of historical information independent of Home Assistant.</p>
+<h4 id="when-to-enable-db">When to enable (db)</h4>
+<ul>
+<li>You want to retain data longer than Home Assistant keeps or you want to run Predbat without Home Assistant.  Under normal use you should not need to configure DB manager and the component will be disabled.</li>
+</ul>
+<h4 id="configuration-options-db">Configuration Options (db)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>db_enable</code></td>
+<td>Boolean</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>db_enable</code></td>
+<td>Set to <code>true</code> to enable the database, <code>false</code> to disable</td>
+</tr>
+<tr>
+<td><code>db_days</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>30</td>
+<td><code>db_days</code></td>
+<td>Number of days of historical data to keep in the database</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="home-assistant-interface-ha">Home Assistant Interface (ha)</h3>
+<p><strong>Can be restarted:</strong> No</p>
+<h4 id="what-it-does-ha">What it does (ha)</h4>
+<p>Provides the connection between Predbat and Home Assistant. This is the core communication channel that allows Predbat to read sensor data, control devices, and update its status in Home Assistant.</p>
+<p>If you are using Predbat without Home Assistant then this interface layer just talks directly to the Database Manager.</p>
+<h4 id="when-to-enable-ha">When to enable (ha)</h4>
+<p>This component is always enabled and required for Predbat to function.</p>
+<h4 id="configuration-options-ha">Configuration Options (ha)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ha_url</code></td>
+<td>String</td>
+<td>No</td>
+<td><code>http://supervisor/core</code></td>
+<td><code>ha_url</code></td>
+<td>Home Assistant API URL (the default is for when using an HA app)</td>
+</tr>
+<tr>
+<td><code>ha_key</code></td>
+<td>String</td>
+<td>No</td>
+<td>Auto-detected</td>
+<td><code>ha_key</code></td>
+<td>Home Assistant access token (auto-detected when running as app)</td>
+</tr>
+<tr>
+<td><code>db_enable</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>db_enable</code></td>
+<td>Enable database integration</td>
+</tr>
+<tr>
+<td><code>db_mirror_ha</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>db_mirror_ha</code></td>
+<td>Copy Home Assistant data into Predbat's database</td>
+</tr>
+<tr>
+<td><code>db_primary</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>db_primary</code></td>
+<td>Use Predbat's database instead of Home Assistant for the primary data source</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="home-assistant-history-ha_history">Home Assistant History (ha_history)</h3>
+<p><strong>Can be restarted:</strong> No</p>
+<h4 id="what-it-does-ha_history">What it does (ha_history)</h4>
+<p>Retrieves and processes historical sensor data from Home Assistant's database (or from the Predbat database).
+This component handles all lookups of past energy usage, battery levels, and other historical information.</p>
+<h4 id="when-to-enable-ha_history">When to enable (ha_history)</h4>
+<p>This component is always enabled.</p>
+<h4 id="configuration-options-ha_history">Configuration Options (ha_history)</h4>
+<p>No configuration required. This component automatically uses your Home Assistant connection.</p>
+<hr />
+<h3 id="web-interface-web">Web Interface (web)</h3>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h4 id="what-it-does-web">What it does (web)</h4>
+<p>Provides a built-in web server that lets you view and manage Predbat through your web browser. Access dashboards, view battery plans, check logs, and edit configuration all from an easy-to-use web interface.</p>
+<h4 id="configuration-options-web">Configuration Options (web)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enable</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>web_enable</code></td>
+<td>Set to <code>false</code> to turn the web interface off entirely, see <a href="../apps-yaml/#web-interface">web interface</a></td>
+</tr>
+<tr>
+<td><code>port</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>5052</td>
+<td><code>web_port</code></td>
+<td>Port number for the web server</td>
+</tr>
+<tr>
+<td><code>username</code></td>
+<td>String</td>
+<td>No</td>
+<td>None</td>
+<td><code>web_username</code></td>
+<td>Login for the settings pages, see <a href="../apps-yaml/#web-interface">web interface</a></td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>String</td>
+<td>No</td>
+<td>None</td>
+<td><code>web_password</code></td>
+<td>Password for the settings pages (keep it in <code>secrets.yaml</code>)</td>
+</tr>
+</tbody>
+</table>
+<h4 id="how-to-access-web">How to access (web)</h4>
+<p>If you use Predbat as a Home Assistant app then click 'Open Web UI' from the app or add Predbat Web UI to your side bar.
+If you run Predbat outside then you can access it from the port as configured:  <code>http://homename:5052</code></p>
+<hr />
+<h3 id="ai-components">AI components</h3>
+<p><a id="mcp-server-mcp"></a>
+<a id="what-it-does-mcp"></a>
+<a id="when-to-enable-mcp"></a>
+<a id="security-note-mcp"></a>
+<a id="configuration-options-mcp"></a>
+<a id="how-to-configure-your-mcp-client-mcp"></a>
+<a id="oauth-based-mcp-clients-mcp"></a>
+<a id="available-commands-mcp"></a>
+<a id="asking-an-ai-assistant-to-review-your-setup-mcp"></a>
+<a id="keeping-the-response-small-enough-to-be-useful"></a>
+<a id="reading-home-assistant-state-mcp"></a>
+<a id="ai-chat-agent-chat"></a>
+<a id="what-it-does-chat"></a>
+<a id="when-to-enable-chat"></a>
+<a id="security-note-chat"></a>
+<a id="configuration-options-chat"></a>
+<a id="available-tools-chat"></a>
+<a id="changing-appsyaml-from-chat-chat"></a></p>
+<p>These sections have moved to their own page, <a href="../components-ai/">AI components</a>:</p>
+<ul>
+<li><a href="../components-ai/#mcp-server-mcp">MCP Server (mcp)</a></li>
+<li><a href="../components-ai/#ai-chat-agent-chat">AI Chat Agent (chat)</a></li>
+</ul>
+<h3 id="inverter-cloud-components">Inverter cloud components</h3>
+<p><a id="givenergy-cloud-direct-gecloud"></a>
+<a id="what-it-does-gecloud"></a>
+<a id="when-to-enable-gecloud"></a>
+<a id="important-notes-gecloud"></a>
+<a id="configuration-options-gecloud"></a>
+<a id="ems-house-load-gecloud"></a>
+<a id="givenergy-api-allowance-gecloud"></a>
+<a id="register-reads-gecloud"></a>
+<a id="site-export-limits-gecloud"></a>
+<a id="ev-chargers-gecloud"></a>
+<a id="monitoring-and-control-gecloud"></a>
+<a id="charger-control-gecloud"></a>
+<a id="how-to-get-your-api-key-gecloud"></a>
+<a id="givenergy-cloud-data-gecloud_data"></a>
+<a id="what-it-does-gecloud_data"></a>
+<a id="when-to-enable-gecloud_data"></a>
+<a id="important-notes-gecloud_data"></a>
+<a id="configuration-options-gecloud_data"></a>
+<a id="solax-cloud-api-solax"></a>
+<a id="what-it-does-solax"></a>
+<a id="when-to-enable-solax"></a>
+<a id="important-notes-solax"></a>
+<a id="configuration-options-solax"></a>
+<a id="how-to-get-your-api-credentials-solax"></a>
+<a id="published-entities-solax"></a>
+<a id="testing-your-configuration-solax"></a>
+<a id="fox-ess-api-fox"></a>
+<a id="what-it-does-fox"></a>
+<a id="when-to-enable-fox"></a>
+<a id="important-notes-fox"></a>
+<a id="configuration-options-fox"></a>
+<a id="polling-interval-fox"></a>
+<a id="tesla-powerwall-teslemetry-api-teslemetry"></a>
+<a id="what-it-does-teslemetry"></a>
+<a id="when-to-enable-teslemetry"></a>
+<a id="important-notes-teslemetry"></a>
+<a id="configuration-options-teslemetry"></a>
+<a id="enphase-api-enphase"></a>
+<a id="what-it-does-enphase"></a>
+<a id="when-to-enable-enphase"></a>
+<a id="important-notes-enphase"></a>
+<a id="configuration-options-enphase"></a>
+<a id="published-entities-enphase"></a>
+<a id="solis-cloud-api-solis"></a>
+<a id="what-it-does-solis"></a>
+<a id="when-to-enable-solis"></a>
+<a id="important-notes-solis"></a>
+<a id="configuration-options-solis"></a>
+<a id="sigenergy-cloud-api-sigenergy"></a>
+<a id="what-it-does-sigenergy"></a>
+<a id="when-to-enable-sigenergy"></a>
+<a id="important-notes-sigenergy"></a>
+<a id="configuration-options-sigenergy"></a>
+<a id="configuration-example-sigenergy"></a>
+<a id="deye-cloud-api-deye"></a>
+<a id="what-it-does-deye"></a>
+<a id="when-to-enable-deye"></a>
+<a id="important-notes-deye"></a>
+<a id="configuration-options-deye"></a>
+<a id="sunsynk-cloud-api-sunsynk"></a>
+<a id="what-it-does-sunsynk"></a>
+<a id="when-to-enable-sunsynk"></a>
+<a id="important-notes-sunsynk"></a>
+<a id="configuration-options-sunsynk"></a>
+<a id="alphaess-cloud-api-alphaess"></a>
+<a id="what-it-does-alphaess"></a>
+<a id="when-to-enable-alphaess"></a>
+<a id="important-notes-alphaess"></a>
+<a id="configuration-options-alphaess"></a>
+<a id="growatt-openapi-growatt"></a>
+<a id="what-it-does-growatt"></a>
+<a id="when-to-enable-growatt"></a>
+<a id="important-notes-growatt"></a>
+<a id="configuration-options-growatt"></a></p>
+<p>These sections have moved to their own page, <a href="../components-inverters/">Inverter cloud components</a>:</p>
+<ul>
+<li><a href="../components-inverters/#givenergy-cloud-direct-gecloud">GivEnergy Cloud Direct (gecloud)</a></li>
+<li><a href="../components-inverters/#givenergy-cloud-data-gecloud_data">GivEnergy Cloud Data (gecloud_data)</a></li>
+<li><a href="../components-inverters/#solax-cloud-api-solax">SolaX Cloud API (solax)</a></li>
+<li><a href="../components-inverters/#fox-ess-api-fox">Fox ESS API (fox)</a></li>
+<li><a href="../components-inverters/#tesla-powerwall-teslemetry-api-teslemetry">Tesla Powerwall Teslemetry API (teslemetry)</a></li>
+<li><a href="../components-inverters/#enphase-api-enphase">Enphase API (enphase)</a></li>
+<li><a href="../components-inverters/#solis-cloud-api-solis">Solis Cloud API (solis)</a></li>
+<li><a href="../components-inverters/#sigenergy-cloud-api-sigenergy">Sigenergy Cloud API (sigenergy)</a></li>
+<li><a href="../components-inverters/#deye-cloud-api-deye">DEYE Cloud API (deye)</a></li>
+<li><a href="../components-inverters/#sunsynk-cloud-api-sunsynk">Sunsynk Cloud API (sunsynk)</a></li>
+<li><a href="../components-inverters/#alphaess-cloud-api-alphaess">AlphaESS Cloud API (alphaess)</a></li>
+<li><a href="../components-inverters/#growatt-openapi-growatt">Growatt OpenAPI (growatt)</a></li>
+</ul>
+<h3 id="energy-supplier-and-data-components">Energy supplier and data components</h3>
+<p><a id="octopus-energy-direct-octopus"></a>
+<a id="what-it-does-octopus"></a>
+<a id="when-to-enable-octopus"></a>
+<a id="important-notes-octopus"></a>
+<a id="configuration-options-octopus"></a>
+<a id="how-to-get-your-api-credentials-octopus"></a>
+<a id="kraken-energy-kraken"></a>
+<a id="what-it-does-kraken"></a>
+<a id="when-to-enable-kraken"></a>
+<a id="important-notes-kraken"></a>
+<a id="configuration-options-kraken"></a>
+<a id="appsyaml-configuration-example-kraken"></a>
+<a id="how-to-find-your-account-number-kraken"></a>
+<a id="published-entities-kraken"></a>
+<a id="axle-energy-vpp-axle"></a>
+<a id="what-it-does-axle"></a>
+<a id="when-to-enable-axle"></a>
+<a id="important-notes-axle"></a>
+<a id="configuration-options-axle"></a>
+<a id="how-to-get-your-api-credentials-axle"></a>
+<a id="sensor-attributes-axle"></a>
+<a id="carbon-intensity-api-carbon"></a>
+<a id="what-it-does-carbon"></a>
+<a id="when-to-enable-carbon"></a>
+<a id="how-it-works-carbon"></a>
+<a id="configuration-options-carbon"></a>
+<a id="alert-feed-alert_feed"></a>
+<a id="what-it-does-alert_feed"></a>
+<a id="when-to-enable-alert_feed"></a>
+<a id="how-it-works-alert_feed"></a>
+<a id="configuration-options-alert_feed"></a>
+<a id="configuration-example"></a>
+<a id="temperature-api-temperature"></a>
+<a id="what-it-does-temperature"></a>
+<a id="when-to-enable-temperature"></a>
+<a id="how-it-works-temperature"></a>
+<a id="configuration-options-temperature"></a>
+<a id="configuration-example-temperature"></a>
+<a id="accessing-temperature-data-temperature"></a></p>
+<p>These sections have moved to their own page, <a href="../components-energy/">Energy supplier and data components</a>:</p>
+<ul>
+<li><a href="../components-energy/#octopus-energy-direct-octopus">Octopus Energy Direct (octopus)</a></li>
+<li><a href="../components-energy/#kraken-energy-kraken">Kraken Energy (kraken)</a></li>
+<li><a href="../components-energy/#axle-energy-vpp-axle">Axle Energy VPP (axle)</a></li>
+<li><a href="../components-energy/#carbon-intensity-api-carbon">Carbon Intensity API (carbon)</a></li>
+<li><a href="../components-energy/#alert-feed-alert_feed">Alert Feed (alert_feed)</a></li>
+<li><a href="../components-energy/#temperature-api-temperature">Temperature API (temperature)</a></li>
+</ul>
+<h3 id="ev-charger-components">EV charger components</h3>
+<p><a id="ohme-charger-ohme"></a>
+<a id="what-it-does-ohme"></a>
+<a id="when-to-enable-ohme"></a>
+<a id="important-notes-ohme"></a>
+<a id="holding-a-charger-off-for-an-export-ohme"></a>
+<a id="configuration-options-ohme"></a>
+<a id="myenergi-myenergi"></a>
+<a id="what-it-does-myenergi"></a>
+<a id="when-to-enable-myenergi"></a>
+<a id="important-notes-myenergi"></a>
+<a id="configuration-options-myenergi"></a>
+<a id="how-to-get-your-api-key-myenergi"></a>
+<a id="published-entities-myenergi"></a>
+<a id="controls-myenergi"></a>
+<a id="zappi-charge-control-myenergi"></a>
+<a id="the-control-switch"></a>
+<a id="when-predbat-hands-the-zappi-back"></a>
+<a id="two-things-to-expect"></a>
+<a id="holding-a-charger-off-for-an-export-myenergi"></a>
+<a id="known-limitation-myenergi"></a>
+<a id="testing-your-configuration-myenergi"></a>
+<a id="wallbox-charger-wallbox"></a>
+<a id="setting-it-up-wallbox"></a>
+<a id="trying-it-from-the-command-line-wallbox"></a>
+<a id="what-it-publishes-wallbox"></a>
+<a id="automatic-configuration-wallbox"></a>
+<a id="predbat-led-charging-wallbox"></a>
+<a id="holding-a-charger-off-for-an-export-wallbox"></a>
+<a id="configuration-options-wallbox"></a>
+<a id="hypervolt-charger-hypervolt"></a>
+<a id="setting-it-up-hypervolt"></a>
+<a id="trying-it-from-the-command-line-hypervolt"></a>
+<a id="what-it-publishes-hypervolt"></a>
+<a id="automatic-configuration-hypervolt"></a>
+<a id="predbat-led-charging-hypervolt"></a>
+<a id="holding-a-charger-off-for-an-export-hypervolt"></a>
+<a id="configuration-options-hypervolt"></a></p>
+<p>These sections have moved to their own page, <a href="../components-chargers/">EV charger components</a>:</p>
+<ul>
+<li><a href="../components-chargers/#ohme-charger-ohme">Ohme Charger (ohme)</a></li>
+<li><a href="../components-chargers/#myenergi-myenergi">myenergi (myenergi)</a></li>
+<li><a href="../components-chargers/#wallbox-charger-wallbox">Wallbox Charger (wallbox)</a></li>
+<li><a href="../components-chargers/#hypervolt-charger-hypervolt">Hypervolt Charger (hypervolt)</a></li>
+</ul>
+<h3 id="ml-load-prediction-load_ml">ML Load Prediction (load_ml)</h3>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h4 id="what-it-does-load_ml">What it does (load_ml)</h4>
+<p>Uses a neural network to predict your household energy consumption for the next 48 hours based on historical patterns, time-of-day, day-of-week, and optionally temperature and PV generation data.
+This provides more accurate load predictions than simple averaging, especially for households with variable usage patterns.</p>
+<h4 id="when-to-enable-load_ml">When to enable (load_ml)</h4>
+<ul>
+<li>You want more accurate load predictions than historical averages</li>
+<li>Your energy consumption has regular daily/weekly patterns</li>
+<li>You have at least 1 day of historical load data (7+ days recommended)</li>
+<li>You want Predbat to automatically adapt to changing consumption patterns</li>
+</ul>
+<h4 id="how-it-works-load_ml">How it works (load_ml)</h4>
+<ul>
+<li>Fetches historical load data from your configured <code>load_today</code> sensor</li>
+<li>Optionally incorporates PV generation and temperature forecast data</li>
+<li>Trains a multi-layer neural network on your historical patterns</li>
+<li>Makes autoregressive predictions for 48 hours ahead in 5-minute intervals</li>
+<li>Fine-tunes periodically (every 2 hours by default) to adapt to changing patterns</li>
+<li>Validates predictions and falls back gracefully if accuracy is poor</li>
+<li>Publishes predictions to <code>sensor.predbat_load_ml_forecast</code></li>
+</ul>
+<p><strong>Important</strong>: For best results, enable the Temperature component (<code>temperature_enable: true</code>) as temperature data significantly improves prediction accuracy.</p>
+<p>For a detailed explanation of how the neural network works and comprehensive configuration guidance, see the <a href="../load-ml/">ML Load Prediction documentation</a>.</p>
+<h4 id="configuration-options-load_ml">Configuration Options (load_ml)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>load_ml_enable</code></td>
+<td>Boolean</td>
+<td>Yes</td>
+<td>false</td>
+<td><code>load_ml_enable</code></td>
+<td>Set to <code>true</code> to enable ML load prediction</td>
+</tr>
+<tr>
+<td><code>load_ml_source</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>load_ml_source</code></td>
+<td>Set to <code>true</code> to use ML predictions in Predbat battery planning</td>
+</tr>
+<tr>
+<td><code>load_ml_max_days_history</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>28</td>
+<td><code>load_ml_max_days_history</code></td>
+<td>Maximum days of load history to fetch from HA on each poll (bounded by HA recorder retention)</td>
+</tr>
+<tr>
+<td><code>load_ml_database_days</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>90</td>
+<td><code>load_ml_database_days</code></td>
+<td>Days of history to accumulate in the on-disk database (<code>predbat_ml_history.npz</code>); set to 0 to disable the database</td>
+</tr>
+<tr>
+<td><code>load_ml_retrain_interval_hours</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>2</td>
+<td><code>load_ml_retrain_interval_hours</code></td>
+<td>Hours between training cycles (1–48); use 24 for daily retraining. Predictions still update every 30 minutes</td>
+</tr>
+</tbody>
+</table>
+<p>Note: <strong>load_today</strong>, <strong>pv_today</strong> and <strong>car_charging_energy</strong> <code>apps.yaml</code> configuration items are also used, but these should already be set in Predbat.</p>
+<h4 id="configuration-example-load_ml">Configuration example (load_ml)</h4>
+<pre><code class="language-yaml">predbat:
+  # Enable ML load prediction
+  load_ml_enable: true
+  # Use the data in Predbat, can be false while exploring the predictions but not using them
+  load_ml_source: true
+
+  # Optional: days of history to fetch from HA each poll (default 28, limited by HA retention)
+  # load_ml_max_days_history: 28
+
+  # Optional: days of history to accumulate on disk for training (default 90)
+  # load_ml_database_days: 90
+
+  # Optional: hours between training cycles (default 2, range 1-48)
+  # load_ml_retrain_interval_hours: 24
+
+  # Optional but recommended: enable temperature forecasts
+  temperature_enable: true
+</code></pre>
+<h4 id="understanding-model-status-load_ml">Understanding model status (load_ml)</h4>
+<p>The ML component tracks several status indicators:</p>
+<ul>
+<li><strong>not_initialized</strong>: Model has not been created yet</li>
+<li><strong>training</strong>: Model is currently training on historical data</li>
+<li><strong>active</strong>: Model is trained and making predictions</li>
+<li><strong>validation_failed</strong>: Predictions are disabled due to high validation error</li>
+<li><strong>stale</strong>: Model hasn't been trained in 48+ hours and needs retraining</li>
+</ul>
+<p>Check Predbat logs for training progress and validation metrics:</p>
+<pre><code class="language-text">ML Component: Starting initial training
+ML Predictor: Training complete, final val_mae=0.3245 kWh
+ML Component: Model status: active
+</code></pre>
+<h4 id="accessing-predictions-load_ml">Accessing predictions (load_ml)</h4>
+<p>ML load predictions are published to:</p>
+<ul>
+<li><code>sensor.predbat_load_ml_forecast</code> - Contains 48-hour prediction in <code>results</code> attribute</li>
+</ul>
+<p>Predbat automatically uses these predictions when making battery charge/discharge decisions.</p>
+<h4 id="for-more-information-load_ml">For more information (load_ml)</h4>
+<p>See the comprehensive <a href="../load-ml/">ML Load Prediction documentation</a> for:</p>
+<ul>
+<li>Detailed explanation of neural network architecture</li>
+<li>Training process and parameters</li>
+<li>Expected accuracy metrics</li>
+<li>Troubleshooting guide</li>
+<li>Advanced configuration options</li>
+</ul>
+<hr />
+<h2 id="managing-components">Managing Components</h2>
+<h3 id="checking-component-status">Checking Component Status</h3>
+<p>You can check the status of all components through the web interface:</p>
+<ol>
+<li>Open the web interface (default: <code>http://your-ha-ip:5052</code>)</li>
+<li>Navigate to the <strong>Components</strong> page (<code>/components</code>)</li>
+<li>View the status of each component:
+   - <strong>Enabled/Disabled</strong> - Whether the component is configured
+   - <strong>Running/Stopped</strong> - Current operational status
+   - <strong>Healthy/Unhealthy</strong> - Whether the component is working correctly
+   - <strong>Last Updated</strong> - When the component last successfully updated</li>
+</ol>
+<h3 id="restarting-components">Restarting Components</h3>
+<p>Most components can be restarted if they encounter problems:</p>
+<ul>
+<li>Use the 'Restart' button on the Components page in the web interface</li>
+<li>Or restart Predbat entirely to restart all components</li>
+</ul>
+<p><strong>Note:</strong> Core components (Database Manager, Home Assistant Interface, and Home Assistant History) cannot be restarted individually and require a full Predbat restart.</p>
+<h3 id="editing-component-configuration">Editing Component Configuration</h3>
+<p>Click the Pencil icon next to a component to change the component configuration, e.g.:</p>
+<p><img alt="image" src="../images/web-interface-component-configuration.png" /></p>
+<p>Once you save the component configuration the changes will be written to <code>apps.yaml</code> and Predbat and all components will be restarted.</p>
+<h3 id="viewing-what-a-component-discovered">Viewing what a component discovered</h3>
+<p>Components that report to the <a href="../discovery-catalogue/">discovery catalogue</a> show a teal ⓘ button next to the Pencil icon, and a <strong>Discovery</strong> line summarising what they found (for example "1 inverter" or "2 meters, 1 car"). Click either to see that component's devices:</p>
+<ul>
+<li>An at-a-glance summary for each device: its serial and other identifiers, model, firmware, ratings such as battery size, what it is (solar, battery), its capabilities (struck through when it lacks one), and which settings Predbat controls on it</li>
+<li>The full record, entities included, folded beneath it</li>
+<li>A link to the full Discovery page</li>
+</ul>
+<p>A component that should report but has not says so instead, for example "has not reported yet" or "failed to load". The pop-up shows the same view as a bug report: identifiers are readable and email addresses are removed.</p>
+<h3 id="component-health">Component Health</h3>
+<p>A component is considered healthy when:</p>
+<ul>
+<li>Its task is running</li>
+<li>It has updated within the last 60 minutes</li>
+<li>It reports no errors</li>
+</ul>
+<p>If a component becomes unhealthy:</p>
+<ol>
+<li>Check your configuration in <code>apps.yaml</code></li>
+<li>Verify API keys and credentials are correct</li>
+<li>Check network connectivity</li>
+<li>Review Predbat logs for error messages</li>
+<li>Try restarting the component</li>
+</ol>
+<hr />
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../devices/" class="btn btn-neutral float-left" title="Other devices and integrations"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../components-ai/" class="btn btn-neutral float-right" title="AI components">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../devices/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../components-ai/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

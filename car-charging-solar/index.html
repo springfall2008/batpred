@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Charging from solar surplus - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Charging from solar surplus";
+        var mkdocs_page_input_path = "car-charging-solar.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Car charging</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Charging from solar surplus</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#check-these-before-driving-a-load-from-it">Check these before driving a load from it</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#example-automation">Example automation</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#which-sensor-to-use">Which sensor to use</a>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Car charging</li>
+      <li class="breadcrumb-item active">Charging from solar surplus</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="charging-from-solar-surplus">Charging from solar surplus</h1>
+<p>Predbat plans car charging from energy rates. It will not start your car because the sun came out.
+Two sensors let you do that yourself in a Home Assistant automation, or switch a charger into its own solar mode:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>predbat.solar_surplus_power</strong></td>
+<td>kW a load could take right now without importing or draining the battery, totalled over all inverters. Nothing about it is car-specific. An immersion heater or any other load you can divert to can use it</td>
+</tr>
+<tr>
+<td><strong>binary_sensor.predbat_force_export_slot</strong></td>
+<td>'on' when the plan has a force export slot running, so the solar is worth more sold than put in the car</td>
+</tr>
+</tbody>
+</table>
+<p>The surplus is:</p>
+<pre><code class="language-text">min(max(0, grid_power + car_charging_power - max(0, battery_power)), max(0, pv_power))
+</code></pre>
+<p><strong>car_charging_power</strong> is added back because a charger inside the CT clamp sits behind the grid meter, so export collapses to zero as soon as the car starts.
+Without the add-back the sensor would drop to nothing the moment you acted on it.
+The add-back only applies when <strong>switch.predbat_car_energy_reported_load</strong> is On.
+With it Off the charger is outside the clamp, the grid reading never saw the car, and adding it would invent a surplus equal to the whole charger draw.
+The <strong>car_charging_power_included</strong> attribute tells you which applies.</p>
+<p>Battery discharge is subtracted, so battery power is never reported as solar.
+When cloud arrives mid-charge the sensor falls to the real surplus and your automation turns the car down instead of emptying the battery.</p>
+<p>Battery <em>charging</em> power is not added back, so a charging battery takes the solar first and the sensor reads what is left.
+On a sunny morning with the battery filling, that is often 0.0.
+The sensor itself is capped at <strong>pv_power</strong>. Nothing can be spare that was never generated.
+With correct sign conventions the arithmetic already comes to PV minus house load, so the cap never clips a real surplus.</p>
+<p>To give the car priority over the battery instead, work the figure out again from the attributes.
+Don't add the battery's charging power to the sensor's state: the state has already clamped any grid import to 0, so a battery charging from the grid would be counted as solar.
+That would report a 3kW surplus at night during a 3kW cheap-rate battery charge.
+<strong>battery_power</strong> is negative while charging, so subtracting it gives the battery's charging power to the car, and the PV cap still applies:</p>
+<pre><code class="language-text">{% set s = 'predbat.solar_surplus_power' %}
+{% set car = state_attr(s, 'car_charging_power') | float(0) if state_attr(s, 'car_charging_power_included') else 0 %}
+{{ [[state_attr(s, 'grid_power') | float(0) + car - state_attr(s, 'battery_power') | float(0), 0] | max,
+    [state_attr(s, 'pv_power') | float(0), 0] | max] | min }}
+</code></pre>
+<p>This comes to PV minus house load, whether the battery is charging or discharging.</p>
+<p>The sensor is always published. With no <strong>car_charging_power</strong> configured it is the grid export clamped at zero, and <strong>car_charging_power_configured</strong> is False.
+Set <strong>car_charging_power</strong> in <code>apps.yaml</code> to keep the reading up while the car charges. See <a href="../car-charging/#configure-appsyaml-for-your-car-charging">configure apps.yaml for your car charging</a>.
+It must measure the charger at your house. A vehicle-side sensor from the car maker's cloud also reports charging away from home.</p>
+<p>Attributes carry the inputs: <strong>grid_power</strong>, <strong>battery_power</strong>, <strong>pv_power</strong>, <strong>car_charging_power</strong>, <strong>car_charging_power_configured</strong> and <strong>car_charging_power_included</strong>.
+To divert to something other than the car, take the car's share back off, but only when it was added.
+While the car is taking the surplus this goes to 0, never below it:</p>
+<pre><code class="language-text">{{ [states('predbat.solar_surplus_power') | float(0)
+    - (state_attr('predbat.solar_surplus_power', 'car_charging_power') | float(0)
+       if state_attr('predbat.solar_surplus_power', 'car_charging_power_included') else 0), 0] | max }}
+</code></pre>
+<h2 id="check-these-before-driving-a-load-from-it">Check these before driving a load from it</h2>
+<p>A wrong reading here spends money rather than showing a wrong number.</p>
+<ul>
+<li><strong>Grid sensor sign.</strong> Watch <strong>predbat.grid_power</strong> while importing. It must go negative. If it goes positive, set <strong>grid_power_invert</strong> in <code>apps.yaml</code>. See the <a href="../faq/">FAQ</a>. The PV cap bounds the error and forces 0 after dark, but cannot fix the sign in daylight: importing 3kW under 6kW of sun still reads a 3kW surplus.</li>
+<li><strong>PV inventory.</strong> The cap is only as high as the PV Predbat can see. An AC-coupled battery inverter reporting no PV, or a GivEnergy Cloud setup with a separate solar inverter, holds the sensor at 0.0 despite real export. <strong>ge_cloud_automatic_split_pv</strong> is off by default and excludes standalone PV. Add the missing inverters or sensors to <strong>pv_power</strong>.</li>
+<li><strong>One CT-clamp setting covers every charger.</strong> <strong>switch.predbat_car_energy_reported_load</strong> is a single switch, so one charger inside the clamp and one outside cannot both be described. Set it Off if any charger is outside.</li>
+<li><strong>Freshness.</strong> If Predbat stops updating, Home Assistant serves the last value forever and your charger keeps acting on it. Gate the automation on the entity age.</li>
+</ul>
+<pre><code class="language-yaml">  - condition: template
+    value_template: &quot;{{ (now() - states.predbat.solar_surplus_power.last_updated).total_seconds() &lt; 600 }}&quot;
+</code></pre>
+<h2 id="example-automation">Example automation</h2>
+<p>Start the car when there has been a sustained surplus above 1.4kW (6A at 230V, the minimum most chargers will take) and Predbat is not force exporting, or when Predbat has planned a cheap rate charging slot:</p>
+<pre><code class="language-yaml">alias: Car charging on solar surplus
+triggers:
+  - trigger: numeric_state
+    entity_id: predbat.solar_surplus_power
+    above: 1.4
+    for: &quot;00:05:00&quot;
+  - trigger: numeric_state
+    entity_id: predbat.solar_surplus_power
+    below: 1.2
+    for: &quot;00:05:00&quot;
+  - trigger: state
+    entity_id: binary_sensor.predbat_car_charging_slot
+    to: &quot;on&quot;
+  - trigger: state
+    entity_id: binary_sensor.predbat_car_charging_slot
+    to: &quot;off&quot;
+  - trigger: state
+    entity_id: binary_sensor.predbat_force_export_slot
+    to: &quot;on&quot;
+  - trigger: state
+    entity_id: binary_sensor.predbat_force_export_slot
+    to: &quot;off&quot;
+actions:
+  - choose:
+      - conditions:
+          - condition: or
+            conditions:
+              # Predbat planned this slot, so charge regardless of the sun
+              - condition: state
+                entity_id: binary_sensor.predbat_car_charging_slot
+                state: &quot;on&quot;
+              - condition: and
+                conditions:
+                  - condition: numeric_state
+                    entity_id: predbat.solar_surplus_power
+                    above: 1.2
+                  - condition: state
+                    entity_id: binary_sensor.predbat_force_export_slot
+                    state: &quot;off&quot;
+        sequence:
+          &lt;commands to turn on your car charger&gt;
+    default:
+      &lt;commands to turn off your car charger&gt;
+mode: single
+</code></pre>
+<p>Every trigger is paired with a <code>to:</code> state and every condition reads the entity rather than the trigger that fired.
+A bare <code>state</code> trigger fires when a slot <em>ends</em> as well as when it starts, and a trigger-id condition would then match and turn the charger on at the end of the cheap slot.
+Triggering on both edges of <code>force_export_slot</code> is what lets charging resume when an export slot finishes: a <code>numeric_state</code> trigger only fires when the value <em>crosses</em> its threshold, so a surplus that sat above 1.4kW throughout the export slot would never re-fire on its own.</p>
+<p>The 1.4kW trigger and 1.2kW condition give the charger something to sit in, so passing cloud does not switch it on and off repeatedly.
+Use the <code>for:</code> duration to suit how fast your inverter reports - five minutes is a reasonable start.</p>
+<p>If your charger can vary its current, set the amps from the surplus rather than switching it on and off.
+Below the 6A minimum there is no current to set, so the charger still has to be turned off, and the export slot still has to be respected:</p>
+<pre><code class="language-yaml">  - choose:
+      - conditions:
+          - condition: numeric_state
+            entity_id: predbat.solar_surplus_power
+            above: 1.4          # 6A at 230V
+          - condition: state
+            entity_id: binary_sensor.predbat_force_export_slot
+            state: &quot;off&quot;
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: number.my_charger_current
+            data:
+              value: &gt;
+                {{ [[(states('predbat.solar_surplus_power') | float(0) * 1000 / 230)
+                     | int, 6] | max, 32] | min }}
+    default:
+      &lt;commands to turn off your car charger&gt;
+</code></pre>
+<p>The amps are rounded down, so the charger never draws more than the surplus.
+This assumes a single-phase charger at 230V.
+For a three-phase charger, divide by 690 (3 x 230V) instead of 230, set the minimum to 4.1kW (6A on each phase), and use your charger's own maximum current.</p>
+<p>A charger with its own solar mode (Zappi Eco+, Hypervolt Super Eco, Ohme) does not need any of this - use the sensors to switch the charger into and out of that mode, and leave the current modulation to the charger.</p>
+<h2 id="which-sensor-to-use">Which sensor to use</h2>
+<p>Four entities look similar and are easy to mix up:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>What it tells you</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>predbat.solar_surplus_power</strong></td>
+<td>Spare solar <em>right now</em>, updated about every minute (<code>INVERTER_QUICK_UPDATE_SECONDS</code>), and longer while a plan is being calculated</td>
+</tr>
+<tr>
+<td><strong>binary_sensor.predbat_export_trigger_NAME</strong></td>
+<td>Export <em>predicted</em> in the plan for a future slot - see <a href="../apps-yaml-advanced/#triggers">Triggers in apps.yaml</a></td>
+</tr>
+<tr>
+<td><strong>binary_sensor.predbat_force_export_slot</strong></td>
+<td>A force export slot in the plan is running now, including freeze export slots where only the solar is being sold</td>
+</tr>
+<tr>
+<td><strong>binary_sensor.predbat_exporting</strong></td>
+<td>Predbat is <em>commanding</em> the inverter to export at this moment. Off in read-only mode and while exporting is being held, so it is not a reliable way to tell that a slot is running</td>
+</tr>
+</tbody>
+</table>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../ev-chargers/" class="btn btn-neutral float-left" title="EV chargers"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../car-charging-examples/" class="btn btn-neutral float-right" title="Car charging examples">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../ev-chargers/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../car-charging-examples/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

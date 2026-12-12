@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Fronius GEN24 - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Fronius GEN24";
+        var mkdocs_page_input_path = "inverter-fronius.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1 current"><a class="reference internal current" >Inverters</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Fronius GEN24</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#prerequisites">Prerequisites</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#step-1-create-ha-helpers">Step 1 — Create HA helpers</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#step-2-create-a-template-sensor-for-battery-soc-in-kwh">Step 2 — Create a template sensor for battery SoC in kWh</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#step-3-configure-shell_command-and-create-utility-meters">Step 3 — Configure shell_command and create utility meters</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#step-4-create-bridge-automations">Step 4 — Create bridge automations</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#step-5-configure-appsyaml">Step 5 — Configure apps.yaml</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#fronius-notes">Fronius Notes</a>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Inverters</li>
+      <li class="breadcrumb-item active">Fronius GEN24</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="fronius-gen24">Fronius GEN24</h1>
+<p>For the inverters Predbat supports and the steps every set-up shares, see <a href="../inverter-setup/">Inverter setup</a>.</p>
+<p>The Fronius GEN24 does not expose a native REST or MQTT control API that Predbat can use directly. Instead, control is implemented via a bridge layer: Predbat signals mode changes by toggling <code>input_boolean</code> helpers, Home Assistant automations watch those helpers and call a Python script via <code>shell_command</code>, and the Python script writes the appropriate Modbus registers to the inverter over TCP.</p>
+<p>Copy the template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/fronius.yaml">fronius.yaml</a> over the top of your <code>apps.yaml</code> and modify it for your system.</p>
+<h2 id="prerequisites">Prerequisites</h2>
+<ul>
+<li>Install the <a href="https://www.home-assistant.io/integrations/fronius/">Fronius integration</a> in Home Assistant and confirm that inverter and battery sensors are appearing.</li>
+<li>Download <code>fronius_battery_control.py</code> from <a href="https://github.com/knackerbrot/fronius-modbus-control">fronius-modbus-control</a> and place it in your HA config directory (e.g. <code>/config/fronius_battery_control.py</code>). Follow the <a href="https://github.com/knackerbrot/fronius-modbus-control#prerequisites">Prerequisites</a> and <a href="https://github.com/knackerbrot/fronius-modbus-control#%EF%B8%8F-safety-warning">Safety Warning</a> sections in the fronius-modbus-control README to configure your inverter's Modbus settings before proceeding.</li>
+</ul>
+<blockquote>
+<p><strong>Warning:</strong> This script writes directly to inverter Modbus registers. Read the
+<a href="https://github.com/knackerbrot/fronius-modbus-control#safety">safety warnings</a> in the
+fronius-modbus-control README before proceeding.</p>
+</blockquote>
+<h2 id="step-1-create-ha-helpers">Step 1 — Create HA helpers</h2>
+<p>Create the following helpers in Home Assistant (Settings → Devices &amp; Services → Helpers).</p>
+<p><strong>Input booleans</strong> (toggle type):</p>
+<table>
+<thead>
+<tr>
+<th>Entity ID</th>
+<th>Name</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_boolean.predbat_charge_start</code></td>
+<td>Predbat Charge Start</td>
+</tr>
+<tr>
+<td><code>input_boolean.predbat_charge_freeze</code></td>
+<td>Predbat Charge Freeze</td>
+</tr>
+<tr>
+<td><code>input_boolean.predbat_discharge_start</code></td>
+<td>Predbat Discharge Start</td>
+</tr>
+<tr>
+<td><code>input_boolean.predbat_discharge_freeze</code></td>
+<td>Predbat Discharge Freeze</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Input numbers</strong> (number type, unit: W):</p>
+<table>
+<thead>
+<tr>
+<th>Entity ID</th>
+<th>Name</th>
+<th>Min</th>
+<th>Max</th>
+<th>Step</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_number.predbat_charge_rate</code></td>
+<td>Predbat Charge Rate</td>
+<td>0</td>
+<td>10000</td>
+<td>100</td>
+</tr>
+<tr>
+<td><code>input_number.predbat_discharge_rate</code></td>
+<td>Predbat Discharge Rate</td>
+<td>0</td>
+<td>10000</td>
+<td>100</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Input numbers</strong> (number type, unit: %):</p>
+<table>
+<thead>
+<tr>
+<th>Entity ID</th>
+<th>Name</th>
+<th>Min</th>
+<th>Max</th>
+<th>Step</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_number.predbat_reserve</code></td>
+<td>Predbat Reserve</td>
+<td>4</td>
+<td>100</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>input_number.predbat_charge_limit</code></td>
+<td>Predbat Charge Limit</td>
+<td>4</td>
+<td>100</td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<h2 id="step-2-create-a-template-sensor-for-battery-soc-in-kwh">Step 2 — Create a template sensor for battery SoC in kWh</h2>
+<p>Predbat requires a <code>soc_kw</code> sensor that reports battery state of charge in kWh. Add the following to your <code>configuration.yaml</code> (or a split template file):</p>
+<pre><code class="language-yaml">template:
+  - sensor:
+      - name: &quot;Home Battery State of Charge kWh&quot;
+        unique_id: home_battery_soc_kwh
+        unit_of_measurement: &quot;kWh&quot;
+        state_class: measurement
+        device_class: energy
+        state: &gt;
+          {{ (states('sensor.YOUR_BATTERY_SOC_PERCENT') | float(0) / 100)
+             * YOUR_BATTERY_CAPACITY_KWH | round(2) }}
+</code></pre>
+<p>Replace <code>sensor.YOUR_BATTERY_SOC_PERCENT</code> with your battery's SoC entity (e.g. <code>sensor.byd_battery_box_premium_hv_state_of_charge</code>) and <code>YOUR_BATTERY_CAPACITY_KWH</code> with your usable battery capacity in kWh (e.g. <code>10.0</code>). Update <code>soc_kw</code> in <code>apps.yaml</code> to match the entity ID of this new sensor (it will be <code>sensor.home_battery_state_of_charge_kwh</code>).</p>
+<h2 id="step-3-configure-shell_command-and-create-utility-meters">Step 3 — Configure shell_command and create utility meters</h2>
+<p>Add the following to your <code>configuration.yaml</code>. Replace <code>192.168.1.100</code> with the IP address of your Fronius inverter:</p>
+<pre><code class="language-yaml">shell_command:
+  fronius_force_charge: &gt;
+    python3 /config/fronius_battery_control.py
+    --host 192.168.1.100
+    --action force_charge
+    --rate {{ charge_power }}
+    --rvrt 900
+
+  fronius_force_discharge: &gt;
+    python3 /config/fronius_battery_control.py
+    --host 192.168.1.100
+    --action force_discharge
+    --rate {{ discharge_power }}
+    --rvrt 900
+
+  fronius_charge_freeze: &gt;
+    python3 /config/fronius_battery_control.py
+    --host 192.168.1.100
+    --action hold
+    --rvrt 900
+
+  fronius_discharge_freeze: &gt;
+    python3 /config/fronius_battery_control.py
+    --host 192.168.1.100
+    --action hold
+    --rvrt 900
+
+  fronius_reset: &gt;
+    python3 /config/fronius_battery_control.py
+    --host 192.168.1.100
+    --action reset
+</code></pre>
+<p>The <code>--rvrt 900</code> flag instructs the inverter to revert to automatic mode after 15 minutes if no further commands are received. Predbat re-issues commands every 5 minutes, so this acts as a safety fallback.</p>
+<p>Also create daily <a href="https://www.home-assistant.io/integrations/utility_meter/">utility meter</a> helpers for the energy sensors that Predbat requires. Add the following to <code>configuration.yaml</code>:</p>
+<pre><code class="language-yaml">utility_meter:
+  daily_home_energy_use:
+    source: sensor.solarnet_energy_consumed
+    name: Daily Home Energy Use
+    cycle: daily
+  daily_grid_draw_energy:
+    source: sensor.solarnet_energy_real_consumed
+    name: Daily Grid Draw Energy
+    cycle: daily
+  daily_grid_feed_in_energy:
+    source: sensor.solarnet_energy_real_produced
+    name: Daily Grid Feed-in Energy
+    cycle: daily
+  daily_solar_energy:
+    source: sensor.solarnet_energy_year
+    name: Daily Solar Energy
+    cycle: daily
+</code></pre>
+<p><strong>Note:</strong> The exact source sensor names depend on your Fronius integration version and configuration. Check the entities available under the Fronius integration in Home Assistant and use the cumulative energy (kWh) sensors for your system. The names above are examples — yours may differ.</p>
+<p>Restart Home Assistant after making these changes to <code>configuration.yaml</code>.</p>
+<h2 id="step-4-create-bridge-automations">Step 4 — Create bridge automations</h2>
+<p>These automations watch the <code>input_boolean</code> helpers and call the shell commands. Add them via Settings → Automations, or paste the YAML directly into your <code>automations.yaml</code>.</p>
+<pre><code class="language-yaml">- alias: &quot;Predbat Bridge — Force Charge&quot;
+  trigger:
+    - platform: state
+      entity_id: input_boolean.predbat_charge_start
+      to: &quot;on&quot;
+  action:
+    - service: shell_command.fronius_force_charge
+      data:
+        charge_power: &quot;{{ states('input_number.predbat_charge_rate') | int }}&quot;
+
+- alias: &quot;Predbat Bridge — Charge Freeze&quot;
+  trigger:
+    - platform: state
+      entity_id: input_boolean.predbat_charge_freeze
+      to: &quot;on&quot;
+  action:
+    - service: shell_command.fronius_charge_freeze
+
+- alias: &quot;Predbat Bridge — Force Discharge&quot;
+  trigger:
+    - platform: state
+      entity_id: input_boolean.predbat_discharge_start
+      to: &quot;on&quot;
+  action:
+    - service: shell_command.fronius_force_discharge
+      data:
+        discharge_power: &quot;{{ states('input_number.predbat_discharge_rate') | int }}&quot;
+
+- alias: &quot;Predbat Bridge — Discharge Freeze&quot;
+  trigger:
+    - platform: state
+      entity_id: input_boolean.predbat_discharge_freeze
+      to: &quot;on&quot;
+  action:
+    - service: shell_command.fronius_discharge_freeze
+
+- alias: &quot;Predbat Bridge — Reset (any mode off)&quot;
+  trigger:
+    - platform: state
+      entity_id:
+        - input_boolean.predbat_charge_start
+        - input_boolean.predbat_charge_freeze
+        - input_boolean.predbat_discharge_start
+        - input_boolean.predbat_discharge_freeze
+      to: &quot;off&quot;
+  condition:
+    - condition: state
+      entity_id: input_boolean.predbat_charge_start
+      state: &quot;off&quot;
+    - condition: state
+      entity_id: input_boolean.predbat_charge_freeze
+      state: &quot;off&quot;
+    - condition: state
+      entity_id: input_boolean.predbat_discharge_start
+      state: &quot;off&quot;
+    - condition: state
+      entity_id: input_boolean.predbat_discharge_freeze
+      state: &quot;off&quot;
+  action:
+    - service: shell_command.fronius_reset
+
+- alias: &quot;Predbat Bridge — Keep Alive&quot;
+  trigger:
+    - platform: time_pattern
+      minutes: &quot;/5&quot;
+  action:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.predbat_charge_start
+              state: &quot;on&quot;
+          sequence:
+            - service: shell_command.fronius_force_charge
+              data:
+                charge_power: &quot;{{ states('input_number.predbat_charge_rate') | int }}&quot;
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.predbat_charge_freeze
+              state: &quot;on&quot;
+          sequence:
+            - service: shell_command.fronius_charge_freeze
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.predbat_discharge_start
+              state: &quot;on&quot;
+          sequence:
+            - service: shell_command.fronius_force_discharge
+              data:
+                discharge_power: &quot;{{ states('input_number.predbat_discharge_rate') | int }}&quot;
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.predbat_discharge_freeze
+              state: &quot;on&quot;
+          sequence:
+            - service: shell_command.fronius_discharge_freeze
+</code></pre>
+<p>The keep-alive automation re-issues the active command every 5 minutes. This is necessary because the Fronius inverter's <code>RvrtTms</code> register causes it to silently revert to automatic mode if control commands are not periodically refreshed. See the <a href="https://github.com/knackerbrot/fronius-modbus-control#the-rvrttms-gotcha">fronius-modbus-control README</a> for more detail.</p>
+<h2 id="step-5-configure-appsyaml">Step 5 — Configure apps.yaml</h2>
+<p>Edit <code>apps.yaml</code>:</p>
+<ul>
+<li>Set <code>soc_percent</code> to your battery's SoC entity (varies by battery model)</li>
+<li>Set <code>soc_kw</code> to the template sensor created in Step 2</li>
+<li>Set <code>soc_max</code>, <code>battery_rate_max</code>, <code>inverter_limit</code>, <code>inverter_limit_charge</code> and <code>inverter_limit_discharge</code> for your system</li>
+<li>Set <code>export_limit</code> if your grid connection has a software export cap</li>
+<li>Configure your energy rates — see <a href="../energy-rates/">Energy Rates</a></li>
+<li>Delete the <code>template: True</code> line to allow Predbat to start</li>
+</ul>
+<h2 id="fronius-notes">Fronius Notes</h2>
+<ul>
+<li>The Fronius integration provides power sensors named <code>sensor.solarnet_power_battery</code>, <code>sensor.solarnet_power_photovoltaics</code>, <code>sensor.solarnet_power_load</code> and <code>sensor.solarnet_power_grid</code>. These entity names are standard for the HA Fronius integration and should not need changing.</li>
+<li>The <code>grid_power_invert: true</code> and <code>load_power_invert: true</code> settings in the template are required because Fronius reports these values with the opposite sign convention to what Predbat expects.</li>
+<li>If your inverter has a <code>RvrtTms</code> register that is stuck at a non-zero value from a previous session, battery control commands may revert unexpectedly. See the <a href="https://github.com/knackerbrot/fronius-modbus-control#the-rvrttms-gotcha">fronius-modbus-control README</a> for how to resolve this.</li>
+</ul>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../inverter-setup/" class="btn btn-neutral float-left" title="Inverter setup overview"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../inverter-kostal/" class="btn btn-neutral float-right" title="Kostal Plenticore">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../inverter-setup/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../inverter-kostal/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

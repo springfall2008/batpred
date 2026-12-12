@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>apps.yaml: advanced settings - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "apps.yaml: advanced settings";
+        var mkdocs_page_input_path = "apps-yaml-advanced.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >apps.yaml</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">apps.yaml: advanced settings</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#watch-list-automatically-start-predbat-execution">Watch List - automatically start Predbat execution</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#config-validation-retries">Config validation retries</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#workarounds">Workarounds</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#base-load">Base load</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#clock-skew">Clock skew</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#battery-size-scaling">Battery size scaling</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#import-export-scaling">Import export scaling</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#inverter-rate-minimum">Inverter rate minimum</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#inverter-reserve-maximum">Inverter reserve maximum</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#savings-max-charge-slots">Savings Max Charge Slots</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#automatic-restarts">Automatic restarts</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#battery-rate-grids">Battery rate grids</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#checking-the-grids">Checking the grids</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#battery-chargedischarge-curves">Battery charge/discharge curves</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#battery-temperature-curves">Battery temperature curves</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#weather-alert-system">Weather Alert System</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#triggers">Triggers</a>
+    </li>
+    </ul>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">apps.yaml</li>
+      <li class="breadcrumb-item active">apps.yaml: advanced settings</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="appsyaml-advanced-settings">apps.yaml: advanced settings</h1>
+<p><code>apps.yaml</code> settings most installations do not need: workarounds, restarts, battery curves, alerts and triggers. The general rules for editing <code>apps.yaml</code> are on <a href="../apps-yaml/">apps.yaml settings</a>.</p>
+<h2 id="watch-list-automatically-start-predbat-execution">Watch List - automatically start Predbat execution</h2>
+<p>By default Predbat will run automatically every 5 minute and to execute the plan, and re-evaluate the plan automatically every 10 minutes.</p>
+<p>You can manually force Predbat to start executing by turning <strong>switch.predbat_active</strong> on - see <a href="../output-data/#basic-status">Predbat's output data</a>.</p>
+<p>Additionally Predbat can 'watch' a number of Home Assistant entities and if one of those changes, Predbat will automatically start executing.</p>
+<p>This can be useful for EV owners such as to detect when you have plugged the EV in (for Predbat to stop the battery discharging), and with Intelligent Octopus Go if Octopus gives you additional charge slots.</p>
+<p>In <code>apps.yaml</code>, uncomment (or add) the following lines, customising to the list of configuration items you have setup in <code>apps.yaml</code> and want Predbat to watch for changes for:</p>
+<pre><code class="language-yaml">  watch_list:
+    - '{octopus_intelligent_slot}'
+    - '{octopus_ready_time}'
+    - '{octopus_charge_limit}'
+    - '+[car_charging_planned]'
+</code></pre>
+<p>Note the notation for watch_list, a single value <code>apps.yaml</code> configuration item such as <strong>octopus_intelligent_slot</strong> is surrounded by curly bracket parenthesis {},
+but for <code>apps.yaml</code> configuration items that can be a list such as <strong>car_charging_planned</strong> they are surrounded by +[ and ].</p>
+<p><strong>car_charging_now</strong> does not need to be in the watch list: Predbat already checks it every 15 seconds and re-plans as soon as the car starts or stops charging.</p>
+<p><strong>octopus_saving_session</strong> should not be in the watch list either: Predbat reads it on every update anyway, so watching it only adds extra re-plans that fall between the normal plan times.</p>
+<p><strong>car_charging_soc</strong> is best left out of the watch list too: Predbat reads it to plan the car's charge on every update, and a car SoC from a cloud integration changes while the car is out driving, so watching it re-plans for changes that do not matter.</p>
+<h2 id="config-validation-retries">Config validation retries</h2>
+<p><code>apps.yaml</code> is validated at startup and whenever its configuration changes. If a sensor you've mapped isn't populated yet at that exact moment
+(e.g. a slower-starting integration during a Home Assistant restart), Predbat reports a configuration error - correctly, at the time. If that
+sensor comes good on its own a few seconds later, Predbat automatically retries validation a few times, so a self-healed condition clears its
+own error status rather than needing a manual restart.</p>
+<pre><code class="language-yaml">  validate_config_retries: 2
+  validate_config_retry_minutes: 1
+</code></pre>
+<p><strong>validate_config_retries</strong> sets how many times to retry after an initial validation failure - the default is 2. <strong>validate_config_retry_minutes</strong>
+sets how long to wait between each retry - the default is 1 minute. Retries only happen after a validation failure; a clean <code>apps.yaml</code> is never
+re-checked early. Set <strong>validate_config_retries</strong> to 0 to disable retries entirely and revert to the previous behaviour (a failed validation
+persists until the next restart or config change).</p>
+<h2 id="workarounds">Workarounds</h2>
+<p>There are a number of different configuration items in <code>apps.yaml</code> that can be used to tweak the way Predbat operates and workaround
+weirdness you may have from your inverter and battery setup.</p>
+<h3 id="base-load">Base load</h3>
+<p>Sometimes the load predictions can yield near zero data due to inaccuracy of data (e.g. a second PV system not tracked, car data being unreliable, poor sensors).
+In order to not get unrealistically low values you can set a base load value (in watts) which Predbat will use as a minimum load for a slot duration.</p>
+<p>To set a base load set <strong>base_load</strong> as an integer value in watts. The default is 100 watts if not specified.</p>
+<pre><code class="language-yaml">   base_load: 300
+</code></pre>
+<p>The above example load forecasts will now not fall below 300 watts which would be 0.15 kWh in a (default) 30-minute period.</p>
+<h3 id="clock-skew">Clock skew</h3>
+<pre><code class="language-yaml">  clock_skew: minutes
+</code></pre>
+<p>Skews the local (computer) time that Predbat uses (from the computer that Predbat is running on).<BR>
+Set to 1 means add a minute to the Predbat computer time, set to -1 means take a minute off the Predbat computer time.
+This clock adjustment will be used by Predbat when real-time actions happen e.g. triggering a charge or discharge.</p>
+<p>If your inverter's time is different to the time on the computer running Home Assistant, you may need to skew the time settings made on the inverter when you trigger charging or discharging.
+Again 1 means the inverter is 1 minute fast and -1 means the inverter is 1 minute slow.</p>
+<p>Separate start and end options are applied to the start and end time windows, mostly as you want to start battery activity late (not early) and finish early (not late).</p>
+<p>You can adjust the charge and discharge times written to the inverter by setting the following in <code>apps.yaml</code>:</p>
+<pre><code class="language-yaml">  inverter_clock_skew_start: minutes
+  inverter_clock_skew_end: minutes
+</code></pre>
+<p>Skews the setting of the charge slot registers vs the predicted start time</p>
+<pre><code class="language-yaml">  inverter_clock_skew_discharge_start: minutes
+  inverter_clock_skew_discharge_end: minutes
+</code></pre>
+<p>Skews the setting of the discharge slot registers vs the predicted start time</p>
+<p>Predbat compares the inverter's own clock against the computer clock on every update and reports the result in the log
+(<code>Inverter time ..., Predbat computer time ..., difference N minutes</code>). None of the <code>inverter_clock_skew_*</code> settings are
+applied automatically, so if that difference is 5 minutes or more Predbat also logs a <code>Warn:</code> line, repeated at most once
+an hour per inverter, reminding you to correct the inverter clock or to compensate for it with the settings above.
+At 30 minutes or more the warning becomes an error and Predbat will trigger your <code>auto_restart</code> commands if configured.
+An uncorrected skew shifts the start and end of every charge and export slot Predbat writes, which typically shows up as
+unexpected grid import at the edges of each window.</p>
+<h3 id="battery-size-scaling">Battery size scaling</h3>
+<pre><code class="language-yaml">  battery_scaling:
+    - scale
+</code></pre>
+<p>Default value 1.0. Multiple battery size scales can be entered, one per inverter on separate lines.</p>
+<p>This setting is used to scale the battery-reported SoC kWh to make it appear bigger or larger than it is.
+With GivEnergy inverters (and possibly other inverters) they treat all batteries attached to an inverter as in effect one giant battery,
+if you have multiple batteries on an inverter that need scaling you should enter a composite scaling value for all batteries attached to the inverter.</p>
+<p><em>TIP:</em> If you have a GivEnergy 2.6 or 5.2kWh battery then it will have an 80% depth of discharge but it will falsely report its capacity as being the 100% size,
+so set battery_scaling to 0.8 to report the correct usable capacity figure to Predbat.</p>
+<p><em>TIP:</em> Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
+it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
+Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
+If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself
+(see <strong>givtcp_battery_dod</strong>), so you can leave battery_scaling out or at 1.0. Any other battery_scaling you set is kept.</p>
+<p>If you are going to chart your battery SoC in Home Assistant then you may want to use <strong>predbat.soc_kw_h0</strong> as your current SoC (as this will be scaled)
+rather than the usual <em>givtcp_SERIAL_NUMBER_soc</em> GivTCP entity so everything lines up.</p>
+<pre><code class="language-yaml">  battery_scaling_auto: true|false
+</code></pre>
+<p>Default false. When set to true Predbat will automatically calculate <code>battery_scaling</code> based on historical charge data rather than using the static value above.</p>
+<p>The calculation uses <code>find_battery_size()</code> to estimate the actual usable battery capacity from historical charging periods and
+compares it to the nominal capacity (<code>soc_max</code>). A 7-day rolling history of daily estimates is stored in the sensor
+<code>sensor.predbat_soc_max_calculated</code> (or <code>sensor.predbat_soc_max_calculated_N</code> for inverter N &gt; 0).
+The sensor state is the trimmed mean of the history (the highest and lowest samples are discarded when 3 or more data points exist,
+giving a stable average that is robust to occasional outliers).</p>
+<p>The calculation is performed at most once per calendar day to avoid wasting compute resources.
+On subsequent Predbat cycles in the same day the stored sensor state is used instead.
+If the day's calculation finds no usable charge (it runs just after midnight UTC, before an overnight charge), it is retried hourly
+until it does, so that night's charge is used the same morning. The time of the last attempt is kept on the sensor as <code>last_attempt</code>.</p>
+<p>Charge periods are found from the sign of <code>battery_power</code> (negative while charging). If that sensor reads the other way round,
+discharges are mistaken for charges and every one is rejected because the SoC fell (<code>soc_change_too_small</code>); when the
+SoC fell by 3% or more in most of the rejected periods (a point or two is treated as sensor jitter), the
+<code>Unable to find any suitable charge periods</code> warning then says the sensor probably has the wrong sign and which
+<code>battery_power_invert</code> value to try.</p>
+<p>The resulting <code>battery_scaling</code> is clamped to the range [0.8, 1.0] if <code>soc_max</code> is configured.
+If <code>soc_max</code> is not set the estimate is used directly and stays an estimate: it is never written back as <code>soc_max</code>,
+so later days are measured afresh rather than held near the first figure.</p>
+<p>This is useful for batteries that degrade over time — the scaling will gradually reduce as the measured capacity drifts
+below the nominal figure, without needing any manual adjustment.</p>
+<h3 id="import-export-scaling">Import export scaling</h3>
+<pre><code class="language-yaml">  import_export_scaling: scale
+</code></pre>
+<p>Default value 1.0. Used to scale the import &amp; export kWh data from GivTCP if the inverter information is incorrect.</p>
+<h3 id="inverter-rate-minimum">Inverter rate minimum</h3>
+<pre><code class="language-yaml">  inverter_battery_rate_min: watts
+</code></pre>
+<p>Optional, set in Watts, when set models a "bug" in the inverter firmware
+in some models where if charge or discharge rates are set to 0 you actually get a small amount of charge or discharge.
+The recommended setting is 200 for Gen 1 hybrids with this issue.</p>
+<p>The value is per inverter, and Predbat adds them up across inverters. A single value applies to each inverter. With more than one
+inverter you can instead give one value per inverter as a list, which must have an entry for each inverter:</p>
+<pre><code class="language-yaml">  inverter_battery_rate_min:
+    - 200
+    - 100
+</code></pre>
+<h3 id="inverter-reserve-maximum">Inverter reserve maximum</h3>
+<pre><code class="language-yaml">  inverter_reserve_max: percent
+</code></pre>
+<p>Global, sets the maximum reserve % that may be set to the inverter, the default is 100.
+Some inverters refuse to be set to 100 (for example some GivEnergy Gen 2 &amp; Gen 3 inverters and AIO firmware versions), so the GivTCP and Huawei templates set it to 98: comment the line out or set it to 100 if your inverter allows setting it to 100%.</p>
+<p>A single value applies to every inverter. With more than one inverter you can instead give one value per inverter as a list,
+which must have an entry for each inverter:</p>
+<pre><code class="language-yaml">  inverter_reserve_max:
+    - 100
+    - 98
+</code></pre>
+<h3 id="savings-max-charge-slots">Savings Max Charge Slots</h3>
+<p>Every day Predbat calculates the <a href="../output-data/#cost-saving-data">financial savings you have made by running Predbat</a> vs not using Predbat to automate your battery activity.</p>
+<p>The are calculated by default by comparing Predbat's activity to you having one fixed nightly charge slot set to charge at the lowest import rate with a target of 100%.</p>
+<p>You can change the number of simulated charge slots for this comparison by setting:</p>
+<pre><code class="language-yaml">  calculate_savings_max_charge_slots: 1
+</code></pre>
+<p>If set to 0 then Demand (Eco) mode will be used as the baseline, or if non-zero then the maximum number of charging slots can be set (e.g. 2).</p>
+<h2 id="automatic-restarts">Automatic restarts</h2>
+<p>If the app that is providing the inverter control stops functioning it can prevent Predbat from functioning correctly.
+In this case, you can tell Predbat how to restart the app using a service.</p>
+<p>Right now only communication loss with GE inverters is detectable but in the future other systems will be supported.</p>
+<p>When enabled if communication is lost then the service configured will be triggered and can cause a restart which may restart the connection.
+This may be useful with GivTCP if you have time sync errors or lose the REST service every now and again.</p>
+<p>The auto_restart itself is a list of commands to run to trigger a restart.</p>
+<ul>
+<li>The <strong>shell</strong> command will call a 'sh' shell and can be used to delete files and suchlike.</li>
+<li>The <strong>service</strong> command is used to call a service and can contain arguments of <strong>app</strong> (or legacy <strong>addon</strong>) and/or <strong>entity_id</strong>. The configuration below is for GivTCP v3.</li>
+</ul>
+<pre><code class="language-yaml">  auto_restart:
+    - shell: 'rm -rf /homeassistant/GivTCP/*.pkl'
+    - service: hassio/app_restart
+      app: 533ea71a_givtcp
+</code></pre>
+<p>NB: If you are running GivTCP v2 then the line '533ea71a_givtcp' must be replaced with 'a6a2857d_givtcp'
+as the slug-id (Home Assistant App identifier) is different between GivTCP v2 and v3.</p>
+<h2 id="battery-rate-grids">Battery rate grids</h2>
+<p>Batteries do not always charge or discharge at their full rated rate: most tail off their charge rate near full and their discharge rate near empty, and many limit charging (and sometimes discharging) when cold.
+Predbat models this with two <strong>rate grids</strong>, one for charging and one for discharging: the rate the battery reaches, as a fraction of its rated rate, at each SoC (0-100%) and each battery temperature.
+The grids only affect the accuracy of the plan - Predbat still instructs the inverter to charge or discharge at the rate the plan chooses.</p>
+<p>Predbat learns both grids from your battery's own history, automatically, and falls back to the curves you set in <code>apps.yaml</code> (below) where it has no evidence. Learning is on by default:</p>
+<ul>
+<li><strong>battery_rate_grid_auto</strong> - set to <code>False</code> to plan with your <code>apps.yaml</code> curves only. The evidence is still gathered, so you can compare your curves with it on the Curves page.</li>
+<li><strong>battery_rate_grid_history_days</strong> - how many days of history the first scan reads (default 28). A long first read bypasses Predbat's history cache, so it does not keep that much history in memory afterwards.</li>
+<li><strong>battery_rate_grid_scan_days</strong> - how many days each daily scan reads (default 2).</li>
+</ul>
+<p>How the grids are learned:</p>
+<ul>
+<li>When Predbat starts it scans up to <strong>battery_rate_grid_history_days</strong> (default 28) days of your history - as much as Home Assistant has kept, as its recorder keeps 10 days unless you change <code>purge_keep_days</code> - then once a day the last <strong>battery_rate_grid_scan_days</strong> (default 2) days, more if it has not scanned for longer. A scan whose history read fails is tried again an hour later. Each scan looks for runs of 15 minutes or more where it was <strong>Charging</strong> (or, for the discharge grid, in a forced <strong>Export</strong>) with the rate set to its maximum - for charging the max charge rate (<strong>inverter_limit_charge</strong> when set), for a forced export the max export rate (<strong>inverter_limit_export</strong> when set).
+  The first and last 5 minutes of each run are dropped (ramping up and down) and the rest is cut into 5-minute segments, each giving one point: SoC, battery temperature and the rate the battery reached.</li>
+<li>A minute where the battery did not actually charge (or discharge), or a forced export that did not reach the grid (from <strong>grid_power</strong>, when it has history), breaks the run: that is a control failure or the house using the power, not a battery limit.
+  An export held back by <strong>export_limit</strong> (the grid export reached it) is still evidence: it shows the battery was not limited by its SoC or temperature, so it records no battery limit. The same goes for a forced export where the battery reached <strong>inverter_limit_export</strong>, which Predbat writes as its discharge rate. Discharge evidence needs <strong>grid_power</strong> history to tell these apart, so without it none is gathered.
+  Whether the battery charged or discharged is read from the sign of <strong>battery_power</strong> (negative while charging). If a scan finds no segments, but in 15 or more full-rate minutes, more than it saw going the right way, <strong>battery_power</strong> showed the battery going the other way (discharging during a full-rate charge that drew from the grid, or charging during a forced export that reached it), the log warns that <strong>battery_power</strong> probably has the wrong sign: check <strong>battery_power_invert</strong>.</li>
+<li>A battery temperature reading of exactly 0 is treated as missing (several integrations report a missing reading as 0) and also breaks the run. If your temperature sensor only ever reads 0, or <strong>battery_temperature_history</strong> is not set, the grid has no temperature and is learned as a single SoC curve.</li>
+<li>The points are kept in Predbat's cache for a year, so last winter's cold-weather evidence is still there when the next cold spell arrives. Recent evidence counts for more: a point's weight halves every 90 days.</li>
+<li>The grid is fitted so the rate never rises as SoC rises (charge) or as SoC falls (discharge), and never rises as the temperature falls. A one-off reading that breaks that rule is averaged against its neighbours rather than followed.
+  Values are capped at 1.2, as some systems run a little above their rated rate.</li>
+<li>A learned grid is used once it has at least 20 SoC x temperature cells from at least 3 different days. Until then the curves from <code>apps.yaml</code> are used, as they are wherever the evidence does not reach.
+  Colder than any evidence, the coldest learned row is used, capped by your <code>battery_temperature_charge_curve</code> (or discharge curve) if you set one; Predbat never guesses a slower rate than it has seen.
+  A grid learned without temperature (no <strong>battery_temperature_history</strong>) is capped by your temperature curve at every temperature.</li>
+<li>With more than one inverter the combined battery is learned from, as Predbat plans them as one.</li>
+<li>If you have set <strong>input_number.battery_rate_max_scaling</strong> (or <strong>_discharge</strong>), it is divided out of the evidence, as Predbat applies it on top of the grid.</li>
+</ul>
+<p>How the plan uses them:</p>
+<ul>
+<li>For each step of the plan the grid row for that step's forecast battery temperature gives the battery's ceiling at each SoC, in kW (the grid value times your rated rate). A forecast temperature of exactly 0 is treated as missing and uses the 20 degree row of a learned grid.</li>
+<li>On a path whose maximum is at or below your rated rate (AC charging, forced export) the ceiling is the same number of kW whichever path is used, so a cold battery limited to 1 kW is planned at 1 kW whether charging or exporting.
+  On a path above your rated rate (a hybrid inverter's DC charging from PV) a learned grid scales with that path instead, as Predbat only ever sees the battery up to its rated rate; a temperature curve you set in <code>apps.yaml</code> stays an absolute limit there too.
+  Before the rate grids, a <code>battery_charge_power_curve</code> or <code>battery_discharge_power_curve</code> was always a fraction of whichever maximum the path used, so on a path whose maximum differs from the rated rate the planned rate can now differ slightly.</li>
+<li>A rate below the ceiling is never scaled down.</li>
+</ul>
+<h3 id="checking-the-grids">Checking the grids</h3>
+<p>Predbat publishes one binary sensor per grid:</p>
+<ul>
+<li><strong>binary_sensor.predbat_battery_charge_rate_grid</strong></li>
+<li><strong>binary_sensor.predbat_battery_discharge_rate_grid</strong></li>
+</ul>
+<p>Each is <strong>on</strong> while a grid learned from your battery's history is in use, and <strong>off</strong> while your <code>apps.yaml</code> curves (or the full rated rate) are used. The attributes give:</p>
+<ul>
+<li><strong>source</strong> - <code>learned</code>, <code>manual</code> (from your <code>apps.yaml</code> curves) or <code>default</code> (no curve set)</li>
+<li><strong>auto</strong> - whether learning is on (<strong>battery_rate_grid_auto</strong>)</li>
+<li><strong>cells</strong>, <strong>segments</strong> and <strong>days</strong> - how much evidence the learned grid has</li>
+<li><strong>temperature_range</strong> - the coldest and warmest degree with evidence</li>
+<li><strong>updated</strong> - when the learned grid last changed, and <strong>last_scan</strong> - when the history was last scanned</li>
+<li><strong>table</strong> - the grid in use at every 10% SoC and 5 degrees</li>
+</ul>
+<p>The <strong>Curves</strong> page in the web interface (Charts, then Curves) shows the status of both grids, each grid in 3D with the evidence from the last 90 days as dots, and a short table of each.</p>
+<h2 id="battery-chargedischarge-curves">Battery charge/discharge curves</h2>
+<p>These optional curves describe your battery in <code>apps.yaml</code>. With <strong>battery_rate_grid_auto</strong> on (the default) they are the fallback where the learned grids have no evidence;
+with it off they are what Predbat plans with. Setting a curve no longer turns learning off.</p>
+<ul>
+<li><strong>battery_charge_power_curve</strong> - a tail-off in charging at high SoC%.</li>
+</ul>
+<p>Enter the charging curve as a series of steps of % of max charge rate for each SoC percentage.
+The percentage steps can either be expressed as an integer number (e.g. 97) or as a string (e.g. "97"); the Percent symbol is not required (see example curve below).
+A SoC percentage the curve does not set is full rate. <strong>auto</strong> (or leaving it unset) means no curve.</p>
+<p>Modelling the charge curve becomes important if you have limited charging slots (e.g. only a few hours a night) or you wish to make accurate use of the
+<a href="../customisation/#inverter-control-options">low power charging mode</a> (<strong>switch.predbat_set_charge_low_power</strong>).
+The YouTube video <a href="https://youtu.be/L2vY_Vj6pQg">charging curve and low power charging</a> explains how the curve works.</p>
+<p>If you pasted a curve logged by a Predbat version before the fix for <a href="https://github.com/springfall2008/batpred/issues/6183">#6183</a> and you use <strong>soc_percent</strong> with a <strong>battery_scaling</strong> below 1.0,
+it tapers too early (at battery_scaling 0.95, a taper that really starts at 91% was logged from about 87%): remove it and let the charge grid be learned.</p>
+<p>Example charging curve from a GivEnergy 9.5kWh battery with the latest firmware and Gen 1 inverter:</p>
+<pre><code class="language-yaml">  battery_charge_power_curve:
+    91 : 0.91
+    92 : 0.81
+    93 : 0.71
+    94 : 0.62
+    95 : 0.52
+    96 : 0.43
+    97 : 0.33
+    98 : 0.24
+    99 : 0.24
+    100 : 0.24
+</code></pre>
+<ul>
+<li>
+<p><strong>battery_discharge_power_curve</strong> - a tail-off in discharging at low SoC%, entered the same way as a series of steps of % of max discharge rate for each SoC percentage.</p>
+</li>
+<li>
+<p><strong>battery_charge_power_curve_default</strong> / <strong>battery_discharge_power_curve_default</strong> - used in place of the curve above when that curve is not set.</p>
+</li>
+</ul>
+<p>Example:</p>
+<pre><code class="language-yaml">  battery_discharge_power_curve_default:
+    10 : 0.85
+    9 : 0.75
+    8 : 0.65
+    7 : 0.55
+    6 : 0.45
+    5 : 0.35
+    4 : 0.25
+    3 : 0.15
+    2 : 0.10
+    1 : 0.05
+</code></pre>
+<p>For Predbat to learn the grids it needs historical Home Assistant data for <strong>status</strong>, <strong>charge_rate</strong> (and <strong>discharge_rate</strong>), <strong>battery_power</strong> (one per inverter, or a <a href="../apps-yaml-inverter/#power-data">site-wide sensor on the first</a>) and <strong>soc_percent</strong> or <strong>soc_kw</strong>,
+plus <strong>battery_temperature_history</strong> for the temperature dimension and <strong>grid_power</strong> to spot exports that did not reach the grid.
+If you have a GivEnergy inverter controlled through <a href="../apps-yaml-inverter/#rest-interface-inverter-control">GivTCP's REST API</a> with <code>givtcp_automatic</code> on (the default),
+Predbat points these at its own <code>predbat_givtcp_&lt;n&gt;_*</code> entities, which Home Assistant records, so there is nothing to add.
+With <code>givtcp_automatic: false</code> set them in <code>apps.yaml</code> yourself, e.g. for the first inverter:</p>
+<pre><code class="language-yaml">  charge_rate:
+    - number.predbat_givtcp_0_charge_rate
+  discharge_rate:
+    - number.predbat_givtcp_0_discharge_rate
+  battery_power:
+    - sensor.predbat_givtcp_0_battery_power
+  soc_kw:
+    - sensor.predbat_givtcp_0_soc_kw
+</code></pre>
+<h2 id="battery-temperature-curves">Battery temperature curves</h2>
+<p>Your battery's maximum charge and discharge rate can be impacted by cold weather. The rate grids learn this from your history when <strong>battery_temperature_history</strong> is set;
+you can also describe it in <code>apps.yaml</code>, as the fallback where there is no evidence (or what Predbat plans with when <strong>battery_rate_grid_auto</strong> is off).</p>
+<ul>
+<li>You must make sure battery_temperature is defined (one per inverter).</li>
+<li>Set <strong>battery_temperature_history</strong> to a sensor with history, this will be used to predict future temperatures based on past changes.
+  With more than one inverter you can give a list of sensors, one per battery: Predbat plans with their average, minute by minute,
+  leaving out any that read exactly 0 (a missing reading), and the rate grids learn from the same average</li>
+<li>Set <strong>battery_temperature_charge_curve</strong> to define the maximum charge rate in C which is a percentage of your battery capacity.</li>
+<li>Set <strong>battery_temperature_discharge_curve</strong> to define the maximum discharge rate in C which is a percentage of your battery capacity.</li>
+</ul>
+<p><strong>GivTCP users:</strong> GivTCP 3.6.13 renamed the battery stack temperature sensor from <code>sensor.givtcp_battery_stack_1_bms_temperature</code>
+to <code>sensor.givtcp_battery_stack_1_battery_temperature</code>, and the old sensor now reads 0. If your <code>apps.yaml</code> still uses the old name,
+Predbat predicts your battery at 0 °C and plans charging and discharging at the 0 °C rates in your temperature curves.
+Check the sensor in Home Assistant and update <strong>battery_temperature</strong> and <strong>battery_temperature_history</strong> to the new name.
+Predbat warns once (in the log and on its status) when the temperature history has read 0 for the last 24 hours.</p>
+<p>If you control your inverter through Predbat's <a href="../apps-yaml-inverter/#rest-interface-inverter-control">GivTCP REST interface</a> with <strong>givtcp_automatic</strong>
+left on, you do not need to set either: Predbat points <strong>battery_temperature</strong> and <strong>battery_temperature_history</strong> at its own
+<code>sensor.predbat_givtcp_&lt;n&gt;_battery_temperature</code>, read straight from GivTCP, and overrides any sensor you name for them.</p>
+<p>An example for GivEnergy Gen2 battery is below.</p>
+<p><em>Note</em> You must adjust the curve for your system.
+Degrees from -20 to 30 can be set; a reading warmer than 30 uses 30. A positive degree the curve does not set uses the 20 entry (or full rate if there is no 20 entry),
+and gaps below 0 will use 0 degrees, or the coldest degree the curve sets if it has no 0 entry. Do not leave gaps in the curve between 20 and 0.
+A reading of exactly 0 is treated as possibly missing (several integrations report a missing temperature as 0) and uses the 0 entry, or full rate if there is none;
+any other reading between -1 and 1 degrees uses the 1 (or -1) degree entry, and if that is not set, the 0 entry (or the coldest degree set) as for any reading below 1 degree.</p>
+<pre><code class="language-yaml">  # Battery temperature charge adjustment curve
+  # Specific in C which is a multiple of the battery capacity
+  # e.g. 0.33 C is 33% of the battery capacity
+  # values unspecified will be assumed to be 1.0 hence rate is capped by the max charge rate
+  battery_temperature_history: sensor.givtcp_battery_stack_1_battery_temperature
+  battery_temperature_charge_curve:
+    20: 0.50
+    19: 0.33
+    18: 0.33
+    17: 0.33
+    16: 0.33
+    15: 0.33
+    14: 0.33
+    13: 0.33
+    12: 0.33
+    11: 0.33
+    10: 0.25
+    9: 0.25
+    8: 0.25
+    7: 0.25
+    6: 0.25
+    5: 0.25
+    4: 0.25
+    3: 0.25
+    2: 0.25
+    1: 0.15
+    0: 0.00
+</code></pre>
+<p><code>battery_temperature_charge_curve_auto</code> has been replaced by the rate grids, which learn the charge and discharge rate by SoC and temperature together; remove it from <code>apps.yaml</code>.</p>
+<h2 id="weather-alert-system">Weather Alert System</h2>
+<p>Predbat can take data directly from the Meteo-Alarm feed and use it to trigger keeping your battery charged so you have power in the event of a power cut.</p>
+<p>Please look at the <a href="https://meteoalarm.org/">Meteo Alarm</a> for more details. The <code>apps.yaml</code> must be configured to select the URL for your country and the events you want Predbat to retain your battery level for.``</p>
+<pre><code class="language-yaml">  # Alert feeds - customise to your country, the alert types, severity and keep value
+  # Customise to your needs, delete the ones you don't want to trigger on - e.g. remove Amber, Moderate and Possible.
+  alerts:
+    url: &quot;https://feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-united-kingdom&quot;
+    event: &quot;(Amber|Yellow|Orange|Red).*(Wind|Snow|Fog|Rain|Thunderstorm|Avalanche|Frost|Heat|Coastal event|Flood|Forestfire|Ice|Low temperature|Storm|Tornado|Tsunami|Volcano|Wildfire)&quot;
+    severity: &quot;Moderate|Severe|Extreme&quot;
+    certainty: &quot;Possible|Likely|Expected&quot;
+    keep: 40
+</code></pre>
+<p>The event severity and certainty are all regular expressions and can be set to one or multiple values using regular expression syntax. Any unset values are ignored.</p>
+<p>Your location (from Home Assistant) is used to filter alerts that apply only to your area. If this does not work or if you want to change the location,
+you can also set <strong>latitude</strong> and <strong>longitude</strong> in the alerts section of the <code>apps.yaml</code>.</p>
+<p>Events that match the given criteria will try to keep your battery at the percentage level specified by keep (default 100%) during the entire event period.
+This works by using a much stronger version of best_soc_keep but only for that time period.</p>
+<p>Your Predbat status will also have [Alert] in it during the alert time period and the triangle alert symbol will show on your HTML plan for the time period of the alert.</p>
+<p>Predbat records details of any weather alerts in the entity <strong>sensor.predbat_alertfeed_status</strong> which has a state value of the textual description of the alert.  The entity has two attributes:</p>
+<ul>
+<li><strong>keep</strong> - set to the SoC keep percentage figure specified in <code>apps.yaml</code> (or the default 100) during the alert time period so can be used in an automation trigger if you want to take additional actions in Home Assistant</li>
+<li><strong>alerts</strong> - set to a list of dictionaries of details of any current or future alert events that match your alert criteria in <code>apps.yaml</code>.  Each list entry contains event severity, certainty, urgency, area, time period, title, etc.</li>
+</ul>
+<p><img alt="image" src="https://github.com/user-attachments/assets/4d1e0a59-c6f8-4fb1-9c89-51aedfa77755" /></p>
+<h2 id="triggers">Triggers</h2>
+<ul>
+<li><strong>export_triggers</strong> - The export trigger feature is useful to help trigger your own automation based on Predbat predicting in the plan
+that you will have spare solar energy that would be exported - this could happen if the battery is full or there is more predicted solar generation than can be charged into the battery.
+You can use the trigger in an automation, for example, you could turn on an immersion heater or the washing machine to consume the excess solar power.</li>
+</ul>
+<p>The triggers count export energy until the next active charge slot only.</p>
+<p>For each trigger give a name, the minutes of export needed, and the energy required in that time.</p>
+<p>Multiple triggers can be enabled by Predbat at once so in total you could use too much energy if multiple triggered automations all run.</p>
+<p>Each trigger specified in <code>apps.yaml</code> will create a Home Assistant entity called 'binary_sensor.predbat_export_trigger_<em>name</em>'
+which will be turned on when the predicted trigger conditions are valid.
+Connect this binary sensor to your automation to start whatever you want to trigger.</p>
+<p>Set the name for each trigger, the number of minutes of solar export you need, and the amount of energy in kWh you will need available during that period in apps.yaml:</p>
+<p>For example:</p>
+<pre><code class="language-yaml">  export_triggers:
+    - name: &quot;large&quot;
+      minutes: 60
+      energy: 1.0
+    - name: &quot;small&quot;
+      minutes: 15
+      energy: 0.25
+</code></pre>
+<p><strong>Note:</strong> Predbat will set an export trigger to On if in the plan it predicts that there will be more than the specified amount of excess solar energy over the specified time.<BR>
+In the example above, the 'large' trigger will be set to On for the 1-hour period where Predbat predicts that there will be a <em>total</em> of 1kWh of excess solar generation <em>over that period</em>.
+For clarity the trigger is not set based on actual excess solar generation or export.<BR>
+It should also be recognised that this prediction could be wrong; there could be less solar generation or more house load than was predicted in the plan.</p>
+<p>If you wish to trigger activities based on Predbat charging or discharging the battery rather than spare solar energy you can instead use the following binary sensors in Home Assistant:</p>
+<ul>
+<li>
+<p><strong>binary_sensor.predbat_charging</strong> - Will be <code>On</code> when the home battery is inside a charge slot (either being charged or being held at a level).
+Note that this does include charge freeze slots where the discharge rate is set to zero without charging the battery.</p>
+</li>
+<li>
+<p><strong>binary_sensor.predbat_exporting</strong> - Will be <code>On</code> when the home battery is inside a force discharge slot. This does not include
+discharge freeze slots where the charge rate is set to zero to export excess solar only.</p>
+</li>
+</ul>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../apps-yaml-forecasts/" class="btn btn-neutral float-left" title="apps.yaml: forecasts and rates"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../energy-rates/" class="btn btn-neutral float-right" title="Energy rates">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../apps-yaml-forecasts/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../energy-rates/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

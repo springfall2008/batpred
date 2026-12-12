@@ -1,0 +1,1417 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>apps.yaml settings - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "apps.yaml settings";
+        var mkdocs_page_input_path = "apps-yaml.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >apps.yaml</a>
+    <ul class="current">
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">apps.yaml settings</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#templates">Templates</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#warning-appsyaml-file-format">Warning! apps.yaml file format</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#configuration-items-entities-lists-and-regular-expressions">Configuration items, entities, lists and regular expressions</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#checking-your-appsyaml">Checking your apps.yaml</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#storing-secrets">Storing secrets</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#using-secretsyaml">Using secrets.yaml</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#referencing-secrets-in-appsyaml">Referencing secrets in apps.yaml</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#benefits-of-using-secrets">Benefits of using secrets</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#redaction-in-logs-and-debug-files">Redaction in logs and debug files</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#basics">Basics</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#prefix">prefix</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#timezone">timezone</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#currency_symbols">currency_symbols</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#currency_scale">currency_scale</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#template">template</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#home-assistant-connection">Home Assistant connection</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#threads">threads</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#log_count">log_count</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#enable_coarse_fine_levels">enable_coarse_fine_levels</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#prediction_kernel_enable">prediction_kernel_enable</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#web-interface">Web interface</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#notify_devices">notify_devices</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#days_previous">days_previous</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#forecast_hours">forecast_hours</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#marginal_forecast_hours">marginal_forecast_hours</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#plan_random_delay">plan_random_delay</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#predbat_repository">predbat_repository</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#predbat_branch">predbat_branch</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#appsyaml-inverter-settings">apps.yaml: inverter settings</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#historical-data">Historical data</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#data-from-home-assistant">Data from Home Assistant</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#givenergy-cloud-data">GivEnergy Cloud Data</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#givenergy-cloud-controls">GivEnergy Cloud controls</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#load-filtering">Load filtering</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#iboost-energy">iBoost energy</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#appsyaml-forecasts-and-rates">apps.yaml: forecasts and rates</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#car-charging-integration">Car Charging Integration</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#myenergi-integration">myenergi Integration</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#ai-chat-agent">AI Chat Agent</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#reaching-ollama-from-predbat">Reaching Ollama from Predbat</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#ollama-cloud">Ollama Cloud</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#system-context">System context</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#appsyaml-advanced-settings">apps.yaml: advanced settings</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#understanding-how-days_previous-works">Understanding how days_previous works</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#use-the-modern-interface">Use the modern interface</a>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">apps.yaml</li>
+      <li class="breadcrumb-item active">apps.yaml settings</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="appsyaml-settings">apps.yaml settings</h1>
+<p>The basic Predbat configuration is defined in the <code>apps.yaml</code> file.</p>
+<p>Depending on how you installed Predbat the <code>apps.yaml</code> file will be held in one of three different directories in Home Assistant:</p>
+<ul>
+<li>
+<p>if you have used the <a href="../install/#predbat-app-install">Predbat app installation method</a>, <code>apps.yaml</code> will be in the directory <code>/app_configs/6adb4f0d_predbat</code>,</p>
+</li>
+<li>
+<p>with the deprecated <a href="../install/#predbat-installation-into-appdaemon">HACS, Appdaemon app then Predbat installation method</a>, it's in <code>/config/appdaemon/apps/batpred/config/</code>, or</p>
+</li>
+<li>
+<p>if the deprecated combined AppDaemon/Predbat app installation method was used, it's in <code>/app_configs/46f69597_appdaemon-predbat/apps</code>.</p>
+</li>
+</ul>
+<p>You will need to use a file editor within Home Assistant (e.g. either the File editor or Studio Code Server apps)
+to edit the <code>apps.yaml</code> file - see <a href="../install/#editing-configuration-files-in-home-assistant">editing configuration files within Home Assistant</a> if you need to install an editor.</p>
+<p>This section of the documentation describes what the different configuration items in <code>apps.yaml</code> do.</p>
+<p>When you edit <code>apps.yaml</code>, the change will automatically be detected and Predbat will be reloaded with the updated file.
+You don't need to restart Predbat app for your edits to take effect.</p>
+<h2 id="templates">Templates</h2>
+<p>You can find template configurations in the following location: <a href="https://github.com/springfall2008/batpred/tree/main/templates">https://github.com/springfall2008/batpred/tree/main/templates</a></p>
+<p>The GivEnergy GivTCP template will be installed by default. It is set up for <a href="../apps-yaml-inverter/#rest-interface-inverter-control">GivTCP's REST API</a>, from which Predbat configures your inverter itself.
+If you are not using GivTCP please copy <a href="../inverter-setup/">the correct template for your inverter</a> into the directory
+where your <code>apps.yaml</code> is stored, replacing the existing <code>apps.yaml</code> file, and modify it from there.</p>
+<p>Please read <a href="../inverter-setup/">Inverter Setup</a> for inverter control software and details of setting <code>apps.yaml</code> for non-GivEnergy inverters.</p>
+<h2 id="warning-appsyaml-file-format">Warning! apps.yaml file format</h2>
+<p>When editing the <code>apps.yaml</code> file you must ensure that the file remains correctly formatted.  YAML files are especially finicky about how the file contents are indented
+and it's very easy to end up with an incorrectly formatted file that will cause problems for Predbat.</p>
+<p>The <a href="https://www.youtube.com/watch?v=nETF43QJebA">YAML Basics from This Smart Home</a> is a good introduction video to how YAML should be correctly structured but as a brief introduction:</p>
+<p>At the start of the <code>apps.yaml</code> file is the Predbat module definition:</p>
+<pre><code class="language-yaml">pred_bat:
+  module: predbat
+  class: PredBat
+</code></pre>
+<p>YAML can be thought of as a tree structure with 'pred_bat' at the top of the tree and everything else, e.g. 'module' and 'class' being children of the pred_bat tree.</p>
+<p>Each child entry must be indented by two spaces under the parent it follows, so 'module' and 'class' are thus children of 'pred_bat'.</p>
+<p>The YAML file consists of configuration item, a colon, and then the configuration value, for example, timezone is a child configuration item under the over-arching 'pred_bat' parent:</p>
+<pre><code class="language-yaml">  timezone: Europe/London
+</code></pre>
+<p>If the configuration item is a list of values, each of the list values appears on a new line, indented by a further two spaces, a dash, and then the value.
+For example, car_charging_response is a child of 'pred_bat' and consists of two values, 'yes' and 'no':</p>
+<pre><code class="language-yaml">  car_charging_now_response:
+    - 'yes'
+    - 'on'
+</code></pre>
+<p>Child entries can have children of their own, so for example rates_import_override is a child of the overarching 'pred_bat', and it has children configuration items of its own being 'start', 'end' and 'rate':</p>
+<pre><code class="language-yaml">  rates_import_override:
+    - start: '13:00:00'
+      end: '14:00:00'
+      rate: 0
+</code></pre>
+<p>The indentation of children being two spaces indented from their parents and there being two spaces before the dash are especially critical. It's easy to mis-edit and have one or three spaces which isn't valid YAML.</p>
+<p>CAUTION: If you are configuring a child entry with children of its own, then the sub-children all follow under a single hyphen and  must NOT be individually hyphenated.  i.e.:</p>
+<pre><code class="language-yaml">forecast_solar:
+  - postcode: SW1A 2AB
+  - kwp: 4.0
+  - azimuth: 148
+  - declination: 30
+  - efficiency: 0.90
+</code></pre>
+<p>Is invalid YAML for Predbat, it must be entered as:</p>
+<pre><code class="language-yaml">forecast_solar:
+  - postcode: SW1A 2AB
+    kwp: 4.0
+    azimuth: 148
+    declination: 30
+    efficiency: 0.90
+</code></pre>
+<p>NB: the sequence of entries in <code>apps.yaml</code> doesn't matter, as long as the YAML itself is structured correctly you can move things and edit things anywhere in the file.</p>
+<h2 id="configuration-items-entities-lists-and-regular-expressions">Configuration items, entities, lists and regular expressions</h2>
+<p>In the <code>apps.yaml</code> template you will see different configuration entries for Predbat:</p>
+<ul>
+<li>There are entries setting the Predbat configuration item to a fixed value, e.g.:</li>
+</ul>
+<pre><code class="language-yaml">  template: true
+
+  load_filter_threshold: 30
+</code></pre>
+<p>sets the configuration item <strong>template</strong> to the value <code>true</code> and <strong>load_filter_threshold</strong> to the value <code>30</code>.</p>
+<ul>
+<li>Entries where the Predbat configuration item is set to point to a Home Assistant sensor name, e.g.:</li>
+</ul>
+<pre><code class="language-yaml">  battery_temperature_history: sensor.givtcp_battery_stack_1_battery_temperature
+</code></pre>
+<p>sets the configuration item <strong>battery_temperature_history</strong> to the Home Assistant sensor name <code>sensor.givtcp_battery_stack_1_battery_temperature</code>.  You should verify that the sensor name is correct and matches your HA setup.</p>
+<ul>
+<li>Entries where the Predbat configuration item is a list of values, e.g.:</li>
+</ul>
+<pre><code class="language-yaml">  givtcp_rest:
+    - 'http://homeassistant.local:6345'
+    - 'http://homeassistant.local:6346'
+</code></pre>
+<p>note the list items appear on separate lines beneath the configuration item name, with each entry being indented by two spaces, a dash, a space and then the configuration value.</p>
+<ul>
+<li>Entries where the Predbat configuration item includes a variable name set earlier in <code>apps.yaml</code> that is then expanded, e.g.:</li>
+</ul>
+<pre><code class="language-yaml">  dno_region: &quot;A&quot;
+  compare_list:
+    - id: 'igo_fixed'
+      name: 'Intelligent GO import/Fixed export'
+      rates_import_octopus_url: 'https://api.oegb-kraken.energy/v1/products/INTELLI-VAR-24-10-29/electricity-tariffs/E-1R-INTELLI-VAR-24-10-29-{dno_region}/standard-unit-rates/'
+      rates_export_octopus_url: 'https://api.oegb-kraken.energy/v1/products/OUTGOING-VAR-24-10-26/electricity-tariffs/E-1R-OUTGOING-VAR-24-10-26-{dno_region}/standard-unit-rates/'
+</code></pre>
+<p>the configuration item <strong>dno_region</strong> is firstly set to <code>A</code> and then that region name is expanded in the configuration of the Octopus URL's.</p>
+<ul>
+<li>Entries that are regular expressions that are used to link Predbat to Home Assistant entity names where the entity name isn't precisely known.  They're used for example for connecting Predbat to the Solcast integration where the sensor names may vary, and to the Octopus integration where the sensor names contain your account id or MPAN (and are thus not fixed):</li>
+</ul>
+<pre><code class="language-yaml">  metric_octopus_import: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_rate)'
+</code></pre>
+<p>in this configuration item, the 're:()' denotes a regular expression and <strong>metric_octopus_import</strong> will be set to a Home Assistant sensor name that:</p>
+<ul>
+<li>starts with 'sensor.'</li>
+<li>then optionally next contains 'octopus_energy_'</li>
+<li>then has to contain 'electricity_'</li>
+<li>then contains a string of numbers and letters (that's the <code>[0-9a-z]</code> bit) followed by an underscore, another string of numbers and letters</li>
+<li>and finally ends with '_current_rate'</li>
+</ul>
+<p>As another example, the configuration entry for the Solcast day 3 forecast follows the same approach of matching a sensor name that starts with 'sensor.', has an optional 'solcast_', an optional 'pv_forecast_', then has 'forecast_' and must end with either 'day_3' or 'd3':</p>
+<pre><code class="language-yaml">  pv_forecast_d3: re:(sensor.(solcast_|)(pv_forecast_|)forecast_(day_3|d3))
+</code></pre>
+<h2 id="checking-your-appsyaml">Checking your apps.yaml</h2>
+<p>Syntax errors will be highlighted by the Home Assistant editor or via other YAML-aware editors such as VSCode.</p>
+<p>Once you have completed your <code>apps.yaml</code> and started Predbat you may want to open the Predbat Web Interface and click on 'Apps' at the top. Review any items shown
+in a red background as those do not match (it's okay for a 2nd inverter not to match if you only have one configured). Regular expressions that do not
+match can be ignored if you are not supporting that feature (e.g. Car SoC if you don't have a car).</p>
+<p>As an example these do not match and are shown in the web interface in red, I'm ignoring them as I only have one inverter and I'm using
+the Predbat internal Solcast rather than the external integration:</p>
+<p><img alt="image" src="https://github.com/user-attachments/assets/0eda352c-c6fc-459c-abda-5c0de0b2372b" /></p>
+<h2 id="storing-secrets">Storing secrets</h2>
+<p>Predbat supports the Home Assistant <a href="https://www.home-assistant.io/docs/configuration/secrets/">secrets mechanism</a> for storing sensitive information like API keys, passwords, and tokens.</p>
+<h3 id="using-secretsyaml">Using secrets.yaml</h3>
+<p>Create a <code>secrets.yaml</code> file in one of these locations (checked in order, only the first one is read):</p>
+<ol>
+<li>Path specified in <code>PREDBAT_SECRETS_FILE</code> environment variable</li>
+<li><code>secrets.yaml</code> in the same directory as your <code>apps.yaml</code></li>
+<li><code>/homeassistant/secrets.yaml</code> (standard Home Assistant location)</li>
+</ol>
+<p>The <code>secrets.yaml</code> file contains key-value pairs of your secrets, e.g.:</p>
+<pre><code class="language-yaml">octopus_api_key: &quot;sk_live_abc123xyz...&quot;
+solcast_api_key: &quot;def456uvw...&quot;
+</code></pre>
+<h3 id="referencing-secrets-in-appsyaml">Referencing secrets in apps.yaml</h3>
+<p>Use the <code>!secret</code> tag followed by the secret key name in your <code>apps.yaml</code>. You only need to enter the keys you are using:</p>
+<pre><code class="language-yaml">pred_bat:
+  module: predbat
+  class: PredBat
+
+  ha_key: !secret ha_key  # Home Assistant Long-Lived Access Token
+  octopus_api_key: !secret octopus_api_key  # Octopus API key (if using Octopus direct)
+  solcast_api_key: !secret solcast_api_key  # Solcast API key (if using Solcast direct)
+  forecast_solar:
+    - api_key: !secret forecast_solar_api_key  # Forecast.solar API key, per array (if using a paid Forecast.solar account)
+  ge_cloud_key: !secret ge_cloud_key  # GivEnergy API key (if using GE Cloud)
+  fox_key: !secret fox_key  # Fox ESS API key and username (if using Fox Cloud)
+  myenergi_api_key: !secret myenergi_api_key  # myenergi API key (if using the myenergi direct transport)
+  deye_app_id: !secret deye_app_id  # DeyeCloud developer app id (if using DEYE Cloud)
+  deye_app_secret: !secret deye_app_secret  # DeyeCloud developer app secret (if using DEYE Cloud)
+  deye_username: !secret deye_username  # DeyeCloud account e-mail/username (if using DEYE Cloud)
+  deye_password: !secret deye_password  # DeyeCloud account password (if using DEYE Cloud)
+  enphase_username: !secret enphase_username  # Enphase Enlighten account e-mail (if using Enphase Cloud)
+  enphase_password: !secret enphase_password  # Enphase Enlighten account password (if using Enphase Cloud)
+  enphase_site_id: !secret enphase_site_id  # Enphase Enlighten site id, optional (if using Enphase Cloud)
+  enphase_automatic: True  # Automatically configure Predbat inverter settings (if using Enphase Cloud)
+  enphase_automatic_ignore_pv: False  # Skip PV sensors during automatic configuration (if using Enphase Cloud)
+  axle_api_key: !secret axle_api_key  # Axle API key (if using Axle VPP)
+  kraken_key: !secret kraken_key  # Kraken API key (if using Kraken component)
+  kraken_password: !secret kraken_password  # Kraken password (if using Kraken component)
+  solis_api_key: !secret solis_api_key  # Solis Cloud API key (if using Solis Cloud)
+  solis_api_secret: !secret solis_api_secret  # Solis Cloud API secret (if using Solis Cloud)
+  solax_client_id: !secret solax_client_id  # SolaX Cloud client id (if using SolaX Cloud)
+  solax_client_secret: !secret solax_client_secret  # SolaX Cloud client secret (if using SolaX Cloud)
+  sunsynk_username: !secret sunsynk_username  # Sunsynk Connect e-mail (if using Sunsynk Cloud)
+  sunsynk_password: !secret sunsynk_password  # Sunsynk Connect password (if using Sunsynk Cloud)
+  sigenergy_app_key: !secret sigenergy_app_key  # Sigenergy app key (if using Sigenergy Cloud)
+  sigenergy_app_secret: !secret sigenergy_app_secret  # Sigenergy app secret (if using Sigenergy Cloud)
+  sigenergy_ca_pem: !secret sigenergy_ca_pem  # Sigenergy CA certificate (if using Sigenergy Cloud)
+  sigenergy_client_pem: !secret sigenergy_client_pem  # Sigenergy client certificate (if using Sigenergy Cloud)
+  sigenergy_client_key: !secret sigenergy_client_key  # Sigenergy client private key (if using Sigenergy Cloud)
+  alphaess_app_id: !secret alphaess_app_id  # AlphaESS developer AppID (if using AlphaESS Cloud)
+  alphaess_app_secret: !secret alphaess_app_secret  # AlphaESS developer AppSecret (if using AlphaESS Cloud)
+  teslemetry_key: !secret teslemetry_key  # Teslemetry token (if using Teslemetry)
+  ohme_login: !secret ohme_login  # Ohme account e-mail (if using Ohme direct)
+  ohme_password: !secret ohme_password  # Ohme account password (if using Ohme direct)
+  wallbox_username: !secret wallbox_username  # Wallbox account e-mail (if using Wallbox direct)
+  wallbox_password: !secret wallbox_password  # Wallbox account password (if using Wallbox direct)
+  hypervolt_username: !secret hypervolt_username  # Hypervolt account e-mail (if using Hypervolt direct)
+  hypervolt_password: !secret hypervolt_password  # Hypervolt account password (if using Hypervolt direct)
+</code></pre>
+<p>If a credential-like value (matching a key name containing <code>_key</code>, <code>password</code>, <code>secret</code> or <code>token</code>) is found written directly in <code>apps.yaml</code> instead of via <code>!secret</code>, Predbat logs a warning and lists the affected item(s) on the <a href="../web-interface/">web interface</a> apps.yaml page. This is a warning rather than a validation error - the configuration still works, but moving the value into <code>secrets.yaml</code> keeps it out of <code>apps.yaml</code>, which is more likely to end up shared, backed up or attached to a bug report.</p>
+<p>When Predbat loads, it will automatically replace <code>!secret octopus_api_key</code> with the actual value from <code>secrets.yaml</code>.</p>
+<p>If a secret is referenced in <code>apps.yaml</code> but not found in <code>secrets.yaml</code>, Predbat will log a warning and the configuration item will be set to <code>None</code>.</p>
+<h3 id="benefits-of-using-secrets">Benefits of using secrets</h3>
+<ul>
+<li>Keeps sensitive information separate from configuration files</li>
+<li>Makes it safer to share your <code>apps.yaml</code> for troubleshooting</li>
+<li>All secrets stored in one centralized location</li>
+<li>Compatible with Home Assistant's secrets system</li>
+</ul>
+<h3 id="redaction-in-logs-and-debug-files">Redaction in logs and debug files</h3>
+<p>Credential values - whether stored in <code>secrets.yaml</code> and referenced with <code>!secret</code>, or written directly in <code>apps.yaml</code> - are masked wherever Predbat writes them out: <code>predbat.log</code>, a <code>predbat_debug_*.yaml</code> file, and the apps.yaml downloads on the <a href="../web-interface/">web interface</a>. This happens at the point each line is written, not only when a file is later downloaded, so the on-disk files themselves never carry the plaintext value - including if you copy <code>predbat.log</code> directly off a Samba share rather than downloading it through Predbat.</p>
+<p>A masked value appears with a label naming which credential it was, e.g. <code>&lt;octopus_api_key&gt;</code>, rather than a generic placeholder, so a log line stays useful for diagnosing a problem without ever showing the value itself.</p>
+<h4 id="redact_strings-and-redact_strings_labelled">redact_strings and redact_strings_labelled</h4>
+<p>Predbat can only recognise a value as a credential by its <code>apps.yaml</code> key name (<code>_key</code>, <code>password</code>, <code>secret</code>, <code>token</code>) or from the list of account/meter/serial-number-style identifiers it knows about internally. It has no way to know that a value coming from a third-party Home Assistant integration - an MPAN embedded in a sensor's <code>entity_id</code> or attributes, say - is sensitive. For anything like that, list the value yourself, preferably with <code>redact_strings_labelled</code> - a name -&gt; value mapping, so the masked line reads with your own label instead of a generic one:</p>
+<pre><code class="language-yaml">pred_bat:
+  redact_strings_labelled:
+    my_mpan: &quot;1234567890123&quot;  # e.g. an MPAN surfaced by a third-party integration
+</code></pre>
+<p>That masks as <code>&lt;my_mpan&gt;</code> wherever it appears. If you don't need a label, <code>redact_strings</code> is a bare list instead:</p>
+<pre><code class="language-yaml">pred_bat:
+  redact_strings:
+    - &quot;1234567890123&quot;
+</code></pre>
+<p>Each entry there is masked generically as <code>&lt;redact_strings&gt;</code>. As with any other credential, you can reference a <code>!secret</code> here too rather than writing the value inline. Both settings are themselves masked wholesale if they ever appear in a debug dump, so the denylist doesn't leak the very values (or, for the labelled form, the label names) it exists to hide.</p>
+<h2 id="basics">Basics</h2>
+<p>Basic configuration items</p>
+<h3 id="prefix">prefix</h3>
+<p>Set to the prefix name to be used for all entities that Predbat creates in Home Assistant. Default 'predbat'. Unlikely that you will need to change this.</p>
+<pre><code class="language-yaml">prefix: predbat
+</code></pre>
+<h3 id="timezone">timezone</h3>
+<p>Set to your local timezone, the default is Europe/London. It must be set to a
+<a href="https://gist.github.com/heyalexej/8bf688fd67d7199be4a1682b3eec7568">valid Python time zone for your location</a></p>
+<pre><code class="language-yaml">timezone: Europe/London
+</code></pre>
+<h3 id="currency_symbols">currency_symbols</h3>
+<p>Sets your symbol to use for your main currency e.g. £, € or $ and for 1/100th unit e.g. p or c. You must define both currency_symbol entries.</p>
+<pre><code class="language-yaml">  currency_symbols:
+    - '£'
+    - 'p'
+</code></pre>
+<h3 id="currency_scale">currency_scale</h3>
+<p>Optional, default 1. Predbat plans in your minor currency unit (pence, cents, øre, haléř...), and the ranges of its money settings,
+such as <strong>input_number.predbat_metric_min_improvement_export</strong>, were chosen in pence.
+If your minor unit is worth much less than a penny the top of those ranges can be too small to be a useful threshold,
+e.g. the 50 limit on the metric_min_improvement settings is only 0.50 CZK.</p>
+<p>Set <code>currency_scale</code> to roughly how many of your minor units make one penny, and the minimum and maximum of every setting measured in your minor unit
+(the <code>p</code>, <code>p/kWh</code> and <code>p/kg</code> settings) is multiplied by it when Predbat starts, e.g. for Czech koruna (about 29 haléř to the penny):</p>
+<pre><code class="language-yaml">  currency_scale: 29
+</code></pre>
+<p>Only the ranges change. The defaults and the values you have already set stay as they are, so you still need to raise the thresholds yourself
+to what suits you - multiplying the defaults by the same factor is a good starting point.
+Values below 1 are ignored, as they would narrow the ranges and cut back settings you have already made.</p>
+<h3 id="template">template</h3>
+<p>Initially set to <code>true</code>, this is used to stop Predbat from operating until you have finished configuring your <code>apps.yaml</code>.
+Once you have made all other required changes to <code>apps.yaml</code> this line should be deleted or commented out:</p>
+<pre><code class="language-yaml">  template: true
+</code></pre>
+<h3 id="home-assistant-connection">Home Assistant connection</h3>
+<p>Predbat talks directly to Home Assistant.</p>
+<p>If you are using a standard Predbat app then this will be automatic and you should normally not need to set this.
+If you find you get issues where Predbat cannot communicate with Home Assistant after running for a long period of time and you get web socket errors, then creating a HA access key as described below can resolve this.</p>
+<p>If you run Predbat in a Docker container then you will need to set the URL or IP address of Home Assistant and an access key.</p>
+<p>The access key is a long-lived security access token you can create inside Home Assistant:</p>
+<ul>
+<li>Click on your user initials (bottom left) in HA;</li>
+<li>Click the Security tab</li>
+<li>Scroll to the bottom of the security screen and under 'Long-lived Access tokens', click 'Create Token' then copy the generated access token into ha_key in apps.yaml</li>
+</ul>
+<p><img alt="image" src="https://github.com/springfall2008/batpred/assets/48591903/da5916ce-4630-49b4-a265-81e8e010ff86" /></p>
+<pre><code class="language-yaml">  ha_url: 'http://homeassistant.local:8123'
+  ha_key: !secret ha_key
+</code></pre>
+<p>Keep <code>ha_key</code> in <code>secrets.yaml</code> rather than in <code>apps.yaml</code> - see <a href="#storing-secrets">Storing secrets</a>.</p>
+<p><em>TIP:</em> You can replace <em>homeassistant.local</em> with the IP address of your Home Assistant server if you have it set to a fixed IP address.
+This will remove the need for a DNS lookup of the IP address every time Predbat talks to Home Assistant and may improve reliability as a result.</p>
+<h3 id="threads">threads</h3>
+<p>If defined sets the number of threads to use during plan calculation, the default is 'auto' which will use the same number of threads as you have CPUs in your system.</p>
+<p>Predbat batches each group of simulations into a single call to the C++ prediction kernel, which then
+spreads them across this many threads. Results do not depend on the thread count - the same plan is
+produced at any setting - so this only trades CPU for planning time.</p>
+<p>Valid values are:</p>
+<ul>
+<li>'auto' - Use the same number of threads as your CPU count</li>
+<li>'0' - Clamped up to a single kernel thread, i.e. each batch is simulated serially</li>
+<li>'N' - Use N threads, recommended values are between 2 and 8</li>
+</ul>
+<pre><code class="language-yaml">  threads: auto
+</code></pre>
+<h3 id="log_count">log_count</h3>
+<p>Sets how many Predbat log files to keep, including the live <code>predbat.log</code>. The default is 10, so
+<code>predbat.log</code> plus nine rotated copies. Valid values are 2 to 100.</p>
+<p>Predbat rotates the log when it reaches 10MB: <code>predbat.log</code> becomes <code>predbat.01.log</code>, the old
+<code>predbat.01.log</code> becomes <code>predbat.02.log</code>, and so on, with anything past <code>log_count</code> deleted.
+Raising this keeps more history at the cost of disk space - each file can reach 10MB, so
+<code>log_count: 100</code> can use around 1GB.</p>
+<p>Rotated logs are numbered with two digits (<code>predbat.01.log</code> through <code>predbat.99.log</code>) so that a
+directory listing sorts them in rotation order. Older Predbat versions used single digits
+(<code>predbat.1.log</code>); those files are still read, and are renamed to the two-digit form as they
+rotate, so nothing is lost on upgrade and no manual clean-up is needed.</p>
+<pre><code class="language-yaml">  log_count: 10
+</code></pre>
+<h3 id="enable_coarse_fine_levels">enable_coarse_fine_levels</h3>
+<p>Controls the two-pass coarse/fine optimisation algorithm for improved planning performance. The default is <code>true</code> (enabled).</p>
+<p>When enabled, Predbat uses a two-pass optimisation strategy:</p>
+<ul>
+<li><strong>Coarse pass</strong>: Quickly evaluates a reduced set of slot length combinations to identify approximately optimal charge/export window sizes</li>
+<li><strong>Fine pass</strong>: Refines the search by focusing only on slot lengths near those identified as optimal</li>
+</ul>
+<p>This significantly reduces planning time while maintaining near-optimal results. You can disable this by setting it to false if needed.</p>
+<pre><code class="language-yaml">  enable_coarse_fine_levels: true
+</code></pre>
+<h3 id="prediction_kernel_enable">prediction_kernel_enable</h3>
+<p>Enables a compiled C++ prediction kernel that replaces Predbat's Python simulation engine for the vast majority of the scenario evaluations run during planning, giving a significant (several-times) speedup with identical results.</p>
+<p>The default is <code>true</code> but if it fails to load the correct binary it will automatically fall back to the python version. It can be disabled in the event of a problem with:</p>
+<pre><code class="language-yaml">  prediction_kernel_enable: false
+</code></pre>
+<p>Notes:</p>
+<ul>
+<li>This is an <code>apps.yaml</code>-only setting - there is no HA switch for it.</li>
+<li>Predbat automatically falls back to the Python engine if the compiled kernel isn't available for your system's CPU architecture, so it is always safe to enable.</li>
+<li>Predbat logs its status once per plan cycle, e.g. <code>Prediction kernel: enabled and active (...)</code> or <code>Prediction kernel: enabled but NOT available (...) - falling back to the Python engine</code> - check your Predbat log if you enable this and want to confirm it's actually being used.</li>
+<li>Results are bit-for-bit identical to the Python engine; this option only affects performance, not the plan produced.</li>
+</ul>
+<h3 id="web-interface">Web interface</h3>
+<p>Docker users can change the web port for the Predbat web interface by setting <strong>web_port</strong> to a new port number. The default port of 5052 must always be used for the Predbat app.</p>
+<pre><code class="language-yaml">  web_port: 5052
+</code></pre>
+<p>If you do not use the web interface you can turn it off entirely by setting <strong>web_enable</strong> to <code>false</code>. Predbat then does not start the web server or open its port, so nothing on your network can reach it.</p>
+<pre><code class="language-yaml">  web_enable: false
+</code></pre>
+<ul>
+<li>The default is <code>true</code>, and leaving it out keeps the web interface on.</li>
+<li>With the web interface off the Predbat app's <strong>Open Web UI</strong> button and its Home Assistant sidebar panel stop working, as they open this same web interface. Remove the setting (or set it back to <code>true</code>) and restart Predbat to turn it on again.</li>
+<li>The MCP server (<code>mcp_enable</code>) is separate and is not affected.</li>
+</ul>
+<p>To stop accidental changes to your settings from the web interface (for example from other devices on your network) you can set a username and password with <strong>web_username</strong> and <strong>web_password</strong>.
+It is best to keep the password in <code>secrets.yaml</code>:</p>
+<pre><code class="language-yaml">  web_username: admin
+  web_password: !secret web_password
+</code></pre>
+<p>When both are set the browser asks for a login before it will open the WhatIf, Chat, Settings (Apps, Config, Components, Editor) and Advanced (Discovery, Browse, Internals, Kraken API Key) pages, the debug and download pages, or save any change (plan and rate overrides, restarts and so on).
+The views that only show data (Dash, Metrics, Plan, Charts, Entities, Compare and Log) can still be opened without a login.
+There is a single login with no different levels of access.</p>
+<ul>
+<li>The login is HTTP Basic authentication, which is not encrypted, so on a network you do not trust put the web interface behind an HTTPS reverse proxy.</li>
+<li>The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, so a malicious web page you visit in the same browser could still submit a change (cross-site request forgery). Only a proxy with token-based authentication, or not exposing the web interface at all, closes that.</li>
+<li>If only one of the two is set then every protected page is refused until you set the other.</li>
+<li>Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.</li>
+<li>The <code>/api/ping</code>, <code>/api/status</code>, <code>/api/state</code> (read), <code>/api/log</code>, <code>/api/entities</code> and <code>/metrics</code> data endpoints are not protected, nor is the <code>/images</code> route.</li>
+<li>The <code>/api/login</code> request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.</li>
+<li>Pages added by plugins are only protected for changes (POST), not for viewing.</li>
+</ul>
+<h3 id="notify_devices">notify_devices</h3>
+<p>A list of device names to notify when Predbat sends a notification. The default is just 'notify' which contacts all mobile devices</p>
+<pre><code class="language-yaml">  notify_devices:
+    - mobile_app_treforsiphone12_2
+</code></pre>
+<h3 id="days_previous">days_previous</h3>
+<p>Predbat needs to know what your likely future house load will be to set and manage the battery level to support it.
+days_previous defines a list (which has to be entered as one entry per line) of the previous days of historical house load that are to be used to predict your future daily load.<BR>
+By default, <a href="#days_previous_auto-weighted-historical-load-forecast">days_previous_auto</a> is enabled, in which case days_previous only sets the size (in days) of the history window that's searched - see below for details.
+If you disable days_previous_auto, it's recommended that you set days_previous so Predbat calculates an average house load using multiple days' history so that 'unusual' load activity (e.g. saving sessions, "big washing day", etc) get averaged out.</p>
+<p>For example, with days_previous_auto disabled, if you want Predbat to average house load for the past week:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 2
+    - 3
+    - 4
+    - 5
+    - 6
+    - 7
+    - 8
+</code></pre>
+<p>Or if you want Predbat to take the average of the same day for the last two weeks:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 7
+    - 14
+</code></pre>
+<p>Or to just assume that house load on a particular day is the same as the same day of last week (not recommended):</p>
+<pre><code class="language-yaml">  days_previous:
+    - 7
+</code></pre>
+<p>Further details and worked examples of <a href="#understanding-how-days_previous-works">how days_previous works</a> are covered at the end of this document.</p>
+<h4 id="days_previous_auto-weighted-historical-load-forecast">days_previous_auto (weighted historical load forecast)</h4>
+<p><strong>days_previous_auto</strong> switches house-load prediction from the fixed list/weighting approach above to a
+weighted-bucket forecast, and is <code>True</code> by default:</p>
+<pre><code class="language-yaml">  days_previous_auto: True
+</code></pre>
+<p>Set it to <code>False</code> in <code>apps.yaml</code> if you want to go back to the fixed <strong>days_previous</strong>/<strong>days_previous_weight</strong>
+averaging described above:</p>
+<pre><code class="language-yaml">  days_previous_auto: False
+</code></pre>
+<p>In this mode Predbat ignores the fixed averaging and instead builds a forward load forecast from <strong>all</strong> of
+the load history within the search window (without padding when fewer days exist). The window is taken from
+<code>max(days_previous)</code>, or 7 days when <code>days_previous</code> is not set, capped at 30 days. This is more robust when
+there are gaps in your history or when your usage pattern has changed (for example when returning from
+holiday), because it no longer depends on a small number of specific days all being present and
+representative.</p>
+<p>Each historical 5-minute sample is combined into a weighted average for the matching time-of-day. Only samples
+whose <a href="../customisation/#holiday-mode">holiday mode</a> state matches that of the day being predicted are averaged
+at all - a sample recorded while you were away tells you nothing about a day you are at home, and vice versa.
+The historical holiday state is reconstructed from the recorded history of <code>holiday_days_left</code>, and is matched
+per 5-minute sample rather than per whole day, so switching holiday mode on or off mid-day is handled correctly.</p>
+<p>The weight of each matching sample is the product of two factors:</p>
+<ul>
+<li><strong>Weekday</strong> - 1.0 if the historical day is the same day of the week as today; 0.7 if it is a different day
+  but both are weekdays or both are weekend days; 0.5 if one is a weekday and the other a weekend day. This
+  is held at 1.0 between two holiday days, as holiday load has no weekday pattern to match.</li>
+<li><strong>Age</strong> - 0.9 for yesterday, reducing by 0.03 per day down to a floor of 0.1 (reached after about a
+  month), so recent days count for more.</li>
+</ul>
+<p>The holiday state is evaluated for the day each forecast slot falls on, not just for today, so the day you
+travel home is planned against your normal load even while you are still away.</p>
+<p>If a time-of-day has no matching history at all - the first 24 hours of a holiday, or a return from a holiday
+longer than the search window - Predbat falls back to the weighted average of every day, scaled by
+<a href="../customisation/#holiday-mode"><strong>input_number.predbat_holiday_load_scaling</strong></a> (or divided by it when you are
+back home). This is what makes holiday mode act from the moment you switch it on, rather than waiting a day
+for holiday history to accumulate.</p>
+<p>Buckets with no recorded data (zero) are ignored entirely so gaps in the history do not drag the estimate
+down.</p>
+<p>On a new install, some times of day won't have been recorded on any previous day yet - for example the hours
+before Predbat was installed part-way through yesterday, or every hour when it was installed today. For those
+times Predbat uses today's load instead, so you don't have to wait for a full day of history:</p>
+<ul>
+<li>If that time of day has already passed today, today's load at that time is used. This is how tonight's
+  forecast picks up this morning's overnight load.</li>
+<li>Otherwise, once at least an hour has been recorded, the average of all the load recorded so far is used.
+  The first hours after an install may not be typical of the whole day, but this is a better guess than base
+  load and it improves every cycle.</li>
+<li>With less than an hour recorded, the <a href="../apps-yaml-advanced/#base-load">base load</a> is used.</li>
+<li>The hours earlier today before Predbat was installed also stay at base load. That way the
+  <a href="../customisation/#battery-margins-and-metrics-options">in-day adjustment</a> isn't thrown off by comparing a forecast for those hours against
+  load that was never recorded.</li>
+</ul>
+<p>As with every other sample, the base load is applied as a minimum and holiday mode is matched or scaled. Today
+is only used while no previous day has data for that time of day, so once a full day is recorded the forecast
+works exactly as described above.</p>
+<p>As with Load ML, this replaces the normal days_previous averaging; if <a href="../load-ml/">Load ML</a> is enabled
+it takes precedence over <code>days_previous_auto</code>.</p>
+<p>Because the holiday matching above already accounts for <a href="../customisation/#holiday-mode">holiday mode</a> when
+<code>days_previous_auto</code> is enabled, Predbat does not separately force days_previous to <code>1</code> while holiday mode is
+active (unlike when <code>days_previous_auto</code> is disabled).</p>
+<p>Do keep in mind that Home Assistant only keeps 10 days of history by default, so if you want to access more than this for Predbat you might need to increase the number of days of history
+kept in HA before it is purged by editing and adding the following to the <code>/homeassistant/configuration.yaml</code> configuration file and restarting Home Assistant afterwards:</p>
+<pre><code class="language-yaml">recorder:
+  purge_keep_days: 14
+</code></pre>
+<p><em>Note:</em> If you are using <a href="../load-ml/">Load ML</a> then Predbat uses the Load ML forecast and does not use days_previous in its forecasting.</p>
+<p><strong>days_previous_weight</strong> - A list (again with one entry per line) of weightings to be applied to each of the days in days_previous.</p>
+<p>For example, to apply a 100% weighting for the first-day entry in days_previous, but only a 50% weighting to the second day in days_previous:</p>
+<pre><code class="language-yaml">  days_previous_weight:
+    - 1
+    - 0.5
+</code></pre>
+<p>The default value is 1, and all history days are equally weighted, so if you don't want to weight individual days you can simply use:</p>
+<pre><code class="language-yaml">  days_previous_weight:
+    - 1
+</code></pre>
+<h3 id="forecast_hours">forecast_hours</h3>
+<p>the number of hours that Predbat will forecast, 48 is the suggested amount, although other values can be used
+such as 30 or 36 if you have a small battery and thus don't need to forecast 2 days ahead.</p>
+<pre><code class="language-yaml">  forecast_hours: 48
+</code></pre>
+<h3 id="marginal_forecast_hours">marginal_forecast_hours</h3>
+<p>How many hours ahead the <a href="../output-data/#marginal-energy-cost-data">marginal energy cost</a> matrix looks. After each plan Predbat works out what extra load would cost
+by re-running the plan with load added in one-hour windows that start every 2 hours from now, up to and including this many hours ahead.
+The default is 12, which gives 7 windows (now, +2h, ... +12h); an odd value rounds down to the window before it, so 13 gives the same 7 windows.</p>
+<p>The maximum is 23 hours (windows up to +22h), and larger values are reduced to 23. The matrix and the <code>grid_import</code>/<code>grid_export</code> attributes are keyed on the
+window's start time as HH:MM, so a window 24 hours ahead would have the same key as the window starting now and would replace it.</p>
+<p>The windows also stop at the end of the plan: a window is only calculated if its hour of extra load ends inside the period the plan is costed over, which is at least
+<a href="../customisation/#calculation-options">forecast_plan_hours</a> (24 by default). If you have lowered <code>forecast_plan_hours</code> below the marginal horizon, the later windows are left out
+of the matrix rather than shown as free, and the log says how far the matrix reaches.</p>
+<p>Each window is run at four load levels, and each run is a full plan prediction, so the work grows with the number of windows: the default runs 28 what-if predictions
+every time the plan is calculated, and 23 runs 48. On low-powered hardware a larger value makes each plan calculation take longer. If you don't use the
+marginal cost sensors, setting 0 cuts the work to the 4 runs for the "now" window, which still drives the <code>rate_now_*</code> attributes and the cheap/moderate binary sensors.</p>
+<p>A Predbat gateway hub's live display carries the matrix only while its data packet fits the 1400-byte limit, so more windows make it more likely the display drops the matrix.</p>
+<pre><code class="language-yaml">  marginal_forecast_hours: 12
+</code></pre>
+<h3 id="plan_random_delay">plan_random_delay</h3>
+<p>Can set the maximum number of seconds of delay when recalculating the plan after it expires. The exact delay will be between 0 and this value.
+The default is 0.</p>
+<p>When set above 0 it also spreads out the Octopus/Kraken billing reads shown in the History view: the first read after Predbat starts waits a random 0-30 minutes,
+and each day's billing query waits a further random 0-60 seconds, so many installations restarted together don't all query the supplier at once.
+Each wait between billing reads is also three hours give or take a random amount of up to 27 minutes, so installations whose reads once lined up drift apart again.</p>
+<pre><code class="language-yaml">  plan_random_delay: 30
+</code></pre>
+<h3 id="predbat_repository">predbat_repository</h3>
+<p><strong>Advanced</strong> - for testing against a fork of Predbat. The <strong>select.predbat_update</strong> drop-down lists the released versions of Predbat, which always come from the official repository (<code>springfall2008/batpred</code>),
+and <strong>main</strong>, which by default is the main branch of the official repository.
+You can set <code>predbat_repository</code> (format <code>owner/repo</code>) to get <strong>main</strong> from your own fork instead:</p>
+<pre><code class="language-yaml">  predbat_repository: your-github-user/batpred
+</code></pre>
+<ul>
+<li>Only <strong>main</strong> (and the <a href="#predbat_branch">predbat_branch</a> entry) use this setting, the released versions are always read from the official repository.</li>
+<li>If <code>switch.predbat_auto_update</code> is on, Predbat may re-install the latest release a few minutes after <code>main</code> is installed. Turn auto update off while testing.</li>
+<li>You can also set the environment variable <code>PREDBAT_REPOSITORY</code> (same <code>owner/repo</code> format), <code>predbat_repository</code> in <code>apps.yaml</code> takes priority.</li>
+</ul>
+<h3 id="predbat_branch">predbat_branch</h3>
+<p><strong>Advanced</strong> - for testing branches of Predbat, for example a pull request you are working on. Setting <code>predbat_branch</code> adds extra entries to the <strong>select.predbat_update</strong> drop-down, <code>branch: &lt;your branch name&gt;</code>,
+which install that branch. It can be a single branch or a list, so you can switch between several:</p>
+<pre><code class="language-yaml">  predbat_repository: your-github-user/batpred
+  predbat_branch:
+    - fix/my-feature
+    - feat/another-feature
+</code></pre>
+<p>or for just one branch:</p>
+<pre><code class="language-yaml">  predbat_branch: fix/my-feature
+</code></pre>
+<ul>
+<li>Each branch is installed from <code>predbat_repository</code>, or from the official repository if <code>predbat_repository</code> is not set.</li>
+<li><code>predbat_branch</code> only adds entries to the drop-down. It does not change what <strong>main</strong> is, which is the main branch of <code>predbat_repository</code> (or of the official repository if that is not set), and the released versions always come from the official repository.</li>
+<li>Branch names can contain letters, numbers, <code>.</code>, <code>_</code>, <code>-</code> and <code>/</code>. A branch with any other character in its name is not offered, and a warning is written to the Predbat log.</li>
+<li>The drop-down holds a maximum of 25 entries in total. This includes <strong>main</strong>, your branches and then as many of the most recent Predbat releases as will fit.
+At most 10 branches are shown, any more are ignored (with a warning in the log), and the more branches you add the fewer older releases appear in the drop-down.</li>
+<li>The branch is downloaded when you select it, so if you push more changes to the branch, select the entry again to pick them up.</li>
+<li>The drop-down is built when Predbat starts, so restart Predbat after changing <code>predbat_branch</code>.</li>
+<li>If <code>switch.predbat_auto_update</code> is on, Predbat may re-install the latest release a few minutes after a branch is installed. Turn auto update off while testing a branch.</li>
+<li>To go back to normal operation remove <code>predbat_branch</code> and <code>predbat_repository</code> from <code>apps.yaml</code>, restart Predbat and select a released version.</li>
+</ul>
+<h2 id="appsyaml-inverter-settings">apps.yaml: inverter settings</h2>
+<p><a id="inverter-information"></a>
+<a id="givenergy-cloud-direct"></a>
+<a id="solax-cloud-direct"></a>
+<a id="solax-cloud-setup"></a>
+<a id="multi-inverter-multi-plant-setup"></a>
+<a id="supported-inverter-types-solax-cloud"></a>
+<a id="troubleshooting-solax-cloud"></a>
+<a id="solis-cloud-api"></a>
+<a id="solis-cloud-configuration"></a>
+<a id="important-notes-solis"></a>
+<a id="automatic-configuration-solis_automatic-true"></a>
+<a id="manual-configuration-solis_automatic-false"></a>
+<a id="supported-inverter-types-solis-cloud"></a>
+<a id="troubleshooting-solis-cloud"></a>
+<a id="deye-cloud-api"></a>
+<a id="deye-cloud-configuration"></a>
+<a id="sunsynk-cloud-api"></a>
+<a id="sunsynk-cloud-configuration"></a>
+<a id="alphaess-cloud-api"></a>
+<a id="alphaess-cannot-be-used-to-control-export"></a>
+<a id="alphaess-cloud-configuration"></a>
+<a id="growatt-cloud-openapi"></a>
+<a id="fox-cloud-api"></a>
+<a id="num_inverters"></a>
+<a id="inverter_type"></a>
+<a id="inverter_hybrid_override"></a>
+<a id="geserial"></a>
+<a id="inverter-control-configurations"></a>
+<a id="inverter_limit"></a>
+<a id="pv_ac_limit"></a>
+<a id="export_limit"></a>
+<a id="battery_export_permitted"></a>
+<a id="inverter_limit_charge-and-inverter_limit_discharge"></a>
+<a id="inverter_limit_export"></a>
+<a id="inverter_limit_charge_dc"></a>
+<a id="inverter_can_charge_during_export"></a>
+<a id="inverter_freeze_export_discharge_rate"></a>
+<a id="controlling-the-inverter"></a>
+<a id="home-assistant-entity-inverter-control"></a>
+<a id="chargedischarge-rate"></a>
+<a id="battery-information"></a>
+<a id="power-data"></a>
+<a id="battery-soc"></a>
+<a id="inverter-info"></a>
+<a id="schedule"></a>
+<a id="rest-interface-inverter-control"></a>
+<a id="service-api"></a>
+<a id="mqtt-api"></a>
+<a id="set-reserve"></a>
+<a id="set-target-soc"></a>
+<a id="set-charge-rate"></a>
+<a id="set-discharge-rate"></a>
+<a id="set-charge"></a>
+<a id="set-discharge"></a>
+<a id="set-auto"></a>
+<a id="balance-inverters"></a></p>
+<p>These sections have moved to their own page, <a href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>:</p>
+<ul>
+<li><a href="../apps-yaml-inverter/#inverter-information">Inverter information</a></li>
+<li><a href="../apps-yaml-inverter/#inverter-control-configurations">Inverter control configurations</a></li>
+<li><a href="../apps-yaml-inverter/#controlling-the-inverter">Controlling the Inverter</a></li>
+<li><a href="../apps-yaml-inverter/#balance-inverters">Balance Inverters</a></li>
+</ul>
+<h2 id="historical-data">Historical data</h2>
+<p>Predbat can either get historical data (house load, import, export and PV generation) directly from GivTCP or it can obtain it from the GivEnergy cloud.
+Unless you have a specific reason to not use the GivTCP data (e.g. you've lost your GivTCP data), its recommended to use GivTCP.</p>
+<h3 id="data-from-home-assistant">Data from Home Assistant</h3>
+<p>If a component configures your inverter automatically, such as <a href="../apps-yaml-inverter/#rest-interface-inverter-control">givtcp_rest</a> or <a href="../apps-yaml-inverter/#givenergy-cloud-direct">ge_cloud_automatic</a>, these entries are set for you;
+those sections say when a value of your own is used instead. Otherwise the template for your inverter sets them to the appropriate sensors.</p>
+<p>If you have a 3-phase electricity supply and one inverter (and battery) on each phase then you will need to add one line for the load, import, export and PV sensors
+for each of the 3 phases.</p>
+<p>If you have a single-phase electricity supply and multiple inverters on the phase then you will need to add one line for each of the load and PV sensors.
+You don't need multiple lines for the import or export sensors as each inverter will give the same total import or export information.</p>
+<p>Edit if necessary if you have non-standard sensor names:</p>
+<ul>
+<li><strong>load_today</strong> - Entity name for the house load in kWh today (must be incrementing)</li>
+<li><strong>load_power</strong> - Current load power sensor in W (used with load_power_fill_enable to improve load_today data accuracy)</li>
+<li><strong>load_power_fill_enable</strong> - When true (default), uses load_power to smooth load_today sensor data that moves in coarse steps, and to fill gaps where load_today lost readings. Set to false to disable this feature.</li>
+<li><strong>import_today</strong> - Imported energy today in kWh (incrementing)</li>
+<li><strong>export_today</strong> - Exported energy today in kWh (incrementing)</li>
+<li><strong>pv_today</strong> - PV energy today in kWh (incrementing). If you have multiple inverters, enter each inverter PV sensor on a separate line.<BR>
+If you have an AC-coupled inverter then enter the Home Assistant sensor for your PV inverter.<BR>
+If you don't have any PV panels, comment or delete this line out of <code>apps.yaml</code>.</li>
+</ul>
+<p><strong>Note:</strong>: these '_today' entity names must all be <em>energy</em> sensors recording electricity measured over a time period, NOT <em>power</em> sensors which measure instantaneous power.  They must increase during the day and not have any gaps or reduce in value (other than at midnight).</p>
+<p>See <a href="../apps-yaml-advanced/#workarounds">Workarounds</a> on the advanced settings page for settings to scale these if required.</p>
+<p>If you have multiple inverters then you may find that the <strong>load_today</strong> figures are incorrect as the inverters share the house load between them.
+In this circumstance, one solution is to create a Home Assistant template helper to calculate house load from {pv generation}+{battery discharge}-{battery charge}+{import}-{export}.
+The example below is defined in <code>configuration.yaml</code> (not the HA user interface) so it only updates every 5 minutes rather than on every underlying sensor state change:</p>
+<p>e.g.</p>
+<pre><code class="language-yaml"># Home consumption energy sensor, updated every 5 minutes instead of the default of every sensor state change
+template:
+  - trigger:
+      - platform: time_pattern
+        minutes: &quot;/5&quot;
+    sensor:
+      - name: &quot;House Load Today&quot;
+        unique_id: &quot;house_load_today&quot;
+        unit_of_measurement: kWh
+        state_class: total
+        device_class: energy
+        state: &gt;
+          {% set pv_xxx = states('sensor.givtcp_xxx_pv_energy_today_kwh') %}
+          {% set pv_yyy = states('sensor.givtcp2_yyy_pv_energy_today_kwh') %}
+          {% set dis_xxx = states('sensor.givtcp_xxx_battery_discharge_energy_today_kwh') %}
+          {% set dis_yyy = states('sensor.givtcp2_yyy_battery_discharge_energy_today_kwh') %}
+          {% set chg_xxx = states('sensor.givtcp_xxx_battery_charge_energy_today_kwh') %}
+          {% set chg_yyy = states('sensor.givtcp2_yyy_battery_charge_energy_today_kwh') %}
+          {% set import = states('sensor.givtcp_xxx_import_energy_today_kwh') %}
+          {% set export = states('sensor.givtcp_xxx_export_energy_today_kwh') %}
+          {% if pv_xxx in ['unknown','unavailable'] or
+              pv_yyy in ['unknown','unavailable'] or
+              dis_xxx in ['unknown','unavailable'] or
+              dis_yyy in ['unknown','unavailable'] or
+              chg_xxx in ['unknown','unavailable'] or
+              chg_yyy in ['unknown','unavailable'] or
+              import in ['unknown','unavailable'] or
+              export in ['unknown','unavailable'] %}
+              {{ this.state }}
+          {% else %}
+              {% if now().hour == 0 and now().minute &lt; 1 %}
+                0.0
+              {% else %}
+                  {% set load = (import | float(0)
+                    + pv_xxx | float(0)
+                    + pv_yyy | float(0)
+                    + dis_xxx | float(0)
+                    + dis_yyy | float(0)
+                    - export | float(0)
+                    - chg_xxx | float(0)
+                    - chg_yyy | float(0)) | round(2) %}
+                  {% set previous = this.state | float(0) %}
+                  {{ [load, previous] | max }}
+              {% endif %}
+          {% endif %}
+</code></pre>
+<p>The template looks complex but it ensures that if any of the underlying sensors is unavailable, the load sensor returns the previous energy value, at midnight the sensor resets to zero properly,
+and during the day the sensor can only ever increase, never decrease.</p>
+<h3 id="givenergy-cloud-data">GivEnergy Cloud Data</h3>
+<p>If you have an issue with the GivTCP data, Predbat can get the required historical data from the GivEnergy cloud instead. This data is updated every 30 minutes.
+Connecting to the cloud is less efficient and means that Predbat will be dependent upon your internet connection and the GivEnergy cloud to operate.</p>
+<ul>
+<li><strong>ge_cloud_data</strong> - When true Predbat will connect to the GivEnergy cloud rather than GivTCP sensors for historical load_today, import_today and export_today inverter data</li>
+<li><strong>ge_cloud_serial</strong> - Set the inverter serial number to use for the cloud data. Optional while GivEnergy Cloud Direct (<code>ge_cloud_direct</code>) is running, which supplies the serial of its first inverter (the first battery behind a Gateway)</li>
+<li><strong>ge_cloud_key</strong> - Set to your API Key for the GE Cloud (long string). With a Predbat.com partner connection (<strong>ge_cloud_auth_method</strong>: <code>oauth</code>) it instead holds the partner access token supplied by Predbat.com, and may be left out when <strong>ge_cloud_token_hash</strong> is set</li>
+<li><strong>ge_cloud_auth_method</strong>, <strong>ge_cloud_token_expires_at</strong> and <strong>ge_cloud_token_hash</strong> - the partner connection state supplied by Predbat.com, shared with GivEnergy Cloud Direct - see <a href="#givenergy-partner-connection-predbatcom">GivEnergy partner connection</a>. <strong>ge_cloud_token_hash</strong> is a credential, keep it in <code>secrets.yaml</code></li>
+</ul>
+<p>If the partner connection cannot be authorised, Predbat keeps the last good cloud history rather than replacing it, marks GivEnergy Cloud Data as unhealthy and asks you to reconnect GivEnergy in Predbat.com.</p>
+<p>When GivEnergy Cloud Direct reports a GivEnergy EMS the cloud data is not used: Predbat takes its load history from <strong>load_today</strong>, exactly as if <strong>ge_cloud_data</strong> were false, and goes back to the cloud data by itself if the EMS is no longer reported.</p>
+<p>If you need to create a <strong>ge_cloud_key</strong>, in the GivEnergy cloud portal:</p>
+<ul>
+<li>Click 'Account Settings' in the menu bar (icon of a person overlaid with a cogwheel)</li>
+<li>Click 'Manage Account Security' then 'Manage API Tokens' then 'Create API Token'</li>
+<li>Enter a name for the token e.g. 'Predbat'</li>
+<li>Select 'No expiry' for the token expiry duration, or choose a fixed duration but remember to create a new token before it expires as Predbat's access will stop once the token expires</li>
+<li>Ensure that 'api:inverter' is ticked</li>
+<li>Create token</li>
+<li>Finally, copy/paste the token created into <code>secrets.yaml</code> as <strong>ge_cloud_key</strong> and reference it from <code>apps.yaml</code> - see <a href="#storing-secrets">Storing secrets</a></li>
+</ul>
+<p>i.e.</p>
+<pre><code class="language-yaml">  ge_cloud_key: !secret ge_cloud_key
+</code></pre>
+<h3 id="givenergy-cloud-controls">GivEnergy Cloud controls</h3>
+<p>Predbat supports GE Cloud controls directly from inside Predbat. When enabled Predbat will connect directly with the GE Cloud and expose
+the controls of your inverter inside home assistant.</p>
+<p><em>Note:</em> With <strong>ge_cloud_automatic</strong> set to true, as the <code>givenergy_cloud.yaml</code> and <code>givenergy_ems.yaml</code> templates do, Predbat points <code>apps.yaml</code> at these controls itself; otherwise you have to configure <code>apps.yaml</code> to point to them.</p>
+<ul>
+<li><strong>ge_cloud_direct</strong> - Set to true to enable GE Cloud direct access</li>
+<li><strong>ge_cloud_key</strong> - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see <a href="#givenergy-partner-connection-predbatcom">GivEnergy partner connection</a></li>
+<li><strong>ge_cloud_inverter_control</strong> - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it</li>
+<li><strong>ge_cloud_poll_settings</strong> - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed</li>
+<li><strong>ge_cloud_status_poll_minutes</strong> - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS, more than one inverter or <code>ge_cloud_data</code>, to stay within GivEnergy's daily allowance</li>
+<li><strong>ge_cloud_evc_direct</strong> - Set to true instead of <strong>ge_cloud_direct</strong> to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone</li>
+</ul>
+<h4 id="givenergy-partner-connection-predbatcom">GivEnergy partner connection (Predbat.com)</h4>
+<p>On Predbat.com, GivEnergy can instead be connected through GivEnergy's partner OAuth flow. Predbat.com then supplies the connection itself, so there is no personal API key and these settings are generated for the instance rather than copied into a user's <code>apps.yaml</code>:</p>
+<pre><code class="language-yaml">  ge_cloud_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_auth_method: oauth
+  ge_cloud_token_expires_at: '2026-12-01T23:00:00Z'
+  ge_cloud_token_hash: !secret ge_cloud_token_hash
+</code></pre>
+<ul>
+<li><strong>ge_cloud_auth_method</strong> - <code>oauth</code> for a Predbat.com partner connection; leave unset (or <code>api_key</code>) to use a personal API key</li>
+<li><strong>ge_cloud_key</strong> - in OAuth mode this holds the short-lived partner access token supplied by Predbat.com, not a personal API key. If it is unavailable, Predbat requests an access token for the site from Predbat.com</li>
+<li><strong>ge_cloud_token_expires_at</strong> - when the supplied access token expires, so Predbat can refresh it before then</li>
+<li><strong>ge_cloud_token_hash</strong> - identifies the token version so Predbat.com can avoid refreshing the same rejected token twice. It is used in <code>oauth</code> mode</li>
+</ul>
+<p>Predbat.com manages all four values. Treat <strong>ge_cloud_key</strong> and <strong>ge_cloud_token_hash</strong> as sensitive. GivEnergy Cloud Direct still needs <strong>ge_cloud_direct</strong> or <strong>ge_cloud_evc_direct</strong>, and GivEnergy Cloud Data still needs <strong>ge_cloud_data</strong>, to start.</p>
+<p>If GivEnergy refuses the partner connection, the Predbat status asks you to reconnect GivEnergy in Predbat.com rather than to check an API key.</p>
+<h2 id="load-filtering">Load filtering</h2>
+<p>By default, if Predbat sees a gap in the historical load data it will fill it with average data. This is to help in the cases of small amounts of lost data.
+For entire lost days you should change <strong>days_previous</strong> to point to different days(s) or include 3 or more days and if you set <strong>switch.predbat_load_filter_modal</strong> to On,
+the lowest day's historical load will be discarded.</p>
+<ul>
+<li>
+<p><strong>load_filter_threshold</strong> - Sets the number of minutes of zero load data to be considered a gap (that's filled with average data), the default is 30.
+To disable, set it to 1440.</p>
+</li>
+<li>
+<p><strong>load_power_fill_enable</strong> (default true) helps to improve the accuracy of historical load data by using instantaneous power readings to smooth
+out load_today sensors that update infrequently (e.g., sensors that increment in kWh units may only update every hour). Where load_today is only waiting for its next step, it decides how much energy was used and load_power only when, so a power sensor that is somewhat off calibration doesn't change your load totals; load_power only adds energy where load_today lost readings and never made them up, and for the time since load_today's last step. A load_power that is more than about twice off can be mistaken for lost readings. This preprocessing happens before
+the main load data analysis and can significantly improve prediction accuracy, especially for systems with coarse-grained energy sensors. Set to 'false' to turn this feature off.</p>
+</li>
+<li>
+<p><strong>load_history_fill_enable</strong> (default true) fills the days before your load_today sensor's history starts from the history of Predbat's own <code>predbat.load_energy_h0</code>
+sensor, which records today's load every cycle and keeps its name when your load sensor changes. This helps when you switch load_today to a different sensor (for example
+after changing inverter), where the new sensor has no history for the days before the switch. Where load_today has no history for at least a day back from the oldest day
+Predbat looks at, that stretch is filled with the load predbat.load_energy_h0 recorded at the time, and those days are counted as available history again. Stretches inside
+load_today's own history where it did not move are not filled this way, because predbat.load_energy_h0 was recorded from the same sensor then; they are left for
+load_power_fill_enable and the average gap filling above. How far back this can reach depends on how long Home Assistant keeps history (10 days by default).
+Set to 'false' to turn this feature off.</p>
+</li>
+</ul>
+<p>e.g.</p>
+<pre><code class="language-yaml">  load_filter_threshold: 60
+  load_power_fill_enable: false
+  load_history_fill_enable: false
+</code></pre>
+<p>See <a href="../faq/#i-see-repeated-log-messages-warn-found-1-periods-of-zero-load-with-power-data-filling-using-power-integration">Load filtering warning in FAQ's</a>.</p>
+<h2 id="iboost-energy">iBoost energy</h2>
+<ul>
+<li><strong>iboost_energy_today</strong> - Set to a sensor which tracks the amount of energy sent to your solar diverter, which can also be used to subtract from your historical load
+for more accurate predictions.</li>
+</ul>
+<p>The iboost energy sensor should reset to zero each day so if your source sensor doesn't, then its recommended to wrap it in a utility meter and configure Predbat to use the utility meter.</p>
+<h2 id="appsyaml-forecasts-and-rates">apps.yaml: forecasts and rates</h2>
+<p><a id="solar-forecast"></a>
+<a id="solcast-solar-forecast"></a>
+<a id="pv_array_kwp"></a>
+<a id="forecastsolar-solar-forecast"></a>
+<a id="open-meteo-backup-for-forecastsolar"></a>
+<a id="using-open-meteo-as-the-primary-source"></a>
+<a id="open-meteo-solar-forecast"></a>
+<a id="energy-rates"></a>
+<a id="energy-comparison"></a>
+<a id="load-forecast"></a>
+<a id="additional-house-load-forecast"></a>
+<a id="pv-calibration"></a></p>
+<p>These sections have moved to their own page, <a href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>:</p>
+<ul>
+<li><a href="../apps-yaml-forecasts/#solar-forecast">Solar Forecast</a></li>
+<li><a href="../apps-yaml-forecasts/#open-meteo-solar-forecast">Open-Meteo Solar Forecast</a></li>
+<li><a href="../apps-yaml-forecasts/#energy-rates">Energy Rates</a></li>
+<li><a href="../apps-yaml-forecasts/#energy-comparison">Energy Comparison</a></li>
+<li><a href="../apps-yaml-forecasts/#load-forecast">Load Forecast</a></li>
+<li><a href="../apps-yaml-forecasts/#additional-house-load-forecast">Additional House Load Forecast</a></li>
+<li><a href="../apps-yaml-forecasts/#pv-calibration">PV calibration</a></li>
+</ul>
+<h2 id="car-charging-integration">Car Charging Integration</h2>
+<p>Predbat can include electric vehicle charging in its plan and manage the battery activity so that the battery isn't discharged into your car when the car is charging
+(although you can override this if you wish by setting the <strong>switch.predbat_car_charging_from_battery</strong> to On in Home Assistant).</p>
+<p>If your EV charger is wired <strong>outside</strong> the inverter's CT clamp (i.e. the inverter cannot see the car charging as part of house load),
+set <strong>switch.predbat_car_energy_reported_load</strong> to Off in Home Assistant. Predbat will automatically adjust its behaviour accordingly.</p>
+<p>Details of configuring <code>apps.yaml</code> for EV charging are described in <a href="../car-charging/#configure-appsyaml-for-your-car-charging">Configure apps.yaml for your car charging</a>, and a list of these configuration items is included below for completeness:</p>
+<ul>
+<li><strong>num_cars</strong> number of cars you want Predbat to plan for</li>
+<li><strong>car_names</strong> - Optional display names for cars in the modern Overview EV card, in the same order as other car settings. Empty or missing names use numbered labels counting from <code>Car 1</code>; Predbat's car entities count from 0, so <code>Car 2</code> is car 1.</li>
+<li><strong>car_charging_exclusive</strong> for multiple EV's to indicate if they can be charged independently or not</li>
+<li><strong>car_charging_plan_enable</strong> - Set to False to stop Predbat planning car charging (see <a href="../car-charging/#turning-off-predbats-car-planning">car charging documentation</a>)</li>
+<li><strong>car_energy_reported_load</strong> - Set to False if your EV charger is wired outside the inverter's CT clamp (see <a href="../car-charging/#filtering-car-charging-energy-from-house-load">car charging documentation</a>)</li>
+<li><strong>car_charging_energy</strong> - Energy consumed by your EV charger</li>
+<li><strong>car_charging_power</strong> - Live power drawn by your EV charger, used for display only</li>
+<li><strong>octopus_intelligent_slot</strong> - Octopus Energy integration 'intelligent dispatching' sensor that indicates
+whether you are within an Octopus Energy "smart charge" slot</li>
+<li><strong>octopus_intelligent_smart_control</strong> - Octopus Energy integration 'intelligent smart charge' switch, planned Octopus slots are ignored while it is off (see <a href="../car-charging/#planned-car-charging">car charging</a>)</li>
+<li><strong>octopus_intelligent_planned_slot</strong> - Optional second sensor to take the planned charging slots from, leaving <strong>octopus_intelligent_slot</strong> to supply the completed ones
+(see <a href="../car-charging/#taking-planned-slots-from-another-sensor">car charging documentation</a>)</li>
+<li><strong>octopus_ready_time</strong> - Octopus Energy integration sensor for when the car charging will be completed by</li>
+<li><strong>octopus_charge_limit</strong> - Octopus Energy integration sensor for car charging limit</li>
+<li><strong>octopus_slot_low_rate</strong> - Whether Octopus Intelligent Slots reported will be at the lowest rate if at home</li>
+<li><strong>octopus_slot_max</strong> - Maximum cheap rate dispatch time per midday-to-midday period, set in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch, so a 10-minute dispatch uses 10 minutes of it, and a minute that has passed in which Predbat saw no car charging (from <code>car_charging_now</code>) uses none of it. It is per Octopus account, so with more than one car it is shared between all the cars with an <code>octopus_intelligent_slot</code> entry, in clock time (see <a href="../car-charging/#multiple-cars-with-octopus-intelligent-go-iog">Multiple cars with Octopus Intelligent Go</a>)</li>
+<li><strong>intelligent_dispatch_billing</strong> - <code>auto</code> (default), <code>octopus</code> or <code>window</code>: whether a planned dispatch half hour is billed cheap only when the car charges in it (<code>octopus</code>) or whenever the dispatch was in force (<code>window</code>, E.ON Next Drive Smart). <code>auto</code> picks <code>window</code> for the Kraken component on <code>kraken_provider: eon</code>
+(see <a href="../car-charging/">car charging documentation</a>)</li>
+<li><strong>car_charging_planned</strong> - Indicates when your EV is plugged in and planned to charge during low-rate slots.</li>
+<li><strong>car_charging_planned_response</strong> - Values for the car_charging_planned sensor that indicate that the car is plugged in and will charge in the next low rate slot.</li>
+<li><strong>car_charging_plugged</strong> - Optional, indicates only whether your EV is plugged in, even after its charge has finished. Used to reset the manual car SoC when the car is unplugged; <strong>car_charging_planned</strong> is not used for this, as many chargers turn it off when a charge finishes.</li>
+<li><strong>car_charging_now</strong> - Sensor to indicate when the EV is charging, used to hold the house battery for the car. Either an on/off sensor or a charging power sensor (W or kW, 500W or more counts as charging)</li>
+<li><strong>car_charging_now_response</strong> - Responses for car_charging_now to indicate that the car is charging (default <code>yes</code>, <code>on</code>, <code>enable</code>, <code>true</code> and <code>charging</code>). The sensor state must match one of them, ignoring case</li>
+<li><strong>car_charging_battery_size</strong> - Car battery size in kWh</li>
+<li><strong>car_charging_limit</strong> - Percentage limit the car is set to charge to</li>
+<li><strong>car_charging_soc</strong> - Car's current charge level expressed as a percentage</li>
+<li><strong>car_charging_max_rate</strong> - Optional, one entry per car: the car's own maximum charge rate in kW (a number or a sensor). The car is planned at whichever is lower, this or its charging rate, for every charger integration. A blank entry, 0, or a list shorter than the number of cars means no cap for those cars; a sensor that is briefly unknown/unavailable/none keeps the last cap. A single sensor rather than a list applies to every car</li>
+<li><strong>ohme_login</strong> - Ohme EV charger account login</li>
+<li><strong>ohme_password</strong> - Password for above Ohme account</li>
+<li><strong>ohme_automatic_octopus_intelligent</strong> - Controls whether Predbat talks directly to the above Ohme account</li>
+<li><strong>wallbox_username</strong> - Wallbox EV charger account email address</li>
+<li><strong>wallbox_password</strong> - Password for the above Wallbox account</li>
+<li><strong>wallbox_automatic</strong> - Register the Wallbox chargers with Predbat as cars (default <code>True</code>)</li>
+<li><strong>wallbox_control</strong> - Let Predbat pause and resume the Wallbox chargers from its own car charging plan (default <code>False</code>)</li>
+<li><strong>wallbox_poll_seconds</strong> - How often to poll the Wallbox cloud in seconds (default <code>120</code>)</li>
+<li><strong>hypervolt_username</strong> - Hypervolt EV charger account email address</li>
+<li><strong>hypervolt_password</strong> - Password for the above Hypervolt account</li>
+<li><strong>hypervolt_automatic</strong> - Register the Hypervolt chargers with Predbat as cars (default <code>True</code>)</li>
+<li><strong>hypervolt_control</strong> - Let Predbat stop and start the Hypervolt chargers from its own car charging plan (default <code>False</code>)</li>
+</ul>
+<h2 id="myenergi-integration">myenergi Integration</h2>
+<p>If you have a myenergi Zappi EV charger or Eddi hot water diverter, Predbat can monitor them and, with <code>myenergi_automatic</code> on (the default),
+automatically set <strong>car_charging_energy</strong> and <strong>car_charging_planned</strong> from your Zappis and <strong>iboost_energy_today</strong> from your first Eddi,
+so those three keys need no <code>apps.yaml</code> entries of your own. Everything else about your car setup — <strong>car_charging_battery_size</strong>,
+<strong>car_charging_limit</strong>, <strong>car_charging_soc</strong> and <strong>car_charging_planned_response</strong> — still comes from <code>apps.yaml</code> as usual.</p>
+<p>The direct transport (the default) needs your hub serial number and an API key you generate yourself:</p>
+<pre><code class="language-yaml">  myenergi_hub_serial: '12345678'
+  myenergi_api_key: !secret myenergi_api_key
+</code></pre>
+<p>The hub serial is the login for the direct API - it is sent as the HTTP digest username, with the API key as the password -
+and not a filter naming which device to read, so there is no 'all devices' value and it cannot be left out. One serial is all
+you need: Predbat asks for every device on the account in a single call and publishes each Zappi and Eddi it finds. If you have
+no hub, use the serial of the device acting as one, which is the Zappi or Eddi the API key was generated against.</p>
+<p><strong>Configuration options:</strong></p>
+<ul>
+<li><strong>myenergi_auth_method</strong> - <code>direct</code> (default, local digest API) or <code>oauth</code> (official cloud API)</li>
+<li><strong>myenergi_hub_serial</strong> - Hub serial number, printed on the hub and shown in the myenergi app - required when <code>myenergi_auth_method</code> is <code>direct</code>, and the serial of your Zappi or Eddi if you have no hub</li>
+<li><strong>myenergi_api_key</strong> - API key generated at <a href="https://myaccount.myenergi.com">myaccount.myenergi.com</a> (Advanced → API Key) - required when <code>myenergi_auth_method</code> is <code>direct</code></li>
+<li><strong>myenergi_key</strong> - OAuth access token, cloud transport</li>
+<li><strong>myenergi_token_hash</strong> - OAuth refresh token hash, used to refresh <code>myenergi_key</code> automatically - at least one of <code>myenergi_key</code> or <code>myenergi_token_hash</code> is required when <code>myenergi_auth_method</code> is <code>oauth</code></li>
+<li><strong>myenergi_token_expires_at</strong> - OAuth access token expiry, used to trigger a refresh</li>
+<li><strong>myenergi_automatic</strong> - Set to <code>false</code> to stop Predbat wiring the device sensors into <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong> and <strong>iboost_energy_today</strong> automatically (default: <code>true</code>)</li>
+<li><strong>myenergi_automatic_zappi</strong> - Set to <code>false</code> to wire only the Eddi half of the automatic configuration, leaving your Zappis out of <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong>, <strong>car_charging_power</strong> and <strong>car_charging_now</strong> (default: <code>true</code>). This is what to use if you have an Eddi but charge your car with a different make of charger - turning <strong>myenergi_automatic</strong> off instead would drop the <strong>iboost_energy_today</strong> wiring too</li>
+<li><strong>myenergi_automatic_eddi</strong> - Set to <code>false</code> to wire only the Zappi half of the automatic configuration, leaving your Eddi out of <strong>iboost_energy_today</strong> (default: <code>true</code>). This is what to use if your hot water diversion is handled elsewhere but you still want your Zappis wired as cars</li>
+<li><strong>myenergi_enable_controls</strong> - Set to <code>false</code> for monitor-only operation (default: <code>true</code>)</li>
+<li><strong>myenergi_poll_seconds</strong> - Poll interval in seconds, rounded to the nearest whole multiple of 60, minimum 60 and maximum 1800 (default: <code>60</code>)</li>
+<li><strong>myenergi_zappi_control</strong> - Lets Predbat drive your Zappi from its car charging plan: Fast inside a planned charging window, Stopped outside one (default: <code>false</code>). Leave it off to keep Eco/Eco+ solar diversion between charging windows. Needs <strong>myenergi_automatic</strong>, <strong>myenergi_automatic_zappi</strong> and <strong>myenergi_enable_controls</strong>, since it is automatic configuration that maps each Zappi to a car. A <code>switch.predbat_myenergi_zappi_control</code> entity appears when control is on, on by default, so you can hand the Zappi back without editing apps.yaml; releasing restores the mode the Zappi had before Predbat took over, or Eco+ when nothing was saved. Note the manual boost switch will refuse while control is on, as myenergi only accepts a boost in Eco or Eco+.</li>
+</ul>
+<p>The component only starts when at least one of <code>myenergi_api_key</code>, <code>myenergi_key</code> or <code>myenergi_token_hash</code> is set. That test is a plain any-of and does not look at <code>myenergi_auth_method</code>, so a credential belonging to the transport you did not select still starts the component — it then logs which setting is missing rather than failing silently.</p>
+<p>See <a href="../components-chargers/#myenergi-myenergi">Components - myenergi</a> for the full list of published entities, the boost controls, and a known limitation around very short charging or diversion sessions.</p>
+<h2 id="ai-chat-agent">AI Chat Agent</h2>
+<p>Predbat can add a Chat tab to the web interface, backed by a large language model. That can be a hosted service such as <a href="https://openrouter.ai">OpenRouter</a>, or a model running on your own machine through <a href="https://ollama.com">Ollama</a> - with a local model nothing you ask, and nothing the tools return, leaves your network.</p>
+<p>Everything the chat agent uses lives in one <strong>chat</strong> block. Endpoints go under <strong>providers</strong>, each named by you, so you can configure more than one and switch between them in the Chat tab:</p>
+<pre><code class="language-yaml">  chat:
+    providers:
+      openrouter:
+        type: openrouter
+        url: 'https://openrouter.ai/api/v1'
+        model: nvidia/nemotron-3-ultra-550b-a55b:free
+        api_key: !secret openrouter_api_key
+      ollama:
+        type: ollama
+        url: 'http://localhost:11434/v1'
+        model: gpt-oss:20b
+      ollama_cloud:
+        type: ollama
+        url: 'https://ollama.com/v1'
+        model: gpt-oss:120b
+        api_key: !secret ollama_cloud_api_key
+</code></pre>
+<p>That is a complete, working example with all three kinds of endpoint - a hosted aggregator, a
+server of your own, and Ollama's paid cloud - and you can delete whichever you do not want. The
+local one shows <code>localhost</code>, which is only right if Ollama runs on the same machine as Predbat;
+see <a href="#reaching-ollama-from-predbat">Reaching Ollama from Predbat</a>, because inside Home Assistant
+it usually does not.</p>
+<p>Every field above except <strong>api_key</strong> is optional. Left out, <strong>type</strong> is taken from the entry's
+name and <strong>url</strong> and <strong>model</strong> from the defaults below - so <code>openrouter:</code> with just a key is a
+working provider on its own.</p>
+<p>You do not have to write this block by hand. The Chat tab's <strong>Settings</strong> dialog adds, edits and removes providers and saves them here for you, keeping the rest of the file - including your comments - as it was; see <a href="../web-interface/#chat-view">Chat View</a>. It never shows you a saved API key, and leaving the key box empty when editing a provider keeps whatever is already in the file.</p>
+<p><strong>model</strong> belongs to the provider rather than the block, because a model id only means anything to the endpoint serving it - <code>openai/gpt-4o-mini</code> does not exist on Ollama and <code>qwen3:latest</code> does not exist on OpenRouter.</p>
+<p>Leave it out and the provider starts on a sensible default for its kind, so a newly configured endpoint answers straight away:</p>
+<table>
+<thead>
+<tr>
+<th>Provider type</th>
+<th>Default model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>openrouter</code></td>
+<td><code>nvidia/nemotron-3-ultra-550b-a55b:free</code> - free, so a first question never bills you unexpectedly</td>
+</tr>
+<tr>
+<td><code>ollama</code></td>
+<td><code>gpt-oss:20b</code></td>
+</tr>
+<tr>
+<td><code>openai</code>, <code>local</code></td>
+<td>None - there is no sensible guess for an arbitrary endpoint, so pick one from the Chat tab</td>
+</tr>
+</tbody>
+</table>
+<p>You can change model at any time from the Chat tab's search box, and Predbat remembers your choice per provider, so switching between them does not lose it.</p>
+<h3 id="reaching-ollama-from-predbat">Reaching Ollama from Predbat</h3>
+<p><code>http://localhost:11434/v1</code> only works when Ollama is running on the same machine as Predbat, and
+it usually is not - Predbat runs inside its Home Assistant container, so "localhost" there means
+the container, not your desktop. Two things need doing:</p>
+<ol>
+<li><strong>Let Ollama listen on the network.</strong> Out of the box it only accepts connections from its own
+   machine. In the Ollama desktop app, turn on <strong>Expose Ollama to the network</strong> in Settings. For a
+   server or Docker install, set <code>OLLAMA_HOST=0.0.0.0</code> in its environment and restart it.</li>
+<li><strong>Point Predbat at the host, not at localhost.</strong> Use the machine's name or IP address -
+   <code>http://192.168.1.50:11434/v1</code>, <code>http://my-desktop.local:11434/v1</code> - as the <strong>url</strong>.</li>
+</ol>
+<p>If the URL is wrong or Ollama is not listening, the Chat tab says so rather than failing silently:
+the model picker reports what went wrong instead of offering models, and <strong>Fetch models</strong> in the
+Settings dialog gives the same message while you are still typing the address. A machine that
+sleeps takes its models with it, so a desktop running Ollama needs to be awake when you ask
+Predbat something.</p>
+<h3 id="ollama-cloud">Ollama Cloud</h3>
+<p>Ollama also runs models on its own hardware, which you reach as an ordinary provider rather than
+through your local server:</p>
+<pre><code class="language-yaml">  chat:
+    providers:
+      ollama_cloud:
+        type: ollama
+        url: 'https://ollama.com/v1'
+        model: gpt-oss:120b
+        api_key: !secret ollama_cloud_api_key
+</code></pre>
+<p>Two things to get right. The URL is <code>https://ollama.com/v1</code> - not <code>/api/v1</code>, which is a 404 - and
+the model ids there are plain (<code>gpt-oss:120b</code>), without the <code>-cloud</code> suffix a <em>local</em> server uses
+when it refers to a cloud model it has pulled.</p>
+<p>Unlike your own machine, this is a paid service, so Predbat treats its models as billable: the
+Chat tab's <strong>Show only free models</strong> box will hide all of them, and tells you how many are behind
+it. The same provider type pointed at a local address is free, because it is your own hardware -
+where Ollama runs decides which it is, not what the entry is called.</p>
+<p>A hosted endpoint needs an <strong>api_key</strong>; a local one needs only a <strong>url</strong> and no key at all. The name is yours to choose - it is what appears in the Chat tab - so you can have two of the same kind:</p>
+<pre><code class="language-yaml">  chat:
+    providers:
+      desktop:
+        type: ollama
+        url: 'http://localhost:11434/v1'
+      nas:
+        type: ollama
+        url: 'http://192.168.1.50:11434/v1'
+      work:
+        type: openai
+        url: 'https://llm.example.com/v1'
+        api_key: !secret work_llm_key
+    turn_timeout: 1800
+</code></pre>
+<h3 id="system-context">System context</h3>
+<p>The model answers more usefully when it knows what your installation actually is - which inverter, how big the battery is, what the solar array faces, whether a car charger is involved - because it can then make sense of the sensor and entity names in your configuration instead of guessing from their labels alone.</p>
+<p>Describe that once in <strong>system_context</strong>, either by hand or in the Chat tab's <strong>Settings</strong> dialog:</p>
+<pre><code class="language-yaml">  chat:
+    providers:
+      openrouter:
+        type: openrouter
+        api_key: !secret openrouter_api_key
+    system_context: |
+      Solar: 8 kWp array, 4 kWp east and 4 kWp west, on a GivEnergy hybrid inverter.
+      Battery: 9.5 kWh, reserve normally 1.5 kWh.
+      Car: Zappi charger on the drive, 7 kW, controlled by Octopus Intelligent Go.
+      Tariff: Octopus Flux; import sensor is sensor.octopus_flux_import_rate.
+</code></pre>
+<p>Keep it to a few lines of plain text. Naming the hardware and the sensors or integrations that matter is usually enough; it is reference information for the model, not a place for instructions or long configuration dumps. <strong>Do not put API keys, passwords or other secrets here</strong> - unlike a provider's <code>api_key</code>, this text is sent to the model provider on every turn that includes it.</p>
+<p>The context is optional per conversation. A <strong>System context</strong> checkbox in the Chat tab footer includes it in the chat you are reading and leaves it out of the others, and new chats default to including it. Changing the checkbox takes effect from your next message and rebuilds that conversation's cached prompt once, which is why it is worth setting before a long conversation rather than after. Editing the text itself takes effect from the first message after Predbat restarts to pick up the saved <code>apps.yaml</code>, and a conversation that has the context switched off ignores the edit.</p>
+<p>Everything else the agent takes sits alongside <strong>providers</strong> in the same block, without the <code>chat_</code> prefix those settings used to carry.</p>
+<p><strong>type</strong> is only needed when the name does not already say which kind of endpoint it is. Left out, Predbat uses the entry's name if that is a provider it knows (<code>openrouter</code>, <code>ollama</code>, <code>openai</code>), and otherwise works it out from the URL - a <code>localhost</code> or private-network address needs no key, anything else does. Set it explicitly if the guess is wrong for your setup; <code>local</code> is the generic keyless option for an OpenAI-compatible server that is not Ollama.</p>
+<p>An entry missing what it needs - a hosted endpoint with no key - still appears in the Chat tab's Settings dialog, marked as needing a key before it can answer, rather than silently vanishing.</p>
+<p>The Settings dialog never shows a saved key, and keeps it when you edit an entry's other fields. If you change an entry's URL, type the key in again: Predbat only sends a saved key to the URL it was saved with, so listing models or saving with a new URL and a blank key is refused.</p>
+<p>There is no separate enable switch: configuring an endpoint is what enables the feature, and the model is chosen in the Chat tab rather than here.</p>
+<p>Before enabling this, read the <a href="../components-ai/#security-note-chat">chat component's security note</a>: the web interface has no login unless you set <a href="#web-interface">web_username and web_password</a>, tool results (including log lines and configuration) are sent to whichever provider you have configured and on to whoever serves the model you choose, and a deleted conversation's stored copy is not removed immediately - it stays on disk until it expires.</p>
+<p><strong>Configuration options:</strong></p>
+<p>All of these live inside the <strong>chat</strong> block:</p>
+<ul>
+<li><strong>providers</strong> - The named endpoints described above. Each takes <strong>url</strong>, <strong>api_key</strong>, <strong>type</strong> and <strong>model</strong>, all optional individually but needing enough between them to reach something</li>
+<li><strong>system_context</strong> - Free text describing your installation, sent as part of the prompt in conversations where the Chat tab's <strong>System context</strong> toggle is on. Leave it out or empty to turn the feature off (default: none)</li>
+<li><strong>max_tokens</strong> - Maximum tokens per completion; <code>0</code> leaves it to the model/provider's own default (default: <code>0</code>)</li>
+<li><strong>max_tool_rounds</strong> - Maximum model round trips (completions) allowed within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls (default: <code>32</code>)</li>
+<li><strong>max_history</strong> - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. <code>0</code> (the default) means unlimited - the whole conversation is sent every turn. A non-zero limit makes the request's starting point move as the conversation grows, which defeats prompt caching for the history, so leave it at <code>0</code> unless you specifically need to cap the request size (default: <code>0</code>)</li>
+<li><strong>max_conversations</strong> - Maximum conversations kept; the least recently updated are pruned once you go over this (default: <code>20</code>)</li>
+<li><strong>expiry_days</strong> - Days of inactivity before a conversation's stored copy expires (default: <code>30</code>)</li>
+<li><strong>turn_timeout</strong> - Seconds a whole turn is allowed to run, across every round trip, before Predbat stops it (default: <code>1800</code>)</li>
+<li><strong>request_timeout</strong> - Seconds a single completion request is allowed to run before it is treated as hung - bounds one request, not the whole turn (default: <code>300</code>)</li>
+<li><strong>fetch_allowlist</strong> - Hosts the agent's <code>fetch_url</code> tool is allowed to reach, replacing rather than extending the default list (default: <code>springfall2008.github.io</code>, <code>github.com</code>, <code>raw.githubusercontent.com</code>)</li>
+</ul>
+<p>Three switches also control the chat agent's behaviour once it is running. <strong>switch.predbat_chat_confirm_writes</strong> (on) holds every configuration change or plan override the agent proposes for your approval before it runs. <strong>switch.predbat_ai_ha_state_enable</strong> (on) lets it read any Home Assistant entity and its history, not just Predbat's own - turn this off if you would rather the model saw only Predbat's own data. <strong>switch.predbat_chat_web_search</strong> (off) lets the model search the wider web through OpenRouter's plugin, which costs roughly $0.001-0.015 per request on top of the model's own cost; it is the only one of the three that costs money, which is why it is the only one off by default. Searching Predbat's own documentation does not use it and works regardless.</p>
+<p>See <a href="../components-ai/#ai-chat-agent-chat">Components - AI Chat Agent</a> for the full tool list and <a href="../web-interface/#chat-view">the Chat tab</a> for how to use it.</p>
+<h2 id="appsyaml-advanced-settings">apps.yaml: advanced settings</h2>
+<p><a id="watch-list-automatically-start-predbat-execution"></a>
+<a id="config-validation-retries"></a>
+<a id="workarounds"></a>
+<a id="base-load"></a>
+<a id="clock-skew"></a>
+<a id="battery-size-scaling"></a>
+<a id="import-export-scaling"></a>
+<a id="inverter-rate-minimum"></a>
+<a id="inverter-reserve-maximum"></a>
+<a id="savings-max-charge-slots"></a>
+<a id="automatic-restarts"></a>
+<a id="battery-rate-grids"></a>
+<a id="checking-the-grids"></a>
+<a id="battery-chargedischarge-curves"></a>
+<a id="battery-temperature-curves"></a>
+<a id="weather-alert-system"></a>
+<a id="triggers"></a></p>
+<p>These sections have moved to their own page, <a href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>:</p>
+<ul>
+<li><a href="../apps-yaml-advanced/#watch-list-automatically-start-predbat-execution">Watch List - automatically start Predbat execution</a></li>
+<li><a href="../apps-yaml-advanced/#config-validation-retries">Config validation retries</a></li>
+<li><a href="../apps-yaml-advanced/#workarounds">Workarounds</a></li>
+<li><a href="../apps-yaml-advanced/#automatic-restarts">Automatic restarts</a></li>
+<li><a href="../apps-yaml-advanced/#battery-rate-grids">Battery rate grids</a></li>
+<li><a href="../apps-yaml-advanced/#battery-chargedischarge-curves">Battery charge/discharge curves</a></li>
+<li><a href="../apps-yaml-advanced/#battery-temperature-curves">Battery temperature curves</a></li>
+<li><a href="../apps-yaml-advanced/#weather-alert-system">Weather Alert System</a></li>
+<li><a href="../apps-yaml-advanced/#triggers">Triggers</a></li>
+</ul>
+<h2 id="understanding-how-days_previous-works">Understanding how days_previous works</h2>
+<p>As described earlier, <strong>days_previous</strong> is a list of the previous days of historical house load that are averaged together to predict your future daily load.</p>
+<p>e.g., if you want the average of the same day for the last 2 weeks:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 7
+    - 14
+</code></pre>
+<p>This section describes in more detail how days_previous is used by Predbat in creating the future battery plan, and gives some worked examples and a 'gotcha' to be aware of.</p>
+<p>When Predbat forecasts future home demand it counts backwards the days_previous number of days to find the appropriate historical home consumption.
+This is best explained through a worked example:</p>
+<p>In this example, days_previous is set to use history from 2 days ago:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 2
+</code></pre>
+<p>If right now today it's Monday 3:15pm and Predbat is predicting the forward plan for the next 48 hours:</p>
+<ul>
+<li>For tomorrow's (Tuesday) 9am slot, Predbat will look backwards 2 days from Tuesday so will use the historical home consumption from Sunday 9am
+as being the predicted load for Tuesday 9am.</li>
+<li>For the day after (Wednesday) 9am slot, Predbat again looks backwards 2 days from that day, so will use historical home consumption from Monday 9am as being the Wednesday 9am prediction.</li>
+</ul>
+<p>This pattern of counting backwards days_previous days to find the appropriate time slot to load historical home consumption from
+requires Predbat to operate some additional special processing if days_previous is set to a low value or forecast_hours to a high value.</p>
+<p>Extending the previous example but this time days_previous is set to use history from just the previous day:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 1
+</code></pre>
+<p>Today it's still Monday 3:15pm and Predbat is predicting the forward plan for the next 48 hours:</p>
+<ul>
+<li>For tomorrow's (Tuesday) 9am slot, Predbat will look backwards 1 day from Tuesday so will use the historical home consumption from today's (Monday) 9am
+as being the predicted load for Tuesday 9am.</li>
+<li>For the day after (Wednesday) 9am slot, Predbat again looks backwards 1 day from that day,
+so looks for historical home consumption from Tuesday 9am as being the Wednesday 9am prediction,
+but of course, it's still Monday, and Tuesday hasn't happened yet so we can't know what that historical consumption was!<BR>
+What Predbat does in this circumstance is to subtract a further day from days_previous and for Wednesday 9am's prediction, it will therefore use the historical load from Monday 9am.</li>
+</ul>
+<p>This issue of finding future historical load only occurs when days_previous is set to 1 and Predbat is forecasting more than 24 hours from 'now'.
+So to highlight this with some edge cases, today is still Monday 3:15pm, days_previous is still set to '1' and in the forward plan:</p>
+<ul>
+<li>For tomorrow's (Tuesday) 2:30pm slot, Predbat looks backwards 1 day from Tuesday and takes the historical home consumption from today's (Monday) 2:30pm slot.</li>
+<li>For tomorrow's (Tuesday) 3:00pm slot, Predbat looks backwards 1 day and takes the historical load from today's (Monday) 3:00pm slot - which we are only part way through
+so only 15 minutes of load will be predicted for tomorrow 3pm.</li>
+<li>For tomorrow's (Tuesday) 3:30pm slot, Predbat looks backwards 1 day but the 3:30pm slot today hasn't yet occurred so Predbat will take the historical load from the prior day
+and has to use Sunday's 3:30pm load for tomorrow's prediction.</li>
+<li>Ditto the predicted load for tomorrow's (Tuesday) 4:00pm slot comes from Sunday 4pm.</li>
+</ul>
+<p>As today rolls forward and Predbat keeps on updating the forward plan each time it runs, the prediction will be updated with the correct previous_day history as and when it exists.</p>
+<p>It's recommended therefore that days_previous isn't set to 1, or if it is, that you understand the way this has to work and the consequences.
+If you want to set days_previous to take an average of the house load over all the days of the last week it's suggested that it be set as:</p>
+<pre><code class="language-yaml">  days_previous:
+    - 2
+    - 3
+    - 4
+    - 5
+    - 6
+    - 7
+    - 8
+</code></pre>
+<h2 id="use-the-modern-interface">Use the modern interface</h2>
+<p>Both web interfaces are always available. Use <strong>Try the new interface</strong> or <strong>Classic interface</strong> in the menu to switch; your browser remembers your choice. The <code>web_ui</code> setting is no longer needed. See <a href="../web-interface/#use-the-modern-interface">Use the modern interface</a> for the optional EV and ASHP entities used by Overview.</p>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../inverter-custom/" class="btn btn-neutral float-left" title="Custom inverter definitions"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../apps-yaml-inverter/" class="btn btn-neutral float-right" title="apps.yaml: inverter settings">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../inverter-custom/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../apps-yaml-inverter/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>
