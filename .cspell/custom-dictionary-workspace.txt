@@ -886,6 +886,7 @@ unfetchable
 unflushed
 unhashable
 unindexed
+unjudged
 unnormalised
 unparseable
 unpickled
