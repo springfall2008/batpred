@@ -618,6 +618,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Batter
         self.export_window_best = []
         self.battery_rate_max_charge = 0.0333
         self.battery_rate_max_charge_dc = 0
+        self.battery_rates_fetched = False  # Set once fetch_inverter_data() has replaced these defaults with the inverters' rates
         self.battery_rate_max_discharge = 0.0333
         self.battery_rate_max_export = 0.0333
         self.battery_rate_min = 0

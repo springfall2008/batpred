@@ -401,7 +401,7 @@ def test_fetch_integration(my_predbat):
         "battery_rate_max_charge",
         "battery_rate_max_charge_dc",
         "battery_rate_max_discharge",
-        "inverter_data_last_fetch",
+        "battery_rates_fetched",
         "max_days_previous",
         "now_utc",
         "soc_kwh_history",
@@ -447,12 +447,12 @@ def test_fetch_integration(my_predbat):
 
         # A process's first cycle reads sensors before the inverter (fetch_inverter_data), so the battery rates are still
         # reset()'s defaults: the seed waits for the inverter read rather than drop every real high-power step for good
-        my_predbat.inverter_data_last_fetch = None
+        my_predbat.battery_rates_fetched = False
         reads.clear()
         cycle()
         failed = check(failed, my_predbat.battery_thermal_stats is None and my_predbat.battery_thermal_seed_attempts == 0, "the seed should wait for the inverter read")
         failed = check(failed, all(read[1] != days for read in reads), "the deferred seed should read no fit history, read {}".format(reads))
-        my_predbat.inverter_data_last_fetch = datetime.now()
+        my_predbat.battery_rates_fetched = True
         logged.clear()
 
         # DC (PV) charging is not bounded by the AC charge limit, so a faster DC rate raises the glitch limit too
@@ -797,6 +797,7 @@ def test_fetch_wiring_order():
     needles = [
         "self.fetch_battery_temperature(save=save)",
         'soc_kwh_data = self.get_history_wrapper(entity_id=self.prefix + ".soc_kw_h0"',
+        'if save and "battery_temperature_history" in self.args:',
         "self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))",
         "self.battery_thermal_check_config()",
     ]
@@ -805,9 +806,9 @@ def test_fetch_wiring_order():
         failed = check(failed, position >= 0, "fetch_sensor_data() should contain {}".format(needle))
     if all(position >= 0 for position in positions):
         failed = check(failed, positions == sorted(positions), "fetch_sensor_data() should run {} in that order".format(" -> ".join(needles)))
-        # The update is only gated on the history sensor being set; the configuration check is not gated at all
-        update_line = source[source.rfind("\n", 0, positions[2]) + 1 : positions[2]]
-        check_line = source[source.rfind("\n", 0, positions[3]) + 1 : positions[3]]
+        # The update is gated on the history sensor and on not being a tariff comparison re-fetch; the configuration check is not gated at all
+        update_line = source[source.rfind("\n", 0, positions[3]) + 1 : positions[3]]
+        check_line = source[source.rfind("\n", 0, positions[4]) + 1 : positions[4]]
         failed = check(failed, len(check_line) < len(update_line), "the configuration check should run every cycle, outside the update's guard")
     return failed
 

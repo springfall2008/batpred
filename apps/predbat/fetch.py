@@ -1814,7 +1814,8 @@ class Fetch:
             )
 
         # Battery thermal model: after the SoC history, so both histories are keyed from this cycle's now (GH#5919)
-        if "battery_temperature_history" in self.args:
+        # Not for a tariff comparison's re-fetch (save False): at an unchanged now it would add nothing, only refit and log again
+        if save and "battery_temperature_history" in self.args:
             self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))
         self.battery_thermal_check_config()
 

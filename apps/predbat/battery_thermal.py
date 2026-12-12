@@ -548,7 +548,7 @@ class BatteryThermal:
         history is a glitch (a dropped reading) rather than power, for the thermal model's fit (GH#5919).
         """
         # DC (PV) charging is not bounded by the AC charge limit, so its rate counts too. Only meaningful once
-        # fetch_inverter_data() has run: before that these are reset()'s defaults (battery_thermal_refresh waits for it)
+        # fetch_inverter_data() has run: before that these are reset()'s defaults (battery_thermal_refresh waits for battery_rates_fetched)
         return max(self.battery_rate_max_charge, self.battery_rate_max_charge_dc, self.battery_rate_max_discharge) * MINUTE_WATT / 1000.0 * 1.5
 
     def battery_thermal_load(self):
@@ -636,8 +636,8 @@ class BatteryThermal:
         storage = self.battery_thermal_load()
         step = PREDICT_STEP
         if self.battery_thermal_stats is None:
-            if self.inverter_data_last_fetch is None:
-                # fetch_sensor_data() runs before fetch_inverter_data(), so on a process's first cycle the battery rates are still
+            if not self.battery_rates_fetched:
+                # fetch_sensor_data() runs before fetch_inverter_data(), so until an inverter read completes the battery rates are
                 # reset()'s defaults and the glitch limit would drop every real high-power step from the seed, which is taken once
                 return
             # Retried hourly at first, then less often (up to daily), so an install whose seed never finds data stops re-reading a week of history every hour

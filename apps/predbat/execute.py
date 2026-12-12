@@ -1936,6 +1936,8 @@ class Execute:
         self.battery_rate_max_charge_dc = battery_rate_max_charge_dc
         self.battery_rate_max_discharge = battery_rate_max_discharge
         self.battery_rate_max_export = battery_rate_max_export
+        # The rates are reset()'s defaults until here; the battery thermal model's seed waits for real ones (GH#5919)
+        self.battery_rates_fetched = True
         self.battery_rate_min = battery_rate_min
         self.charge_rate_now = charge_rate_now
         self.discharge_rate_now = discharge_rate_now
