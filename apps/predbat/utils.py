@@ -4080,7 +4080,7 @@ def curtailed_pv_slot(curtail_mode, pv_kwh, rate_export, rate_import, in_charge_
     return curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and rate_import < 0 and in_charge_window
 
 
-def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_window, charging, battery_taking_pv, inverter_hybrid, grid_fills, dc_headroom_w):
+def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_window, charging, soc_rising, inverter_hybrid, grid_fills, dc_headroom_w):
     """
     What the plan wants done with export and solar in one slot under curtail_on_negative_export_price (issue #3986), for
     the curtail_export and curtail_solar sensors that site automations follow.
@@ -4099,12 +4099,14 @@ def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_windo
     - headroom: that negative-buy case while a hybrid charges from the grid, its DC limit is above its AC one, and the
       grid alone would not reach the charge limit before the window ends: PV is limited to the DC headroom
 
+    soc_rising is whether the plan's SoC rises over the slot, whatever fills it.
     Returns (export_state, export_limit_w, solar_state, pv_limit_w), limits in W; a limit of None means no limit.
     """
     export_state = CURTAIL_EXPORT_OFF
     if curtail_mode != CURTAIL_MODE_OFF and rate_export < 0:
         grid_charging = in_charge_window and charging
-        export_state = CURTAIL_EXPORT_FILLING if (not inverter_hybrid and battery_taking_pv and not grid_charging) else CURTAIL_EXPORT_BLOCK
+        # A rising SoC is PV only outside a charge window that is charging (there the grid can be filling it)
+        export_state = CURTAIL_EXPORT_FILLING if (not inverter_hybrid and soc_rising and not grid_charging) else CURTAIL_EXPORT_BLOCK
 
     solar_state = CURTAIL_SOLAR_OFF
     if curtail_mode == CURTAIL_MODE_SOLAR_OFF and rate_export < 0:

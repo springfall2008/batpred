@@ -38,7 +38,7 @@ NEGATIVE_MINUTES = 120
 def _check_curtail_control_slot():
     """The per-slot rule, case by case."""
     failed = False
-    # (mode, export rate, import rate, in charge window, charging, battery taking PV, hybrid, grid fills, DC headroom W, expected)
+    # (mode, export rate, import rate, in charge window, charging, SoC rising, hybrid, grid fills, DC headroom W, expected)
     cases = [
         (CURTAIL_MODE_OFF, -5, -5, True, True, True, True, False, 5.0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
         (CURTAIL_MODE_EXCESS, 5, 10, False, False, True, False, True, 0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
@@ -59,10 +59,10 @@ def _check_curtail_control_slot():
         (CURTAIL_MODE_EXCESS, -5, 10, True, True, True, False, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF, None)),
         (CURTAIL_MODE_EXCESS, -5, 10, True, False, True, False, True, 0, (CURTAIL_EXPORT_FILLING, None, CURTAIL_SOLAR_OFF, None)),
     ]
-    for mode, rate_export, rate_import, in_window, charging, taking_pv, hybrid, grid_fills, headroom, expected in cases:
-        got = curtail_control_slot(mode, rate_export, rate_import, in_window, charging, taking_pv, hybrid, grid_fills, headroom)
+    for mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom, expected in cases:
+        got = curtail_control_slot(mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom)
         if got != expected:
-            print("ERROR: curtail_control_slot{} should be {} got {}".format((mode, rate_export, rate_import, in_window, charging, taking_pv, hybrid, grid_fills, headroom), expected, got))
+            print("ERROR: curtail_control_slot{} should be {} got {}".format((mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom), expected, got))
             failed = True
     return failed
 
@@ -200,7 +200,8 @@ def test_plan_curtail_control(my_predbat):
     # AC-coupled, empty battery, a charge window charging it over the negative export price: the SoC rises from the
     # grid, not PV, so export blocks rather than filling (the plan has export at 0 there)
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, False, negative_export=True, charge_window=True)
-    failed |= _check("AC-coupled grid charge blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, in_charge_window=True)
+    # The battery is still filling throughout, so soc_full_at isn't the window's start
+    failed |= _check("AC-coupled grid charge blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, in_charge_window=True, soc_full_at=None)
 
     # A hybrid charges ahead of its export limit, so it blocks even while the battery fills
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, True, negative_export=True)

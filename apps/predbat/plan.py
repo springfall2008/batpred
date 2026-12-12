@@ -6120,9 +6120,8 @@ class Plan:
                 minutes_left = max(self.charge_window_best[window_n]["end"] - minute_abs, 0)
                 grid_fills = (charge_limit - soc) <= grid_rate * minutes_left
             battery_charge_w = max(soc_next - soc, 0) * 60.0 / step * 1000.0
-            # A rising SoC is PV only outside a charge window that is charging (there the grid can be filling it)
-            battery_taking_pv = soc_next > soc and not charging
-            export_state, export_limit_w, solar_state, pv_limit_w = curtail_control_slot(self.curtail_mode, rate_export, rate_import, window_n >= 0, charging, battery_taking_pv, self.inverter_hybrid, grid_fills, dc_headroom_w)
+            soc_rising = soc_next > soc
+            export_state, export_limit_w, solar_state, pv_limit_w = curtail_control_slot(self.curtail_mode, rate_export, rate_import, window_n >= 0, charging, soc_rising, self.inverter_hybrid, grid_fills, dc_headroom_w)
             slots.append(
                 {
                     "minute": minute_abs,
@@ -6134,7 +6133,7 @@ class Plan:
                     "rate_import": rate_import,
                     "in_charge_window": window_n >= 0,
                     "battery_charge_w": int(round(battery_charge_w)),
-                    "battery_taking_pv": battery_taking_pv,
+                    "soc_rising": soc_rising,
                 }
             )
         return slots
@@ -6182,7 +6181,8 @@ class Plan:
 
         soc_full_at = None
         for slot in slots:
-            if slot["rate_export"] < 0 and not slot["battery_taking_pv"]:
+            # The battery is full from the first negative-export slot where the plan's SoC stops rising
+            if slot["rate_export"] < 0 and not slot["soc_rising"]:
                 soc_full_at = stamp(slot["minute"])
                 break
 
