@@ -737,7 +737,17 @@ def run_edge_case_tests(my_predbat):
         ("site_import_limit_house_over", {"soc_kw": 5.0, "site_import_limit": 0.5 / 60.0}, [100.0], full_window, [], [], 1.0, 0.2, forecast_minutes),
         ("site_import_limit_hybrid", {"soc_kw": 5.0, "site_import_limit": 1.0 / 60.0, "inverter_hybrid": True, "inverter_loss": 0.95}, [100.0], full_window, [], [], 0.5, 2.0, forecast_minutes),
         # Hybrid at its inverter limit: PV the clamp would move to the AC side beyond what the inverter passes stays in the battery
-        ("site_import_limit_hybrid_inverter_cap", {"soc_kw": 5.0, "site_import_limit": 1.0 / 60.0, "inverter_hybrid": True, "inverter_limit": 2.0 / 60.0, "battery_rate_max_charge": 6.0 / 60.0, "battery_rate_max_charge_dc": 6.0 / 60.0}, [100.0], full_window, [], [], 6.0, 4.0, forecast_minutes),
+        (
+            "site_import_limit_hybrid_inverter_cap",
+            {"soc_kw": 5.0, "site_import_limit": 1.0 / 60.0, "inverter_hybrid": True, "inverter_limit": 2.0 / 60.0, "battery_rate_max_charge": 6.0 / 60.0, "battery_rate_max_charge_dc": 6.0 / 60.0},
+            [100.0],
+            full_window,
+            [],
+            [],
+            6.0,
+            4.0,
+            forecast_minutes,
+        ),
         ("small_inverter", {"soc_kw": 50.0, "inverter_limit": 0.5 / 60.0}, [], [], [], [], 2.0, 2.0, forecast_minutes),
         ("keep_metric", {"best_soc_keep": 10.0, "best_soc_keep_weight": 0.5, "soc_kw": 5.0}, [], [], [], [], 0, 1.0, forecast_minutes),
         ("end_record_zero", {"soc_kw": 20.0}, [], [], [], [], 1.0, 1.0, 0),
