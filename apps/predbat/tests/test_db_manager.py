@@ -1512,6 +1512,17 @@ def _test_db_manager_failure_paths(my_predbat=None):
         assert any("No response received for command 'get_state'" in m for m in mock_base.log_messages), "An unanswered request should be logged"
         print("✓ An unanswered request gives up after IPC_TIMEOUT")
 
+        # Test 5b: the reply to a request whose caller gave up is dropped when the database thread gets to it, rather than
+        # kept in queue_results for the life of the process. A reply someone is waiting for is still delivered
+        abandoned_id = db_mgr.queue_id - 1
+        assert abandoned_id in db_mgr.queue_abandoned, "A timed-out request should be marked abandoned"
+        db_mgr.post_result(abandoned_id, [[{"state": "late"}]])
+        assert abandoned_id not in db_mgr.queue_results, "A reply nobody is waiting for should be dropped"
+        assert not db_mgr.queue_abandoned, "Dropping the reply should clear its abandoned mark"
+        db_mgr.post_result(abandoned_id + 1, {"state": "on"})
+        assert db_mgr.queue_results.get(abandoned_id + 1) == {"state": "on"}, "A reply for a waiting caller should be kept"
+        print("✓ A reply that arrives after its caller gave up is dropped")
+
         # Test 6: an engine whose _get_history_db signature can't be read is called without from_time
         class UnreadableSignature:
             __signature__ = "not a signature"

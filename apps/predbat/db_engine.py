@@ -78,7 +78,6 @@ class DatabaseEngine:
         self.db = None
         self.db_cursor = None
         self.entity_id_cache = {}
-        self.last_maintenance_date = None
 
         self._connect()
         self._cleanup_db_retry()

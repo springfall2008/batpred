@@ -47,6 +47,9 @@ class DatabaseManager(ComponentBase):
         self.db_queue = []
         self.queue_id = 0
         self.queue_results = {}
+        # Requests whose caller gave up waiting (IPC_TIMEOUT): their replies are dropped instead of kept for ever
+        self.queue_abandoned = set()
+        self.queue_lock = threading.Lock()
         self.sync_event = threading.Event()
         self.async_event = asyncio.Event()
         self.return_event = threading.Event()
@@ -137,24 +140,20 @@ class DatabaseManager(ComponentBase):
                 queue_id, command, info = item[0], item[1], item[2]
                 if command == "get_history":
                     history = self.get_history_from_engine(info)
-                    self.queue_results[queue_id] = history
-                    self.return_event.set()  # Notify that the result is ready
+                    self.post_result(queue_id, history)
                 elif command == "set_state":
                     self.db_engine._set_state_db(info["entity_id"], info["state"], info["attributes"], timestamp=info["timestamp"])
                 elif command == "delete_state":
                     deleted = self.db_engine._delete_state_db(info["entity_id"])
                     self.db_engine._commit_db()
                     self.last_commit_time = datetime.now(timezone.utc)
-                    self.queue_results[queue_id] = deleted
-                    self.return_event.set()  # Notify that the result is ready
+                    self.post_result(queue_id, deleted)
                 elif command == "get_all_entities":
                     entities = self.db_engine._get_all_entities_db()
-                    self.queue_results[queue_id] = entities
-                    self.return_event.set()  # Notify that the result is ready
+                    self.post_result(queue_id, entities)
                 elif command == "get_state":
                     state = self.db_engine._get_state_db(info["entity_id"])
-                    self.queue_results[queue_id] = state
-                    self.return_event.set()  # Notify that the result is ready
+                    self.post_result(queue_id, state)
 
                 # Commit if the queue is empty and at least 5 seconds have passed since last commit
                 if not self.db_queue:
@@ -248,14 +247,28 @@ class DatabaseManager(ComponentBase):
                 if queue_id not in self.queue_results:
                     time.sleep(0.1)  # Wait a bit before checking again
                 count += 0.1
-            if queue_id in self.queue_results:
-                result = self.queue_results[queue_id]
-                del self.queue_results[queue_id]
-                return result
-            else:
-                self.log("Error: No response received for command '{}' after waiting".format(command))
-                return None
+            with self.queue_lock:
+                if queue_id in self.queue_results:
+                    return self.queue_results.pop(queue_id)
+                # Nobody will read this reply now: tell the database thread to drop it when it gets to the request
+                self.queue_abandoned.add(queue_id)
+            self.log("Error: No response received for command '{}' after waiting".format(command))
+            return None
         return None
+
+    def post_result(self, queue_id, result):
+        """
+        Hand a reply to the caller waiting in send_via_ipc(), or drop it if that caller has already given up.
+
+        A request queued behind a long operation (the nightly VACUUM) can time out before the database thread reaches
+        it. Its reply would otherwise sit in queue_results for the life of the process, as nothing reads it.
+        """
+        with self.queue_lock:
+            if queue_id in self.queue_abandoned:
+                self.queue_abandoned.discard(queue_id)
+                return
+            self.queue_results[queue_id] = result
+        self.return_event.set()  # Notify that the result is ready
 
     async def stop(self):
         """
