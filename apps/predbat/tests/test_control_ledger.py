@@ -500,6 +500,8 @@ class _ScriptedBase:
         # Control name -> entity id, for helpers that resolve a control by name.
         self.arg_entities = {}
         self.logs = []
+        # The entity prefix, which decides what counts as a Predbat dummy (Inverter._ledger_for).
+        self.prefix = "predbat"
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
         if raw:
@@ -1766,6 +1768,136 @@ def test_ownership_re_arms_when_no_write_is_needed():
     assert not failed, "test_ownership_re_arms_when_no_write_is_needed"
 
 
+def test_dummy_entities_are_kept_out_of_the_ledger():
+    """A Predbat dummy must never be reported as changed outside Predbat.
+
+    Predbat creates its own sensor entities for controls an inverter lacks (idle_start_time,
+    scheduled_discharge_enable, the reserve and so on), and nothing else writes them - the
+    inverter's real setting lives elsewhere. Two of Predbat's own writes used to be reported as
+    somebody else's change:
+
+    - Home Assistant does not keep states set through its API across its own restart, so after one
+      refresh_config() finds the dummy missing and create_entity() re-seeds the default.
+    - refresh_config() puts the reserve dummy back to reserve_percent with a direct write.
+
+    Both reach the dummy with a newer last_changed while the ledger still owned the value Predbat
+    had confirmed. The write helpers now keep every create_entity() dummy out of the ledger.
+    """
+    failed = False
+    dummy = "sensor.predbat_SK_0_idle_start_time"
+    real = "select.inverter_idle_start_time"
+
+    def write(stub, ledger, entity_id, reads, generation):
+        """One plan cycle: begin_cycle, then the real write helper writes 05:30:00."""
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
+        stub.log = stub.base.log
+        stub.write_and_poll_value("idle_start_time", entity_id, "05:30:00")
+
+    # The dummy exists from Inverter set-up onwards, exactly as create_entity() leaves it.
+    ledger = ControlLedger()
+    stub = _stub_inverter([None, "00:00:00"], ledger=ledger)
+    stub.inverter_type = "SK"
+    if stub.create_entity("idle_start_time", "00:00:00") != dummy:
+        print("ERROR: create_entity() resolved a different entity id than the test assumes")
+        failed = True
+
+    # Predbat writes and confirms 05:30:00 on the dummy - the ledger must not take ownership.
+    write(stub, ledger, dummy, ["00:00:00", "05:30:00"], 1000.0)
+    if ledger.owns(dummy):
+        print("ERROR: the ledger took ownership of a Predbat dummy")
+        failed = True
+
+    # Home Assistant restarts and the dummy is re-seeded with its default; Predbat reads the default
+    # on a newer generation and writes 05:30:00 back. A direct reset (the reserve case) looks the same.
+    write(stub, ledger, dummy, ["00:00:00", "05:30:00"], 2000.0)
+    if ledger.events:
+        print(f"ERROR: a dummy reset by Predbat was reported as external: {ledger.events}")
+        failed = True
+
+    # Control: the same reads on a real inverter entity ARE reported, so the case above is not
+    # passing because the ledger has gone blind.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, real, ["00:00:00", "05:30:00"], 1000.0)
+    if not ledger.owns(real):
+        print("ERROR: the confirming write did not confer ownership of a real entity")
+        failed = True
+    write(stub, ledger, real, ["00:00:00", "05:30:00"], 2000.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real entity changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # A dummy an apps.yaml names directly (an older config, say) never passes through
+    # create_entity() on this run, and is Predbat's own state all the same.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, "sensor.predbat_GE_0_idle_start_time", ["00:00:00", "05:30:00"], 1000.0)
+    write(stub, ledger, "sensor.predbat_GE_0_idle_start_time", ["00:00:00", "05:30:00"], 2000.0)
+    if ledger.records or ledger.events:
+        print(f"ERROR: a configured Predbat dummy reached the ledger: records {list(ledger.records)}, events {ledger.events}")
+        failed = True
+
+    # An integration sensor a template points a control at (solaredge charge_limit) reports a real
+    # device setting, so it stays in the ledger.
+    ledger = ControlLedger()
+    stub = _stub_inverter([50.0], ledger=ledger)
+    for reads, generation in (([50.0, 90.0], 1000.0), ([20.0, 90.0], 2000.0)):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
+        stub.log = stub.base.log
+        stub.write_and_poll_value("charge_limit", "sensor.solaredge_i1_ac_charge_limit", 90.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: an integration sensor changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # A sensor that only shares Predbat's prefix (not <prefix>_<type>_<id>_<name>) is not a dummy and
+    # stays in the ledger.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 1000.0)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 2000.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a prefix-sharing non-dummy sensor produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # The switch helper takes the same route - this is the "Predbat set off, now on" report.
+    ledger = ControlLedger()
+    stub = _stub_inverter([None], ledger=ledger)
+    stub.inverter_type = "SK"
+    switch_dummy = stub.create_entity("scheduled_discharge_enable", "on")
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["on", "off"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_switch("scheduled_discharge_enable", switch_dummy, False)
+    if ledger.records or ledger.events:
+        print(f"ERROR: switch writes to a dummy reached the ledger: records {list(ledger.records)}, events {ledger.events}")
+        failed = True
+
+    # Control: a real switch changed outside Predbat is still reported through the switch helper.
+    ledger = ControlLedger()
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["on", "off"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_switch("scheduled_discharge_enable", "switch.inverter_discharge_enable", False)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real switch changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # The option helper only ever writes select/time entities itself (a sensor is handed to
+    # write_and_poll_value), and those are real device settings that must still be judged.
+    ledger = ControlLedger()
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["Eco", "Timed Export"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_option("inverter_mode", "select.inverter_mode", "Timed Export")
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real select changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    assert not failed, "test_dummy_entities_are_kept_out_of_the_ledger"
+
+
 def test_divergence_without_timing_metadata_must_repeat():
     """The freshness gate FAILS OPEN, so without it a divergence has to prove itself by repeating.
 
@@ -2010,6 +2142,7 @@ def run_control_ledger_tests(my_predbat):
         ("plausibility_both_directions", test_plausibility_is_owned_aware_in_both_directions),
         ("publish_cap_keeps_detected", test_publish_cap_never_drops_an_event_we_just_detected),
         ("begin_cycle_ordering", test_begin_cycle_precedes_every_inverter_read),
+        ("dummies_kept_out_of_ledger", test_dummy_entities_are_kept_out_of_the_ledger),
     ]:
         try:
             if fn():

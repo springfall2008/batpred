@@ -838,7 +838,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-When `switch.predbat_debug_enable` is on, Predbat writes a full state dump called `predbat_debug_*.yaml` to the `debug/` folder.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash
@@ -849,7 +849,8 @@ cd coverage
 It lists every config item that differs from its default, recalculates the plan, and writes `plan_orig.html` and
 `plan_final.json` into `coverage/`. Add `--redo` to recompute the rates, load model and Octopus slots instead of reusing the ones in the dump.
 
-Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`.
+Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`, each with `--redo`.
+A dump written since #4853 ships its PV and load step arrays empty, so `--redo` is the only way to replay it; the older cases carry them and give the same plans either way.
 The dumps are recorded data: the saved settings are loaded back in, but not the display attributes of config items (such as their icons).
 There is no need to update them when you change how entities are presented.
 
