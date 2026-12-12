@@ -525,6 +525,7 @@ An excellent [worked example of setting up multiple car charging with Predbat](h
 <a id="hypervolt-car-charger-direct-integration"></a>
 <a id="myenergi-zappi-direct-integration"></a>
 <a id="givenergy-ev-charger-direct-integration"></a>
+<a id="octopus-charge"></a>
 <a id="givenergy-gateway-ocpp-ev-charger"></a>
 <a id="predbat-starting-and-stopping-your-charger"></a>
 <a id="octopus-intelligent-and-charger-control"></a>
@@ -538,6 +539,7 @@ These sections have moved to their own page, [EV chargers](ev-chargers.md):
 - [Hypervolt car charger direct integration](ev-chargers.md#hypervolt-car-charger-direct-integration)
 - [myenergi Zappi direct integration](ev-chargers.md#myenergi-zappi-direct-integration)
 - [GivEnergy EV charger direct integration](ev-chargers.md#givenergy-ev-charger-direct-integration)
+- [Octopus Charge](ev-chargers.md#octopus-charge)
 - [GivEnergy Gateway OCPP EV charger](ev-chargers.md#givenergy-gateway-ocpp-ev-charger)
 - [Predbat starting and stopping your charger](ev-chargers.md#predbat-starting-and-stopping-your-charger)
 
