@@ -46,6 +46,7 @@ aspectmode
 aspectratio
 astimezone
 asyncio
+atexit
 atfork
 atleast
 authoriser
@@ -727,6 +728,7 @@ saverestore
 savez
 scalarstring
 scalings
+sched
 searr
 securetoken
 Segoe
