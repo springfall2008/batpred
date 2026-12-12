@@ -300,7 +300,7 @@ def test_run_refreshes_an_expired_oauth_token():
 
     fetch_token() for oauth only reports whether a token is held, and nothing ever called
     check_and_refresh_oauth_token(): token_expires_at and token_hash were accepted, plumbed
-    into _init_oauth and then dead. docs/inverter-setup.md says the platform "injects and
+    into _init_oauth and then dead. docs/inverter-sunsynk.md says the platform "injects and
     refreshes" the token, so an expired one broke every call until the process restarted.
     """
     failed = False

@@ -131,11 +131,11 @@ def test_docs_time_window(my_predbat):
             print("ERROR: templates/{} maps {} to {} but its charge_time_format is not HH:MM:SS, so Predbat's window writes would land on the inverter".format(os.path.basename(path), arg, value))
             failed = True
 
-    print("Test: inverter-setup.md has_time_window says it and set_charge_window/set_discharge_window gate nothing")
-    has_time_window = _section(_read_doc("inverter-setup.md"), "### has_time_window") or ""
+    print("Test: inverter-custom.md has_time_window says it and set_charge_window/set_discharge_window gate nothing")
+    has_time_window = _section(_read_doc("inverter-custom.md"), "### has_time_window") or ""
     for needed in ["set_charge_window", "set_discharge_window", "ignored", "Predbat mode", "00:00:00"]:
         if needed not in has_time_window:
-            print("ERROR: inverter-setup.md has_time_window section does not mention '{}'".format(needed))
+            print("ERROR: inverter-custom.md has_time_window section does not mention '{}'".format(needed))
             failed = True
 
     print("Test: apps-yaml-inverter.md Schedule section warns about the 00:00:00 charge and discharge disable")

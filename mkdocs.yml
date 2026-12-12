@@ -12,7 +12,17 @@ nav:
     - 'Install details': install.md
     - 'Video guides': video-guides.md
   - 'Setting up':
-    - 'Inverter setup': inverter-setup.md
+    - 'Inverters':
+      - 'Inverter setup overview': inverter-setup.md
+      - 'Fronius GEN24': inverter-fronius.md
+      - 'Kostal Plenticore': inverter-kostal.md
+      - 'LuxPower': inverter-luxpower.md
+      - 'Sigenergy': inverter-sigenergy.md
+      - 'SolaX': inverter-solax.md
+      - 'Sunsynk inverters': inverter-sunsynk.md
+      - 'Tesla Powerwall': inverter-tesla.md
+      - 'Victron': inverter-victron.md
+      - 'Custom inverter definitions': inverter-custom.md
     - 'apps.yaml':
       - 'apps.yaml settings': apps-yaml.md
       - 'apps.yaml: inverter settings': apps-yaml-inverter.md

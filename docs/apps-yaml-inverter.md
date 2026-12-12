@@ -469,7 +469,7 @@ Settings changes reach the inverter via the dongle's next poll, typically one to
 
 When **sunsynk_automatic** is set to `true`, Predbat will discover every inverter registered against your Sunsynk Connect account and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
-See [Components - Sunsynk Cloud API](components-inverters.md#sunsynk-cloud-api-sunsynk) for full details, and [Sunsynk Cloud setup](inverter-setup.md#sunsynk-cloud) for the diagnostics CLI walkthrough.
+See [Components - Sunsynk Cloud API](components-inverters.md#sunsynk-cloud-api-sunsynk) for full details, and [Sunsynk Cloud setup](inverter-sunsynk.md#sunsynk-cloud) for the diagnostics CLI walkthrough.
 
 ### AlphaESS Cloud API
 
@@ -642,7 +642,7 @@ The pre-programmed types are:
 
 If you have multiple inverters, then set inverter_type to a list of the inverter types.
 
-If you have created a [custom inverter type](inverter-setup.md#i-want-to-add-an-unsupported-inverter-to-predbat) in `apps.yaml` then inverter_type **must** be set to the same code as has been used in the custom inverter definition.
+If you have created a [custom inverter type](inverter-custom.md#i-want-to-add-an-unsupported-inverter-to-predbat) in `apps.yaml` then inverter_type **must** be set to the same code as has been used in the custom inverter definition.
 
 ### inverter_hybrid_override
 
@@ -1114,11 +1114,11 @@ or
 If you are using REST control the configuration items should still be kept as not all controls work with REST.
 
 **Warning - window times are set to 00:00:00 on inverters with no enable switch:** if your inverter type has
-[has_discharge_enable_time](inverter-setup.md#has_discharge_enable_time) set to False, Predbat has no switch to turn timed discharge off,
+[has_discharge_enable_time](inverter-custom.md#has_discharge_enable_time) set to False, Predbat has no switch to turn timed discharge off,
 so it disables the discharge window by writing 00:00:00 to both **discharge_start_time** and **discharge_end_time** instead.
 In Control charge & discharge mode it sets them back to 00:00:00 whenever no export is planned or running, and in any mode it also does it
 when the Predbat mode or the read-only switch is changed. Predbat also keeps writing its planned charge window to **charge_start_time** and **charge_end_time**,
-and if [has_charge_enable_time](inverter-setup.md#has_charge_enable_time) is also False it turns the charge window off the same way, by writing 00:00:00 to both:
+and if [has_charge_enable_time](inverter-custom.md#has_charge_enable_time) is also False it turns the charge window off the same way, by writing 00:00:00 to both:
 in Control charge and Control charge & discharge modes whenever no charge is planned or running (for example while it waits for the next planned charge),
 and in any mode when the Predbat mode or the read-only switch is changed.
 
@@ -1127,7 +1127,7 @@ template), leave **charge_start_time**, **charge_end_time**, **discharge_start_t
 Predbat then creates its own `sensor.predbat_<inverter type>_<inverter number>_...` entities for them, e.g. `sensor.predbat_SOLAX_0_discharge_end_time`, and
 writes the window times there. If you point them at your inverter's real time entities, Predbat overwrites those instead, and the 00:00:00 write
 closes any window you set on the inverter yourself - for example a SolaX discharge window kept at 00:00-23:59 so the battery supplies the house.
-Adding `set_charge_window: false` or `set_discharge_window: false` to `apps.yaml` does not stop these writes, see [has_time_window](inverter-setup.md#has_time_window).
+Adding `set_charge_window: false` or `set_discharge_window: false` to `apps.yaml` does not stop these writes, see [has_time_window](inverter-custom.md#has_time_window).
 
 Some inverters require a "button press" to be triggered by Predbat to update the charge/discharge schedules in the inverter after the appropriate HA entities have been set.
 
@@ -1272,7 +1272,7 @@ Example service is below:
     entity_id: "switch.sunsynk_inverter_use_timer"
 ```
 
-See [Service API](inverter-setup.md#service-api) for details.
+See [Service API](inverter-custom.md#service-api) for details.
 
 Note that **device_id** will be passed to the service automatically, or it can be set in `apps.yaml`.
 
