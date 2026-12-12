@@ -375,9 +375,10 @@ The exception is a car with Octopus Intelligent charging on: its ready time come
 
 #### Multiple cars and a site import limit
 
-With [site_import_limit](apps-yaml.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order.
-Car 0 is planned first, at its **car_charging_rate** wherever there is room.
-Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
+With [site_import_limit](apps-yaml.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order:
+- Car 0 is planned first, at its **car_charging_rate** wherever there is room.
+- Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
+
 Later cars follow the same way, and the battery charges with what is left after all of them.
 
 You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0.
