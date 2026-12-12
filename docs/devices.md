@@ -327,7 +327,7 @@ Gate the resume step on `binary_sensor.your_v2c_device_connected` so a charging 
 
 ## Wallbox Pulsar
 
-Predbat can talk to Wallbox directly, with no Home Assistant integration needed: see [Wallbox Charger](components.md#wallbox-charger-wallbox). The configuration below is for the Home Assistant Wallbox integration instead.
+Predbat can talk to Wallbox directly, with no Home Assistant integration needed: see [Wallbox Charger](components-chargers.md#wallbox-charger-wallbox). The configuration below is for the Home Assistant Wallbox integration instead.
 
 <https://www.home-assistant.io/integrations/wallbox/>
 
@@ -362,7 +362,7 @@ Can be used both for the Car Charging Hold feature (to filter out previous car c
 The plug status reads `Charging` while the car draws power, which the default **car_charging_now_response** accepts. (Predbat's own myenergi integration uses the Zappi's charging power instead, where 500W or more counts as charging.)
 Make sure your **car_charging_planned_response** list includes `ev ready to charge` (plugged in but paused): most inverter templates list it, but the default `apps.yaml` does not.
 A `re:` expression resolves to a single matching entity, and which one is not predictable, so with more than one Zappi give each car the full entity name of its own Zappi's sensor instead, and list every Zappi's session sensor under **car_charging_energy** (their energy is added together).
-If you use Predbat's own [myenergi integration](components.md#myenergi-myenergi) with `myenergi_automatic` on (the default), it sets these for you, so remove these lines - a **car_charging_now** you leave set is used in place of the integration's own power sensor.
+If you use Predbat's own [myenergi integration](components-chargers.md#myenergi-myenergi) with `myenergi_automatic` on (the default), it sets these for you, so remove these lines - a **car_charging_now** you leave set is used in place of the integration's own power sensor.
 
 _TIP:_ The Zappi must be set to Eco+ mode for IOG to control it.
 If Predbat starts exporting your battery (e.g. prior to the IOG cheap overnight period) then the Zappi can treat the exported energy as excess solar and start charging the EV battery with it!<BR>

@@ -255,7 +255,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         envelope, and the login response nests access_token/refresh_token one level down
         inside `data`, so a Sunsynk bearer token — full control of the user's inverter —
         was written to the log verbatim. api_debug defaults to True precisely so testers
-        paste raw traffic into GitHub issues, and docs/components.md promises that traffic
+        paste raw traffic into GitHub issues, and docs/components-inverters.md promises that traffic
         comes "with credentials redacted".
         """
         if isinstance(payload, dict):
