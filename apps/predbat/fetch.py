@@ -5121,10 +5121,17 @@ class Fetch:
         change takes effect on the next plan. Returns kW per minute like the other power limits, 0 for no limit
         (also when the entity is unavailable or not a number).
         """
-        limit_w = self.get_arg("site_import_limit", 0.0, required_unit="W")
+        # No float default, so get_arg hands back an unavailable or unknown entity as it is instead of reporting
+        # an error every cycle: the limit is optional, and a source that drops out just means no limit until it
+        # returns (transient_ok in APPS_SCHEMA keeps validate_config quiet the same way)
+        limit_w = self.get_arg("site_import_limit", None, required_unit="W")
+        if isinstance(limit_w, str) and limit_w.strip().lower() in ("unavailable", "unknown", "none", ""):
+            limit_w = 0.0
         try:
             limit_w = max(float(limit_w or 0.0), 0.0)
         except (TypeError, ValueError):
+            self.log("Warn: site_import_limit value {} is not a number, planning with no site import limit".format(limit_w))
+            self.record_status("Warn: site_import_limit value {} is not a number".format(limit_w), had_errors=True)
             limit_w = 0.0
         if limit_w > 0:
             self.log("Site import limit configured: {:.0f} W".format(limit_w))

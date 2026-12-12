@@ -7309,7 +7309,7 @@ class Plan:
         """
         if not self.site_import_limit or self.site_import_limit <= 0:
             return
-        planned = getattr(self, "car_planned_by_predbat", None) or set()
+        planned = self.car_planned_by_predbat
         for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
             if car_n not in planned:
                 continue

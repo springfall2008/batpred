@@ -461,10 +461,25 @@ def run_site_import_limit_config_tests(my_predbat):
         got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
         failed |= _check("config_entity_change", got_w == 6000, "expected the changed 6000 W, got {} W".format(got_w))
 
-        # An unavailable entity means no limit
-        ha.dummy_items["input_number.test_site_import_limit"] = {"state": "unavailable", "unit_of_measurement": "W"}
+        # An unavailable or unknown entity means no limit, quietly: no error recorded on the status and no
+        # config validation error, as the source of the limit can drop out for a while
+        my_predbat.args["site_import_limit"] = "input_number.test_site_import_limit"
+        for state in ["unavailable", "unknown"]:
+            ha.dummy_items["input_number.test_site_import_limit"] = {"state": state, "unit_of_measurement": "W"}
+            my_predbat.had_errors = False
+            got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
+            failed |= _check("config_{}".format(state), got_w == 0, "expected no limit, got {} W".format(got_w))
+            failed |= _check("config_{}_no_status_error".format(state), not my_predbat.had_errors, "expected no error recorded on the status")
+            my_predbat.validate_config()
+            failed |= _check("config_{}_validates".format(state), "site_import_limit" not in my_predbat.arg_errors, "expected no validation error, got {}".format(my_predbat.arg_errors.get("site_import_limit")))
+
+        # An entity holding something that is not a number is still reported, and planned with no limit
+        ha.dummy_items["input_number.test_site_import_limit"] = {"state": "abc", "unit_of_measurement": "W"}
+        my_predbat.had_errors = False
         got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
-        failed |= _check("config_unavailable", got_w == 0, "expected no limit, got {} W".format(got_w))
+        failed |= _check("config_entity_not_a_number", got_w == 0, "expected no limit, got {} W".format(got_w))
+        failed |= _check("config_entity_not_a_number_reported", my_predbat.had_errors, "expected an error recorded on the status")
+        my_predbat.had_errors = False
     finally:
         if had_arg:
             my_predbat.args["site_import_limit"] = original_arg
