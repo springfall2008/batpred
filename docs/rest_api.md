@@ -2,6 +2,8 @@
 
 Predbat supports a REST API operated via its Web Interface, this is normally intended for use when Predbat runs in a Docker or Standalone rather than in Home Assistant.
 
+A change sent by a web browser from another site (cross-site request forgery) is always refused with HTTP 403; scripts and tools such as `curl` are not affected.
+
 ## /api/state - Method GET
 
 entity_id -> The entity to get, if not specified all entities are returned
