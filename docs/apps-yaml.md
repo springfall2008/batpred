@@ -3181,6 +3181,35 @@ The auto_restart itself is a list of commands to run to trigger a restart.
 NB: If you are running GivTCP v2 then the line '533ea71a_givtcp' must be replaced with 'a6a2857d_givtcp'
 as the slug-id (Home Assistant App identifier) is different between GivTCP v2 and v3.
 
+## Restarting the inverter
+
+Some inverters can get into a state where they accept every setting Predbat writes yet will not charge or discharge the battery until the inverter itself is restarted.
+Predbat sees this as repeated control failures (the **predbat.control_failures** sensor).
+When **switch.predbat_inverter_auto_restart** is turned On (it is Off by default), Predbat restarts such an inverter for you:
+
+- after 3 control failures on that inverter within 6 hours,
+- at most once per inverter per day, ignoring the failures the restart itself causes in the 30 minutes after it,
+- and if the failures come back after a restart, Predbat notifies you instead of restarting again, and does not restart that inverter again until it has gone a whole day without a failure.
+
+Each restart and give-up is recorded in **predbat.inverter_restarts** and, when **switch.predbat_set_system_notify** is On, sent as a notification. Nothing is restarted in read-only mode.
+
+Predbat restarts an inverter by turning on its **inverter_restart** switch, one entry per inverter: a switch that restarts the inverter when turned on.
+GE Cloud and the Predbat Gateway (Hub) set this up themselves:
+
+- GE Cloud binds `switch.predbat_gecloud_<serial>_restart_inverter`, its **Restart Inverter** setting, where the inverter reports one.
+- On a GE Cloud site run through a Plant EMS, or a GivEnergy Gateway in front of several batteries, restarting the EMS or Gateway does not clear a battery inverter that has stopped following control.
+  GE Cloud instead publishes `switch.predbat_gecloud_<ems or gateway serial>_restart_all_inverters`, which restarts every battery inverter behind it (but not the EMS or Gateway itself), and binds it to the first inverter only, the one that carries the site's readings.
+- The Predbat Gateway binds `switch.predbat_gateway_<serial>_restart_inverter` for a single-phase GivEnergy inverter. It is not offered for 3-phase GivEnergy units, a Plant EMS or GivEnergy Gateway, or other inverter makes.
+
+For another inverter, point **inverter_restart** at any switch that restarts it, or leave it unset (the default) and the inverter is never restarted:
+
+```yaml
+  inverter_restart:
+    - switch.my_inverter_restart
+```
+
+This is separate from **auto_restart** above, which restarts the app providing inverter control rather than the inverter itself.
+
 ## PV calibration
 
 When **switch.predbat_metric_pv_calibration_enable** is On (the default) Predbat calibrates your solar forecast from your own generation history - see [PV calibration](customisation.md) for how it works. These optional settings tune it; the defaults suit most systems:

@@ -82,6 +82,7 @@ BINDING_SETTINGS = frozenset(
         "import_today",
         "inverter_limit",
         "inverter_mode",
+        "inverter_restart",
         "inverter_time",
         "load_power",
         "load_today",

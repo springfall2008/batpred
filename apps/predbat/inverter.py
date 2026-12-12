@@ -3961,6 +3961,26 @@ class Inverter(BatteryCurve):
 
         return success
 
+    def restart_inverter(self, reason):
+        """
+        Restart this inverter by turning on its inverter_restart switch (an action that turns itself off again).
+
+        Unlike auto_restart(), which restarts the integration in front of the inverter, this restarts the
+        inverter itself. The caller decides when (see Execute.check_inverter_restart()); this only sends it.
+
+        Returns:
+            True when the restart was sent, False when there is no restart switch, Predbat is read only, or the press failed.
+        """
+        entity_id = self.base.get_arg("inverter_restart", None, indirect=False, index=self.id)
+        if not entity_id:
+            self.base.log(f"Info: Inverter {self.id} has no inverter_restart switch, so it cannot be restarted ({reason})")
+            return False
+        if self.base.set_read_only:
+            self.base.log(f"Info: Inverter {self.id} not restarted in read-only mode ({reason})")
+            return False
+        self.base.log(f"Warn: Inverter {self.id} restarting the inverter via {entity_id}: {reason}")
+        return self._press_single_toggle_button(entity_id)
+
     def _press_single_toggle_button(self, entity_id):
         """
         This is just a switch we can toggle to on, it will turn off again automatically.

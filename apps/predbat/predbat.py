@@ -130,6 +130,7 @@ from github import GitHub
 from ha import run_async
 from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
+from inverter_restart import InverterRestartPolicy
 
 # Unchanged execution flags are re-saved this often, so their saved_at tracks the last time they were seen to hold
 EXECUTION_STATE_RECONFIRM_MINUTES = 10
@@ -392,6 +393,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
+        self.inverter_restart_policy = InverterRestartPolicy()
         self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
         self.inverter_needs_reset_force = ""

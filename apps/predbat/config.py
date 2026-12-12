@@ -1337,6 +1337,13 @@ CONFIG_ITEMS = [
         "reset_inverter_force": True,
     },
     {
+        "name": "inverter_auto_restart",
+        "friendly_name": "Inverter Auto Restart",
+        "description": "Restarts an inverter once when it repeatedly fails to follow Predbat's charge or export commands. At most one restart per inverter a day; if the failures return, Predbat notifies you instead of restarting again. Needs an inverter_restart switch (GE Cloud and the Predbat Gateway set one up automatically).",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "chat_confirm_writes",
         "friendly_name": "Chat confirm before changing settings",
         "description": "Requires confirmation before the Predbat chat or AI feature changes configuration or applies a write action.",
@@ -3119,6 +3126,13 @@ APPS_SCHEMA = {
     "pause_mode": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters", "description": "Optional writable inverter mode used to pause battery charge, discharge or both."},
     "pause_start_time": {"type": "sensor_list", "sensor_type": "none|string", "modify": True, "entries": "num_inverters", "description": "Optional writable start time for an inverter pause window."},
     "pause_end_time": {"type": "sensor_list", "sensor_type": "none|string", "modify": True, "entries": "num_inverters", "description": "Optional writable end time for an inverter pause window."},
+    "inverter_restart": {
+        "type": "sensor_list",
+        "sensor_type": "none|string",
+        "modify": True,
+        "entries": "num_inverters",
+        "description": "Optional switch for each inverter that restarts it when turned on, used by inverter_auto_restart after repeated control failures.",
+    },
     "inverter_limit": {"type": "sensor_list", "sensor_type": "float", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum combined AC power of each inverter in watts, used to cap modelled import, generation and discharge."},
     "inverter_can_charge_during_export": {"type": "boolean", "description": "Allows an inverter to charge one battery while another inverter is deliberately exporting."},
     "inverter_freeze_export_discharge_rate": {"type": "float", "zero": True, "description": "Discharge rate used when implementing a freeze-export action on inverters that require a small forced-discharge setting."},

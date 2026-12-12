@@ -467,6 +467,12 @@ def test_ge_cloud(my_predbat=None):
         ("discovery_ge_rows_soc_units", _test_discovery_ge_rows_soc_units, "GEC and GEE rows give soc_units %"),
         ("discovery_record_complete_gec", _test_discovery_record_complete_gec, "discovery record rebuilds the GEC row"),
         ("discovery_record_clock_format", _test_discovery_record_clock_format_is_true, "inverter_time format parses the published sensor"),
+        ("inverter_restart_binding", _test_inverter_restart_binding, "inverter_restart is bound only where Restart Inverter is reported"),
+        ("group_restart_binding_ems", _test_group_restart_binding_ems, "behind an EMS inverter 0 is bound to the restart-all switch"),
+        ("group_restart_binding_gateway", _test_group_restart_binding_gateway, "behind a Gateway the logical inverter is bound to the restart-all switch"),
+        ("group_restart_ems_writes", _test_group_restart_ems_writes_each_inverter, "the restart-all switch restarts every battery inverter behind the EMS"),
+        ("group_restart_gateway_fetch", _test_group_restart_gateway_fetches_register, "behind a Gateway each battery's Restart Inverter setting is fetched"),
+        ("group_restart_refused", _test_group_restart_refused, "the group restart is refused read only and skips an inverter without the setting"),
         ("discovery_record_agrees_gec", _test_discovery_record_agrees_gec, "discovery record agrees with automatic_config"),
         ("discovery_record_two_devices", _test_discovery_record_two_devices, "two devices give two agreeing records with distinct entities"),
         ("discovery_record_shared_ct", _test_discovery_record_shared_ct, "shared-CT records mirror the single-source binding"),
@@ -8462,6 +8468,136 @@ def _test_discovery_record_complete_gec(my_predbat):
     return 0
 
 
+def _test_inverter_restart_binding(my_predbat):
+    """A device that reports the write-only Restart Inverter register gets inverter_restart bound to its switch, in the legacy plan and the discovery record; one without it gets none."""
+    devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {"battery001": [1001], "battery002": [1002]}}
+    restart = dict(GEC_FULL_REGISTERS, reg99={"name": "Restart Inverter", "validation_rules": ["writeonly", "exact:100"]})
+    ge = _record_component(devices, {"battery001": restart, "battery002": dict(GEC_FULL_REGISTERS)}, info={"battery001": GEC_INFO, "battery002": GEC_INFO})
+    bound = ge._legacy_bindings(ge.devices_dict)
+    assert bound["inverter_restart"] == ["switch.predbat_gecloud_battery001_restart_inverter", None], bound["inverter_restart"]
+    records = {record["hardware_ids"]["serial"]: record for record in validated_inverters(ge.build_discovery()) if record.get("inverter_type")}
+    assert records["battery001"]["entities"]["inverter_restart"] == {"entity_id": "switch.predbat_gecloud_battery001_restart_inverter", "access": "rw"}, records["battery001"]["entities"].get("inverter_restart")
+    assert "inverter_restart" not in records["battery002"]["entities"], records["battery002"]["entities"].get("inverter_restart")
+    print("PASS: inverter_restart bound only where Restart Inverter is reported")
+    return 0
+
+
+RESTART_REGISTER = {"name": "Restart Inverter", "validation_rules": ["writeonly", "exact:100"]}
+
+
+def _group_restart_component(devices, settings, read_only=False):
+    """A GE Cloud component for a coordinated site whose writes and register-list fetches are captured, not sent."""
+    ge = _record_component(devices, settings)
+    ge.read_only_now = lambda: read_only
+    ge.writes_sent = []
+    ge.lists_fetched = []
+
+    async def mock_write(serial, setting_id, value):
+        """Record the write; the API echoes the value back."""
+        ge.writes_sent.append((serial, setting_id, value))
+        return {"value": value}
+
+    async def mock_fetch(endpoint, serial="", **kwargs):
+        """A battery inverter's register list: id 99 is Restart Inverter, id 7 something else."""
+        ge.lists_fetched.append(serial)
+        return [{"id": 7, "name": "Enable Eco Mode", "validation_rules": ["boolean"]}, dict(RESTART_REGISTER, id=99)]
+
+    ge.async_write_inverter_setting = mock_write
+    ge.async_get_inverter_data_retry = mock_fetch
+    return ge
+
+
+def _test_group_restart_binding_ems(my_predbat):
+    """Behind an EMS, inverter 0 is bound to the EMS's restart-all switch and the other slots to nothing, never to one battery inverter or the EMS itself."""
+    devices = {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    restart = dict(GEC_FULL_REGISTERS, reg99=RESTART_REGISTER)
+    ge = _record_component(devices, {"battery001": restart, "battery002": dict(restart)})
+    group = "switch.predbat_gecloud_ems001_restart_all_inverters"
+    bound = ge._legacy_bindings(ge.devices_dict)
+    assert bound["inverter_restart"] == [group, None], bound["inverter_restart"]
+    records = validated_inverters(ge.build_discovery())
+    assert records[0]["entities"]["inverter_restart"] == {"entity_id": group, "access": "rw"}, records[0]["entities"].get("inverter_restart")
+    assert "inverter_restart" not in records[1]["entities"], records[1]["entities"].get("inverter_restart")
+    print("PASS: an EMS site binds inverter 0 to the restart-all switch")
+    return 0
+
+
+def _test_group_restart_binding_gateway(my_predbat):
+    """A Gateway in front of several batteries binds its one logical inverter to the restart-all switch, not the Gateway's own Restart Inverter."""
+    devices = {"ems": None, "gateway": "gateway001", "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    ge = _record_component(devices, {"gateway001": dict(GEC_FULL_REGISTERS, reg99=RESTART_REGISTER)})
+    group = "switch.predbat_gecloud_gateway001_restart_all_inverters"
+    assert ge._legacy_bindings(ge.devices_dict)["inverter_restart"] == [group]
+    record = validated_inverters(ge.build_discovery())[0]
+    assert record["entities"]["inverter_restart"] == {"entity_id": group, "access": "rw"}, record["entities"].get("inverter_restart")
+    # A Gateway with a single battery is not a coordinator: that inverter keeps its own switch
+    single = {"ems": None, "gateway": "gateway001", "battery": ["battery001"], "pv": [], "battery_meters": {}}
+    ge = _record_component(single, {"battery001": dict(GEC_FULL_REGISTERS, reg99=RESTART_REGISTER)})
+    assert ge._legacy_bindings(ge.devices_dict)["inverter_restart"] == ["switch.predbat_gecloud_battery001_restart_inverter"]
+    print("PASS: a Gateway site binds the restart-all switch")
+    return 0
+
+
+def _test_group_restart_ems_writes_each_inverter(my_predbat):
+    """Turning the EMS's restart-all switch on writes Restart Inverter's exact value to every battery inverter behind it, and nothing to the EMS."""
+    devices = {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    settings = {"battery001": {"reg99": dict(RESTART_REGISTER, value=False)}, "battery002": {"reg98": dict(RESTART_REGISTER, value=False)}, "ems001": {"reg99": dict(RESTART_REGISTER)}}
+    ge = _group_restart_component(devices, settings)
+    group = "switch.predbat_gecloud_ems001_restart_all_inverters"
+    run_async(ge.switch_event(group, "turn_on"))
+    assert ge.writes_sent == [("battery001", "reg99", "100"), ("battery002", "reg98", "100")], ge.writes_sent
+    assert ge.lists_fetched == [], "the polled registers are used, nothing is fetched"
+    assert ge.dashboard_items[group]["state"] == "off", "the switch is an action and reads off again"
+    run_async(ge.switch_event(group, "turn_off"))
+    assert len(ge.writes_sent) == 2, "turning it off sends nothing"
+    print("PASS: the EMS restart-all switch restarts each battery inverter once")
+    return 0
+
+
+def _test_group_restart_gateway_fetches_register(my_predbat):
+    """Behind a Gateway the batteries are not polled, so each one's register list is fetched to find Restart Inverter, and the write does not fail for want of a pending-write list."""
+    devices = {"ems": None, "gateway": "gateway001", "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    ge = _group_restart_component(devices, {"gateway001": dict(GEC_FULL_REGISTERS)})
+    ge.async_write_inverter_setting = GECloudDirect.async_write_inverter_setting.__get__(ge)
+    sent = []
+
+    async def mock_api(endpoint, serial, setting_id, post=False, datain=None, *args, **kwargs):
+        """The write endpoint accepts the value."""
+        sent.append((serial, setting_id, datain["value"]))
+        return {"value": datain["value"]}
+
+    ge.async_get_inverter_data = mock_api
+    restarted = run_async(ge.restart_inverter_group())
+    assert restarted == ["battery001", "battery002"], restarted
+    assert sent == [("battery001", 99, "100"), ("battery002", 99, "100")], sent
+    assert ge.lists_fetched == ["battery001", "battery002"], ge.lists_fetched
+    assert "battery001" not in ge.pending_writes and "battery002" not in ge.pending_writes, "nothing is kept for an inverter that is not polled"
+    print("PASS: a Gateway site fetches each battery's Restart Inverter setting and restarts it")
+    return 0
+
+
+def _test_group_restart_refused(my_predbat):
+    """Nothing is restarted while read only or without inverter control, and an inverter with no Restart Inverter setting is skipped."""
+    devices = {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    settings = {"battery001": {"reg99": dict(RESTART_REGISTER, value=False)}, "battery002": {"reg7": {"name": "Enable Eco Mode", "validation_rules": ["boolean"]}}}
+    ge = _group_restart_component(devices, settings, read_only=True)
+    assert run_async(ge.restart_inverter_group()) == [] and ge.writes_sent == [], "read only sends nothing"
+    ge = _group_restart_component(devices, settings)
+    ge.inverter_control = False
+    assert run_async(ge.restart_inverter_group()) == [] and ge.writes_sent == [], "no inverter control sends nothing"
+    ge = _group_restart_component(devices, settings)
+    assert run_async(ge.restart_inverter_group()) == ["battery001"], ge.writes_sent
+    assert ge.writes_sent == [("battery001", "reg99", "100")], ge.writes_sent
+    # Without a coordinator there is no group, and no switch is published
+    plain = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {}}
+    ge = _group_restart_component(plain, settings)
+    assert run_async(ge.restart_inverter_group()) == []
+    ge.publish_group_restart()
+    assert not any(entity.endswith("_restart_all_inverters") for entity in ge.dashboard_items), list(ge.dashboard_items)
+    print("PASS: the group restart is refused read only, without control, and skips an inverter that cannot be restarted")
+    return 0
+
+
 def _test_discovery_record_clock_format_is_true(my_predbat):
     """inverter_time's format parses the timestamp the GE Cloud time sensor actually publishes."""
     devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {}}
@@ -8893,6 +9029,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
@@ -8945,6 +9082,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -8998,6 +9136,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9051,6 +9190,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
@@ -9103,6 +9243,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
@@ -9155,6 +9296,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9208,6 +9350,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_SA2243G277_dc_discharge_1_end_time", "select.predbat_gecloud_SA2243G278_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_SA2243G277_enable_force_charge", "switch.predbat_gecloud_SA2243G278_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_SA2243G277_enable_dc_discharge", "switch.predbat_gecloud_SA2243G278_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_SA2243G277_battery_temperature", "sensor.predbat_gecloud_SA2243G278_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_SA2243G277_battery_dod_soh", "sensor.predbat_gecloud_SA2243G278_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_SA2243G277_max_inverter_rate", "sensor.predbat_gecloud_SA2243G278_max_inverter_rate"],
@@ -9261,6 +9404,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9314,6 +9458,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9367,6 +9512,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9420,6 +9566,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9473,6 +9620,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_gateway001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_gateway001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_gateway001_enable_dc_discharge"],
+            "inverter_restart": ["switch.predbat_gecloud_gateway001_restart_all_inverters"],
             "battery_temperature": ["sensor.predbat_gecloud_gateway001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_gateway001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_gateway001_max_inverter_rate"],
@@ -9525,6 +9673,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": ["switch.predbat_gecloud_ems001_restart_all_inverters", None],
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9580,6 +9729,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
@@ -9631,6 +9781,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9683,6 +9834,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": ["switch.predbat_gecloud_ems001_restart_all_inverters", None],
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9739,6 +9891,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
@@ -9793,6 +9946,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
@@ -9845,6 +9999,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
             "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "inverter_restart": None,
             "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
             "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
             "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],

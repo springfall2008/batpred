@@ -48,6 +48,7 @@ from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
 from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from inverter_restart import ACTION_GIVE_UP, ACTION_RESTART, RESTART_WINDOW_S
 
 """
 Execute Predbat plan
@@ -707,6 +708,84 @@ class Execute:
             event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now)
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
+                self.check_inverter_restart(inverter, now)
+
+    def check_inverter_restart(self, inverter, now):
+        """
+        Count one control failure towards restarting this inverter, and restart it (or give up) when the policy says so.
+
+        Every failure is counted, so turning inverter_auto_restart on sees the recent ones; nothing is sent unless it is on,
+        Predbat is not read only and the inverter has an inverter_restart switch. See inverter_restart.py for the limits:
+        a few failures in a few hours, at most one restart a day, and no second restart when the first did not help.
+
+        Args:
+            inverter: the Inverter that just failed a slot
+            now (float): epoch seconds
+
+        Returns:
+            ACTION_RESTART when a restart was sent, ACTION_GIVE_UP when Predbat gave up restarting it, otherwise None
+        """
+        # getattr: partial Execute stubs in the tests never create a policy
+        policy = getattr(self, "inverter_restart_policy", None)
+        if policy is None:
+            return None
+        policy.note_failure(inverter.id, now)
+        if not self.get_arg("inverter_auto_restart", False) or self.set_read_only:
+            return None
+        if not self.get_arg("inverter_restart", None, indirect=False, index=inverter.id):
+            return None
+        if not policy.restored:
+            self.restore_inverter_restarts(policy)
+
+        action = policy.decide(inverter.id, now)
+        if action == ACTION_RESTART:
+            reason = "{} control failures in the last {} hours".format(policy.evidence_count(inverter.id, now), RESTART_WINDOW_S // 3600)
+            if not inverter.restart_inverter(reason):
+                return None
+            policy.record_restart(inverter.id, now)
+            self.publish_inverter_restarts(policy)
+            if self.get_arg("set_system_notify", True):
+                self.call_notify("{}: restarted inverter {} after {}".format(self.prefix.capitalize(), inverter.id, reason))
+            return action
+        if action == ACTION_GIVE_UP:
+            message = "Warn: Inverter {} is still failing to follow control after Predbat restarted it, so it will not be restarted again; please check the inverter".format(inverter.id)
+            self.log(message)
+            self.publish_inverter_restarts(policy)
+            if self.get_arg("set_system_notify", True):
+                self.call_notify("{}: inverter {} is still failing to follow control after a restart; please check the inverter".format(self.prefix.capitalize(), inverter.id))
+            return action
+        return None
+
+    def restore_inverter_restarts(self, policy):
+        """
+        Restore the restart history from the entity publish_inverter_restarts() writes, so restarting Predbat cannot restart an inverter twice in a day.
+
+        Read from current state, falling back to history (as the control failure sensors are) when Home Assistant has lost it.
+        """
+        entity = self.prefix + ".inverter_restarts"
+        policy.restore(
+            {
+                "last_restart": self.load_previous_value_from_ha(entity, attribute="last_restart"),
+                "gave_up": self.load_previous_value_from_ha(entity, attribute="gave_up"),
+                "total": self.load_previous_value_from_ha(entity),
+            }
+        )
+
+    def publish_inverter_restarts(self, policy):
+        """Publish the restart history: the count as the state, and when each inverter was last restarted or given up on as attributes (restore_inverter_restarts() reads them back)."""
+        self.dashboard_item(
+            self.prefix + ".inverter_restarts",
+            state=policy.total,
+            attributes=dict(
+                {
+                    "friendly_name": "Inverter restarts",
+                    "state_class": "total_increasing",
+                    "unit_of_measurement": "restarts",
+                    "icon": "mdi:restart",
+                },
+                **policy.state(),
+            ),
+        )
 
     def queue_immediate(self, immediate_calls, call):
         """
