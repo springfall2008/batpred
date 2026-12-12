@@ -21,7 +21,7 @@ import copy
 import re
 from datetime import datetime, timedelta
 from const import PREDICT_STEP
-from utils import dp2, dp4, time_string_to_stamp, minutes_to_time
+from utils import dp2, dp4, time_string_to_stamp, minutes_to_time, DAY_OF_WEEK_MAP
 
 
 class AdditionalLoad:
@@ -67,17 +67,41 @@ class AdditionalLoad:
         """
         Resolve a time field on an additional load forecast item to minutes from midnight.
         """
+        return self.get_additional_load_day_and_time(load_item, key, default)[1]
+
+    def additional_load_split_day(self, value):
+        """
+        Split a weekday prefix, as in the manual override selects' "Mon 13:00", from a time; returns (weekday or None, time).
+        """
+        match = re.match(r"^\s*([A-Za-z]{3})\s*(\d.*)$", value)
+        if match and match.group(1).lower() in DAY_OF_WEEK_MAP:
+            return DAY_OF_WEEK_MAP[match.group(1).lower()], match.group(2).strip()
+        return None, value
+
+    def get_additional_load_day_and_time(self, load_item, key, default=None, allow_day=False):
+        """
+        Resolve a time field to (weekday or None, minutes from midnight); (None, None) when it is unset or unparseable.
+
+        A weekday prefix ("Mon 13:00") is only accepted with allow_day, for a one-shot API command: on a daily apps.yaml
+        entry it would have to mean "only on that weekday", which is not supported.
+        """
         value = load_item.get(key, default)
         if value is None:
-            return None
+            return None, None
         value = self.resolve_arg(key, value, default)
         if value is None:
-            return None
+            return None, None
         value = str(value)
-        if value.count(":") < 2:
-            value += ":00"
+        day, time_value = self.additional_load_split_day(value)
+        if day is not None and not allow_day:
+            warning = "Warn: Bad {} {} provided in house_load_additional_forecast, a day can only be given in the start_time of a load_forecast_delta_api command".format(key, value)
+            self.log(warning)
+            self.record_status(warning, had_errors=True)
+            return None, None
+        if time_value.count(":") < 2:
+            time_value += ":00"
         try:
-            stamp = time_string_to_stamp(value)
+            stamp = time_string_to_stamp(time_value)
         except (ValueError, TypeError):
             stamp = None
         if stamp is None:
@@ -85,8 +109,8 @@ class AdditionalLoad:
             # reading "unknown"); passing that on to minutes_to_time() raised and aborted every update cycle
             self.log("Warn: Bad {} {} provided in house_load_additional_forecast".format(key, value))
             self.record_status("Warn: Bad {} {} provided in house_load_additional_forecast".format(key, value), had_errors=True)
-            return None
-        return minutes_to_time(stamp, time_string_to_stamp("00:00:00"))
+            return None, None
+        return day, minutes_to_time(stamp, time_string_to_stamp("00:00:00"))
 
     def additional_load_time_origin(self):
         """
@@ -382,6 +406,7 @@ class AdditionalLoad:
                 break
         merged = self.additional_load_merge(item, args)
         merged["_source"] = "api"
+        merged["_api_start_time"] = "start_time" in args
         return merged
 
     def additional_load_anchor_command(self, name, args, previous_args=None):
@@ -390,7 +415,9 @@ class AdditionalLoad:
 
         It is fixed once, when the command arrives, so the load neither moves at midnight nor repeats: without a
         start_time that is the current plan slot, with one (its own or its YAML entry's) the occurrence running now,
-        else the next. A command re-sent while active without a start_time keeps the start it was first given.
+        else the next. A command's own start_time with a weekday ("Mon 13:00") picks that day's occurrence instead; a
+        weekday inherited from the YAML entry is refused. A command
+        re-sent while active without a start_time keeps the start it was first given.
         """
         args = dict(args)
         if "start_time" not in args and previous_args and "_requested_start" in previous_args:
@@ -400,14 +427,24 @@ class AdditionalLoad:
         args.pop("_requested_start", None)
         load_item = self.additional_load_api_item(name, args)
         minutes_now_slot = self.additional_load_now_slot()
-        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None
+        # A day is only honoured when this command gave the start_time: one inherited from the YAML entry is refused there too
+        start_day, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=load_item["_api_start_time"]) if "start_time" in load_item else (None, None)
         if start_time_minutes is None:
             start_minutes = minutes_now_slot
         else:
             end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
             duration_minutes = self.additional_load_duration_minutes(self.get_additional_load_float(load_item, "duration", 0.0))
             span = self.additional_load_window_span(start_time_minutes, end_time_minutes, duration_minutes)
-            start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot)
+            if start_day is None:
+                start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot)
+            else:
+                # That weekday's window this week, read as a weekly window: the one running now (even if it began on
+                # that weekday and crossed midnight into today), else the next, which is next week once today's has ended
+                midnight_utc, _ = self.additional_load_time_origin()
+                start_time_minutes += ((start_day - midnight_utc.weekday()) % 7) * 24 * 60
+                start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot, period=7 * 24 * 60)
+                if self.forecast_minutes and start_minutes - minutes_now_slot >= self.forecast_minutes:
+                    self.log("Additional load forecast {} starts at {}, beyond the {} hour plan; it will be planned once it is in range".format(name, self.additional_load_minutes_to_iso(start_minutes), dp2(self.forecast_minutes / 60.0)))
         args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
         return args
 
@@ -472,7 +509,9 @@ class AdditionalLoad:
 
         A YAML load repeats daily; an API load is pinned to the absolute start it was given on receipt.
         """
-        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None
+        # Only an API command's own start_time may carry a day, not one inherited from the YAML entry it overrides
+        allow_day = load_item.get("_source", "yaml") != "yaml" and load_item.get("_api_start_time", False)
+        _, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=allow_day) if "start_time" in load_item else (None, None)
         end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
         duration_minutes = self.additional_load_duration_minutes(duration)
         if "start_time" in load_item and start_time_minutes is None:
@@ -500,15 +539,17 @@ class AdditionalLoad:
         span = (end_time_minutes - start_minutes) % (24 * 60)
         return span if span > 0 else 24 * 60
 
-    def additional_load_occurrence(self, start_minutes, end_minutes, minutes_now_slot):
+    def additional_load_occurrence(self, start_minutes, end_minutes, minutes_now_slot, period=24 * 60):
         """
-        Pick the occurrence of a daily window to plan: yesterday's while it is still running, else today's, else tomorrow's.
+        Pick the occurrence of a repeating window to plan: the previous one while it is still running, else this one, else the next.
+
+        The period is a day unless given, so by default that is yesterday's, today's or tomorrow's.
         """
-        if end_minutes - 24 * 60 > minutes_now_slot:
+        if end_minutes - period > minutes_now_slot:
             # Crossed midnight and still running, e.g. 23:00-01:00 seen at 00:30
-            return start_minutes - 24 * 60, end_minutes - 24 * 60
+            return start_minutes - period, end_minutes - period
         if end_minutes <= minutes_now_slot:
-            return start_minutes + 24 * 60, end_minutes + 24 * 60
+            return start_minutes + period, end_minutes + period
         return start_minutes, end_minutes
 
     def additional_load_anchored_api_commands(self):
@@ -577,9 +618,10 @@ class AdditionalLoad:
                 if str(load_item.get("name", "")) == str(name):
                     forecast_items[index] = self.additional_load_merge(load_item, args)
                     forecast_items[index]["_source"] = "api"
+                    forecast_items[index]["_api_start_time"] = "start_time" in args
                     break
             else:
-                forecast_items.append(dict(args, name=name, _source="api"))
+                forecast_items.append(dict(args, name=name, _source="api", _api_start_time="start_time" in args))
                 safe_names[safe_name] = name
         return forecast_items
 
