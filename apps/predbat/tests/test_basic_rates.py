@@ -395,4 +395,14 @@ def test_basic_rates(my_predbat):
     assert my_predbat.rate_minmax({}) == (99999, 0, 0, 0, 0)
     assert my_predbat.rate_minmax_excluding_saving({start: -30, start + 1: 100}, {start + 1}, negative_rates) == (-30, -10, -20)
 
+    # Two distinct windows on each side of the old rate scan bounds.
+    for prices, threshold, find_high in (((100, 120), 99, True), ((-120, -100), -99, False)):
+        rates = {start + index * 60 + minute: price for index, price in enumerate(prices) for minute in range(30)}
+        windows, lowest, highest = my_predbat.rate_scan_window(rates, 5, threshold, find_high, start_minute=start)
+        actual = ([window["average"] for window in windows], lowest, highest)
+        expected = (list(prices), min(prices), max(prices))
+        if actual != expected:
+            print("ERROR: rate scan expected {}, got {}".format(expected, actual))
+            failed = 1
+
     return failed
