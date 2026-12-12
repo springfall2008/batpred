@@ -6,6 +6,7 @@
 """Unit tests for the TeslemetryAPI component (Tesla Powerwall via Teslemetry)."""
 
 import copy
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, AsyncMock
@@ -1309,6 +1310,18 @@ def test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_start
     assert api.evaluate_schedule_tbc(18 * 60 + 30, 60)["mode"] == "self_consumption"
 
 
+def test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle():
+    """A clock-skewed 18:12-18:33 export has its band end rounded to 18:30 (GH#4887). From then on the
+    state is idle, not exporting, so the device is never autonomous over a flat tariff (GH#6020)."""
+    api = _tbc_api(discharge={"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}, reserve=4)
+    exporting = api.evaluate_schedule_tbc(18 * 60 + 20, 60)
+    assert exporting["mode"] == "autonomous"
+    assert exporting["export_rule"] == "battery_ok"
+    tail = api.evaluate_schedule_tbc(18 * 60 + 31, 60)
+    assert tail["mode"] == "self_consumption"
+    assert tail["export_rule"] == "pv_only"
+
+
 def test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous():
     """TESLA cannot span midnight, so a 23:30-05:30 charge commits as 23:30-23:59 and re-commits after
     midnight (GH#5748). In the 23:59 minute the window is still committed, so the tariff still has its
@@ -1330,6 +1343,7 @@ def test_teslemetry_tbc_mode_matches_the_pushed_tariff():
         (None, {"start_time": "18:10:00", "end_time": "18:30:00", "soc": 13, "enable": 1}),
         ({"start_time": "23:30:00", "end_time": "05:30:00", "soc": 90, "enable": 1}, {"start_time": "16:00:00", "end_time": "19:00:00", "soc": 20, "enable": 1}),
         (None, {"start_time": "23:00:00", "end_time": "01:00:00", "soc": 20, "enable": 1}),
+        (None, {"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}),  # clock-skewed edges
     ]
     for charge, discharge in schedules:
         api = _tbc_api(charge=charge or dict(no_window, soc=100), discharge=discharge or no_window)
@@ -1792,22 +1806,109 @@ def test_teslemetry_tbc_control_on_pushes_the_signal_tariff():
     assert api.evaluate_schedule(3 * 60, 40)["mode"] == "autonomous"
 
 
-def test_teslemetry_export_window_active_bounds_and_wrap():
-    """The export window is active from its start until its end, across midnight too (GH#5960)."""
-    active = TeslemetryAPI._export_window_active
+def test_teslemetry_export_band_rolls_30_minutes_ahead():
+    """A running export window is pushed at most 30 minutes ahead and extended 20 minutes at a time (GH#4887).
+
+    Fails if the whole window is pushed at once (the end would be 19:00 from 16:00) or if the band is
+    shown before the window starts (GH#5960).
+    """
+    band = TeslemetryAPI._export_band
+    window = (16 * 60, 19 * 60)  # 16:00-19:00
+    assert band(window, 15 * 60 + 59) is None  # not started
+    assert band(window, 16 * 60) == (960, 990)  # 16:00-16:30
+    assert band(window, 16 * 60 + 19) == (960, 990)  # still more than 10 minutes left
+    assert band(window, 16 * 60 + 20) == (960, 1010)  # 10 minutes left: extended to 16:50
+    assert band(window, 18 * 60 + 40) == (960, 1140)  # capped at the window end
+    assert band(window, 18 * 60 + 59) == (960, 1140)
+    assert band(window, 19 * 60) is None  # ended
+    assert band(None, 0) is None
+
+
+def test_teslemetry_export_band_short_window_is_whole_window():
+    """A window of 30 minutes or less goes in whole, exactly as before the rolling band."""
     window = (18 * 60 + 10, 18 * 60 + 30)  # 18:10-18:30
-    assert active(window, 18 * 60 + 9) is None  # a minute ahead: not yet
-    assert active(window, 18 * 60 + 10) == window  # at the start
-    assert active(window, 18 * 60 + 29) == window  # last minute
-    assert active(window, 18 * 60 + 30) is None  # ended
-    wrap = (23 * 60 + 30, 30)  # 23:30-00:30
-    assert active(wrap, 23 * 60 + 29) is None
-    assert active(wrap, 23 * 60 + 45) == wrap
-    assert active(wrap, 15) == wrap
-    assert active(wrap, 30) is None
-    assert active((23 * 60, 0), 23 * 60 + 59) == (23 * 60, 0)  # runs to midnight
-    assert active((23 * 60, 0), 0) is None
-    assert active(None, 0) is None
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 9) is None
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 10) == window
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 29) == window
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 30) is None
+
+
+def test_teslemetry_export_band_wraps_midnight():
+    """The rolling band end steps across midnight, and a window running to midnight ends there."""
+    band = TeslemetryAPI._export_band
+    window = (23 * 60 + 40, 60)  # 23:40-01:00
+    assert band(window, 23 * 60 + 39) is None
+    assert band(window, 23 * 60 + 40) == (1420, 10)  # 23:40-00:10
+    assert band(window, 0) == (1420, 30)  # 23:40-00:30
+    assert band(window, 50) == (1420, 60)  # capped at 01:00
+    assert band(window, 60) is None
+    assert band((23 * 60, 0), 23 * 60 + 59) == (1380, 0)  # runs to midnight
+    assert band((23 * 60, 0), 0) is None
+
+
+def test_teslemetry_export_band_keeps_the_minutes_before_midnight():
+    """TESLA cannot span midnight, so execute.py commits an export reaching midnight as ending 23:59. That
+    end is midnight, not a skewed 23:59: rounding it down to 23:55 would stop every such export 4 minutes
+    early and drop the mode to self_consumption until the re-commit."""
+    assert TeslemetryAPI._export_band((23 * 60, 23 * 60 + 59), 23 * 60 + 57) == (1380, 0)
+    api = _tbc_api(discharge={"start_time": "23:00:00", "end_time": "23:59:00", "soc": 13, "enable": 1}, reserve=4)
+    state = api.evaluate_schedule_tbc(23 * 60 + 57, 60)
+    assert state["mode"] == "autonomous"
+    assert state["export_rule"] == "battery_ok"
+
+
+def test_teslemetry_export_band_snaps_skewed_edges():
+    """Edges off a 5-minute boundary (inverter clock skew) are rounded down to one, and the band still
+    appears only once the real window has started."""
+    band = TeslemetryAPI._export_band
+    window = (18 * 60 + 12, 18 * 60 + 33)  # 18:12-18:33
+    assert band(window, 18 * 60 + 11) is None  # before the real start
+    assert band(window, 18 * 60 + 12) == (1090, 1110)  # 18:10-18:30
+    assert band(window, 18 * 60 + 29) == (1090, 1110)
+    assert band(window, 18 * 60 + 30) is None  # rounded end reached
+    assert band(window, 18 * 60 + 32) is None
+    assert band((18 * 60 + 11, 18 * 60 + 14), 18 * 60 + 12) is None  # nothing left once rounded
+
+
+def test_teslemetry_export_band_follows_an_extended_window():
+    """When the planner moves a running window's end later the band keeps stepping from the same start."""
+    band = TeslemetryAPI._export_band
+    assert band((960, 1020), 16 * 60 + 45) == (960, 1020)  # 16:00-17:00, capped
+    assert band((960, 1080), 16 * 60 + 45) == (960, 1030)  # extended to 18:00: 16:00-17:10, not reset to 30
+
+
+def _signal_export_api(discharge):
+    """A signal-tariff mock with one committed export window and the tariff push captured."""
+    api = MockTeslemetryAPI()
+    api.base = _rate_base(import_p=28.0, export_p=15.0)
+    api.tbc_control = True
+    api.schedule = {"reserve": 4, "charge": {"start_time": "00:00:00", "end_time": "00:00:00", "soc": 100, "enable": 0}, "discharge": discharge}
+    pushed = {}
+    api.set_tariff = lambda tariff, force=False: _record_tariff(pushed, tariff)
+    return api, pushed
+
+
+def _signal_body_at(api, pushed, minute):
+    """Run sync_tariff at a minute and return the tariff it would push, serialised."""
+    api.get_minutes_now = lambda: minute
+    run_async(api.sync_tariff())
+    return json.dumps(pushed["tariff"], sort_keys=True)
+
+
+def test_teslemetry_tbc_export_band_pushes_once_per_step():
+    """Over a 3-hour export the tariff changes once per 20-minute step and is otherwise identical, so the
+    write-on-change dedupe pushes 9 times; a fresh instance (restart) builds the same body (GH#4887)."""
+    discharge = {"start_time": "16:00:00", "end_time": "19:00:00", "soc": 20, "enable": 1}
+    api, pushed = _signal_export_api(discharge)
+    bodies = {minute: _signal_body_at(api, pushed, minute) for minute in range(15 * 60 + 55, 19 * 60 + 5)}
+    assert len({bodies[minute] for minute in range(16 * 60, 19 * 60)}) == 9
+    assert bodies[16 * 60 + 19] == bodies[16 * 60]
+    assert bodies[16 * 60 + 20] != bodies[16 * 60]
+    restarted, restarted_pushed = _signal_export_api(dict(discharge))
+    assert _signal_body_at(restarted, restarted_pushed, 17 * 60 + 25) == bodies[17 * 60 + 25]
+    tariff = json.loads(bodies[17 * 60 + 25])
+    assert _signal_tier_at(tariff, 0, 17 * 60 + 49, sell=True) == "ON_PEAK"  # 85 minutes in: band 16:00-17:50
+    assert _signal_tier_at(tariff, 0, 17 * 60 + 50, sell=True) == "PARTIAL_PEAK"
 
 
 def test_teslemetry_tbc_holds_back_the_export_band_until_the_start():
@@ -4028,6 +4129,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_tbc_demand_is_self_consumption_when_the_tariff_is_flat()
     test_teslemetry_tbc_demand_is_autonomous_once_a_charge_window_is_committed()
     test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_starts()
+    test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle()
     test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous()
     test_teslemetry_tbc_mode_matches_the_pushed_tariff()
     test_teslemetry_tbc_charge_wins_over_an_overlapping_export()
@@ -4065,7 +4167,13 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_sync_tariff_pushes_on_window_change()
     test_teslemetry_tbc_control_off_uses_the_real_rate_tariff()
     test_teslemetry_tbc_control_on_pushes_the_signal_tariff()
-    test_teslemetry_export_window_active_bounds_and_wrap()
+    test_teslemetry_export_band_rolls_30_minutes_ahead()
+    test_teslemetry_export_band_short_window_is_whole_window()
+    test_teslemetry_export_band_wraps_midnight()
+    test_teslemetry_export_band_keeps_the_minutes_before_midnight()
+    test_teslemetry_export_band_snaps_skewed_edges()
+    test_teslemetry_export_band_follows_an_extended_window()
+    test_teslemetry_tbc_export_band_pushes_once_per_step()
     test_teslemetry_tbc_holds_back_the_export_band_until_the_start()
     test_teslemetry_real_rate_tariff_keeps_the_whole_export_window()
     test_teslemetry_initialize_sets_tbc_control_from_component_arg()
