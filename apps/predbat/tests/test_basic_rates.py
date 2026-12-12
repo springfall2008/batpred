@@ -387,4 +387,22 @@ def test_basic_rates(my_predbat):
         failed |= assert_rates(results, day * 24 * 60 + 17 * 60, day * 24 * 60 + 19 * 60, 15.0)
         failed |= assert_rates(results, day * 24 * 60 + 19 * 60, day * 24 * 60 + 20 * 60, 10.0)
 
+    # A missing forecast still uses the established empty-forecast placeholders.
+    start = my_predbat.minutes_now
+    negative_rates = {start: -30, start + 1: -10}
+    assert my_predbat.rate_minmax(negative_rates) == (-30, -10, -20, start, start + 1)
+    assert my_predbat.rate_minmax({start: 200000})[:3] == (200000, 200000, 200000)
+    assert my_predbat.rate_minmax({}) == (99999, 0, 0, 0, 0)
+    assert my_predbat.rate_minmax_excluding_saving({start: -30, start + 1: 100}, {start + 1}, negative_rates) == (-30, -10, -20)
+
+    # Two distinct windows on each side of the old rate scan bounds.
+    for prices, threshold, find_high in (((100, 120), 99, True), ((-120, -100), -99, False)):
+        rates = {start + index * 60 + minute: price for index, price in enumerate(prices) for minute in range(30)}
+        windows, lowest, highest = my_predbat.rate_scan_window(rates, 5, threshold, find_high, start_minute=start)
+        actual = ([window["average"] for window in windows], lowest, highest)
+        expected = (list(prices), min(prices), max(prices))
+        if actual != expected:
+            print("ERROR: rate scan expected {}, got {}".format(expected, actual))
+            failed = 1
+
     return failed
