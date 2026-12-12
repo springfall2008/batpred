@@ -1062,6 +1062,9 @@ class UserInterface:
                     step = item.get("step", 1)
                     if isinstance(step, float) and step != int(step):
                         default = float(default)
+            # The monetary slider step controls editing, not the precision of saved amounts.
+            if self.currency_scale > 1 and item.get("type") == "input_number" and item.get("unit") in CURRENCY_UNITS and isinstance(default, int) and not isinstance(default, bool):
+                default = float(default)
             if value is None:
                 value = default
             return value, default
@@ -1069,12 +1072,12 @@ class UserInterface:
 
     def apply_currency_scale(self):
         """
-        Multiply the min/max of every money input_number in CONFIG_ITEMS by apps.yaml currency_scale.
+        Set the range and edit step of money input_numbers using apps.yaml currency_scale.
 
         Every money setting is in the minor currency unit and its range was chosen in pence, so for a
         currency whose minor unit is worth far less (CZK haléř is ~1/29p) the top of the range is too
-        small to be a meaningful threshold (#6155). Only the range moves: defaults and stored values are
-        left alone, so turning this on never changes a setting by itself. A scale below 1 would narrow the
+        small to be a meaningful threshold (#6155). A scaled control steps by one minor unit;
+        defaults and stored values retain their precision. A scale below 1 would narrow the
         ranges and clamp settings already made, so it is refused. Runs once from reset(), before the
         entities are created, so the HA input_number and the web /config slider both get the scaled range.
         """
@@ -1102,7 +1105,8 @@ class UserInterface:
                 if value == int(value):
                     value = int(value)
                 item[bound] = value
-        self.log("Scaled the range of money settings by currency_scale {}".format(scale))
+            item["step"] = 1
+        self.log("Scaled money setting ranges by currency_scale {}; edit step is one minor unit".format(scale))
 
     def convert_currency_unit(self, unit):
         """
