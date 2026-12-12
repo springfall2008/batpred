@@ -377,7 +377,22 @@
     justify-content: center;
   }
 
-  .plan-table .plan-action > span:first-of-type,
+  /*
+   * Hide the label by class: an icon can itself be a span (the export icon is a layered span), and a split slot wraps
+   * its badges in one. The label stays readable to screen readers: the icons are aria-hidden, so it names the button.
+   */
+  .plan-table .plan-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .plan-table .plan-action-chevron,
   .plan-table .plan-now-label {
     display: none;

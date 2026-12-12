@@ -1,5 +1,8 @@
 # ------------------------------------------------------------------
 # GivEnergy Cloud configuration, please modify for your setup
+#
+# For GivEnergy inverters controlled through the GivEnergy cloud. Using an EMS? Use givenergy_ems.yaml instead.
+# Using GivTCP locally? Use givenergy_givtcp.yaml instead.
 # ------------------------------------------------------------------
 ---
 pred_bat:
@@ -26,127 +29,36 @@ pred_bat:
     - '£'
     - 'p'
 
-  # Set to your GivEnergy serial number
-  # If you have more than one inverter you will need to uncomment geserial2 lines
-  geserial: 'cexxxx'
-  #geserial2: 'ceyyyy'
-
   # Sets the maximum period of zero load before the gap is filled, default 30 minutes
   # To disable set it to 1440
   load_filter_threshold: 30
 
   #
-  # Sensors, more than one can be specified and they will be summed up automatically
+  # GivEnergy Cloud: Predbat talks to the GivEnergy cloud directly using your API key, creates its own
+  # entities from what the cloud reports and configures itself from them - the inverter controls, the
+  # power and energy sensors, the battery size, the inverter limits, the inverter type and how many
+  # inverters you have. Nothing else is needed here.
   #
-  # For two inverters the load today would normally be the master load sensor only (to cover the entire house)
-  # If you have three phase and one inverter per phase then you would need three load sensors
-  #
-  # For pv_today if you have multiple solar inverter inputs then you should include one entry for each inverter
-  #
-  load_today:
-    - sensor.ge_inverter_{geserial}_consumption_today
-  import_today:
-    - sensor.ge_inverter_{geserial}_grid_import_today
-  export_today:
-    - sensor.ge_inverter_{geserial}_grid_export_today
-  pv_today:
-    - sensor.ge_inverter_{geserial}_solar_today
+  # Create an API key as described in https://springfall2008.github.io/batpred/apps-yaml/#givenergy-cloud-data
+  ge_cloud_key: 'xxxx'
+  ge_cloud_direct: True
+  ge_cloud_automatic: True
+
+  # If the GE Cloud does not report accurate house load energy then set ge_cloud_load_today_ignore
+  # and point load_today at your own house load sensor instead
+  #ge_cloud_load_today_ignore: True
+  #load_today:
+  #  - sensor.house_load_total
 
   # Load forecast can be used to add to the historical load data (heat-pump)
   # To link to Predheat
   # Data must be in the format of 'last_updated' timestamp and 'energy' for incrementing kWh
   #load_forecast:
   #  - predheat.heat_energy$external
-  #
-  # If you enable ge_cloud_data then the load/import and export data will be fetches from the GE cloud instead of from GivTCP sensors
-  # this is usually less efficient and of course prone to internet downtime, but could be useful if you lost your GivTCP data
-  # Set the serial to the inverter serial to pull the data from and the key to your API key
-  # When this is set load_today, import_today and export_today are not used
-  #
-  #ge_cloud_data: False
-  #ge_cloud_serial: '{geserial}'
-  #ge_cloud_key: 'xxxx'
-
-  # Controls/status - must be 1 per inverter
-  #
-  num_inverters: 1
-  inverter_type:
-    - 'GEC'
-  #  - 'GEC'
-  #
-  # Set the Control here, one entry for each inverter. REST is not involved in this setup - that is
-  # the GivTCP template (givenergy_givtcp.yaml), where Predbat configures itself from the local
-  # REST API instead of the cloud.
-  # With ge_cloud_automatic: True these are discovered for you and this section can be deleted.
-  charge_rate:
-    - number.ge_inverter_{geserial}_battery_charge_power
-  #  - number.ge_inverter_{geserial2}_battery_charge_power
-  discharge_rate:
-    - number.ge_inverter_{geserial}_battery_discharge_power
-  #  - number.ge_inverter_{geserial2}_battery_discharge_power
-  battery_power:
-    - sensor.ge_inverter_{geserial}_battery_power
-  #  - sensor.ge_inverter_{geserial2}_battery_power
-  pv_power:
-    - sensor.ge_inverter_{geserial}_solar_power
-  #  - sensor.ge_inverter_{geserial2}_solar_power
-  load_power:
-    - sensor.ge_inverter_{geserial}_consumption_power
-  #  - sensor.ge_inverter_{geserial2}_consumption_power
-  grid_power:
-    - sensor.ge_inverter_{geserial}_grid_power
-  #  - sensor.ge_inverter_{geserial2}_grid_power
-  soc_percent:
-    - sensor.ge_inverter_{geserial}_battery_soc
-  #  - sensor.ge_inverter_{geserial2}_battery_soc
-  soc_max:
-    - sensor.ge_inverter_{geserial}_battery_size
-  #  - sensor.ge_inverter_{geserial2}_battery_size
-  reserve:
-    - number.ge_inverter_{geserial}_battery_reserve_limit
-  #  - number.ge_inverter_{geserial2}_battery_reserve_limit
-  inverter_time:
-    - sensor.ge_inverter_{geserial}_inverter_time
-  #  - sensor.ge_inverter_{geserial2}_inverter_time
-  charge_start_time:
-    - select.ge_inverter_{geserial}_ac_charge_1_start_time
-  #  - select.ge_inverter_{geserial2}_ac_charge_1_start_time
-  charge_end_time:
-    - select.ge_inverter_{geserial}_ac_charge_1_end_time
-  #  - select.ge_inverter_{geserial2}_ac_charge_1_end_time
-  charge_limit:
-    - number.ge_inverter_{geserial}_ac_charge_upper_limit
-  #  - number.ge_inverter_{geserial2}_ac_charge_upper_limit
-  discharge_start_time:
-    - select.ge_inverter_{geserial}_dc_discharge_1_start_time
-  #  - select.ge_inverter_{geserial2}_dc_discharge_1_start_time
-  discharge_end_time:
-    - select.ge_inverter_{geserial}_dc_discharge_1_end_time
-  #  - select.ge_inverter_{geserial2}_dc_discharge_1_end_time
-  scheduled_charge_enable:
-    - switch.ge_inverter_{geserial}_ac_charge_enable
-  #  - switch.ge_inverter_{geserial2}_ac_charge_enable
-  scheduled_discharge_enable:
-    - switch.ge_inverter_{geserial}_enable_dc_discharge
-    - switch.ge_inverter_{geserial2}_enable_dc_discharge
-  pause_mode:
-   - select.ge_inverter_{geserial}_pause_battery
-   - select.ge_inverter_{geserial2}_pause_battery
-  pause_start_time:
-   - select.ge_inverter_{geserial}_pause_battery_start_time
-   - select.ge_inverter_{geserial2}_pause_battery_start_time
-  pause_end_time:
-   - select.ge_inverter_{geserial}_pause_battery_end_time
-   - select.ge_inverter_{geserial2}_pause_battery_end_time
-
-  # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
-  # If you have a second inverter for PV only please add the two values together
-  inverter_limit:
-    - 3600
-  #  - 3600
 
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
-  # When enabled Predbat will model this limit
+  # Predbat reads your site's export limit from the GE Cloud and models it, so leave this commented out.
+  # A value set here wins over the cloud's own, so only set it to override
   #export_limit:
   #  - 3600
   #  - 3600
@@ -399,12 +311,6 @@ pred_bat:
   # Specify the devices that notifies are sent to, the default is 'notify' which goes to all
   #notify_devices:
   #  - mobile_app_treforsiphone12_2
-
-  # Battery scaling makes the battery smaller (e.g. 0.9) or bigger than its reported
-  # If you have an 80% DoD battery that falsely reports it's kwh then set it to 0.8 to report the real figures
-  battery_scaling:
-    - 1.0
-  #  - 1.0
 
   # Can be used to scale import and export data, used for workarounds
   import_export_scaling: 1.0
