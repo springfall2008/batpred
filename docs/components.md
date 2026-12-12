@@ -30,6 +30,7 @@ This document provides a comprehensive overview of all Predbat components, their
     - [Sunsynk Cloud API (sunsynk)](components-inverters.md#sunsynk-cloud-api-sunsynk)
     - [AlphaESS Cloud API (alphaess)](components-inverters.md#alphaess-cloud-api-alphaess)
     - [Growatt OpenAPI (growatt)](components-inverters.md#growatt-openapi-growatt)
+    - [Predbat Gateway (gateway)](components-inverters.md#predbat-gateway-gateway)
     - [Alert Feed (alert_feed)](components-energy.md#alert-feed-alert_feed)
     - [Carbon Intensity API (carbon)](components-energy.md#carbon-intensity-api-carbon)
     - [Temperature API (temperature)](components-energy.md#temperature-api-temperature)
