@@ -76,6 +76,9 @@ SITE_INFO_BOOT_RECHECK_SECONDS = 5 * 60
 CHARGE_STALL_W = 200
 CHARGE_STALL_SECONDS = 10 * 60
 CHARGE_STALL_RETRY_SECONDS = 30 * 60
+# The write-dedupe cache keys a stall re-send clears so every write goes out again. Each is refilled only by its
+# own successful write, so one that fails is retried alone on the next cycle rather than the whole tuple.
+CHARGE_STALL_RESEND_KEYS = ("operation_mode", "backup_reserve", "export_rule", "grid_charging", "tariff")
 # components.net_meter_mode value of a site whose installer-level export permission (Tesla One >
 # Import & Export Limits) allows battery export. Any other value, or the key missing, means solar only.
 NET_METER_MODE_BATTERY_OK = "battery_ok"
@@ -893,17 +896,22 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             # cycle instead of waiting another two hours.
             # The tariff is re-sent with the tuple: under signal-tariff control it is what steers Tesla's
             # optimiser, so a dropped tariff is the same stall as a dropped reserve (GH#6020).
-            # A charge the Powerwall is sitting idle through is re-sent the same way, well before the forced
-            # re-assert is due (CHARGE_STALL_SECONDS).
+            # A charge the Powerwall is sitting idle through is re-sent well before the forced re-assert is due
+            # (CHARGE_STALL_SECONDS). It clears the dedupe cache rather than forcing, so a write that fails stays
+            # uncached and only it is retried next cycle; the attempt is recorded whatever the outcome, so the
+            # whole tuple goes out again only after CHARGE_STALL_RETRY_SECONDS.
             minutes_now = self.get_minutes_now()
             force = (seconds - self._last_forced_assert) >= FORCED_ASSERT_SECONDS
             stalled = self.charge_stalled(minutes_now, self.last_soc, seconds)
-            tariff_ok = await self.sync_tariff(force=force or stalled)
-            asserted = await self.assert_device_state(self.evaluate_schedule(minutes_now, self.last_soc), force=force or stalled)
+            if stalled and not force:
+                for key in CHARGE_STALL_RESEND_KEYS:
+                    self._last_sent.pop(key, None)
+            tariff_ok = await self.sync_tariff(force=force)
+            asserted = await self.assert_device_state(self.evaluate_schedule(minutes_now, self.last_soc), force=force)
             await self.save_hold_state()
             if force and asserted and tariff_ok:
                 self._last_forced_assert = seconds
-            if (force or stalled) and asserted and tariff_ok and self._charge_stall_since is not None:
+            if self._charge_stall_since is not None and (stalled or (force and asserted and tariff_ok)):
                 self._charge_stall_resent_at = seconds
         return success
 
@@ -914,8 +922,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         same deadband evaluate_schedule_tbc holds at. The battery counts as idle while the last live_status
         reading shows it charging at less than CHARGE_STALL_W (Tesla's battery_power is negative when charging).
         The stall is timed from the first idle cycle; the first re-send is due CHARGE_STALL_SECONDS later and each
-        one after that CHARGE_STALL_RETRY_SECONDS after the last, which run() records only when the re-send
-        succeeded. Any cycle where no charge is wanted, or the battery is charging, ends the stall.
+        one after that CHARGE_STALL_RETRY_SECONDS after the last attempt, which run() records whether or not every
+        write succeeded (a failed write is retried on its own through the dedupe cache). Any cycle where no charge
+        is wanted, or the battery is charging, ends the stall.
 
         Args:
             minutes_now (int): minutes since local midnight

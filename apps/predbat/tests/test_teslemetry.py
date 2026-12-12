@@ -2256,21 +2256,41 @@ def test_teslemetry_charge_stall_only_inside_a_wanted_charge():
     assert not any("has not charged" in message for message in api.log_messages)
 
 
-def test_teslemetry_charge_stall_failed_resend_retries_next_cycle():
-    """A re-send that fails is not recorded, so it is tried again on the next cycle rather than after the retry interval."""
+def test_teslemetry_charge_stall_failed_write_retries_alone():
+    """A write that fails in a stall re-send is retried alone on the next cycle; the writes that succeeded are not re-sent."""
     api = _make_charge_stall_api(battery_power=0)
     run_async(api.run(seconds=0, first=True))
     _run_cycles(api, 60, CHARGE_STALL_SECONDS)
     del api.mock_responses["/api/1/energy_sites/123456/operation"]
     api.requests_made.clear()
     run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
-    assert "operation" in _control_posts(api)
-    assert api._charge_stall_resent_at is None
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS, "the attempt is recorded even though one write failed"
     api.mock_responses["/api/1/energy_sites/123456/operation"] = {"response": {"code": 201}}
     api.requests_made.clear()
     run_async(api.run(seconds=CHARGE_STALL_SECONDS + 60, first=False))
-    assert "operation" in _control_posts(api)
-    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS + 60
+    assert _control_posts(api) == ["operation"], "only the failed write is retried"
+    assert _tariff_posts(api) == []
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 120, CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == [], "nothing more until the retry interval"
+    assert sum("has not charged" in message for message in api.log_messages) == 1
+
+
+def test_teslemetry_charge_stall_failed_tariff_does_not_resend_the_tuple():
+    """A tariff push that fails in a stall re-send is retried on its own, not with the whole device tuple every cycle."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    del api.mock_responses["/api/1/energy_sites/123456/time_of_use_settings"]
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert len(_tariff_posts(api)) == 1 and _control_posts(api)
+    api.mock_responses["/api/1/energy_sites/123456/time_of_use_settings"] = {"response": {"code": 201}}
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 60, CHARGE_STALL_SECONDS + 5 * 60)
+    assert len(_tariff_posts(api)) == 1, "the tariff is retried once, then deduped again"
+    assert _control_posts(api) == []
 
 
 def test_teslemetry_charge_stall_forced_assert_counts_as_a_resend():
@@ -4230,7 +4250,8 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_charge_stall_not_raised_while_charging()
     test_teslemetry_charge_stall_resets_when_charging_starts()
     test_teslemetry_charge_stall_only_inside_a_wanted_charge()
-    test_teslemetry_charge_stall_failed_resend_retries_next_cycle()
+    test_teslemetry_charge_stall_failed_write_retries_alone()
+    test_teslemetry_charge_stall_failed_tariff_does_not_resend_the_tuple()
     test_teslemetry_charge_stall_forced_assert_counts_as_a_resend()
     test_teslemetry_dedupe_tariff_identical_body_skips_repeat_post()
     test_teslemetry_dedupe_tariff_resends_when_rates_change()
