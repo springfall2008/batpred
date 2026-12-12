@@ -64,6 +64,16 @@ HA_NOT_OUTAGE_ERRORS = (HttpError,)
 # How long a reconnect's state refresh waits for Home Assistant to report it has finished starting (#6355)
 HA_START_WAIT_SECONDS = 10 * 60
 
+# How long to wait before trying again a full state read that failed both ways (#6622)
+STATES_REFRESH_RETRY_SECONDS = 60
+
+# The largest web socket message accepted from Home Assistant. aiohttp's default of 4 MB is too small for the
+# get_states reply of a large install, which the state read falls back to when /api/states fails (#6622)
+HA_WS_MAX_MSG_BYTES = 64 * 1024 * 1024
+
+# How much of an error reply's body to log
+HA_ERROR_BODY_LOG_CHARS = 300
+
 # The 2-minute refresh of a tracked entity reads from its last record or from its last check less
 # this overlap, whichever is later, so a quiet entity is not re-read from a change days ago. The
 # overlap catches a record that reached the database a little after the moment it is stamped; one
@@ -586,6 +596,9 @@ class HAInterface(ComponentBase):
         # has lost, and anything published only when missing from the cache is never recreated (#6355)
         self.states_refresh_pending = False
         self.states_refresh_since = None
+        # Not before this time.monotonic(): set when a full state read failed both ways, so a read Home Assistant
+        # keeps failing is retried once a minute rather than on every 15-second tick (#6622)
+        self.states_refresh_retry_at = None
         self.ws_connected_before = False
 
         if not self.ha_key:
@@ -681,6 +694,21 @@ class HAInterface(ComponentBase):
             if self.ws_event_loop and self.ws_async_event and not loop.is_closed():
                 loop.call_soon_threadsafe(self.ws_async_event.set)
 
+    def queue_websocket_command(self, domain, service, service_data, return_response):
+        """
+        Queue a command for socketLoop to send, and wait up to HA_SERVICE_CALL_TIMEOUT for its result.
+
+        :return: The result holder: success, response, error (a local send or transport failure) and ha_error (HA's reason).
+        """
+        event = threading.Event()
+        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
+        with self.ws_pending_lock:
+            self.ws_command_queue.append((domain, service, service_data, return_response, event, result_holder))
+        # Signal bridge thread to wake socketLoop
+        self.ws_sync_event.set()
+        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
+        return result_holder
+
     def call_service_websocket_command(self, domain, service, data):
         """
         Call a service via the web socket interface
@@ -695,19 +723,7 @@ class HAInterface(ComponentBase):
         if "return_response" in service_data:
             del service_data["return_response"]
 
-        # Create event and result holder for this request
-        event = threading.Event()
-        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
-
-        # Add to command queue
-        with self.ws_pending_lock:
-            self.ws_command_queue.append((domain, service, service_data, return_response, event, result_holder))
-
-        # Signal bridge thread to wake socketLoop
-        self.ws_sync_event.set()
-
-        # Wait for response with 2 minute timeout
-        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
+        result_holder = self.queue_websocket_command(domain, service, service_data, return_response)
 
         # Extract result
         if result_holder.get("error"):
@@ -786,7 +802,7 @@ class HAInterface(ComponentBase):
             self.log("Info: Start socket for url {}".format(url))
             async with self.http_session() as session:
                 try:
-                    async with session.ws_connect(url) as websocket:
+                    async with session.ws_connect(url, max_msg_size=HA_WS_MAX_MSG_BYTES) as websocket:
                         await websocket.send_json({"type": "auth", "access_token": self.ha_key})
                         sid = 1
 
@@ -810,8 +826,10 @@ class HAInterface(ComponentBase):
                         self.log("Info: Web Socket active")
                         if self.ws_connected_before:
                             # Re-read every state once HA has finished starting: it may have restarted and dropped
-                            # every state Predbat posted (#6355). Not on the first connect, which startup's read covers.
-                            # Timed from this reconnect, so a second HA restart gets its own wait
+                            # every state Predbat posted (#6355). Not on the first connect, which startup's read covers
+                            # (and owes a read itself if it fails, #6622). Timed from this reconnect, so a second HA
+                            # restart gets its own wait. A failed read's retry spacing is kept: if the get_states reply
+                            # itself broke the socket, clearing it would retry, and break it, every tick
                             self.states_refresh_since = time.monotonic()
                             self.states_refresh_pending = True
                         self.ws_connected_before = True
@@ -876,7 +894,9 @@ class HAInterface(ComponentBase):
                                                         # from a genuine 2-minute timeout to the caller and producing
                                                         # a misleading "failed or timed out" warning immediately.
                                                         result_holder["success"] = bool(data.get("success"))
-                                                        result_holder["response"] = data.get("result", {}).get("response", None)
+                                                        # A service call's result is a dict carrying its response; get_states' is the list of states
+                                                        result = data.get("result")
+                                                        result_holder["response"] = result.get("response", None) if isinstance(result, dict) else result
                                                         result_holder["error"] = None
                                                         # HA's own reported reason when success is False (e.g. {"code": "not_found", "message": "..."})
                                                         # - distinct from "error" above, which is reserved for a local send/transport failure.
@@ -932,6 +952,8 @@ class HAInterface(ComponentBase):
                                 try:
                                     if domain == "fire_event":
                                         await websocket.send_json({"id": sid, "type": domain, "event_type": service, "event_data": {"service": service_data["event_service"], "domain": service_data["event_domain"]}})
+                                    elif domain == "get_states":
+                                        await websocket.send_json({"id": sid, "type": "get_states"})
                                     else:
                                         # HA's call_service command expects 'target' (entity_id/device_id/area_id
                                         # addressing) as a sibling of service_data, not nested inside it - a
@@ -959,7 +981,7 @@ class HAInterface(ComponentBase):
                                     error_count = 0  # Reset error count on successful result
                                 except Exception as e:
                                     # Failed to send - notify caller immediately
-                                    self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
+                                    self.log("Warn: Failed to send {}: exception: {}".format("get_states" if domain == "get_states" else "service call {}/{}".format(domain, service), e))
                                     error_count += 1
                                     result_holder["error"] = "send_failed: {}".format(e)
                                     result_holder["success"] = False
@@ -1174,6 +1196,17 @@ class HAInterface(ComponentBase):
             return True
 
         res = self.api_call("/api/states")
+        status = self.last_api_status
+        if (not isinstance(res, list) or not res) and status is not None and status not in HA_RESTARTING_STATUSES:
+            # Home Assistant answers /api/states with a 500 when any one entity's state cannot be serialised, while
+            # its web socket get_states skips that entity and logs it. Without a full read only the entities that
+            # change afterwards reach the cache, and every other one reads as missing (#6622). Only when Home
+            # Assistant answered: with no answer, or a gateway's restart status, the web socket is down too.
+            res = self.get_states_websocket()
+            if res:
+                self.log("Info: Read {} states from Home Assistant over the web socket, as /api/states failed with HTTP {}".format(len(res), status))
+                # Home Assistant answered, so the failed REST read was not an outage
+                self.ha_available()
         if res:
             self.state_data = {}
             for item in res:
@@ -1182,9 +1215,42 @@ class HAInterface(ComponentBase):
                     self.update_state_item(item, entity_id)
                 else:
                     self.log("Warn: Failed to update state data from HA, item has no entity_id {}".format(item))
+            # An owed read is left owed: a reconnect during this read may have asked for it, and it costs one more read
+            self.states_refresh_since = None
+            self.states_refresh_retry_at = None
             return True
-        self.log("Warn: Failed to update state data from HA")
+        self.log("Warn: Failed to update state data from HA, will try again in {} seconds".format(STATES_REFRESH_RETRY_SECONDS))
+        # Owe a read, so the 15-second loop tries again (refresh_states_after_reconnect). Before, a failed read at
+        # start-up was never retried. The start of the first failure is kept until a read works, so the retry's
+        # wait for Home Assistant to finish starting still ends after HA_START_WAIT_SECONDS.
+        if self.states_refresh_since is None:
+            self.states_refresh_since = time.monotonic()
+        self.states_refresh_pending = True
+        self.states_refresh_retry_at = time.monotonic() + STATES_REFRESH_RETRY_SECONDS
         return False
+
+    def get_states_websocket(self):
+        """
+        Read every state with the web socket's get_states command, the fallback when /api/states fails (#6622).
+
+        :return: The list of states, or None if the web socket is not connected or the read failed.
+        """
+        if not self.websocket_active or not self.api_started:
+            return None
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is not None and running_loop is self.ws_event_loop:
+            # Waiting here would block socketLoop, the only thing that can send the command
+            return None
+
+        result_holder = self.queue_websocket_command("get_states", None, None, True)
+        states = result_holder.get("response")
+        if result_holder.get("success") and isinstance(states, list):
+            return states
+        self.log("Warn: Failed to read states over the web socket: {}".format(result_holder.get("error") or result_holder.get("ha_error") or "no reply"))
+        return None
 
     def refresh_states_after_reconnect(self):
         """
@@ -1193,11 +1259,15 @@ class HAInterface(ComponentBase):
         Home Assistant's API answers while integrations are still loading, when inverter sensors are
         missing or unavailable, so the read waits until /api/config reports RUNNING, for at most
         HA_START_WAIT_SECONDS from the reconnect so an /api/config that never answers usefully cannot hold
-        it for ever. A failed read stays owed and is tried again on the next call.
+        it for ever. A failed read stays owed and is tried again once STATES_REFRESH_RETRY_SECONDS have passed.
+
+        update_states() also owes a read when it fails, so a failed read at start-up is retried here too (#6622).
 
         :return: True if the states were re-read, so the caller should replan on them; otherwise False.
         """
         if not self.states_refresh_pending:
+            return False
+        if self.states_refresh_retry_at is not None and time.monotonic() < self.states_refresh_retry_at:
             return False
         waited = time.monotonic() - (self.states_refresh_since or 0)
         if waited < HA_START_WAIT_SECONDS and not self.ha_core_running():
@@ -1210,6 +1280,7 @@ class HAInterface(ComponentBase):
             self.log("Error: Failed to re-read Home Assistant states after a reconnect: {}".format(e))
             self.log("Error: " + traceback.format_exc())
             refreshed = False
+            self.states_refresh_retry_at = time.monotonic() + STATES_REFRESH_RETRY_SECONDS
         if not refreshed:
             self.states_refresh_pending = True
         return refreshed
@@ -1646,7 +1717,13 @@ class HAInterface(ComponentBase):
                 self.ha_available()
         except HttpJSONDecodeError:
             if not silent:  # suppress warning message for call to get slug id from supervisor because in docker installs this will always error (no supervisor)
-                self.log("Warn: Failed to decode response {} from {}".format(response, url))
+                detail = ""
+                if not 200 <= response.status_code < 300:
+                    # The error body is Home Assistant's (or a proxy's) own reason, which the status alone does not give (#6622)
+                    body = " ".join(response.text[: HA_ERROR_BODY_LOG_CHARS * 4].split())[:HA_ERROR_BODY_LOG_CHARS]
+                    if body:
+                        detail = ": {}".format(body)
+                self.log("Warn: Failed to decode response {} from {}{}".format(response, url, detail))
             if track:
                 self.ha_unavailable("bad response from {}".format(endpoint))
             data = None

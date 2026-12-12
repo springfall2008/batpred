@@ -101,6 +101,7 @@ from tests.test_plugin_system import test_plugin_system
 from tests.test_active_flag import test_active_flag
 from tests.test_time_loop_guard import test_time_loop_guard
 from tests.test_states_refresh_on_reconnect import test_states_refresh_on_reconnect, test_refresh_states_after_reconnect, test_ha_core_running
+from tests.test_states_read_fallback import test_update_states_websocket_fallback, test_update_states_failure_owes_read, test_get_states_websocket, test_socketloop_get_states, test_api_call_logs_error_body
 from tests.test_plan_execute_split import test_plan_execute_split
 from tests.test_savings_bookkeeping import run_savings_bookkeeping_tests
 from tests.test_component_health_status import (
@@ -855,6 +856,11 @@ def main():
         ("states_refresh_on_reconnect", test_states_refresh_on_reconnect, "State cache refreshed after a web socket reconnect (#6355)", False),
         ("refresh_states_after_reconnect", test_refresh_states_after_reconnect, "Reconnect state refresh waits for HA to start and stays owed on failure (#6355)", False),
         ("ha_core_running", test_ha_core_running, "ha_core_running() reads Home Assistant start-up state (#6355)", False),
+        ("update_states_websocket_fallback", test_update_states_websocket_fallback, "Full state read falls back to the web socket when /api/states fails (#6622)", False),
+        ("update_states_failure_owes_read", test_update_states_failure_owes_read, "A failed full state read is owed and retried once a minute (#6622)", False),
+        ("get_states_websocket", test_get_states_websocket, "get_states_websocket() returns the states or None (#6622)", False),
+        ("socketloop_get_states", test_socketloop_get_states, "socketLoop sends get_states and routes its list result (#6622)", False),
+        ("api_call_logs_error_body", test_api_call_logs_error_body, "api_call() logs an undecodable error reply's body (#6622)", False),
         ("plan_execute_split", test_plan_execute_split, "plan_once/execute_once split and update_pred characterisation tests", False),
         ("savings_bookkeeping", run_savings_bookkeeping_tests, "Daily savings totals, rollover and repeated-call tests", False),
         ("component_health_status", test_component_health_status, "Component errors fail the recorded run status tests", False),
