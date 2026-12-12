@@ -69,11 +69,14 @@ longer than `MAX_GAP_S`, discards the open window. A reading is skipped (not int
 Integrate `m` and expected over time (trapezoid or time-weighted, credit per gap capped at `MAX_GAP_S`) and divide by
 the window's duration to get average watts `M` and `E`.
 
-**Verdict for a window** (starting values, to be tuned with fleet data):
-- Not judged when `|E| < 300 W` unless the "too big" rule applies.
-- Wrong way: `M` and `E` have opposite signs and `|M| >= 200 W`.
-- Too small: same sign and `|M| < 25%` of `|E|`.
-- Too big: `|M - E| >= 1000 W` and `|M| > 2 x |E|` (battery force-charging from grid or force-exporting).
+**Verdict for a window.** Every threshold is a named module constant: the values below are placeholders for the
+prototype and are expected to change once fleet data has been checked.
+- Not judged when `|E|` is below a floor (placeholder 300 W) unless the "too big" rule applies.
+- Wrong way: the net averages have opposite signs - net charging when it should be net discharging, or the reverse.
+  Only a noise floor applies to `|M|` (placeholder 100 W) so meter noise around zero is not read as a direction.
+- Too small: same sign and `|M|` below a fraction of `|E|` (placeholder 25%).
+- Too big: `|M - E|` above a margin (placeholder 1000 W) and `|M|` above a multiple of `|E|` (placeholder 2x) - battery
+  force-charging from grid or force-exporting.
 
 **Reporting.** The first failing window in a Demand period creates one event:
 `{"inverter": "site", "mode": "Demand", "slot_start": <period start>, "slot_end": <window end>, "at", "requested_w": E,
