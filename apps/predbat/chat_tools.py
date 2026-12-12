@@ -42,10 +42,10 @@ DOCS_TITLE_WEIGHT = 5
 DOCS_EXCERPT_RADIUS = 150
 DOCS_MAX_RESULTS = 10
 
-# Index locations to keep out of documentation search. The published site includes this project's
-# own design specs and implementation plans under docs/superpowers/ - 694 of the index's 1445
-# records and 3.7MB of its text - which are notes about building Predbat, not instructions for
-# using it. Left in, a search for "how do I configure car charging" can rank a design document
+# Index locations to keep out of documentation search. Sites built before mkdocs.yml excluded
+# docs/superpowers/ published this project's design specs and implementation plans there - 694 of
+# the index's 1445 records and 3.7MB of its text - which are notes about building Predbat, not
+# instructions for using it. Left in, a search for "how do I configure car charging" can rank a design document
 # above the page that answers the question.
 DOCS_EXCLUDED_PREFIXES = ("superpowers/",)
 
