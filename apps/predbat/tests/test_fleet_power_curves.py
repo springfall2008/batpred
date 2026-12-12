@@ -24,6 +24,27 @@ def _inverter(soc, cap, reserve_percent=4, rate_kw=2.6):
     return {"soc_kw": soc, "soc_max": cap, "reserve": cap * reserve_percent / 100.0, "battery_rate_max_charge": rate_kw / 60.0, "battery_rate_max_discharge": rate_kw / 60.0}
 
 
+def check_fleet_cache_taper():
+    """
+    The curve cache must tell one taper from another by its contents, not its identity: the same dictionary holding a different taper gets its own curves,
+    and an equal taper in a new dictionary is a hit
+    """
+    failed = False
+    inverters = [_inverter(9.0, 10.0), _inverter(3.0, 10.0)]
+    cache = {}
+    taper = {pc: 0.25 for pc in range(101)}
+    slow = fleet_curves_cached(cache, inverters, 12.0, charge_minutes=200, battery_charge_curve=taper)
+    taper.update({pc: 1.0 for pc in range(101)})
+    fast = fleet_curves_cached(cache, inverters, 12.0, charge_minutes=200, battery_charge_curve=taper)
+    if slow == fast or len(cache) != 2:
+        print("ERROR: A different taper in the same dictionary should get its own curves, got {} entries".format(len(cache)))
+        failed = True
+    if fleet_curves_cached(cache, inverters, 12.0, charge_minutes=200, battery_charge_curve={pc: 1.0 for pc in range(101)}) is not fast:
+        print("ERROR: An equal taper in a new dictionary should be a cache hit")
+        failed = True
+    return failed
+
+
 def check_fleet_limited_rate_curve():
     """
     A fleet that can deliver the rated rate must leave a rate curve alone, including a learned grid that sits above the rated rate, and a lower fraction must
@@ -48,6 +69,7 @@ def test_fleet_power_curves(my_predbat):
     dropping out, held inverters, the per-battery taper and the sparse output
     """
     failed = check_fleet_limited_rate_curve()
+    failed |= check_fleet_cache_taper()
 
     # One inverter, nothing to derive
     charge, discharge = derive_fleet_power_curves([_inverter(5.0, 10.0)], 5.0)

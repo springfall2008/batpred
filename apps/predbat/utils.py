@@ -3137,8 +3137,8 @@ def fleet_curves_cached(cache, inverters, soc_total, stats=None, **kwargs):
         kwargs.get("charge_soon", True),
         round(kwargs.get("drain", 0.0), 4),
         sequence,
-        id(kwargs.get("battery_charge_curve")),
-        id(kwargs.get("battery_discharge_curve")),
+        tuple(sorted((kwargs.get("battery_charge_curve") or {}).items())),
+        tuple(sorted((kwargs.get("battery_discharge_curve") or {}).items())),
     )
     if key not in cache:
         if len(cache) > 256:

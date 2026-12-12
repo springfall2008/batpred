@@ -888,6 +888,7 @@ class Prediction(PredictionBatch):
         curve_temperature = None
         curve_stage = 0
         fleet_stage = self.fleet_stage
+        fleet_stage_ends = self.fleet_stage_ends
         charge_rate_curve = discharge_rate_curve = charge_rate_lookup = discharge_rate_lookup = None
         calculate_export_on_pv = self.calculate_export_on_pv
 
@@ -959,7 +960,7 @@ class Prediction(PredictionBatch):
 
             # Project battery temperature
             battery_temperature = battery_temperature_prediction.get(minute, self.battery_temperature)
-            stage = fleet_stage(minute)
+            stage = fleet_stage(minute) if fleet_stage_ends else 0
             if battery_temperature != curve_temperature or stage != curve_stage:
                 # A forecast holds one temperature for hours, so the curves are only looked up when it changes (or the fleet's discharge does)
                 charge_rate_curve, discharge_rate_curve = rate_curves(battery_temperature, minute)
