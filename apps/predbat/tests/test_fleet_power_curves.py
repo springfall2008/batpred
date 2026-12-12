@@ -14,7 +14,7 @@ from const import PREDICT_STEP, PV_SCENARIO_NOMINAL
 from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
 from tests.test_kernel_parity import dual_run, kernel_available, make_step_data, restore_scenario_state, snapshot_scenario_state
-from utils import _share_by_weight, derive_fleet_power_curves, describe_fleet_fractions, fleet_charge_opens_in, fleet_charge_windows_ahead, fleet_curves_cached, fleet_limited_rate_curve, parse_demand_sequence
+from utils import share_by_weight, derive_fleet_power_curves, describe_fleet_fractions, fleet_charge_opens_in, fleet_charge_windows_ahead, fleet_curves_cached, fleet_limited_rate_curve, parse_demand_sequence
 
 
 def _inverter(soc, cap, reserve_percent=4, rate_kw=2.6):
@@ -359,8 +359,8 @@ def test_fleet_demand_sequence(my_predbat):
     if describe_fleet_fractions(shared) != describe_fleet_fractions(in_turn):
         print("ERROR: A share the first inverter could not give should pass to the second, got {} against {} in turn".format(describe_fleet_fractions(shared), describe_fleet_fractions(in_turn)))
         failed = True
-    moves = _share_by_weight(3.0, [0.6, 3.6], [50.0, 50.0])
-    if [round(move, 6) for move in moves] != [0.6, 2.4] or [round(move, 6) for move in _share_by_weight(1.0, [0.6, 3.6], [50.0, 50.0])] != [0.5, 0.5] or _share_by_weight(5.0, [0.6, 0.0], [50.0, 50.0]) != [0.6, 0.0]:
+    moves = share_by_weight(3.0, [0.6, 3.6], [50.0, 50.0])
+    if [round(move, 6) for move in moves] != [0.6, 2.4] or [round(move, 6) for move in share_by_weight(1.0, [0.6, 3.6], [50.0, 50.0])] != [0.5, 0.5] or share_by_weight(5.0, [0.6, 0.0], [50.0, 50.0]) != [0.6, 0.0]:
         print("ERROR: The drain should be shared by weight, passing on what an inverter cannot give and stopping when there is no room")
         failed = True
     _, without = derive_fleet_power_curves(inverters, 24, drain=6.0)

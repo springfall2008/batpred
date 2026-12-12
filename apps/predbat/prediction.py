@@ -201,6 +201,9 @@ class Prediction(PredictionBatch):
             self.fleet_charge_fractions, self.fleet_discharge_fractions = (None, None)
             self.fleet_soon_minutes = 0
             self.fleet_stage_info = []
+            self.fleet_stage_ends = []
+            self.fleet_charge_stages = []
+            self.fleet_discharge_stages = []
             self.fleet_cache_stats = [0, 0]
             self.fleet_build_seconds = 0.0
             self.fleet_demand_load_dependent = False
@@ -628,7 +631,7 @@ class Prediction(PredictionBatch):
         """
         How many of the fleet's long charge windows have ended by this minute (from now), 0 if none or no fleet curves
         """
-        return sum(1 for end in getattr(self, "fleet_stage_ends", None) or () if minute >= end)
+        return sum(1 for end in self.fleet_stage_ends if minute >= end)
 
     def rate_curves(self, temperature, minute=0):
         """
@@ -646,7 +649,7 @@ class Prediction(PredictionBatch):
                 rate_grid_curve(self.battery_charge_rate_grid, temperature, rated=self.battery_rate_max_charge),
                 rate_grid_curve(self.battery_discharge_rate_grid, temperature, rated=self.battery_rate_max_discharge),
             )
-            if getattr(self, "fleet_charge_fractions", None) is not None:
+            if self.fleet_charge_fractions is not None:
                 discharge_fractions = self.fleet_discharge_stages[stage - 1] if stage else self.fleet_discharge_fractions
                 charge_fractions = self.fleet_charge_stages[stage - 1] if stage else self.fleet_charge_fractions
                 curves = (fleet_limited_rate_curve(curves[0], charge_fractions), fleet_limited_rate_curve(curves[1], discharge_fractions))

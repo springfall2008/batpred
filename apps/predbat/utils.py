@@ -2980,9 +2980,11 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     return new_limit_best, new_window_best
 
 
-def _share_by_weight(total, room, weights):
+def share_by_weight(total, room, weights):
     """
-    Share total across members in proportion to their weights, giving what a member has no room for to the others
+    Share total across members in proportion to their weights, giving what a member has no room for to the others.
+    A member with no room or no weight takes nothing. Used by execute.split_change_by_rate() to level the fleet and by derive_fleet_power_curves()
+    to model how the executor does it.
     """
     out = [0.0] * len(room)
     open_members = [i for i in range(len(room)) if room[i] > 1e-12 and weights[i] > 0]
@@ -3232,11 +3234,11 @@ def derive_fleet_power_curves(inverters, soc_total, battery_charge_curve=None, b
             for entry in listed:
                 if entry["sequence"] == level:
                     weights[entry["inverter_num"]] = max(float(entry.get("weight", 100)), 0.0)
-            moved = _share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) if weights[i] > 0 else 0.0 for i in members], weights)
+            moved = share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) if weights[i] > 0 else 0.0 for i in members], weights)
             drifted = [drifted[i] - moved[i] for i in members]
             left -= sum(moved)
         if left > 1e-9:
-            moved = _share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) for i in members], rate_discharge)
+            moved = share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) for i in members], rate_discharge)
             drifted = [drifted[i] - moved[i] for i in members]
     drifted_total = sum(drifted)
 
@@ -3253,15 +3255,15 @@ def derive_fleet_power_curves(inverters, soc_total, battery_charge_curve=None, b
         # Discharge: down from the starting state (today's, or after a charge), or up from it if the target is above
         if drain > 0 and target <= drifted_total:
             room = [max(drifted[i] - reserve[i], 0.0) for i in members]
-            moved = _share_by_weight(drifted_total - target, room, rate_discharge)
+            moved = share_by_weight(drifted_total - target, room, rate_discharge)
             level = [drifted[i] - moved[i] for i in members]
         elif target <= start_total:
             room = [max(start[i] - reserve[i], 0.0) for i in members]
-            moved = _share_by_weight(start_total - target, room, rate_discharge)
+            moved = share_by_weight(start_total - target, room, rate_discharge)
             level = [start[i] - moved[i] for i in members]
         else:
             room = [max(cap[i] - start[i], 0.0) for i in members]
-            moved = _share_by_weight(target - start_total, room, rate_charge)
+            moved = share_by_weight(target - start_total, room, rate_charge)
             level = [start[i] + moved[i] for i in members]
         power = sum(rate_discharge[i] * discharge_taper.get(percent(level[i], cap[i]), 1.0) for i in members if rate_discharge[i] > 0 and level[i] > reserve[i] + 1e-6)
         discharge_curve[pc] = power / sum_discharge
@@ -3269,12 +3271,12 @@ def derive_fleet_power_curves(inverters, soc_total, battery_charge_curve=None, b
         # Charge: up from today's state (after the earlier charge windows, for a later stage), or from an emptied fleet below it
         if charge_target >= charge_total:
             room = [max(cap[i] - charge_from[i], 0.0) for i in members]
-            moved = _share_by_weight(charge_target - charge_total, room, rate_charge)
+            moved = share_by_weight(charge_target - charge_total, room, rate_charge)
             level = [charge_from[i] + moved[i] for i in members]
         else:
             empty = [min(reserve[i], charge_from[i]) for i in members]
             room = [max(cap[i] - empty[i], 0.0) for i in members]
-            moved = _share_by_weight(max(charge_target - sum(empty), 0.0), room, rate_charge)
+            moved = share_by_weight(max(charge_target - sum(empty), 0.0), room, rate_charge)
             level = [empty[i] + moved[i] for i in members]
         power = sum(rate_charge[i] * charge_taper.get(percent(level[i], cap[i]), 1.0) for i in members if level[i] < cap[i] - 1e-6)
         charge_curve[pc] = power / sum_charge
