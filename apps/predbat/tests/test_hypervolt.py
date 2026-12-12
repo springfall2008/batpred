@@ -1983,6 +1983,78 @@ def test_explicit_car_keeps_configured_monitoring_sensors():
     assert component.charger_control_assignments()[0][:2] == (1, V3_ID)
 
 
+def test_explicit_car_ct_power_keeps_control_on_assigned_hardware():
+    """A CT monitors Car 1 while the mapped charger starts and stops only on that car's plan."""
+    store = _Storage()
+    key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+    store.data[key] = {"released": [V3_ID], "held_cars": {V3_ID: 1}}
+    charger = _charger(release_state="released", pilot_status="B")
+    component = _control_component({0: PLAN_INSIDE, 1: PLAN_OUTSIDE}, [charger], storage=store, hypervolt_car_index=1)
+    power = ["sensor.vw_shelly_power", "sensor.audi_ct_power"]
+    component.base.args["car_charging_power"] = power
+    component.base.args_from_apps_yaml["car_charging_power"] = list(power)
+    component.base.args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch"]
+    _tick_at(component, CONTROL_NOW)
+    assert component.charger_control_assignments() == [(1, V3_ID, charger)]
+    assert component.base.args["car_charging_power"] == power
+    assert component.base.args["car_charging_now"][1] == f"sensor.predbat_hypervolt_{V3_ID}_power"
+    assert _requests(component) == []
+
+    _publish_fresh_hypervolt_plan(component)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    _tick_at(component, now)
+    assert _requests(component) == [], "The VW-only slot cannot start the Hypervolt"
+    sensor = "binary_sensor.predbat_car_charging_slot_1"
+    component.base.set_state_wrapper(sensor, "off", {"planned": PLAN_INSIDE})
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    charger.release_state = "default"
+    component.base.set_state_wrapper(sensor, "off", {"planned": PLAN_OUTSIDE})
+    _tick_at(component, now)
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False}), (V3_ID, "sync.apply", {"release": True})]
+    assert component.base.args["car_charging_power"] == power
+
+
+def test_explicit_car_ct_power_combines_watts_and_kilowatts(my_predbat):
+    """Predbat reads the configured CT in either unit without counting Hypervolt's own power twice."""
+    for field in ("energy", "power", "planned", "plugged", "now"):
+        my_predbat.args.pop(f"car_charging_{field}", None)
+    shelly, ct = "sensor.vw_shelly_power", "sensor.audi_ct_power"
+    my_predbat.args["car_charging_power"] = [shelly, ct]
+    my_predbat.args_from_apps_yaml = {"car_charging_power": [shelly, ct]}
+    component = HypervoltAPI(my_predbat, username="fixture@example.invalid", password="fixture", hypervolt_car_index=1)
+    component.transport = _StubTransport([_charger()])
+    component.update_car_order([V3_ID])
+    component.configure_explicit_car(CONTROL_NOW)
+    assert component.charger_control_plan_indices() == [1]
+    assert my_predbat.args["car_charging_power"] == [shelly, ct]
+    my_predbat.set_state_wrapper(f"sensor.predbat_hypervolt_{V3_ID}_power", "9999", {"unit_of_measurement": "W"})
+    for vw, vw_unit, audi, audi_unit, expected in (("2316", "W", "0.0046", "kW", 2320.6), ("2.316", "kW", "4.6", "W", 2320.6), ("0", "W", "7.05", "kW", 7050)):
+        my_predbat.set_state_wrapper(shelly, vw, {"unit_of_measurement": vw_unit})
+        my_predbat.set_state_wrapper(ct, audi, {"unit_of_measurement": audi_unit})
+        my_predbat.update_car_charging_power()
+        assert my_predbat.car_charging_power_configured
+        assert abs(my_predbat.car_charging_power - expected) < 0.001
+
+
+def test_explicit_car_ct_power_keeps_wiring_guards():
+    """Blank power uses automatic wiring and a CT cannot mask a conflicting native sensor."""
+    native = f"sensor.predbat_hypervolt_{V3_ID}_power"
+    blank = _control_component({}, hypervolt_car_index=1)
+    blank.base.args["car_charging_power"] = ["sensor.vw_shelly_power", ""]
+    blank.base.args_from_apps_yaml["car_charging_power"] = list(blank.base.args["car_charging_power"])
+    _tick_at(blank, CONTROL_NOW)
+    assert blank.base.args["car_charging_power"] == ["sensor.vw_shelly_power", native]
+
+    conflict = _control_component({1: PLAN_INSIDE}, hypervolt_car_index=1)
+    conflict.base.args["car_charging_power"] = [native, "sensor.audi_ct_power"]
+    conflict.base.args_from_apps_yaml["car_charging_power"] = list(conflict.base.args["car_charging_power"])
+    _tick_at(conflict, CONTROL_NOW)
+    assert _logged(conflict, "car_charging_power already uses this charger at another car index")
+    assert conflict.charger_control_assignments() == []
+    assert _requests(conflict) == []
+
+
 def test_explicit_ownership_requires_writable_storage():
     """Do not send a stop that Predbat cannot recover or overwrite an unread ownership record."""
     store = _Storage()
@@ -3252,6 +3324,8 @@ def test_hypervolt(my_predbat=None):
     test_explicit_plan_preserves_manual_pause()
     test_explicit_read_only_blocks_held_and_manual_writes()
     test_explicit_car_keeps_configured_monitoring_sensors()
+    test_explicit_car_ct_power_keeps_control_on_assigned_hardware()
+    test_explicit_car_ct_power_keeps_wiring_guards()
     test_explicit_ownership_requires_writable_storage()
     test_explicit_manual_switch_takes_ownership_of_owned_stop()
     test_legacy_explicit_hold_waits_for_unambiguous_hardware()
@@ -3268,6 +3342,7 @@ def test_hypervolt(my_predbat=None):
     test_explicit_car_conflicts_with_another_controller()
     if my_predbat is not None:
         test_explicit_car_two_car_planning(my_predbat)
+        test_explicit_car_ct_power_combines_watts_and_kilowatts(my_predbat)
     test_control_needs_automatic()
     test_control_starts_inside_window()
     test_control_stops_outside_window()

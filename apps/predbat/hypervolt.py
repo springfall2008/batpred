@@ -35,7 +35,7 @@ import aiohttp
 
 from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
-from utils import in_car_plan_window
+from utils import in_car_plan_window, is_entity_id
 from const import PREDBAT_MAX_CARS
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -1130,6 +1130,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             raw_values = self.charger_config_entries(self.apps_yaml_value(arg))
             user_value = raw_values[car_n] if car_n < len(raw_values) else None
             keep_user_value = arg in ("car_charging_energy", "car_charging_now") and user_value is not None
+            if arg == "car_charging_power":
+                keep_user_value = is_entity_id(user_value)
             if not keep_user_value:
                 # A replacement may take over automatic wiring for the old unit, but never a user's sensor.
                 old_binding = user_value is None and arg in previous_sensors and values[car_n] == previous_sensors[arg]
