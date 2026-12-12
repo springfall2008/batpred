@@ -94,7 +94,7 @@ This component is always enabled and required for Predbat to function.
 | `db_mirror_ha` | Boolean | No | false | `db_mirror_ha` | Copy Home Assistant data into Predbat's database |
 | `db_primary` | Boolean | No | false | `db_primary` | Use Predbat's database instead of Home Assistant for the primary data source |
 
-With `db_mirror_ha` or `db_primary`, the database records only the entities Predbat reads or writes, not every entity in Home Assistant. Under `db_primary` all history comes from the database, so an entity Predbat doesn't otherwise use - one you open on the web interface's entity page, say - has history only from the first time it was read. Charting it once starts its recording.
+With `db_mirror_ha` or `db_primary`, the database records only the entities Predbat reads or writes, not every entity in Home Assistant. Under `db_primary` all history comes from the database, so an entity Predbat doesn't otherwise use - one you open on the web interface's entity page, say - is recorded only once it has been read, from its next state change. Opening its chart starts that, but the list of entities read isn't kept across a restart, so after one it is recorded again only once it is read again.
 
 ---
 
