@@ -47,7 +47,7 @@ from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_c
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
-from control_monitor import DEMAND_FULL_PERCENT, DEMAND_RESERVE_MARGIN_PERCENT, GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from control_monitor import DEMAND_FULL_PERCENT, DEMAND_IDLE, DEMAND_RESERVE_MARGIN_PERCENT, GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 from inverter_restart import ACTION_GIVE_UP, ACTION_RESTART, RESTART_WINDOW_S
 
 """
@@ -771,6 +771,12 @@ class Execute:
                 )
                 if result["event"] is not None:
                     self.log(format_failure(result["event"], self.local_tz))
+                # Every idle window counts towards a restart, not only the first of a failing run: a stuck inverter stays
+                # stuck, so one count per run would never reach the policy's threshold. The whole fleet sat idle, so it
+                # counts against each inverter; only those with a restart switch can be restarted
+                if result["verdict"] == DEMAND_IDLE:
+                    for inverter in self.inverters:
+                        self.check_inverter_restart(inverter, now)
 
     def check_inverter_restart(self, inverter, now):
         """

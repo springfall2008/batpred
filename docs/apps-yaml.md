@@ -3187,7 +3187,7 @@ Some inverters can get into a state where they accept every setting Predbat writ
 Predbat sees this as repeated control failures (the **predbat.control_failures** sensor).
 When **switch.predbat_inverter_auto_restart** is turned On (it is Off by default), Predbat restarts such an inverter for you:
 
-- after 3 control failures on that inverter within 6 hours,
+- after 3 control failures on that inverter within 6 hours - in Demand mode each 15-minute window in which the whole fleet sat idle counts as one failure against every inverter, so a battery stuck idle in Demand is restarted after about 45 minutes,
 - at most once per inverter per day, ignoring the failures the restart itself causes in the 30 minutes after it,
 - and if the failures come back after a restart, Predbat notifies you instead of restarting again, and does not restart that inverter again until it has gone a whole day without a failure.
 

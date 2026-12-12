@@ -792,6 +792,7 @@ A window fails only when the whole fleet sat idle - moving less than 25% of what
 Batteries moving in any direction are not judged here, so one inverter cross-charging another is never reported as a Demand failure.
 A failure is counted once for as long as it lasts, and counted again if it returns after a window that passed; it is shown with inverter `site` and mode `Demand`.
 Every judged window is logged as a `Control monitor: Demand window` line with its expected, net and total battery power.
+Each idle window also counts towards [restarting the inverter](apps-yaml.md#restarting-the-inverter) when automatic restart is turned on.
 Demand (including holiday mode) is only checked when both `load_power` and `pv_power` are configured, and not during Hold for car, Hold for iBoost, a Demand freeze export, a timed pause, Monitor mode, read-only mode or calibration, or when any inverter's battery power cannot be read.
 These thresholds are provisional and may change.
 

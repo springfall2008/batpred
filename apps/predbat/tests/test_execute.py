@@ -2411,6 +2411,94 @@ def test_demand_observe_mid_window_invalid_reading(my_predbat):
     return failed
 
 
+def test_demand_idle_windows_count_towards_restart(my_predbat):
+    """
+    Every idle Demand window, not just the first of a failing run, counts towards restarting every inverter: a stuck
+    inverter stays stuck, so counting only new events would never reach the restart policy's threshold.
+    """
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    saved_check = my_predbat.check_inverter_restart
+    failed = False
+    calls = []
+    try:
+        demand_rate_setup(my_predbat)
+        first = expected_rate_inverter(my_predbat)
+        second = expected_rate_inverter(my_predbat)
+        second.id = 1
+        my_predbat.inverters = [first, second]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        my_predbat.check_inverter_restart = lambda inverter, now: calls.append((inverter.id, now))
+        my_predbat.log = lambda message, *args, **kwargs: None
+        demand_site(my_predbat, 2000, 0, 0)
+        for index in range(3 * (DEMAND_WINDOW_S // 60) + 1):
+            my_predbat.control_monitor.set_demand(GRACE_S + 60 * index)
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        window_ends = [GRACE_S + DEMAND_WINDOW_S * n for n in (1, 2, 3)]
+        expected = [(inverter_id, end) for end in window_ends for inverter_id in (0, 1)]
+        if calls != expected:
+            print("ERROR: idle Demand windows did not each count towards restart: {} expected {}".format(calls, expected))
+            failed = True
+        if my_predbat.control_monitor.total != 1:
+            print("ERROR: the failing run should still be one control failure, total {}".format(my_predbat.control_monitor.total))
+            failed = True
+        # A fleet that moves (here cross-charging) is not idle, so nothing counts towards a restart
+        calls.clear()
+        first.battery_power = 1000
+        second.battery_power = -1000
+        start = window_ends[-1] + 60
+        for index in range(DEMAND_WINDOW_S // 60 + 1):
+            my_predbat.control_monitor.set_demand(start + 60 * index)
+            my_predbat.observe_control_failures(now=start + 60 * index)
+        if calls:
+            print("ERROR: a passing Demand window counted towards restart: {}".format(calls))
+            failed = True
+    finally:
+        my_predbat.check_inverter_restart = saved_check
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_stuck_inverter_is_restarted(my_predbat):
+    """End to end: a single inverter stuck idle in Demand with auto restart on is restarted once, after the policy's threshold of idle windows."""
+    from tests.test_inverter_restart import EngineHarness
+    from inverter_restart import RESTART_FAILURES
+
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    harness = EngineHarness(my_predbat)
+    failed = False
+    reasons = []
+    try:
+        demand_rate_setup(my_predbat)
+        inverter = expected_rate_inverter(my_predbat)
+        inverter.restart_inverter = lambda reason: reasons.append(reason) or True
+        my_predbat.inverters = [inverter]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        my_predbat.log = lambda message, *args, **kwargs: None
+        demand_site(my_predbat, 2000, 0, 0)
+        readings = (RESTART_FAILURES + 1) * (DEMAND_WINDOW_S // 60) + 1
+        restarted_at = []
+        for index in range(readings):
+            now = GRACE_S + 60 * index
+            my_predbat.control_monitor.set_demand(now)
+            before = len(reasons)
+            my_predbat.observe_control_failures(now=now)
+            if len(reasons) > before:
+                restarted_at.append(now)
+        if restarted_at != [GRACE_S + RESTART_FAILURES * DEMAND_WINDOW_S]:
+            print("ERROR: stuck inverter restarts at {} expected one at {}: {}".format(restarted_at, GRACE_S + RESTART_FAILURES * DEMAND_WINDOW_S, reasons))
+            failed = True
+    finally:
+        harness.close()
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 def test_execute_plan_demand_flag(my_predbat):
     """execute_plan() records Demand for a plain Demand plan with load and PV sensors, and not while charging."""
     saved_monitor = my_predbat.control_monitor
@@ -6790,6 +6878,8 @@ def run_execute_tests(my_predbat):
         test_demand_observe_logs_window,
         test_demand_observe_cross_charging_not_flagged,
         test_demand_observe_mid_window_invalid_reading,
+        test_demand_idle_windows_count_towards_restart,
+        test_demand_stuck_inverter_is_restarted,
         test_execute_plan_demand_flag,
     ):
         failed |= control_monitor_test(my_predbat)
