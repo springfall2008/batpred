@@ -11,8 +11,9 @@
 The control ledger (control_ledger.py) catches settings changed OUTSIDE Predbat. This catches the
 other half: Predbat asked for Charging, Exporting, Freeze charging or Freeze exporting, and the
 battery's measured power says it is not happening. In Demand (Eco) mode it judges the whole site instead: over
-15-minute windows the battery should cover load - PV, discharging for the house and charging from spare solar, and a
-window where the net battery flow goes the wrong way, falls well short or moves far more than that is a failure.
+15-minute windows the batteries should cover load - PV, discharging for the house and charging from spare solar, and a
+window where the whole fleet sits idle instead is a failure. Only idleness is judged: a fleet moving in any direction,
+including one inverter cross-charging another, is not.
 
 The expensive failure here is a false alarm, so judgement is deliberately conservative: a grace
 period after entering a mode, a shortfall measured against the rate the battery can actually
@@ -61,20 +62,17 @@ SITE = "site"  # the inverter field of a Demand event
 # The thresholds below are provisional placeholders, to be tuned against fleet data.
 DEMAND_WINDOW_S = 900  # 15-minute integration window
 DEMAND_MIN_READINGS = 8  # a window with fewer readings is not judged
-DEMAND_FLOOR_W = 300  # an expected average below this is not judged, except by the too-big rule
-DEMAND_NOISE_W = 100  # a measured average below this has no direction
-DEMAND_SMALL_FRACTION = 0.25  # same direction but below this fraction of expected is too small
-DEMAND_BIG_MARGIN_W = 1000  # too big needs the measured average this far from expected...
-DEMAND_BIG_MULTIPLE = 2.0  # ...and more than this multiple of it
+DEMAND_FLOOR_W = 300  # an expected average below this is not judged
+DEMAND_IDLE_FRACTION = 0.25  # gross battery activity below this fraction of expected is idle
+DEMAND_MAX_GAP_S = 360  # a longer gap between readings discards the open window (a slow plan run is shorter)
+DEMAND_STALE_S = 1800  # Demand not re-asserted by a plan run for this long stops being judged
+DEMAND_MERGE_S = 3600  # a period's first failure extends a failure restored from before it that ended within this
 DEMAND_RESERVE_MARGIN_PERCENT = 2  # within this of the reserve an inverter is expected not to discharge
 DEMAND_FULL_PERCENT = 98  # at or above this SoC an inverter is expected not to charge
 
 DEMAND_PASS = "pass"
 DEMAND_UNJUDGED = "unjudged"
-DEMAND_WRONG_WAY = "wrong way"
-DEMAND_TOO_SMALL = "too small"
-DEMAND_TOO_BIG = "too big"
-DEMAND_FAILURES = (DEMAND_WRONG_WAY, DEMAND_TOO_SMALL, DEMAND_TOO_BIG)
+DEMAND_IDLE = "idle"
 
 
 def event_key(event):
@@ -135,26 +133,22 @@ def demand_expected_w(load_w, pv_w, charge_capability_w, discharge_capability_w)
     return max(-charge_capability_w, min(discharge_capability_w, load_w - pv_w))
 
 
-def judge_demand_window(expected_w, measured_w):
+def judge_demand_window(expected_w, gross_w):
     """
-    Judge one Demand window from its average expected and measured battery power (positive = discharging).
+    Judge one Demand window from its average expected battery power and the fleet's average gross activity.
 
-    Wrong way is checked first: net charging when the site should be net discharging, or the reverse. Too big is
-    judged whatever was expected, so a battery force-charged or force-exported while it should be idle is caught.
+    Gross activity is the sum of every inverter's battery power ignoring direction, so a fleet cross-charging
+    itself (one inverter charging from another) is active even though its net flow is near zero. Only an idle fleet
+    fails: one moving in any direction, by any amount, is not judged a failure here.
 
     Returns:
-        One of DEMAND_WRONG_WAY, DEMAND_TOO_BIG, DEMAND_UNJUDGED, DEMAND_TOO_SMALL or DEMAND_PASS.
+        DEMAND_UNJUDGED when too little was expected to tell, DEMAND_IDLE when the fleet stayed idle, else DEMAND_PASS.
     """
     expected_size = abs(expected_w)
-    measured_size = abs(measured_w)
-    if expected_size >= DEMAND_FLOOR_W and measured_size >= DEMAND_NOISE_W and (measured_w > 0) != (expected_w > 0):
-        return DEMAND_WRONG_WAY
-    if abs(measured_w - expected_w) >= DEMAND_BIG_MARGIN_W and measured_size > DEMAND_BIG_MULTIPLE * expected_size:
-        return DEMAND_TOO_BIG
     if expected_size < DEMAND_FLOOR_W:
         return DEMAND_UNJUDGED
-    if measured_size < DEMAND_SMALL_FRACTION * expected_size:
-        return DEMAND_TOO_SMALL
+    if gross_w < DEMAND_IDLE_FRACTION * expected_size:
+        return DEMAND_IDLE
     return DEMAND_PASS
 
 
@@ -176,7 +170,7 @@ def format_failure(event, tz=None):
     if mode == MODE_DEMAND:
         expected = int(round(event.get("requested_w") or 0))
         direction = "discharge" if expected >= 0 else "charge"
-        detail = "{} vs {}W {} expected (load - PV)".format(power_text, abs(expected), direction)
+        detail = "batteries idle ({}W moved) vs {}W {} expected (load - PV)".format(abs(measured), abs(expected), direction)
         return "Warn: Control failure: site {} {}-{} - {}".format(mode, clock(event["slot_start"]), clock(event["slot_end"]), detail)
     if mode == MODE_CHARGING:
         detail = "{} vs {}W charge requested".format(power_text, int(event["requested_w"]))
@@ -356,23 +350,29 @@ class ControlMonitor:
         """
         Record that the whole site is in Demand until the next plan run.
 
-        Starts a Demand period if none is active; while one is, this is a no-op, so its grace, open window and event
-        carry on across plan runs.
+        Starts a Demand period if none is active. While one is, this only refreshes it, so its grace, open window and
+        event carry on across plan runs; a period not refreshed within DEMAND_STALE_S expires.
         """
         if self.demand is not None:
+            self.demand["refreshed_at"] = now
             return
         self.demand = {
             "period_start": now,
             "entered_at": now,
+            "refreshed_at": now,
             "grace_s": grace_s,
             "window_start": None,
             "last_at": None,
             "last_expected": 0.0,
             "last_measured": 0.0,
+            "last_gross": 0.0,
             "expected_ws": 0.0,
             "measured_ws": 0.0,
+            "gross_ws": 0.0,
             "readings": 0,
+            "judged": False,
             "last_verdict": None,
+            "last_judged_at": None,
             "event": None,
         }
 
@@ -381,39 +381,53 @@ class ControlMonitor:
         self.demand = None
 
     @staticmethod
-    def _open_demand_window(demand, now, expected_w, measured_w):
+    def _open_demand_window(demand, now, expected_w, measured_w, gross_w):
         """Start a new integration window at this reading."""
         demand["window_start"] = now
         demand["last_at"] = now
         demand["last_expected"] = expected_w
         demand["last_measured"] = measured_w
+        demand["last_gross"] = gross_w
         demand["expected_ws"] = 0.0
         demand["measured_ws"] = 0.0
+        demand["gross_ws"] = 0.0
         demand["readings"] = 1
 
     def _demand_event(self, demand, window_start):
-        """The Demand event a failing window starting at window_start extends: this period's, or one restored that ended within a window of it."""
+        """
+        The Demand event a failing window starting at window_start extends, or None for a new one.
+
+        Within a period that is the event of the current failing run, released by a passing window. The period's
+        first judged window may also extend a failure from before it - restored across a restart, or from just
+        before a short charge or export - that ended within DEMAND_MERGE_S, so it is not counted twice.
+        """
         if demand["event"] is not None:
             return demand["event"]
+        if demand["judged"]:
+            return None
         for event in reversed(self.events):
-            if event.get("inverter") == SITE and event.get("mode") == MODE_DEMAND and event["slot_end"] >= window_start - DEMAND_WINDOW_S:
+            if event.get("inverter") == SITE and event.get("mode") == MODE_DEMAND and event["slot_end"] >= window_start - DEMAND_MERGE_S:
                 return event
         return None
 
-    def observe_demand(self, load_w, pv_w, battery_w, charge_capability_w, discharge_capability_w, now):
+    def observe_demand(self, load_w, pv_w, battery_w, gross_w, charge_capability_w, discharge_capability_w, now):
         """
         Integrate one site reading into the open Demand window, judging the window once it is DEMAND_WINDOW_S long.
 
-        Battery power follows Predbat's convention: positive is discharging. A reading inside the grace period, or
-        closer than MIN_GAP_S to the last, is ignored; a gap longer than MAX_GAP_S throws the open window away and
-        starts a new one. The reading that closes a window also opens the next.
+        battery_w is the fleet's net battery power (positive is discharging) and gross_w the sum of each inverter's
+        battery power ignoring direction. A reading inside the grace period, or closer than MIN_GAP_S to the last, is
+        ignored; a gap longer than DEMAND_MAX_GAP_S throws the open window away and starts a new one. The reading
+        that closes a window also opens the next. Demand not refreshed by set_demand() within DEMAND_STALE_S expires.
 
         Returns:
-            None until a window closes, then a dict with window_start, window_end, expected_w, measured_w (averages
-            in W), readings, verdict, and event - the newly created event, or None when nothing new was counted.
+            None until a window closes, then a dict with window_start, window_end, expected_w, measured_w, gross_w
+            (averages in W), readings, verdict, and event - the newly created event, or None when nothing new was counted.
         """
         demand = self.demand
         if demand is None:
+            return None
+        if now - demand["refreshed_at"] > DEMAND_STALE_S:
+            self.demand = None
             return None
         last = demand["last_at"]
         if last is not None and now - last < MIN_GAP_S:
@@ -421,17 +435,19 @@ class ControlMonitor:
         if now < demand["entered_at"] + demand["grace_s"]:
             return None
         expected_w = demand_expected_w(load_w, pv_w, charge_capability_w, discharge_capability_w)
-        if demand["window_start"] is None or last is None or now - last > MAX_GAP_S:
-            self._open_demand_window(demand, now, expected_w, battery_w)
+        if demand["window_start"] is None or last is None or now - last > DEMAND_MAX_GAP_S:
+            self._open_demand_window(demand, now, expected_w, battery_w, gross_w)
             return None
 
         gap = now - last
         demand["expected_ws"] += (demand["last_expected"] + expected_w) / 2.0 * gap
         demand["measured_ws"] += (demand["last_measured"] + battery_w) / 2.0 * gap
+        demand["gross_ws"] += (demand["last_gross"] + gross_w) / 2.0 * gap
         demand["readings"] += 1
         demand["last_at"] = now
         demand["last_expected"] = expected_w
         demand["last_measured"] = battery_w
+        demand["last_gross"] = gross_w
         window_start = demand["window_start"]
         elapsed = now - window_start
         if elapsed < DEMAND_WINDOW_S:
@@ -439,15 +455,18 @@ class ControlMonitor:
 
         average_expected = demand["expected_ws"] / elapsed
         average_measured = demand["measured_ws"] / elapsed
+        average_gross = demand["gross_ws"] / elapsed
         readings = demand["readings"]
-        verdict = DEMAND_UNJUDGED if readings < DEMAND_MIN_READINGS else judge_demand_window(average_expected, average_measured)
-        demand["last_verdict"] = verdict
+        verdict = DEMAND_UNJUDGED if readings < DEMAND_MIN_READINGS else judge_demand_window(average_expected, average_gross)
         new_event = None
-        if verdict in DEMAND_FAILURES:
+        if verdict == DEMAND_IDLE:
             event = self._demand_event(demand, window_start)
             if event is not None:
                 event["slot_end"] = max(event["slot_end"], now)
                 event["failed_minutes"] += elapsed / 60.0
+                event["requested_w"] = int(round(average_expected))
+                event["measured_w"] = int(round(average_gross))
+                event["verdict"] = verdict
             else:
                 event = {
                     "inverter": SITE,
@@ -456,19 +475,27 @@ class ControlMonitor:
                     "slot_end": now,
                     "at": now,
                     "requested_w": int(round(average_expected)),
-                    "measured_w": int(round(average_measured)),
+                    "measured_w": int(round(average_gross)),
+                    "verdict": verdict,
                     "failed_minutes": elapsed / 60.0,
                 }
                 self.events.append(event)
                 self.total += 1
                 new_event = event
             demand["event"] = event
-        self._open_demand_window(demand, now, expected_w, battery_w)
+        elif verdict == DEMAND_PASS:
+            demand["event"] = None
+        if verdict != DEMAND_UNJUDGED:
+            demand["judged"] = True
+        demand["last_verdict"] = verdict
+        demand["last_judged_at"] = now
+        self._open_demand_window(demand, now, expected_w, battery_w, gross_w)
         return {
             "window_start": window_start,
             "window_end": now,
             "expected_w": average_expected,
             "measured_w": average_measured,
+            "gross_w": average_gross,
             "readings": readings,
             "verdict": verdict,
             "event": new_event,
@@ -490,7 +517,7 @@ class ControlMonitor:
             if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
                 return True
         demand = self.demand
-        return demand is not None and demand["last_verdict"] in DEMAND_FAILURES
+        return demand is not None and demand["last_verdict"] == DEMAND_IDLE and now - demand["last_judged_at"] <= 2 * DEMAND_WINDOW_S
 
     def recent_events(self, now, window_s=DEFAULT_WINDOW_S):
         """Return the events confirmed within the last window_s seconds, oldest first."""

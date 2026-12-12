@@ -746,10 +746,12 @@ class Execute:
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
                 self.check_inverter_restart(inverter, now)
-        # Demand is judged for the whole site, and only from a reading every inverter's battery power is in
+        # Demand is judged for the whole site, and only from a reading every inverter's battery power is in. Gross
+        # activity ignores direction, so one inverter cross-charging another is not mistaken for an idle fleet
         if monitor.demand is not None and all(getattr(inverter, "battery_power_valid", True) for inverter in self.inverters):
             charge_capability_w, discharge_capability_w = self.demand_battery_capability()
-            result = monitor.observe_demand(self.load_power, self.pv_power, self.battery_power, charge_capability_w, discharge_capability_w, now)
+            gross_w = sum(abs(inverter.battery_power) for inverter in self.inverters)
+            result = monitor.observe_demand(self.load_power, self.pv_power, self.battery_power, gross_w, charge_capability_w, discharge_capability_w, now)
             if result is not None:
 
                 def clock(timestamp):
@@ -757,8 +759,14 @@ class Execute:
                     return datetime.fromtimestamp(timestamp, self.local_tz).strftime("%H:%M")
 
                 self.log(
-                    "Control monitor: Demand window {}-{} expected {}W measured {}W over {} readings - {}".format(
-                        clock(result["window_start"]), clock(result["window_end"]), int(round(result["expected_w"])), int(round(result["measured_w"])), result["readings"], result["verdict"]
+                    "Control monitor: Demand window {}-{} expected {}W net {}W moved {}W over {} readings - {}".format(
+                        clock(result["window_start"]),
+                        clock(result["window_end"]),
+                        int(round(result["expected_w"])),
+                        int(round(result["measured_w"])),
+                        int(round(result["gross_w"])),
+                        result["readings"],
+                        result["verdict"],
                     )
                 )
                 if result["event"] is not None:
@@ -1750,10 +1758,13 @@ class Execute:
 
         # After the queued calls, so a slot's grace period starts once its start service has been called
         # Plain Demand under Predbat's control is judged site-wide: anything holding or pausing the battery, or a
-        # Demand that only freezes export, is not what Eco does, so it is left unjudged
+        # Demand that only freezes export, is not what Eco does, so it is left unjudged. Holiday mode is judged too: the
+        # expectation comes from measured load, not the plan's. Without load and PV sensors load - PV is not known
         demand = (
             not status_per_inverter
-            and status == RUN_STATE_DEMAND
+            and status in (RUN_STATE_DEMAND, RUN_STATE_DEMAND + " (Holiday)")
+            and self.args.get("load_power") not in (None, "", [])
+            and self.args.get("pv_power") not in (None, "", [])
             and not soc_only_charging
             and not (status_hold_car or status_hold_iboost or status_freeze_export)
             and (self.set_charge_window or self.set_export_window)

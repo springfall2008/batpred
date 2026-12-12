@@ -15,8 +15,8 @@ The first cut is a prototype to be checked against fleet data before the thresho
 
 ## Goals
 
-- Detect, for the whole site, a battery that over a 15-minute window in Demand goes the wrong way, delivers much less
-  than load - PV asks for, or moves much more than it (something force-charging or force-exporting).
+- Detect, for the whole site, a fleet of batteries that sits idle for a 15-minute window in Demand while load - PV
+  needs it to charge or discharge. Cross-charging between inverters is not a failure.
 - Report it through the existing control-failure outputs: the `Warn: Control failure` log line, `predbat.control_failures`
   (events, `by_mode`), `predbat.control_failures_total`, the metrics and the Metrics view table.
 - Log every judged window (pass or fail) with its integrals, so fleet logs can be used to tune the thresholds.
@@ -69,23 +69,32 @@ longer than `MAX_GAP_S`, discards the open window. A reading is skipped (not int
 Integrate `m` and expected over time (trapezoid or time-weighted, credit per gap capped at `MAX_GAP_S`) and divide by
 the window's duration to get average watts `M` and `E`.
 
-**Verdict for a window.** Every threshold is a named module constant: the values below are placeholders for the
-prototype and are expected to change once fleet data has been checked.
-- Not judged when `|E|` is below a floor (placeholder 300 W) unless the "too big" rule applies.
-- Wrong way: the net averages have opposite signs - net charging when it should be net discharging, or the reverse.
-  Only a noise floor applies to `|M|` (placeholder 100 W) so meter noise around zero is not read as a direction.
-- Too small: same sign and `|M|` below a fraction of `|E|` (placeholder 25%).
-- Too big: `|M - E|` above a margin (placeholder 1000 W) and `|M|` above a multiple of `|E|` (placeholder 2x) - battery
-  force-charging from grid or force-exporting.
+**Verdict for a window (revised after review, chosen by the user: idle only).** Only a fleet that sits idle for the
+whole window is reported. Besides the net battery power, each reading records the fleet's gross activity: the sum of
+every inverter's battery power ignoring direction. Cross-charging (one inverter charging from another) shows as large
+gross activity and is never flagged; neither is a battery moving the wrong way or too much - those directional checks
+produced systematic false alarms (missing load sensors, topping up near full, draining the last of the reserve band).
+Every threshold is a named module constant and a placeholder until fleet data has been checked.
+- Not judged when `|E|` is below a floor (placeholder 300 W).
+- Idle (a failure): the average gross activity `G` is below a fraction (placeholder 25%) of `|E|`.
+- Otherwise pass.
 
-**Reporting.** The first failing window in a Demand period creates one event:
-`{"inverter": "site", "mode": "Demand", "slot_start": <period start>, "slot_end": <window end>, "at", "requested_w": E,
-"measured_w": M, "failed_minutes"}`. Later failing windows in the same period extend `slot_end` and `failed_minutes`
-rather than adding events, so a period is counted once, as slots are today. `is_valid_event()` and the restore accept
-the `"site"` inverter and the `Demand` mode; the dashboard already prints the inverter field verbatim. `format_failure()`
-gets a Demand wording, e.g. `Warn: Control failure: site Demand 14:00-14:15 - battery discharging at 40W vs 1800W
-expected (load - PV)`. `failing()` covers a Demand period still failing, which keeps the GE Cloud re-read follow-up
-working.
+**Robustness (from review).**
+- Demand is only judged where `load_power` and `pv_power` are configured; without them load - PV is not known.
+- A gap between readings up to `DEMAND_MAX_GAP_S` (placeholder 360 s) is integrated, so a long plan run on a slow host
+  does not discard every window; a longer gap discards the open window.
+- A Demand expectation not refreshed by a plan run within `DEMAND_STALE_S` (placeholder 1800 s) expires.
+- Holiday mode (`Demand (Holiday)`) is judged like Demand: the expectation uses measured load, not the plan's.
+
+**Reporting.** The first failing window creates one event: `{"inverter": "site", "mode": "Demand", "slot_start":
+<period start>, "slot_end": <window end>, "at", "requested_w": E, "measured_w": G, "verdict", "failed_minutes"}`.
+Further failing windows extend it (updating the averages to the latest window) until a window passes; after a pass, the
+next failure is a new, counted event, so a Demand period lasting days keeps counting. The first judged window of a
+period (including one after a restart) extends an event restored from before it if that event ended within
+`DEMAND_MERGE_S` (placeholder 3600 s), so a restart does not count a failure twice. `is_valid_event()` and the restore
+accept the `"site"` inverter with the `Demand` mode only. The Warn line reads e.g.
+`Warn: Control failure: site Demand 14:00-14:15 - batteries idle (40W moved) vs 1800W discharge expected (load - PV)`.
+`failing()` covers a Demand period whose latest window, closed within the last two windows, failed.
 
 ## Constraints
 

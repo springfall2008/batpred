@@ -2345,7 +2345,7 @@ def test_demand_observe_logs_window(my_predbat):
         if len(windows) != 1 or len(warns) != 1 or my_predbat.control_monitor.total != 1:
             print("ERROR: Demand window logging: windows {} warns {} total {}".format(windows, warns, my_predbat.control_monitor.total))
             failed = True
-        elif "expected 2000W measured 0W" not in windows[0] or "too small" not in windows[0]:
+        elif "expected 2000W net 0W moved 0W" not in windows[0] or "idle" not in windows[0]:
             print("ERROR: Demand window line missing its averages or verdict: {}".format(windows[0]))
             failed = True
     finally:
@@ -2354,11 +2354,71 @@ def test_demand_observe_logs_window(my_predbat):
     return failed
 
 
+def test_demand_observe_cross_charging_not_flagged(my_predbat):
+    """One inverter discharging 1kW into another charging 1kW nets to nothing, but the fleet is not idle, so nothing is counted."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    failed = False
+    lines = []
+    try:
+        demand_rate_setup(my_predbat)
+        first = expected_rate_inverter(my_predbat)
+        second = expected_rate_inverter(my_predbat)
+        second.id = 1
+        first.battery_power = 1000
+        second.battery_power = -1000
+        my_predbat.inverters = [first, second]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        demand_site(my_predbat, 2000, 0, 0)
+        my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+        for index in range(DEMAND_WINDOW_S // 60 + 1):
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
+        if my_predbat.control_monitor.total != 0 or len(windows) != 1 or "moved 2000W" not in windows[0] or "pass" not in windows[0]:
+            print("ERROR: cross-charging judged as a Demand failure: total {} windows {}".format(my_predbat.control_monitor.total, windows))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_observe_mid_window_invalid_reading(my_predbat):
+    """Two unreadable readings mid-window are skipped and the readings either side are integrated across the gap."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    failed = False
+    lines = []
+    try:
+        demand_rate_setup(my_predbat)
+        inverter = expected_rate_inverter(my_predbat)
+        my_predbat.inverters = [inverter]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        demand_site(my_predbat, 2000, 0, 0)
+        my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+        for index in range(DEMAND_WINDOW_S // 60 + 1):
+            inverter.battery_power_valid = index not in (5, 6)
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
+        if len(windows) != 1 or "over 14 readings" not in windows[0]:
+            print("ERROR: invalid readings mid-window not skipped cleanly: {}".format(windows))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 def test_execute_plan_demand_flag(my_predbat):
-    """execute_plan() records Demand for a plain Demand plan and not while charging."""
+    """execute_plan() records Demand for a plain Demand plan with load and PV sensors, and not while charging."""
     saved_monitor = my_predbat.control_monitor
+    saved_args = {name: my_predbat.args.get(name) for name in ("load_power", "pv_power")}
     failed = False
     try:
+        my_predbat.args["load_power"] = "sensor.predbat_test_load_power"
+        my_predbat.args["pv_power"] = "sensor.predbat_test_pv_power"
         my_predbat.control_monitor = ControlMonitor()
         if run_execute_test(my_predbat, "demand_flag_plain", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
             return True
@@ -2373,6 +2433,22 @@ def test_execute_plan_demand_flag(my_predbat):
             failed = True
         if run_execute_test(my_predbat, "demand_flag_plain_again", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
             return True
+        # Without a load sensor load - PV is not known, so Demand is not judged
+        saved_load = my_predbat.args.pop("load_power", None)
+        try:
+            if run_execute_test(my_predbat, "demand_flag_no_load_sensor", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
+                return True
+        finally:
+            if saved_load is not None:
+                my_predbat.args["load_power"] = saved_load
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand recorded with no load_power sensor")
+            failed = True
+        if run_execute_test(my_predbat, "demand_flag_plain_with_load", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
+            return True
+        if my_predbat.control_monitor.demand is None:
+            print("ERROR: setup - plain Demand with a load sensor should record Demand")
+            failed = True
         if control_monitor_charging_scenario(my_predbat, "demand_flag_charging"):
             return True
         if my_predbat.control_monitor.demand is not None:
@@ -2380,6 +2456,11 @@ def test_execute_plan_demand_flag(my_predbat):
             failed = True
     finally:
         my_predbat.control_monitor = saved_monitor
+        for name, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(name, None)
+            else:
+                my_predbat.args[name] = value
     return failed
 
 
@@ -6707,6 +6788,8 @@ def run_execute_tests(my_predbat):
         test_demand_cleared_by_read_only,
         test_demand_observe_skips_invalid_battery,
         test_demand_observe_logs_window,
+        test_demand_observe_cross_charging_not_flagged,
+        test_demand_observe_mid_window_invalid_reading,
         test_execute_plan_demand_flag,
     ):
         failed |= control_monitor_test(my_predbat)

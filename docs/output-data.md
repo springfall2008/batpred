@@ -786,17 +786,19 @@ If the battery stays well short of it (below 25% of that rate) or, in a freeze m
 Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.
 
-In Demand (Eco) mode the whole site is checked instead of each inverter: the battery should discharge to cover the house load and charge from spare solar.
-Five minutes after entering Demand, Predbat adds up load minus solar (capped at what the batteries can charge or discharge, and counted as zero near the reserve or when full) and the measured battery power across all inverters, over 15-minute windows.
-A window fails when the battery's net flow goes the wrong way (net charging when the house needs discharge, or the reverse), is under 25% of what was expected, or is more than double what was expected by over 1kW (for example something force-exporting the battery).
-Each Demand period that fails is counted once and is shown with inverter `site` and mode `Demand`, and every judged window is logged as a `Control monitor: Demand window` line with its expected and measured averages.
-Demand is not checked during Hold for car, Hold for iBoost, a Demand freeze export, a timed pause, Monitor mode, read-only mode or calibration, or when any inverter's battery power cannot be read.
+In Demand (Eco) mode the whole site is checked instead of each inverter: the batteries should discharge to cover the house load and charge from spare solar.
+After the same grace period as above, Predbat adds up load minus solar (capped at what the batteries can charge or discharge, and counted as zero near the reserve or when full) and how much the batteries actually moved across all inverters, over 15-minute windows.
+A window fails only when the whole fleet sat idle - moving less than 25% of what load minus solar needed - for example because another app, schedule or virtual power plant is holding the batteries.
+Batteries moving in any direction are not judged here, so one inverter cross-charging another is never reported as a Demand failure.
+A failure is counted once for as long as it lasts, and counted again if it returns after a window that passed; it is shown with inverter `site` and mode `Demand`.
+Every judged window is logged as a `Control monitor: Demand window` line with its expected, net and total battery power.
+Demand (including holiday mode) is only checked when both `load_power` and `pv_power` are configured, and not during Hold for car, Hold for iBoost, a Demand freeze export, a timed pause, Monitor mode, read-only mode or calibration, or when any inverter's battery power cannot be read.
 These thresholds are provisional and may change.
 
 - **predbat.control_failures** - the number of failed slots in the last 24 hours. The `events` attribute lists recent failures (inverter, mode, slot times, requested and measured power, and how many minutes the battery was not following the command) and `by_mode` breaks the count down by mode.
 - **predbat.control_failures_total** - the lifetime count of failed slots, suitable for Home Assistant long-term statistics.
 
-Common causes are an inverter app, schedule or virtual power plant overriding Predbat's mode (in Demand, typically holding the battery idle or forcing it to charge or export), a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
+Common causes are an inverter app, schedule or virtual power plant overriding Predbat's mode (in Demand, typically holding the batteries idle), a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
 The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
 
 ## Inverter balancing data
