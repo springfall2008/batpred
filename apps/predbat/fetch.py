@@ -55,6 +55,8 @@ from const import (
     CAR_CHARGING_LIMIT_UNCAPPED,
     DISPATCH_SOURCE_CHARGER_SCHEDULE,
     CAR_CHARGING_NOW_POWER_W,
+    CAR_CHARGING_NOW_RESPONSE,
+    CAR_CHARGING_PLANNED_RESPONSE,
     CAR_MANUAL_SOC_LATE_MINUTES,
     CAR_MANUAL_SOC_UNPLUG_MINUTES,
     CAR_MANUAL_SOC_IDLE_MINUTES,
@@ -4197,8 +4199,8 @@ class Fetch:
         self.car_charging_exclusive = [False for c in range(self.num_cars)]
         self.car_charging_plan_enable = [True for c in range(self.num_cars)]
 
-        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", ["yes", "on", "enable", "true"])]
-        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", ["yes", "on", "enable", "true", "charging"])]
+        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", CAR_CHARGING_PLANNED_RESPONSE)]
+        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", CAR_CHARGING_NOW_RESPONSE)]
         self.car_charging_from_battery = self.get_arg("car_charging_from_battery")
 
         # Car charging planned sensor

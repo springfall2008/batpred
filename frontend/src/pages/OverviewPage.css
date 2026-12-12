@@ -77,6 +77,14 @@
   gap: 0.35rem;
 }
 
+.overview-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
 .overview-weather-toggle,
 .overview-house-settings {
   display: inline-flex;
@@ -195,7 +203,7 @@
   --overview-flow-grid-battery-y: 700px;
   --overview-flow-grid-bend-x: 1430px;
   --overview-flow-grid-bend-y: 700px;
-  --overview-flow-car-path: path("M 1180 690 L 792 705 L 792 810");
+  --overview-flow-car-path: path("M 1180 690 L 792 705 L 792 870");
 
   position: relative;
   display: grid;
@@ -257,7 +265,7 @@
   display: block;
   width: fit-content;
   margin-left: auto;
-  margin-top: 0.75rem;
+  margin-top: 0;
   color: var(--color-text-muted);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -328,6 +336,19 @@
   display: grid;
   gap: 0.45rem;
   min-width: 0;
+}
+
+
+.overview-ev-car {
+  display: grid;
+  gap: 0.3rem;
+  padding-top: 0.35rem;
+}
+
+.overview-ev-car-title {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 
@@ -871,56 +892,21 @@
 
 
 @media (min-width: 901px) {
-  .app-content > main:has(> .overview-page) {
-    height: calc(100vh - 52px);
-    height: calc(100dvh - 52px);
-    min-height: 0;
-  }
-
-  .app-shell.navigation-horizontal .app-content > main:has(> .overview-page) {
-    height: calc(100vh - 56px);
-    height: calc(100dvh - 56px);
-  }
-
   .overview-page {
     display: flex;
-    flex-direction: column;
     flex: 1;
-    min-height: 0;
-    overflow: hidden;
+    flex-direction: column;
+    padding-bottom: clamp(0.75rem, 1.5vw, 1.25rem);
   }
 
   .overview-stage {
     flex: 1;
     min-height: 0;
-    grid-template-rows: minmax(0, 1fr);
-    container-type: size;
-  }
-
-  .overview-column {
-    overflow-y: auto;
   }
 
   .overview-scene {
-    width: min(100%, calc((100vh - 8rem) * 1.25));
-    width: min(100%, calc((100dvh - 8rem) * 1.25), 125cqh);
+    align-self: start;
     max-width: 100%;
-    height: auto;
-    max-height: 100%;
-    min-height: 0;
-    aspect-ratio: 5 / 4;
-  }
-
-  .overview-scene > img {
-    width: 100%;
-    height: auto;
-  }
-}
-
-@media (min-width: 1080px) {
-  .app-content > main:has(> .overview-page) {
-    height: 100vh;
-    height: 100dvh;
   }
 }
 
@@ -1034,17 +1020,16 @@
   .overview-column-right {
     order: 3;
   }
+
+  .overview-footer {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 560px) {
   .overview-page-header {
     align-items: flex-start;
     margin-bottom: 0.75rem;
-  }
-
-  .overview-display-controls {
-    grid-column: 1 / -1;
-    justify-self: start;
   }
 
   .overview-weather-toggle > span:not(.overview-weather-toggle-track) {

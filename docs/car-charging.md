@@ -373,9 +373,19 @@ SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for
 - **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
 The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
 
+You can optionally name cars in the modern Overview's EV card using **car_names** in `apps.yaml`, in the same order as the other car lists. Leave a name empty or omit trailing entries to use the default label, such as `Car 2`. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
+
+```yaml
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Family EV'
+```
+
 #### Multiple cars and a site import limit
 
 With [site_import_limit](apps-yaml-inverter.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order:
+
 - Car 0 is planned first, at its **car_charging_rate** wherever there is room.
 - Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
 
