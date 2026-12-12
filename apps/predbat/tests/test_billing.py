@@ -1783,6 +1783,39 @@ def test_saving_session_events():
     return False
 
 
+def test_attach_power_up():
+    """A Power Up (TURN_UP) is priced with its reward taken off, so the History view adds that back and counts its points on import (#6470)."""
+    from billing import attach_billing, saving_session_events
+
+    # 3 kWh imported in each half-hour of a 17:00-18:00 Power Up at a 30p tariff; Predbat priced import 18.625p/kWh lower (149 points / 8)
+    events = saving_session_events([_saving_event(1020, 1080, event_type="TURN_UP")], 8, 0.0)
+    if [(event["pence_per_kwh"], event["octopoints_per_kwh"]) for event in events] != [(-18.625, -149.0)]:
+        print("ERROR: a Power Up should be listed with its price and points negative, as Predbat takes them off, got {}".format(events))
+        return True
+    minutes = [1020, 1050, 1080]
+    imports = {_key(1020): _slot(3.0, 90.0), _key(1050): _slot(3.0, 90.0), _key(1080): _slot(1.0, 30.0)}
+    billing = dict(_billing_attrs(imports))
+    plan_json = _plan(minutes)
+    for row in plan_json["rows"]:
+        # The plan's import rate for the row, with the reward taken off inside the session
+        row["import_rate"] = 30.0 - 18.625 if row["slot_minute"] < 1080 else 30.0
+    predbat_cost = {1020: 3.0 * 11.375, 1050: 3.0 * 11.375, 1080: 30.0}
+    import_kwh = {1020: 3.0, 1050: 3.0, 1080: 1.0}
+    plan = attach_billing(plan_json, billing, VIEW_MIDNIGHT, 30, predbat_cost, 55.52, {}, True, import_kwh, {}, None, events)
+    summary = plan.get("billing_summary") or {}
+    # Predbat's cost at the tariff's rates is the bill, so no difference; 3 kWh at 149 points is 447 points a half-hour, worth about 56p
+    if [row.get("billing_diff") for row in plan["rows"]] != [0.0, 0.0, 0.0] or summary.get("diff") != 0.0 or summary.get("predbat_cost") != 2.1:
+        print("ERROR: a Power Up row's Diff should be at the tariff's rates, got {} {}".format([row.get("billing_diff") for row in plan["rows"]], summary))
+        return True
+    if [row.get("billing_saving") for row in plan["rows"]] != [447, 447, None] or summary.get("saving_points") != 894 or summary.get("saving_value") != 1.12 or summary.get("saving_points_valued") is not True:
+        print("ERROR: a Power Up should count its points on import, got {} {}".format([row.get("billing_saving") for row in plan["rows"]], summary))
+        return True
+    if [row.get("billing_saving_value") for row in plan["rows"]] != [0.56, 0.56, None]:
+        print("ERROR: each Power Up row should carry its points' value, got {}".format([row.get("billing_saving_value") for row in plan["rows"]]))
+        return True
+    return False
+
+
 def test_attach_saving():
     """A saving session's price is left out of Predbat's cost and the Diff, and estimated in points, with what Octopus awarded."""
     from billing import attach_billing, saving_session_events
@@ -2104,6 +2137,7 @@ def run_billing_tests(my_predbat):
         test_plan_renderer_js_parses,
         test_saving_session_events,
         test_attach_saving,
+        test_attach_power_up,
         test_history_billing_mark_saving,
         test_octopus_billing_credit_events,
     ):

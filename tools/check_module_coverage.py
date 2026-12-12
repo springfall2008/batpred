@@ -21,8 +21,9 @@ Usage:
 
 The data file defaults to .coverage in the working directory. Prints one violating module
 per line (`name covered/total pct`), exiting 1 if any module is below the floor and 0
-otherwise; --json prints {"violations": [...], "floor": N} instead of the lines. A missing
-or unreadable data file exits 2.
+otherwise; --json prints {"violations": [...], "floor": N} instead of the lines. A missing,
+unreadable or empty data file - one that records no measured modules - exits 2, so a stale
+run or a wrong working directory fails loudly instead of passing silently.
 """
 
 import argparse
@@ -90,7 +91,7 @@ def collect_stats(data_file):
 
 
 def main(argv=None):
-    """Run the checker, returning the process exit code: 1 with violations, 0 without."""
+    """Run the checker, returning the process exit code: 1 with violations, 0 without, 2 when the data file cannot be read or records no measured modules."""
     parser = argparse.ArgumentParser(description="List the apps/predbat modules below the coverage floor.")
     parser.add_argument("--data-file", default=".coverage", help="coverage.py data file to read (default: .coverage in the working directory)")
     parser.add_argument("--floor", type=float, default=DEFAULT_FLOOR, help="coverage floor percentage (default: 90)")
@@ -101,6 +102,10 @@ def main(argv=None):
         stats = collect_stats(args.data_file)
     except (OSError, ValueError, RuntimeError) as err:
         print(f"check_module_coverage: {err}", file=sys.stderr)
+        return 2
+
+    if not stats:
+        print("check_module_coverage: the coverage data file recorded no apps/predbat modules - wrong working directory, or a stale or empty data file", file=sys.stderr)
         return 2
 
     violations = evaluate(stats, args.floor)

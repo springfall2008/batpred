@@ -46,3 +46,6 @@ You must post in 'json' with the service name and the service data, as per Home 
 ```
 
 The response body is `true` on success, `false`/`null` on failure (via Home Assistant) or when the call was made in standalone mode against a service Predbat doesn't simulate itself.
+
+When the call goes through Home Assistant, `true` means Home Assistant accepted it: Predbat may still be applying the value, so a read of `/api/state` straight afterwards can show the old one.
+A control Predbat publishes itself, which Home Assistant has no platform for, is run by Predbat directly, and the response waits until it has been applied.
