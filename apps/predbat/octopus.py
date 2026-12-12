@@ -6388,7 +6388,8 @@ class Octopus:
                                 octopus_saving_slot["event_type"] = event.get("event_type", None)
                                 octopus_saving_slots.append(octopus_saving_slot)
                         except (ValueError, TypeError):
-                            self.log("Warn: Bad start time for joined Octopus saving session: {}-{} at rate {} p/kWh state {}".format(start_time.strftime("%a %d/%m %H:%M"), end_time.strftime("%H:%M"), saving_rate, state))
+                            # Format the raw values: start_time/end_time are bound inside the try above, so this handler can run with them unbound
+                            self.log("Warn: Bad start time for joined Octopus saving session: {}-{} at rate {} p/kWh state {}".format(start, end, saving_rate, state))
 
                 # In saving session that's not reported, assumed 30-minutes
                 if state and not joined_events:
