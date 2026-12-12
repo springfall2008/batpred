@@ -1722,7 +1722,7 @@ class Fetch:
 
         # Battery temperature
         if "battery_temperature_history" in self.args:
-            self.fetch_battery_temperature()
+            self.fetch_battery_temperature(save=save)
 
         # Car charging hold - when enabled battery is held during car charging in simulation
         self.car_charging_energy = self.load_car_energy(self.now_utc)
@@ -2984,9 +2984,11 @@ class Fetch:
 
         return pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90
 
-    def fetch_battery_temperature(self):
+    def fetch_battery_temperature(self, save=True):
         """
         Fetch the battery temperature history and predict the temperature forward from it.
+
+        save is False for a tariff comparison's re-fetch (compare.py), which skips the per-cycle forecast log line.
 
         Only BATTERY_TEMPERATURE_HISTORY_DAYS are fetched, not max_days_previous: the prediction looks
         back at most 24 hours plus one step, so a longer per-minute window is only held in memory.
@@ -2995,7 +2997,7 @@ class Fetch:
         # models one combined battery, and the rate grid learner reads the same average (average_temperature_minutes)
         entity_ids = battery_temperature_entities(self.get_arg("battery_temperature_history", indirect=False))
         self.battery_temperature_history = average_temperature_minutes([self.minute_data_import_export(BATTERY_TEMPERATURE_HISTORY_DAYS, self.now_utc, entity_id, scale=1.0, increment=False, smoothing=False) for entity_id in entity_ids])
-        self.battery_temperature_prediction = self.predict_battery_temperature(self.battery_temperature_history, step=PREDICT_STEP)
+        self.battery_temperature_prediction = self.predict_battery_temperature(self.battery_temperature_history, step=PREDICT_STEP, log_forecast=save)
         self.log("Fetched battery temperature history data, current temperature {}°C".format(self.battery_temperature_history.get(0, None)))
         self.check_battery_temperature_history_stuck(self.battery_temperature_history)
 
@@ -3035,9 +3037,10 @@ class Fetch:
             message += ". GivTCP 3.6.13 renamed this sensor, use {} instead".format(re.sub(r"_bms_temperature$", "_battery_temperature", entity_id))
         self.record_status(message, had_errors=True)
 
-    def predict_battery_temperature(self, battery_temperature_history, step):
+    def predict_battery_temperature(self, battery_temperature_history, step, log_forecast=True):
         """
-        Given historical battery temperature data, predict the future temperature
+        Given historical battery temperature data, predict the future temperature. log_forecast False skips the thermal
+        forecast's log line (a tariff comparison re-fetches once per tariff at the same time).
 
         By default a simple look back: the forecast repeats the changes seen over the same hours 24 hours ago. When the
         thermal model (battery_thermal.py) is fitted it also forecasts from the outdoor temperature forecast and the planned
@@ -3073,7 +3076,8 @@ class Fetch:
                 model_attributes.update({"thermal_tau_hours": model["tau_hours"], "thermal_heat_rate": model["heat_rate"], "thermal_samples": model["samples"], "thermal_step_rms": model["rmse"]})
                 if self.battery_temperature_outdoor:
                     model_attributes["model"] = "thermal"
-            self.battery_thermal_log(model_attributes["model"], current_temp_now, predicted_temp, thermal, ambient, power)
+            if log_forecast:
+                self.battery_thermal_log(model_attributes["model"], current_temp_now, predicted_temp, thermal, ambient, power)
         except Exception as e:
             self.log("Warn: Battery thermal forecast failed, using the look back: {}".format(e))
             thermal = None

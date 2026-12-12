@@ -399,7 +399,9 @@ def test_fetch_integration(my_predbat):
         "battery_thermal_dirty",
         "battery_power_plan_best",
         "battery_rate_max_charge",
+        "battery_rate_max_charge_dc",
         "battery_rate_max_discharge",
+        "inverter_data_last_fetch",
         "max_days_previous",
         "now_utc",
         "soc_kwh_history",
@@ -436,11 +438,27 @@ def test_fetch_integration(my_predbat):
     my_predbat.max_days_previous = 2
     # A 6 kW battery (rates are kW per minute), so the simulated 5 kW charges are within the glitch limit
     my_predbat.battery_rate_max_charge = 6.0 / 60.0
+    my_predbat.battery_rate_max_charge_dc = 0.0
     my_predbat.battery_rate_max_discharge = 6.0 / 60.0
     try:
         storage = make_test_storage(my_predbat, tmpdir + "/a")
         restart(storage)
         set_clock(days * 24 * 60)
+
+        # A process's first cycle reads sensors before the inverter (fetch_inverter_data), so the battery rates are still
+        # reset()'s defaults: the seed waits for the inverter read rather than drop every real high-power step for good
+        my_predbat.inverter_data_last_fetch = None
+        reads.clear()
+        cycle()
+        failed = check(failed, my_predbat.battery_thermal_stats is None and my_predbat.battery_thermal_seed_attempts == 0, "the seed should wait for the inverter read")
+        failed = check(failed, all(read[1] != days for read in reads), "the deferred seed should read no fit history, read {}".format(reads))
+        my_predbat.inverter_data_last_fetch = datetime.now()
+        logged.clear()
+
+        # DC (PV) charging is not bounded by the AC charge limit, so a faster DC rate raises the glitch limit too
+        my_predbat.battery_rate_max_charge_dc = 8.0 / 60.0
+        failed = check(failed, abs(my_predbat.battery_thermal_max_power() - 12.0) < 1e-9, "the glitch limit should use the DC charge rate, got {}".format(my_predbat.battery_thermal_max_power()))
+        my_predbat.battery_rate_max_charge_dc = 0.0
 
         # Off (the default) with an empty store: seeded from a week of history read untracked and fitted at once (shadow mode),
         # not saved until the store is ready; the plan keeps the look back
@@ -468,6 +486,11 @@ def test_fetch_integration(my_predbat):
         failed = check(failed, "using history" in line and "thermal [" in line and "outdoor [" in line and "planned power [" in line, "off should log both forecasts, got {}".format(line))
         history_part = line.split("history [")[1].split("]")[0].split(", ") if "history [" in line else []
         failed = check(failed, len(history_part) == 24, "the log should give 24 hourly values, got {}".format(len(history_part)))
+        # A tariff comparison re-fetches at the same time once per tariff (save False): the forecast is not logged again
+        count = len(logged)
+        my_predbat.fetch_battery_temperature(save=False)
+        failed = check(failed, len(logged) == count, "a comparison re-fetch should not log the forecast again")
+        failed = check(failed, my_predbat.battery_temperature_prediction == lookback, "a comparison re-fetch should give the same forecast")
 
         # On: the thermal forecast replaces the look back
         my_predbat.battery_temperature_outdoor = True
@@ -772,7 +795,7 @@ def test_fetch_wiring_order():
     failed = False
     source = inspect.getsource(Fetch.fetch_sensor_data)
     needles = [
-        "self.fetch_battery_temperature()",
+        "self.fetch_battery_temperature(save=save)",
         'soc_kwh_data = self.get_history_wrapper(entity_id=self.prefix + ".soc_kw_h0"',
         "self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))",
         "self.battery_thermal_check_config()",
