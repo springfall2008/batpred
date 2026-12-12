@@ -37,7 +37,7 @@ from const import TIME_FORMAT
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 from utils import SECRET_MASK, is_secret_key
 import web as web_module
-from web import WebInterface, YAML, subtract_series
+from web import BROWSE_PREVIEW_MAX_BYTES, WebInterface, YAML, subtract_series
 
 
 def _bare_web():
@@ -1269,6 +1269,19 @@ def test_web_browse_download_handlers(my_predbat):
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.log"}))))
         if "code-content log" not in html:
             print("  ERROR: viewing a log file should render it with the log syntax class")
+            failed = True
+        # A file over the preview limit is offered as a download, not rendered; binary content gets a notice
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "w") as f:
+            f.write("<x>" * (BROWSE_PREVIEW_MAX_BYTES // 3 + 1))
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_big.log"}))))
+        if "too large to preview" not in html or "download?path=.&file=task6_big.log" not in html or "&lt;x&gt;" in html:
+            print("  ERROR: a file over the preview limit should offer a download instead of rendering")
+            failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6_nul.dat"), "wb") as f:
+            f.write(b"SQLite format 3\x00\x01")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_nul.dat"}))))
+        if "Cannot display binary file" not in html:
+            print("  ERROR: a file containing NUL bytes should be reported as binary")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "no_such_task6_file"}))))
         if "File not found" not in html:
