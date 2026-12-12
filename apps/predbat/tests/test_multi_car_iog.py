@@ -88,6 +88,7 @@ def run_multi_car_iog_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -216,6 +217,7 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -350,6 +352,7 @@ def run_multi_car_iog_unplugged_car_test(testname, my_predbat):
     my_predbat.car_charging_soc = [50.0, 40.0]
     my_predbat.car_charging_soc_next = [None, None]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -433,6 +436,7 @@ def run_multi_car_shared_charger_exclusive_test(testname, my_predbat):
     my_predbat.car_charging_now = [True, True]
     my_predbat.car_charging_planned = [True, True]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_plan_smart = [False, False]
     my_predbat.car_charging_plan_max_price = [0, 0]
     my_predbat.car_charging_plan_time = ["23:59:00", "23:59:00"]
@@ -509,6 +513,7 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # the setting that gates on car_charging_planned
@@ -579,6 +584,7 @@ def run_planned_slot_sensor_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -680,6 +686,7 @@ def run_charger_schedule_plan_test(testname, my_predbat):
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -806,6 +813,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # car 1 is unplugged, so it must get no IOG slots

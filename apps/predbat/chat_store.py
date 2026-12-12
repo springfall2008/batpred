@@ -44,6 +44,10 @@ INDEX_FILENAME = "index"
 BODY_CACHE_SIZE = 5
 TITLE_MAX_LENGTH = 60
 NEW_CONVERSATION_TITLE = "New chat"
+# Written to a conversation's system_context_hash when its frozen prompt must be rebuilt on the
+# next turn but its body may not be in memory to drop. Any real digest is a SHA-256 hex string, so
+# this can never collide with one - see set_use_system_context().
+SYSTEM_PROMPT_STALE = "stale"
 
 # Sentinel distinguishing "no explicit system prompt override was passed" from "the override is
 # genuinely None" (a conversation whose prompt has never been frozen) - see _save_body(), whose
@@ -210,8 +214,14 @@ class ConversationStore:
                 return None
             return json.loads(json.dumps(entry))
 
-    async def create(self, model=None, protect_id=None):
-        """Create a conversation, prune past the cap, and return the new id."""
+    async def create(self, model=None, protect_id=None, use_system_context=True):
+        """Create a conversation, prune past the cap, and return the new id.
+
+        use_system_context records whether this conversation should include the installation's
+        configured system context in its system prompt. It is stored as metadata rather than
+        captured into the prompt at creation time because the prompt is built lazily on the first
+        turn, and the user may change the choice from the Chat tab before then.
+        """
         now = datetime.now(timezone.utc).isoformat()
         cid = secrets.token_hex(8)
         entry = {
@@ -221,6 +231,7 @@ class ConversationStore:
             "updated": now,
             "deleted": False,
             "model": model,
+            "use_system_context": bool(use_system_context),
             "message_count": 0,
             "usage_total": {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0, "cached_tokens": 0},
             "last_prompt_tokens": 0,
@@ -338,7 +349,7 @@ class ConversationStore:
             info = self.system_prompts.get(cid) or {}
             return info.get("system_prompt"), info.get("system_prompt_at")
 
-    def set_system_prompt(self, cid, system_prompt, system_prompt_at):
+    def set_system_prompt(self, cid, system_prompt, system_prompt_at, system_context_hash=None):
         """Freeze a conversation's system prompt in the cache and mark it dirty for the next flush.
 
         Requires the body to already be cached - every real caller gets there via
@@ -346,11 +357,55 @@ class ConversationStore:
         always populates self.system_prompts for a live conversation as a side effect. Returns
         False without recording anything if that has not happened, rather than caching a prompt
         with no messages list to be saved alongside.
+
+        system_context_hash records which version of the installation's system context the
+        prompt was built from, so a later change to that context can be told apart from the
+        prompt simply being reused. It lives on the conversation metadata rather than beside the
+        prompt because the index is loaded before any conversation body is, and that is where
+        _frozen_system_prompt() has to decide whether to reuse the stored prompt.
         """
         with self.lock:
             if cid not in self.bodies:
                 return False
             self.system_prompts[cid] = {"system_prompt": system_prompt, "system_prompt_at": system_prompt_at}
+            entry = self.index.get(cid)
+            if entry is not None and not entry.get("deleted"):
+                entry["system_context_hash"] = system_context_hash
+            self.dirty.add(cid)
+        return True
+
+    def get_use_system_context(self, cid):
+        """Return whether a conversation should include the configured system context.
+
+        Absent from older conversations, where it defaults to True: they were created when the
+        only possible prompt was the one without a system context, so rebuilding them once with
+        the context is the intended migration rather than a reason to leave it out.
+        """
+        with self.lock:
+            entry = self.index.get(cid)
+            if entry is None or entry.get("deleted"):
+                return True
+            return entry.get("use_system_context", True)
+
+    def set_use_system_context(self, cid, enabled):
+        """Set whether a conversation includes the system context, forcing its prompt to rebuild.
+
+        The prompt has to be rebuilt either way, because the frozen copy was assembled with the
+        previous choice. The cached copy is dropped when this conversation's body is in memory,
+        and its context hash is replaced with SYSTEM_PROMPT_STALE for the case where it is not:
+        the body may still be on disk, and _frozen_system_prompt() would otherwise read the old
+        prompt back, find no hash to compare it with, and - for a conversation that has just
+        opted out - mistake it for a legacy prompt that is safe to reuse. The sentinel makes that
+        comparison fail so the next turn rebuilds. The messages themselves are never touched.
+        """
+        with self.lock:
+            entry = self.index.get(cid)
+            if entry is None or entry.get("deleted"):
+                return False
+            entry["use_system_context"] = bool(enabled)
+            entry["updated"] = datetime.now(timezone.utc).isoformat()
+            entry["system_context_hash"] = SYSTEM_PROMPT_STALE
+            self.system_prompts.pop(cid, None)
             self.dirty.add(cid)
         return True
 
