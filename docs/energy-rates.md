@@ -275,11 +275,28 @@ unknown.
 
 The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
 
-Treat the baseline, and the reward worked out from it, as an estimate. Octopus does not publish exactly which days it uses for each session. In testing, comparing
-Predbat's figures with the points Octopus actually awarded, some sessions matched to within a few percent, but others came out well above or well below
-Predbat's estimate, by up to a factor of two either way, for reasons that could not be explained from the meter data - even the days Octopus's FAQ listed for a
-session did not reproduce its award. Over a run of sessions Predbat's estimate was on the cautious side (somewhat below what Octopus paid in total), but expect
-any single session's reward to differ from the estimate.
+Treat the baseline, and the reward worked out from it, as an estimate: it will rarely match Octopus's award exactly.
+
+The main reason is which days count as event days. Predbat leaves out the days you had a saving session, but Octopus appears to leave out every
+working day on which it bid into a Demand Flexibility Service event in your DFS zone, whether or not that bid was accepted and whether or not you
+were offered a session that day. With saving sessions on most weekdays across the country, that can push Octopus back to a small set of older days,
+so its baseline can stay much the same for weeks while Predbat's follows your more recent days. NESO publishes every supplier's DFS bids, by zone,
+on its [data portal](https://www.neso.energy/data-portal/demand-flexibility), and in testing, leaving out Octopus's bid days as well brought
+Predbat's estimate much closer to Octopus's awards. Even then it was not exact.
+
+Predbat does not use the NESO data, because the gain is small next to the extra complexity (another data source, and each user's DFS zone, which
+is not the same as their Octopus or DNO region). Over 11 sessions in one test household between November and December 2026, which Octopus paid
+£2.12 for in total:
+
+| How the reward was estimated | Average difference from Octopus's award, per session | Total difference, 11 sessions |
+| ---------------------------- | ---------------------------------------------------- | ----------------------------- |
+| No baseline (every exported kWh credited, as before) | 5.4 kWh, 77p | £8.49 |
+| Predbat's baseline | 0.7 kWh, 10p | £1.13 |
+| Predbat's baseline, also leaving out Octopus's DFS bid days | 0.16 kWh, 2p | £0.21 |
+
+The largest single difference with Predbat's baseline was 30p, on a session paying 29p/kWh. The planner still decides when to export at the full
+session rate, so these differences mainly show in the figures Predbat publishes (the plan's session rates, costs and `cost_today`) and, at the
+margin, in the check on whether to plan with the session priced in.
 
 Once a plan has been made, each session in `sessions` also shows how the plan would do against its baseline: the plan's net import per half hour
 (`predicted_net_kwh`), whether each half hour beats the baseline (`beats_baseline`), the `expected_reward_pence` and `expected_octopoints`, what Predbat's plan
