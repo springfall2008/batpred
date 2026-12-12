@@ -35,6 +35,7 @@ def test_find_charge_window(my_predbat):
       Path E - alt_rates alternate_rate_boundary terminates export window;
                also 24-hour export cap
       Path J - pv_light_dark boundary splits a charge window (#4557)
+      Path K - a confirmed Intelligent dispatch run splits the plan's charge windows after the scan (#6158)
       Path F - window start (rate_low_start set for first time)
       Path G - window continuation and correct average calculation
       Path H - rate outside threshold while window in progress → closes window
@@ -340,6 +341,72 @@ def test_find_charge_window(my_predbat):
         pv_light_dark_mid[m] = 1  # dawn
     s4, e4, _ = my_predbat.find_charge_window(rates_j, 0, thresh_lo, find_high=False, pv_light_dark=pv_light_dark_mid)
     failed |= _assert_window("path J midnight reset (no split in the dark, split at dawn)", s4, e4, _, 0, 120)
+
+    # -----------------------------------------------------------------------
+    # Test: Path K - a car charging in its Intelligent dispatch (io_confirmed_credit) splits the plan's
+    # charge windows at the end of the current half hour and at the end of the dispatch run (#6158), after
+    # the scan: find_charge_window() itself, which also feeds the low rate sensors, the car plan and
+    # yesterday's baseline, does not split. Dispatch 20:00-23:30 and the off-peak period after it both at
+    # one cheap rate, so they scan as one window.
+    # -----------------------------------------------------------------------
+    print("Test split_confirmed_dispatch_windows: confirmed dispatch run splits at the half hour and the run end (Path K)")
+    old_credit = my_predbat.io_confirmed_credit
+    old_rate_import = my_predbat.rate_import
+    my_predbat.minutes_now = 20 * 60 + 10
+    run_end = 23 * 60 + 30
+    rates_k = {m: low_rate for m in range(0, scan_end, 5)}
+    my_predbat.rate_import = rates_k
+    my_predbat.io_confirmed_credit = {m: 0.1 for m in range(my_predbat.minutes_now, run_end)}
+    s, e, avg = my_predbat.find_charge_window(rates_k, 20 * 60, thresh_lo, find_high=False)
+    failed |= _assert_window("path K scan is not split", s, e, avg, 20 * 60, scan_end, low_rate)
+    split = my_predbat.split_confirmed_dispatch_windows([{"start": s, "end": e, "average": avg}])
+    expected = [(20 * 60, 20 * 60 + 30), (20 * 60 + 30, run_end), (run_end, scan_end)]
+    if [(w["start"], w["end"]) for w in split] != expected or any(w["average"] != low_rate for w in split):
+        print("ERROR: path K split: expected {} at {}, got {}".format(expected, low_rate, split))
+        failed = 1
+
+    # Through find_low_rate_windows(): the plan's windows are split, the sensors' and car plan's are not
+    saved_scan = {name: getattr(my_predbat, name, None) for name in ("low_rates", "low_rates_tariff", "rate_import_cost_threshold", "rate_import_pre_event_end")}
+    my_predbat.rate_import_cost_threshold = thresh_lo
+    my_predbat.rate_import_pre_event_end = None
+    my_predbat.find_low_rate_windows()
+    tariff_now = [(w["start"], w["end"]) for w in my_predbat.low_rates_tariff if w["end"] > my_predbat.minutes_now]
+    plan_now = [(w["start"], w["end"]) for w in my_predbat.low_rates if w["end"] > my_predbat.minutes_now]
+    if tariff_now != [(0, scan_end)]:
+        print("ERROR: path K low_rates_tariff should keep one window to {}, got {}".format(scan_end, tariff_now))
+        failed = 1
+    if plan_now != [(0, 20 * 60 + 30), (20 * 60 + 30, run_end), (run_end, scan_end)]:
+        print("ERROR: path K low_rates should be split at {} and {}, got {}".format(20 * 60 + 30, run_end, plan_now))
+        failed = 1
+    for name, value in saved_scan.items():
+        setattr(my_predbat, name, value)
+
+    # Each part is priced at its own rates
+    rates_mixed = dict(rates_k)
+    for m in range(run_end, scan_end, 5):
+        rates_mixed[m] = low_rate + 1.0
+    my_predbat.rate_import = rates_mixed
+    split = my_predbat.split_confirmed_dispatch_windows([{"start": 20 * 60, "end": scan_end, "average": low_rate + 0.5}])
+    if [w["average"] for w in split] != [low_rate, low_rate, low_rate + 1.0]:
+        print("ERROR: path K split prices: expected each part at its own rate, got {}".format(split))
+        failed = 1
+
+    # A window clear of both splits is passed through as it is
+    window = {"start": 2 * 24 * 60, "end": 2 * 24 * 60 + 60, "average": 3.21}
+    split = my_predbat.split_confirmed_dispatch_windows([window])
+    if split != [window]:
+        print("ERROR: path K window without a split should be unchanged, got {}".format(split))
+        failed = 1
+
+    # No confirmed run: the windows come back unchanged
+    my_predbat.io_confirmed_credit = {}
+    windows = [{"start": 20 * 60, "end": scan_end, "average": low_rate}]
+    if my_predbat.split_confirmed_dispatch_windows(windows) != windows:
+        print("ERROR: path K no confirmed run: windows should be unchanged")
+        failed = 1
+    my_predbat.io_confirmed_credit = old_credit
+    my_predbat.rate_import = old_rate_import
+    my_predbat.minutes_now = 12 * 60
 
     # -----------------------------------------------------------------------
     # Test: 24-hour export cap (Path E first condition)
