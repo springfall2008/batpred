@@ -4,21 +4,24 @@ import type { PowerFlowData } from '../types/powerFlow'
 export function resolvePowerFlow(data: PowerFlowData, subtractDevices: boolean) {
   const car = data.car.configured ? Math.max(0, data.car.power) : 0
   const heatPump = Math.max(0, data.ashp?.power ?? 0)
-  const totalHome = Math.max(0, data.load_power) + (data.car.inside_clamp ? 0 : car)
-  const home = subtractDevices ? Math.max(0, totalHome - car - heatPump) : totalHome
+  const totalHome = Math.max(0, data.load_power)
+  const home = Math.max(0, data.house_power - (subtractDevices ? heatPump : 0))
   const solar = Math.max(0, data.pv_power)
   const charging = data.battery_charging ? Math.abs(data.battery_power) : 0
   const discharging = data.battery_discharging ? Math.abs(data.battery_power) : 0
-  const exporting = data.grid_importing ? 0 : Math.abs(data.grid_power)
+  const gridCar = data.car.inside_clamp ? 0 : car
+  // Separate the outside charger from net grid power, including when solar supplies it.
+  const netImport = (data.grid_importing ? 1 : -1) * Math.abs(data.grid_power) - gridCar
+  const exporting = Math.max(0, -netImport)
   // shortcut: route splits are inferred with household demand served first; use measured routes if the API gains them.
   const solarHome = Math.min(solar, totalHome)
   const solarBattery = Math.min(Math.max(0, solar - solarHome), charging)
   const solarGrid = Math.min(Math.max(0, solar - solarHome - solarBattery), exporting)
   const batteryHome = Math.min(discharging, Math.max(0, totalHome - solarHome))
   const batteryGrid = Math.min(Math.max(0, discharging - batteryHome), Math.max(0, exporting - solarGrid))
-  const gridBattery = data.grid_importing ? Math.min(Math.abs(data.grid_power), Math.max(0, charging - solarBattery)) : 0
-  const gridHome = data.grid_importing ? Math.max(0, Math.abs(data.grid_power) - gridBattery) : 0
-  return { home, car, heatPump, solarHome, solarBattery, solarGrid, batteryHome, batteryGrid, gridBattery, gridHome }
+  const gridBattery = Math.min(Math.max(0, netImport), Math.max(0, charging - solarBattery))
+  const gridHome = Math.max(0, netImport - gridBattery)
+  return { home, car, heatPump, solarHome, solarBattery, solarGrid, batteryHome, batteryGrid, gridBattery, gridHome, gridCar }
 }
 
 /** Cap particle speed while making higher power visibly faster. */

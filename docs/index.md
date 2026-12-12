@@ -1,21 +1,29 @@
 # Introduction
 
-Home battery prediction and automatic charging for Home Assistant supporting multiple inverters including:
+Home battery prediction and automatic charging for Home Assistant supporting multiple inverters including (see [Inverter setup](inverter-setup.md) for the full list):
 
-- Deye (Cloud)
-- Enphase (Cloud)
-- Fox (Local & Cloud)
-- GivEnergy Hybrid, AC, AIO and EMS (Local & Cloud)
-- Huawei
-- LuxPower
-- SolarEdge
-- Solax (Local & Cloud)
-- Solis Cloud
-- Sofar
-- Solar Assistant
-- Sunsynk
-- Sigenergy Sigenstor
-- Tesla Powerwall
+- [AlphaESS (Cloud)](inverter-setup.md#alphaess-cloud)
+- [Anker SOLIX X1](inverter-setup.md#anker-solix-x1)
+- [Canadian Solar EP Cube (Cloud)](inverter-setup.md#canadian-solar-ep-cube)
+- [Deye (Cloud)](inverter-setup.md#deye-cloud)
+- [Enphase (Cloud)](inverter-setup.md#enphase-cloud)
+- [Fox (Local & Cloud)](inverter-setup.md#fox)
+- [Fronius GEN24](inverter-setup.md#fronius-gen24)
+- [GivEnergy Hybrid, AC, AIO and EMS (Local & Cloud)](inverter-setup.md#givenergy-with-givtcp)
+- [Growatt (Cloud & Solar Assistant)](inverter-setup.md#growatt-cloud-openapi)
+- [Hanchu ESS (Cloud)](inverter-setup.md#hanchu-ess-cloud)
+- [Huawei](inverter-setup.md#huawei)
+- [Kostal Plenticore](inverter-setup.md#kostal-plenticore)
+- [LuxPower](inverter-setup.md#luxpower)
+- [Sigenergy Sigenstor (Local & Cloud)](inverter-setup.md#sigenergy-sigenstor)
+- [Sofar](inverter-setup.md#sofar-inverters)
+- [Solar Assistant](inverter-setup.md#growatt-with-solar-assistant)
+- [SolarEdge](inverter-setup.md#solaredge-inverters)
+- [Solax (Local & Cloud)](inverter-setup.md#solax-gen4-inverters)
+- [Solis (Local & Cloud)](inverter-setup.md#solis-cloud)
+- [Sunsynk (Local & Cloud)](inverter-setup.md#sunsynk)
+- [Tesla Powerwall](inverter-setup.md#tesla-powerwall)
+- [Victron (using Home Assistant automations)](inverter-setup.md#victron)
 
 Also known by some as Batpred or Batman!
 
