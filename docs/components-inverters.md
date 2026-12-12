@@ -113,7 +113,8 @@ read it through GE Cloud at all.
 
 Behind a GivEnergy EMS Predbat takes the house load, import, export and solar from the EMS, so with a personal API key it skips
 the meter read of each battery and PV inverter behind it: the EMS costs two calls a poll and each inverter one. An inverter's own
-`*_today` and `*_total` energy sensors then stop updating. They are still read if your `apps.yaml` names one of them, for a PV
+`*_today` and `*_total` energy sensors are then no longer published: after an upgrade Home Assistant keeps showing each one's last
+reading (it does not go unavailable), so don't rely on them, and on a new install they are never created. They are still read if your `apps.yaml` names one of them, for a PV
 inverter under `ge_cloud_automatic_split_pv`, and always with a Predbat.com GivEnergy connection, which is not held to the daily
 allowance. At 30 minutes an EMS with two battery inverters then needs about 190 calls a day for its status reads, before
 register reads and writes.

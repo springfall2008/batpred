@@ -4266,7 +4266,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             return True
         stem = "sensor.{}_gecloud_{}".format(self.prefix, device).lower()
         meter_entities = [stem + suffix for suffix in GE_CLOUD_METER_ENTITY_SUFFIXES]
-        pending = list((getattr(self, "args", None) or {}).values())
+        pending = list(self.args.values())
         while pending:
             value = pending.pop()
             if isinstance(value, dict):
