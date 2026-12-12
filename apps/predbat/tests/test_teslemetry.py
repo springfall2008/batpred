@@ -19,6 +19,8 @@ from teslemetry import (
     OPTIONS_TIME_FULL,
     DEFAULT_SCHEDULE,
     FORCED_ASSERT_SECONDS,
+    CHARGE_STALL_SECONDS,
+    CHARGE_STALL_RETRY_SECONDS,
     EXPORT_RULES,
     SITE_INFO_RECHECK_SECONDS,
     SITE_INFO_BOOT_RECHECK_SECONDS,
@@ -61,6 +63,9 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.last_live_poll = 0
         self.last_energy_poll = 0
         self._last_forced_assert = 0
+        self._live_battery_power = None
+        self._charge_stall_since = None
+        self._charge_stall_resent_at = None
         self.site_info_done = False
         self.last_soc = None
         self.soc_max_real = False
@@ -2147,6 +2152,142 @@ def test_teslemetry_forced_assert_tariff_failure_retries_next_cycle():
     assert api._last_forced_assert == FORCED_ASSERT_SECONDS + 60
 
 
+def _make_charge_stall_api(battery_power=0, soc=30, window_open=True):
+    """Build a run()-driveable API in an open 02:00-05:30 charge window to 100%, with live_status reporting battery_power and soc."""
+    api = _make_forced_assert_api()
+    api.tbc_control = True
+    api.schedule = {
+        "reserve": 4,
+        "charge": {"start_time": "02:00:00", "end_time": "05:30:00", "soc": 100, "enable": 1},
+        "discharge": {"start_time": "00:00:00", "end_time": "00:00:00", "soc": 10, "enable": 0},
+    }
+    api.pending_schedule = copy.deepcopy(api.schedule)
+    api.get_minutes_now = lambda: 3 * 60 if window_open else 12 * 60
+    # The device reads back what Predbat asserts, as on the stalled nights, so the boot site_info re-read sends nothing
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = {"response": {"nameplate_energy": 13500, "default_real_mode": "autonomous", "backup_reserve_percent": 4}}
+    _set_live(api, battery_power, soc)
+    return api
+
+
+def _set_live(api, battery_power, soc=30):
+    """Make the next live_status poll report this battery power (W, negative = charging) and SoC."""
+    api.mock_responses["/api/1/energy_sites/123456/live_status"] = {"response": {"percentage_charged": soc, "battery_power": battery_power, "solar_power": 0, "load_power": 300, "grid_power": 300}}
+
+
+def _run_cycles(api, start, end):
+    """Run one cycle a minute for start <= seconds < end."""
+    for seconds in range(start, end, 60):
+        run_async(api.run(seconds=seconds, first=False))
+
+
+def test_teslemetry_charge_stall_resends_after_stall_interval():
+    """A charge the Powerwall sits idle through is re-sent in full CHARGE_STALL_SECONDS after the stall began.
+
+    This is the export-then-charge stall: the device accepts the charge tuple and reads it back correctly, yet does
+    not charge, and before this the only re-send was the forced re-assert up to two hours later.
+    """
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    assert api._charge_stall_since == 0
+    api.requests_made.clear()
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == [], "nothing is re-sent before the stall interval"
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+    assert len(_tariff_posts(api)) == 1
+    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS
+    assert any("has not charged for 10 minutes" in message for message in api.log_messages)
+    assert api._last_forced_assert == 0, "a stall re-send is not the forced re-assert, whose timer is left alone"
+
+
+def test_teslemetry_charge_stall_retries_while_still_idle():
+    """After a re-send that did not help, the next one waits CHARGE_STALL_RETRY_SECONDS, not one cycle."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS + 60)
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 60, CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [], "a stall is not re-sent every cycle"
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS, first=False))
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+
+
+def test_teslemetry_charge_stall_not_raised_while_charging():
+    """A battery charging at the full rate is never treated as stalled."""
+    api = _make_charge_stall_api(battery_power=-5000)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == []
+    assert api._charge_stall_since is None
+
+
+def test_teslemetry_charge_stall_resets_when_charging_starts():
+    """Charging ends the stall, so a later idle spell is timed afresh from its own start."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _set_live(api, -5000)
+    run_async(api.run(seconds=300, first=False))
+    assert api._charge_stall_since is None
+    _set_live(api, 0)
+    run_async(api.run(seconds=420, first=False))
+    assert api._charge_stall_since == 420
+    api.requests_made.clear()
+    _run_cycles(api, 480, 420 + CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [], "the earlier idle spell does not count towards the new one"
+    run_async(api.run(seconds=420 + CHARGE_STALL_SECONDS, first=False))
+    assert _control_posts(api)
+
+
+def test_teslemetry_charge_stall_only_inside_a_wanted_charge():
+    """Idle outside the charge window, or at the charge target, is not a stall."""
+    api = _make_charge_stall_api(battery_power=0, window_open=False)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert api._charge_stall_since is None
+    assert not any("has not charged" in message for message in api.log_messages)
+
+    api = _make_charge_stall_api(battery_power=0, soc=99.5)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert api._charge_stall_since is None
+    assert not any("has not charged" in message for message in api.log_messages)
+
+
+def test_teslemetry_charge_stall_failed_resend_retries_next_cycle():
+    """A re-send that fails is not recorded, so it is tried again on the next cycle rather than after the retry interval."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    del api.mock_responses["/api/1/energy_sites/123456/operation"]
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert "operation" in _control_posts(api)
+    assert api._charge_stall_resent_at is None
+    api.mock_responses["/api/1/energy_sites/123456/operation"] = {"response": {"code": 201}}
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS + 60, first=False))
+    assert "operation" in _control_posts(api)
+    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS + 60
+
+
+def test_teslemetry_charge_stall_forced_assert_counts_as_a_resend():
+    """A forced re-assert that lands during a stall restarts the retry interval, so the two do not fire back to back."""
+    api = _make_charge_stall_api(battery_power=0)
+    api._last_forced_assert = -FORCED_ASSERT_SECONDS + 5 * 60
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, 5 * 60)
+    api.requests_made.clear()
+    run_async(api.run(seconds=5 * 60, first=False))
+    assert _control_posts(api), "the forced re-assert fires"
+    assert api._charge_stall_resent_at == 5 * 60
+    api.requests_made.clear()
+    _run_cycles(api, 6 * 60, 5 * 60 + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [], "the stall re-send waits a full retry interval after the forced re-assert"
+
+
 def test_teslemetry_dedupe_tariff_identical_body_skips_repeat_post():
     """Two identical prebuilt tariff pushes POST only once."""
     api = MockTeslemetryAPI()
@@ -4084,6 +4225,13 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_forced_assert_failure_retries_next_cycle()
     test_teslemetry_forced_assert_resends_an_unchanged_tariff()
     test_teslemetry_forced_assert_tariff_failure_retries_next_cycle()
+    test_teslemetry_charge_stall_resends_after_stall_interval()
+    test_teslemetry_charge_stall_retries_while_still_idle()
+    test_teslemetry_charge_stall_not_raised_while_charging()
+    test_teslemetry_charge_stall_resets_when_charging_starts()
+    test_teslemetry_charge_stall_only_inside_a_wanted_charge()
+    test_teslemetry_charge_stall_failed_resend_retries_next_cycle()
+    test_teslemetry_charge_stall_forced_assert_counts_as_a_resend()
     test_teslemetry_dedupe_tariff_identical_body_skips_repeat_post()
     test_teslemetry_dedupe_tariff_resends_when_rates_change()
     test_teslemetry_drift_correction_refreshes_cache_and_reasserts()

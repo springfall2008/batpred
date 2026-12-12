@@ -67,6 +67,15 @@ SITE_INFO_RECHECK_SECONDS = 60 * 60
 # running while this one starts (a rolling restart) and write the reserve just after this one read it;
 # by now that process has stopped, so this read sees what it left behind.
 SITE_INFO_BOOT_RECHECK_SECONDS = 5 * 60
+# A charge window the Powerwall is not acting on. A Powerwall 3 has been seen to accept the charge tuple and
+# report it back correctly over site_info, yet stay idle for hours, most often on returning to a charge after an
+# export slot; re-sending the same tuple got it charging again. Without this the only re-send is the
+# FORCED_ASSERT_SECONDS one, up to two hours later. So while a charge is wanted and live_status shows the battery
+# charging at less than CHARGE_STALL_W, the full tuple and tariff are re-sent with the dedupe bypassed after
+# CHARGE_STALL_SECONDS, and again every CHARGE_STALL_RETRY_SECONDS for as long as it stays idle.
+CHARGE_STALL_W = 200
+CHARGE_STALL_SECONDS = 10 * 60
+CHARGE_STALL_RETRY_SECONDS = 30 * 60
 # components.net_meter_mode value of a site whose installer-level export permission (Tesla One >
 # Import & Export Limits) allows battery export. Any other value, or the key missing, means solar only.
 NET_METER_MODE_BATTERY_OK = "battery_ok"
@@ -241,6 +250,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         # re-assert lands FORCED_ASSERT_SECONDS after startup rather than on the boot cycle, leaving
         # the dedupe cache fetch_site_info seeds from the device to do its job on that first assert.
         self._last_forced_assert = 0
+        # Charge-stall re-send (CHARGE_STALL_SECONDS): the last live battery power, when the stall began and when it was last re-sent
+        self._live_battery_power = None
+        self._charge_stall_since = None
+        self._charge_stall_resent_at = None
         self.site_info_done = False
         self.last_soc = None
         self.soc_max_real = False  # True once soc_max is published from a real device value (not the estimate).
@@ -615,6 +628,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         # The published SoC is estimated between Tesla's slow percentage_charged refreshes (see SOC_ESTIMATE_HORIZON_SECONDS)
         self.update_soc_estimate(response.get("percentage_charged", self.soc_raw), response.get("battery_power", 0), self._wall_clock().timestamp())
         self.refresh_soc()
+        self._live_battery_power = response.get("battery_power")
         self.publish_sensor("battery_power", response.get("battery_power", 0), unit="W", friendly="Powerwall Battery Power")
         self.publish_sensor("grid_power", response.get("grid_power", 0), unit="W", friendly="Powerwall Grid Power")
         self.publish_sensor("load_power", response.get("load_power", 0), unit="W", friendly="Powerwall Load Power")
@@ -879,13 +893,59 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             # cycle instead of waiting another two hours.
             # The tariff is re-sent with the tuple: under signal-tariff control it is what steers Tesla's
             # optimiser, so a dropped tariff is the same stall as a dropped reserve (GH#6020).
+            # A charge the Powerwall is sitting idle through is re-sent the same way, well before the forced
+            # re-assert is due (CHARGE_STALL_SECONDS).
+            minutes_now = self.get_minutes_now()
             force = (seconds - self._last_forced_assert) >= FORCED_ASSERT_SECONDS
-            tariff_ok = await self.sync_tariff(force=force)
-            asserted = await self.assert_device_state(self.evaluate_schedule(self.get_minutes_now(), self.last_soc), force=force)
+            stalled = self.charge_stalled(minutes_now, self.last_soc, seconds)
+            tariff_ok = await self.sync_tariff(force=force or stalled)
+            asserted = await self.assert_device_state(self.evaluate_schedule(minutes_now, self.last_soc), force=force or stalled)
             await self.save_hold_state()
             if force and asserted and tariff_ok:
                 self._last_forced_assert = seconds
+            if (force or stalled) and asserted and tariff_ok and self._charge_stall_since is not None:
+                self._charge_stall_resent_at = seconds
         return success
+
+    def charge_stalled(self, minutes_now, soc, seconds):
+        """Track a charge the Powerwall is not acting on, and say whether the tuple is due to be re-sent.
+
+        A charge is wanted while the committed charge window is open and the SoC is below its target, by the
+        same deadband evaluate_schedule_tbc holds at. The battery counts as idle while the last live_status
+        reading shows it charging at less than CHARGE_STALL_W (Tesla's battery_power is negative when charging).
+        The stall is timed from the first idle cycle; the first re-send is due CHARGE_STALL_SECONDS later and each
+        one after that CHARGE_STALL_RETRY_SECONDS after the last, which run() records only when the re-send
+        succeeded. Any cycle where no charge is wanted, or the battery is charging, ends the stall.
+
+        Args:
+            minutes_now (int): minutes since local midnight
+            soc (float): live SoC percent
+            seconds (int): run()'s clock
+
+        Returns:
+            True when a re-send is due this cycle
+        """
+        charge = self.schedule.get("charge", {})
+        power = self._live_battery_power
+        wanted = soc is not None and self.in_window(minutes_now, charge) and soc < int(charge.get("soc", 100)) - SIGNAL_HOLD_DEADBAND_PERCENT
+        if not wanted or not isinstance(power, (int, float)) or power <= -CHARGE_STALL_W:
+            self._charge_stall_since = None
+            self._charge_stall_resent_at = None
+            return False
+        if self._charge_stall_since is None:
+            self._charge_stall_since = seconds
+            return False
+        if self._charge_stall_resent_at is None:
+            due = seconds - self._charge_stall_since >= CHARGE_STALL_SECONDS
+        else:
+            due = seconds - self._charge_stall_resent_at >= CHARGE_STALL_RETRY_SECONDS
+        if due:
+            self.log(
+                "Warn: Teslemetry charge window {}-{} wants {}% but the Powerwall has not charged for {} minutes (SoC {}%, battery {} W) - re-sending the full control state and tariff".format(
+                    charge.get("start_time"), charge.get("end_time"), charge.get("soc", 100), int((seconds - self._charge_stall_since) // 60), round(soc, 1), int(power)
+                )
+            )
+        return due
 
     def register_control_entities(self):
         """Publish the virtual control entities with their initial states.
