@@ -197,3 +197,14 @@ test('a slow crossing of the gap keeps the popup open for as long as the pointer
   flush()
   assert.equal(popup.hidden, true, 'left the gap sideways')
 })
+
+test('a crossing upwards still counts just inside a fractional popup edge', () => {
+  // Trigger 100..120 at y 260..280 near the bottom, so the popup opens above it, ending at y 252.
+  const { popup, trigger, document, flush } = setup('below', 100, 260)
+  popup.getBoundingClientRect = () => ({ left: 10, right: 210, top: 192, bottom: 252.39, width: 200, height: 60 })
+  trigger.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
+  document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 108, clientY: 252.28 }))
+  trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
+  assert.equal(popup.hidden, false)
+})

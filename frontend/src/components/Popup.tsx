@@ -109,13 +109,14 @@ function bindPopup(popup: HTMLSpanElement | null) {
     }
   }
   // Hovering the popup keeps it open (a top-layer popup does not count as hovering its trigger); the short wait lets the pointer cross the gap.
-  // The pointer is in the gap between the trigger and the popup, however slowly it is crossing it.
+  // The pointer is in the gap between the trigger and the popup, however slowly it is crossing it. The edges overlap
+  // by 2 px, as at a fractional edge the browser can report neither the trigger nor the popup as hovered.
   const crossing = () => {
     if (!pointer || popup.hidden) return false
     const from = trigger.getBoundingClientRect()
     const to = popup.getBoundingClientRect()
-    return pointer.x >= Math.min(from.left, to.left) && pointer.x <= Math.max(from.right, to.right)
-      && pointer.y >= Math.min(from.bottom, to.bottom) && pointer.y <= Math.max(from.top, to.top)
+    return pointer.x >= Math.min(from.left, to.left) - 2 && pointer.x <= Math.max(from.right, to.right) + 2
+      && pointer.y >= Math.min(from.bottom, to.bottom) - 2 && pointer.y <= Math.max(from.top, to.top) + 2
   }
   const leave = () => {
     clearTimeout(leaving)
