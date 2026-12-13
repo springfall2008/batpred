@@ -144,6 +144,20 @@ test('Enter or Space (a click with no pointer) reopens the popup after Escape', 
   assert.equal(popup.hidden, false, 'a second key press keeps it open; Escape or leaving closes it')
 })
 
+test('Enter or Space reopens a trigger that is not a button, which gets no click from the keyboard', () => {
+  const { popup, trigger, document, cleanup } = setup('below', 100, 100)
+  trigger.dispatchEvent(new Event('focusin'))
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  assert.equal(popup.hidden, true)
+  trigger.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Tab' }))
+  assert.equal(popup.hidden, true)
+  trigger.dispatchEvent(Object.assign(new Event('keydown'), { key: ' ' }))
+  assert.equal(popup.hidden, false)
+  cleanup()
+  trigger.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter' }))
+  assert.equal(popup.hidden, true, 'cleanup detaches the key listener')
+})
+
 test('help taller than either side opens on the side with more room and scrolls', () => {
   // Viewport 18..302 (after the 8 px inset), trigger at 120..140: 94 px above, 154 px below.
   const { popup, trigger } = setup('above', 100, 120, 500)

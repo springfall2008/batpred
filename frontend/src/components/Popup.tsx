@@ -108,6 +108,10 @@ function bindPopup(popup: HTMLSpanElement | null) {
       else open()
     }
   }
+  // Triggers that are not buttons (a focusable legend span) get no click from the keyboard, so Enter or Space reopens them after Escape.
+  const key = (event: KeyboardEvent) => {
+    if (event.key === 'Enter' || event.key === ' ') open()
+  }
   // The pointer is in the gap between the trigger and the popup, however slowly it is crossing it. The edges overlap
   // by 2 px, as at a fractional edge the browser can report neither the trigger nor the popup as hovered.
   const crossing = () => {
@@ -134,6 +138,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
   trigger.addEventListener('pointerenter', hover)
   trigger.addEventListener('pointerdown', press)
   trigger.addEventListener('click', tap)
+  trigger.addEventListener('keydown', key)
   trigger.addEventListener('mouseleave', leave)
   trigger.addEventListener('focusin', open)
   trigger.addEventListener('focusout', leave)
@@ -148,6 +153,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
     trigger.removeEventListener('pointerenter', hover)
     trigger.removeEventListener('pointerdown', press)
     trigger.removeEventListener('click', tap)
+    trigger.removeEventListener('keydown', key)
     trigger.removeEventListener('mouseleave', leave)
     trigger.removeEventListener('focusin', open)
     trigger.removeEventListener('focusout', leave)
