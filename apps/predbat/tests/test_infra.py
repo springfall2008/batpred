@@ -220,8 +220,9 @@ class DummyInverter:
         self.count_register_writes = 0
         self.reserve = 0
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.isCharging = isCharging
         self.isExporting = isExporting
 
@@ -236,11 +237,13 @@ class TestHAInterface:
         self.service_store = []
         self.service_store_fail = set()
         self.db_primary = False
+        self.states_refresh_pending = False
         # Set by create_predbat() so set_state_external() can route a CONFIG_ITEMS entity's
         # change through the real switch/input_number/select service simulation, the same way
         # HAInterface.set_state_external() does. None for the handful of narrower component
         # tests that build a TestHAInterface() directly without a base to wire it to.
         self.base = None
+        self.delete_state_calls = []
 
     def get_service_store(self):
         stored_service = self.service_store
@@ -407,6 +410,13 @@ class TestHAInterface:
                 await self.base.trigger_callback(service_data)
                 return
         self.set_state(entity_id, state, attributes)
+
+    def delete_state(self, entity_id):
+        """Delete a state from the test HA state store."""
+        entity_id = entity_id.lower()
+        self.delete_state_calls.append(entity_id)
+        self.dummy_items.pop(entity_id, None)
+        return True
 
     def get_history(self, entity_id, now=None, days=30):
         # print("Getting history for {}".format(entity_id))

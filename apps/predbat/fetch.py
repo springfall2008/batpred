@@ -60,6 +60,8 @@ from const import (
     CAR_ENERGY_LOAD_CHECK_RATIO,
     CAR_ENERGY_LOAD_CHECK_LAG,
     CAR_ENERGY_LOAD_CHECK_WINDOWS,
+    CAR_CHARGING_NOW_RESPONSE,
+    CAR_CHARGING_PLANNED_RESPONSE,
     CAR_MANUAL_SOC_LATE_MINUTES,
     CAR_MANUAL_SOC_UNPLUG_MINUTES,
     CAR_MANUAL_SOC_IDLE_MINUTES,
@@ -835,8 +837,9 @@ class Fetch:
 
         history_age = (self.now_utc - str2time(records[0]["last_updated"])).days
         # No extrapolation past the newest record: load_energy_h0 is republished every cycle, so extrapolating
-        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle
-        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False)
+        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle.
+        # Each record is a measurement, so a repeated reading means nothing was used: don't spread a rise back over it
+        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False, spread_held=False)
 
         # Mark the minutes before load_today's history that load_energy_h0 measured, then walk from oldest to
         # newest carrying the energy added so far forward, so the data keeps incrementing all the way to minute 0
@@ -1620,6 +1623,8 @@ class Fetch:
         self.load_minutes_age = 0
         self.load_forecast = {}
         self.load_forecast_array = []
+        self.house_load_additional_forecast_adjust = {}
+        self.house_load_additional_forecasts = {}
         # The PV forecasts are not reset here: fetch_pv_forecast_and_dawn() below replaces all three
         # at once, and until then a debug dump taken mid-fetch keeps last cycle's forecast rather
         # than capturing it empty (#4317)
@@ -1658,8 +1663,11 @@ class Fetch:
         # Fetch extra load forecast
         self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
 
+        # Fetch named additional load forecast deltas
+        self.rebuild_additional_load_forecasts()
+
         # Load previous load data
-        if self.get_arg("ge_cloud_data", False):
+        if self.use_ge_cloud_data():
             self.download_ge_data(self.now_utc)
 
             if ("load_power" in self.args) and self.get_arg("load_power_fill_enable", True):
@@ -1686,16 +1694,19 @@ class Fetch:
                     self.load_minutes_source = "load_forecast"
                     self.load_minutes_age = 0
                     self.load_last_period = 0
-                elif self.get_arg("load_forecast", None, indirect=False):
-                    # A forecast sensor is configured but gave nothing: it is unavailable. Load ML is not a
-                    # source here, as it trains on load_today and so cannot forecast without it
-                    self.log("Error: No load data: load_today is not set and the load forecast returned no data. Skipping this cycle")
-                    self.record_status(message="Error: No load data - load_today not set and the load forecast returned no data", had_errors=True)
-                    raise LoadSourceMissing("load_today is not set and the load forecast returned no data")
                 else:
-                    self.log("Error: No load data: load_today or load_forecast is not set. Set one in apps.yaml, or if your inverter component configures it automatically, wait for it to start. Skipping this cycle")
-                    self.record_status(message="Error: No load data - load_today not set (in apps.yaml, or by a component's automatic configuration)", had_errors=True)
-                    raise LoadSourceMissing("load_today or load_forecast is not set")
+                    # ge_cloud_data on but GE Cloud Data declining behind a GivEnergy EMS (use_ge_cloud_data()): say so, as it is why load_today is needed
+                    ge_cloud_data = self.components.get_component("gecloud_data") if self.components and self.get_arg("ge_cloud_data", False) else None
+                    ems_hint = ". GE Cloud Data is not used behind a GivEnergy EMS - set load_today" if ge_cloud_data and not ge_cloud_data.active() else ""
+                    if self.get_arg("load_forecast", None, indirect=False):
+                        # A forecast sensor is configured but gave nothing: it is unavailable. Load ML is not a
+                        # source here, as it trains on load_today and so cannot forecast without it
+                        self.log("Error: No load data: load_today is not set and the load forecast returned no data{}. Skipping this cycle".format(ems_hint))
+                        self.record_status(message="Error: No load data - load_today not set and the load forecast returned no data{}".format(ems_hint), had_errors=True)
+                        raise LoadSourceMissing("load_today is not set and the load forecast returned no data{}".format(ems_hint))
+                    self.log("Error: No load data: load_today or load_forecast is not set{}. Set one in apps.yaml, or if your inverter component configures it automatically, wait for it to start. Skipping this cycle".format(ems_hint))
+                    self.record_status(message="Error: No load data - load_today not set (in apps.yaml, or by a component's automatic configuration){}".format(ems_hint), had_errors=True)
+                    raise LoadSourceMissing("load_today or load_forecast is not set{}".format(ems_hint))
 
             # Load import today data
             if "import_today" in self.args:
@@ -3072,6 +3083,18 @@ class Fetch:
         )
         return predicted_temp
 
+    def use_ge_cloud_data(self):
+        """
+        Whether load history comes from GE Cloud Data rather than the load_today path.
+
+        Only when ge_cloud_data is on and the GE Cloud Data component exists and is active(): behind a GivEnergy EMS it
+        declines, and Predbat then uses load_today exactly as if ge_cloud_data were off. ge_cloud_data itself is never changed.
+        """
+        if not self.get_arg("ge_cloud_data", False):
+            return False
+        ge_cloud_data = self.components.get_component("gecloud_data") if self.components else None
+        return bool(ge_cloud_data) and ge_cloud_data.active()
+
     def download_ge_data(self, now_utc):
         """
         Gets the GE Cloud data into the required format
@@ -4185,8 +4208,8 @@ class Fetch:
         self.car_charging_exclusive = [False for c in range(self.num_cars)]
         self.car_charging_plan_enable = [True for c in range(self.num_cars)]
 
-        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", ["yes", "on", "enable", "true"])]
-        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", ["yes", "on", "enable", "true", "charging"])]
+        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", CAR_CHARGING_PLANNED_RESPONSE)]
+        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", CAR_CHARGING_NOW_RESPONSE)]
         self.car_charging_from_battery = self.get_arg("car_charging_from_battery")
 
         # Car charging planned sensor
@@ -5409,6 +5432,7 @@ class Fetch:
         self.manual_freeze_export_times = self.manual_times("manual_freeze_export")
         self.manual_demand_times = self.manual_times("manual_demand")
         self.manual_api = self.api_select_update("manual_api")
+        self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api")
         self.manual_import_rates = self.manual_rates("manual_import_rates", default_rate=self.get_arg("manual_import_value"))
         self.manual_export_rates = self.manual_rates("manual_export_rates", default_rate=self.get_arg("manual_export_value"))
         self.manual_load_adjust = self.manual_rates("manual_load_adjust", default_rate=self.get_arg("manual_load_value"))

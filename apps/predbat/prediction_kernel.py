@@ -794,8 +794,9 @@ def create_kernel_context(pred, static_cache=None):
     the context could not be built; 0 means the Python engine will be used.
 
     static_cache is an opt-in dict for a caller building several contexts that differ ONLY in their
-    load forecast - calculate_marginal_costs builds 28 such contexts, one per matrix cell. Passing
-    the same dict to each build computes the load-independent arrays once instead of 28 times, which
+    load forecast - calculate_marginal_costs builds one such context per matrix cell (28 by default,
+    more with a longer marginal_forecast_hours). Passing the same dict to each build computes the
+    load-independent arrays once instead of once per cell, which
     is nearly all of the work here. The contract is the caller's to keep: anything else that differs
     between contexts sharing a cache - rates, PV, temperature, carbon, car slots - would be silently
     taken from the first build. Callers with nothing to share pass nothing and get a full build.

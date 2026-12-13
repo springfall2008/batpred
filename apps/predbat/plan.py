@@ -70,6 +70,7 @@ from predbat_metrics import metrics
 import time
 from math import ceil
 from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask, cancelled_windows
+from clip_exposure import CLIP_SCENARIOS, clip_charge_rate, clip_exposure
 
 # How many windows the post-settle plan pass revisits when calculate_second_pass is off. The near-term
 # windows are the ones about to be executed, so a small budget keeps the common path cheap; raising it
@@ -421,7 +422,7 @@ class Plan:
             entities = [entities]
         total = 0.0
         for inverter_n in range(len(entities)):
-            inverter_type = self.get_arg("inverter_type", "GE", indirect=False, index=inverter_n)
+            inverter_type = self.get_arg("inverter_type", None, indirect=False, index=inverter_n)
             num_load_entities = INVERTER_DEF.get(inverter_type, {}).get("num_load_entities", 1)
             power = 0.0
             for arg in ["load_power"] + ["load_power_{}".format(extra_n) for extra_n in range(1, num_load_entities)]:
@@ -444,8 +445,10 @@ class Plan:
         Whether car_n, inside a dispatch running dispatch_start to dispatch_end, is not charging at minute
         (exact) / now, and how long that must hold before its slots are cancelled.
 
-        Returns (not_charging, grace_minutes, timed_at): not_charging is True (not charging), False
-        (charging) or None (no evidence either way), and timed_at is the clock the grace is measured on.
+        Returns (not_charging, grace_minutes, timed_at, awaiting): not_charging is True (not charging), False
+        (charging) or None (no evidence either way), timed_at is the clock the grace is measured on, and awaiting
+        is True when there is no evidence only because the load test is waiting for a newer reading (see
+        dynamic_load_car_load_stale()) - a grace period already running is kept rather than restarted.
 
         car_charging_now is used whenever it names a real entity - a static literal in apps.yaml can never
         report the car stopping. An "unknown"/"unavailable" reading is no evidence, rather than a stop. A
@@ -464,41 +467,56 @@ class Plan:
         A low load_last_period alone is not enough where load_power is set: it lags a car that is still
         ramping up, and a cloud inverter's late readings, so a car at full power can read low (GH#5461).
         The live load has to be low too. Live load that is not low, or has no reading, makes a low window
-        no evidence either way - it neither cancels the car nor resumes it.
+        no evidence either way - it neither cancels the car nor resumes it. So does a low window with no reading
+        newer than its start from a cloud inverter polled less often than the plan runs (#6471), but that one
+        keeps a grace period running: the next newer reading decides it.
         """
         if self.dynamic_load_any_car_charging_now():
-            return False, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+            return False, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
         if car_n in self.dynamic_load_car_sensors:
             charging = self.car_charging_now_reading(car_n)
             if charging is None:
-                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
             if minute < dispatch_start + DYNAMIC_LOAD_CAR_START_MINUTES:
-                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
-            return True, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
+            return True, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
         grid_now = self.midnight_utc + timedelta(minutes=self.minutes_now)
         if self.car_energy_reported_load:
             # No load history (e.g. a load_forecast-only install, where load_last_period is a hard-coded
             # 0) is not low load - it is no reading at all
             if self.minutes_now <= 5 or not self.load_minutes:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
             if self.minutes_now - PREDICT_STEP < dispatch_start or self.minutes_now > dispatch_end:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-            low = self.dynamic_load_car_load_low(car_n)
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
+            age = self.dynamic_load_car_load_age()
+            low = self.dynamic_load_car_load_low(car_n, age=age)
             if low is None:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-            return low, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-        return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, age == "awaiting"
+            return low, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
+        return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
 
-    def dynamic_load_car_load_low(self, car_n, log=True):
+    def dynamic_load_car_load_low(self, car_n, log=True, age=None):
         """
         Whether the house load says car_n, inside the CT clamp, is not charging: True when load_last_period is
         low (see dynamic_load_classify()) and so is the live load, False when load_last_period is not low (the
         car may be charging), None when only the window is low - the live load is not, or has no reading, so it
-        is no evidence either way (see dynamic_load_car_evidence()). The caller checks the window is the one
-        it means. With log True the low reading is logged.
+        is no evidence either way (see dynamic_load_car_evidence()). A low window is also no evidence while the
+        load is from a cloud inverter that has not delivered a reading since the window began, or has stopped
+        reporting (see dynamic_load_car_load_age(), whose answer the caller can pass as age). The caller checks the
+        window is the one it means. With log True the low reading is logged.
         """
         if self.dynamic_load_classify() != "low":
             return False
+        if age is None:
+            age = self.dynamic_load_car_load_age()
+        if age != "fresh":
+            if log:
+                self.log(
+                    "Octopus Intelligent: car {} load last period {:.2f}kW is low, but {} - no evidence".format(
+                        car_n, self.load_last_period, "no new load reading has arrived since the window began" if age == "awaiting" else "the cloud load readings have stopped"
+                    )
+                )
+            return None
         live_configured, live_load = self.dynamic_load_car_live_load()
         live_low = not live_configured or (live_load is not None and live_load < self.dynamic_load_car_low_kw())
         if log:
@@ -508,6 +526,32 @@ class Plan:
                 )
             )
         return True if live_low else None
+
+    def dynamic_load_car_load_age(self):
+        """
+        How the house load the low-load test judges compares with its window (the PREDICT_STEP minutes up to
+        minutes_now): "fresh", "awaiting" or "down".
+
+        A cloud inverter that is polled less often than the plan runs (GE Cloud with ge_cloud_status_poll_minutes above 5, #6471)
+        records in load_reading_at, as (read_at, max_age_seconds), when its latest complete load reading was taken.
+        Until one taken after the window began arrives ("awaiting"), the load_today counter is flat across the window
+        and the live load is the reading from before it, so a car that started charging since would read as not
+        charging. A reading older than max_age_seconds means the source has stopped reporting ("down": a 429 hold,
+        access denied, the component stopped): still no evidence, but no grace period is carried across it either.
+        Sources that do not record a time are always "fresh".
+        """
+        age = "fresh"
+        window_start = self.minutes_now - PREDICT_STEP
+        # A copy: the GE Cloud component thread adds and removes its entry while the plan thread reads it
+        for read_at, max_age_seconds in list(self.load_reading_at.values()):
+            # load_minutes is built back from now_utc, which carries clock_skew, against the real timestamps of the
+            # history, so the window is midnight_utc + minutes_now on the real clock: no skew to take off
+            if self.dynamic_load_car_minutes_of(read_at) >= window_start:
+                continue
+            if (self.now_utc_real - read_at).total_seconds() > max_age_seconds:
+                return "down"
+            age = "awaiting"
+        return age
 
     def dynamic_load_any_car_charging_now(self):
         """
@@ -741,14 +785,37 @@ class Plan:
         """Whether a car slot may be cancelled for an export: the switch is on and there are cars."""
         return bool(self.get_arg("car_charging_cancel_for_export", False)) and self.num_cars > 0
 
+    def car_cancel_export_rate(self):
+        """
+        The car_charging_cancel_export_rate threshold in p/kWh, never below 0. At 0 any export rate may cancel a slot
+        and the car's energy is bought back at the margin over peak; above 0 a slot is cancellable only when its export
+        rate from now on reaches the threshold, and the car's energy is bought back at the dearest cancellable slot's
+        import rate plus the margin, or the cheapest base import rate if higher, never below 0
+        (car_cancel.build_car_cancel_table()).
+        """
+        try:
+            threshold = float(self.get_arg("car_charging_cancel_export_rate", 0.0))
+        except (TypeError, ValueError):
+            threshold = 0.0
+        return max(threshold, 0.0)
+
     def car_cancellable_cars(self):
-        """The cars whose slots an export may cancel: those Predbat plans and those a charger can force-hold off."""
+        """
+        The cars whose slots an export may cancel: every car, less any on a charger whose component has guest charging
+        on (car_charging_guest), as a guest's car is not ours to plan. A Predbat-led car's charger follows its plan, a
+        charger component holds an Octopus-led car off where it can (charger_control_can_force_hold()), and for any other
+        charger the user's own automation on binary_sensor.predbat_car_charging_cancelled must.
+        """
         if not self.car_cancel_enabled():
             return set()
-        return self.car_planned_by_predbat | set(self.car_force_holdable)
+        return set(range(self.num_cars)) - set(self.car_charging_guest)
 
-    def car_cancel_slots(self):
-        """The car slots an export may cancel this cycle, see car_cancel.cancellable_slots()."""
+    def car_cancel_slots(self, threshold=None):
+        """
+        The car slots an export may cancel this cycle, see car_cancel.cancellable_slots(). threshold is the export rate
+        threshold to gate on, read from car_cancel_export_rate() when None; calculate_plan() reads it once and passes
+        the same value to build_car_cancel_table().
+        """
         if not self.car_cancel_enabled():
             return []
         held_until = {}
@@ -762,7 +829,18 @@ class Plan:
         # would do it: its slots keep the hard block. A hold under way on it still keeps the slots it covers.
         soc, limit = self.car_charging_soc, self.car_charging_limit
         cancellable_cars = {car_n for car_n in self.car_cancellable_cars() if not (car_n < len(soc) and car_n < len(limit) and soc[car_n] >= limit[car_n])}
-        return cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        slots = cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        if threshold is None:
+            threshold = self.car_cancel_export_rate()
+        if threshold > 0:
+            # Only slots whose export rate reaches the threshold somewhere from now on may be cancelled (an export over
+            # any part cancels the whole slot). A slot under way is judged from now, as not every source trims its
+            # start, and an event already over cannot pay for the rest. A forced one is held off already. Filtered
+            # after the CAR_CANCEL_MAX_SLOTS cap, which can only matter with more than 64 cancellable slots
+            rate_export = self.rate_export
+            minutes_now = self.minutes_now
+            slots = [slot for slot in slots if slot.forced or max((rate_export.get(minute, 0) for minute in range(max(slot.start, minutes_now), slot.end, PREDICT_STEP)), default=0) >= threshold]
+        return slots
 
     def car_cancelled_for_export_windows(self, after_plan=True):
         """
@@ -785,6 +863,10 @@ class Plan:
                     mask &= ~(1 << j)
         return cancelled_windows(slots, mask)
 
+    def car_in_cancelled_slot(self, car_n, minute):
+        """Whether minute falls inside one of car_n's slots the plan has cancelled for an export (car_cancelled_for_export)."""
+        return any(start <= minute < end for start, end in self.car_cancelled_for_export.get(car_n, []))
+
     def dynamic_load_car_target(self, car_n, minute, now, record=True):
         """
         Whether car_n's slots should be cancelled at minute and now (both on the exact clock).
@@ -795,8 +877,10 @@ class Plan:
         - Inside a slot, charging: trusted, straight away.
         - Inside a slot, not charging for the grace period (see dynamic_load_car_evidence()): cancelled.
         - Otherwise (still inside the grace period, or no evidence): unchanged, starting from the default.
-        - A car a charger is force-holding off (car_force_held()) is left alone: it is not charging because it
-          was told not to, so the check is paused and its grace clock cleared.
+        - A car a charger is force-holding off (car_force_held()), or inside one of its slots the plan cancelled for an
+          export (car_in_cancelled_slot()), is left alone: it is not charging because it was told not to - by a
+          charger component, or by the user's own automation on binary_sensor.predbat_car_charging_cancelled - so
+          the check is paused and its grace clock cleared.
 
         With record True the "not charging since" clock is started and cleared; with record False
         (compare.py runs) it is only read.
@@ -804,7 +888,7 @@ class Plan:
         active = self.dynamic_load_car_active(car_n)
         default_cancelled = active and not self.dynamic_load_car_trusted_by_default(car_n)
         cancelled = self.dynamic_load_car_cancelled.get(car_n, default_cancelled)
-        if self.car_force_held(car_n, now):
+        if self.car_force_held(car_n, now) or self.car_in_cancelled_slot(car_n, minute):
             if record:
                 self.dynamic_load_car_since.pop(car_n, None)
             return cancelled
@@ -824,7 +908,7 @@ class Plan:
         if record:
             self.dynamic_load_car_run[car_n] = {"start": dispatch_start, "end": dispatch_end}
 
-        not_charging, grace_minutes, timed_at = self.dynamic_load_car_evidence(car_n, minute, now, dispatch_start, dispatch_end)
+        not_charging, grace_minutes, timed_at, awaiting = self.dynamic_load_car_evidence(car_n, minute, now, dispatch_start, dispatch_end)
         if not_charging is False:
             if record:
                 self.dynamic_load_car_since.pop(car_n, None)
@@ -858,9 +942,12 @@ class Plan:
             since = self.dynamic_load_car_since.setdefault(car_n, timed_at) if record else self.dynamic_load_car_since.get(car_n)
             if since is not None and (timed_at - since).total_seconds() >= grace_minutes * 60:
                 return True
-        elif record:
+        elif record and not awaiting:
             # No evidence: the car may have been charging through it, so a "not charging" reading after
-            # it starts a fresh grace period rather than counting the unknown stretch towards the old one
+            # it starts a fresh grace period rather than counting the unknown stretch towards the old one.
+            # Not while only waiting for a cloud inverter's next reading: the stretch is the same reading as
+            # the low one before it, and the next reading confirms or ends the grace period. A source that has
+            # stopped reporting ("down") does restart it, so a long gap never counts towards the grace period
             self.dynamic_load_car_since.pop(car_n, None)
         return cancelled
 
@@ -2411,6 +2498,55 @@ class Plan:
             p90_signature = p50_signature
         self.pv_forecast_minute90_signatures = (p50_signature, p90_signature)
 
+    def publish_clip_exposure(self, log=True):
+        """Publish, and with log write to the log, how much solar each PV scenario could lose to clipping before midnight.
+
+        See clip_exposure.py. Uses the stepped series the plan is made against, so the cloud model's 5-minute peaks are
+        included, and the central house load (not planned car charging). The state is the PV50 potential clipping in kWh.
+        """
+        steps = max(24 * 60 - self.minutes_now, 0) // PREDICT_STEP
+        series = {"pv10": self.pv_forecast_minute10_step, "pv50": self.pv_forecast_minute_step, "pv90": self.pv_forecast_minute90_step}
+        curr = self.currency_symbols[1]
+
+        attributes = {"friendly_name": "Clipping exposure (PV50) to midnight", "state_class": "measurement", "unit_of_measurement": "kWh", "icon": "mdi:solar-power-variant"}
+        state = 0.0
+        for key, name in CLIP_SCENARIOS:
+            # The PV10 case charges more slowly, as the plan's own PV10 prediction does
+            scaling = self.battery_rate_max_scaling * (self.charge_scaling10 if key == "pv10" else 1.0)
+            charge_rate = clip_charge_rate(self.inverter_hybrid, self.battery_rate_max_charge, self.battery_rate_max_charge_dc, scaling, self.inverter_limit)
+            exposure = clip_exposure(series[key], self.load_minutes_step, steps, self.minutes_now, self.inverter_limit, self.export_limit, charge_rate, self.inverter_hybrid, self.rate_export, self.pv_ac_limit, self.inverter_loss)
+            window = None
+            if exposure["window_start"] is not None:
+                window = "{}-{}".format(self.time_abs_str(exposure["window_start"])[-8:-3], self.time_abs_str(exposure["window_end"])[-8:-3])
+            attributes[key + "_window"] = window
+            attributes[key + "_potential_kwh"] = dp2(exposure["potential_kwh"])
+            attributes[key + "_potential_cost"] = dp2(exposure["potential_cost"])
+            attributes[key + "_unavoidable_kwh"] = dp2(exposure["unavoidable_kwh"])
+            attributes[key + "_refill_kwh"] = dp2(exposure["refill_kwh"])
+            attributes[key + "_refill_cost"] = dp2(exposure["refill_cost"])
+            attributes[key + "_refill_hours"] = dp2(exposure["refill_hours"])
+            attributes[key + "_export_rate_max_after"] = dp2(exposure["export_rate_max_after"])
+            if window and log:
+                self.log(
+                    "Clip exposure {} to midnight: window {}, potential clipping {} kWh ({}{}), unavoidable {} kWh, refill after {} kWh ({}{}) over {} h, best export rate after {}{}".format(
+                        name,
+                        window,
+                        dp2(exposure["potential_kwh"]),
+                        dp1(exposure["potential_cost"]),
+                        curr,
+                        dp2(exposure["unavoidable_kwh"]),
+                        dp2(exposure["refill_kwh"]),
+                        dp1(exposure["refill_cost"]),
+                        curr,
+                        dp1(exposure["refill_hours"]),
+                        dp2(exposure["export_rate_max_after"]),
+                        curr,
+                    )
+                )
+            if key == "pv50":
+                state = dp2(exposure["potential_kwh"])
+        self.dashboard_item(self.prefix + ".clip_exposure", state=state, attributes=attributes)
+
     def calculate_plan(self, recompute=True, debug_mode=False, publish=True):
         """
         Calculate the new plan (best)
@@ -2577,6 +2713,9 @@ class Plan:
             load_adjust=self.manual_load_adjust,
             load_baseline=self.dynamic_load_baseline,
         )
+        load_minutes_step = self.add_additional_load_to_step_data(load_minutes_step, self.house_load_additional_forecast_adjust)
+        load_minutes_step10 = self.add_additional_load_to_step_data(load_minutes_step10, self.house_load_additional_forecast_adjust)
+        load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, self.house_load_additional_forecast_adjust)
         # The p90 refresh has to happen before the p50 series is stepped, not after it: the envelope
         # model modulates p50 toward p90, so a stale or missing p90 would silently pick the
         # amplitude for the central scenario.
@@ -2612,18 +2751,23 @@ class Plan:
         self.pv_forecast_minute10_step = pv_forecast_minute10_step
         self.pv_forecast_minute90_step = pv_forecast_minute90_step
 
+        if publish:
+            self.publish_clip_exposure(log=recompute)
+
         # Yesterday data
         if recompute and self.calculate_savings and publish:
             self.calculate_yesterday()
             self.calculate_history_days()
 
         # The car slots an export may cancel this cycle, which the detailed passes' export gate lets through
-        cancel_slots = self.car_cancel_slots()
+        # The export rate threshold is read once, so the slots and the buy-back price come from the same setting
+        cancel_threshold = self.car_cancel_export_rate()
+        cancel_slots = self.car_cancel_slots(threshold=cancel_threshold)
         self.car_cancel_keys = frozenset((slot.car_n, slot.index) for slot in cancel_slots)
 
         # Creation prediction object, with the table that lets its target exports cancel those slots (None with the switch off)
         car_slots_model = self.car_charging_slots_model()
-        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots)
+        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
         self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
         # The kernel spreads one batched fan-out across threads with the GIL released for the whole
         # call, so these are real cores - unlike a Python ThreadPool, which peaked at 1.15x on two
@@ -5628,6 +5772,181 @@ class Plan:
         self.plan_write_debug(debug_mode, "plan_main_first.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         return best_metric, best_cost, best_keep, best_soc_min, best_cycle, best_carbon, best_import, best_battery_value
 
+    def charge_window_before(self, start, record_charge_windows):
+        """The charge window in the record with the latest end at or before start, or -1 when there is none."""
+        found = -1
+        for window_n in range(min(record_charge_windows, len(self.charge_window_best))):
+            window_end = self.charge_window_best[window_n]["end"]
+            if window_end <= start and (found < 0 or window_end >= self.charge_window_best[found]["end"]):
+                found = window_n
+        return found
+
+    def central_gate_metric(self, charge_limit, export_window, export_limits):
+        """The plan's export_gate_metric: its central-forecast metric without metric_keep, from one nominal simulation.
+
+        The gate reads only the run's totals, so no SoC series is built. run_prediction overwrites predict_soc (left
+        empty without a series), car_charging_soc_next and the iBoost state, so they are put back as they were, as
+        run_prediction_metric does for its other scenarios.
+        """
+        saved_state = (self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full)
+        try:
+            cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, _, final_iboost, final_carbon_g = self.run_prediction(
+                charge_limit, self.charge_window_best, export_window, export_limits, False, end_record=self.end_record, series=False
+            )
+        finally:
+            self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full = saved_state
+        return self.export_gate_metric(self.end_record, cost, soc, final_iboost, battery_cycle, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh)
+
+    def optimise_export_with_charge(self, record_charge_windows, record_export_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, debug_mode=False):
+        """
+        Raise a charge and re-fit the export it feeds together (GH#6650).
+
+        With combine_export_slots a flat export rate leaves one export window per import rate block, as long as 17
+        hours. Its export is a full discharge from a start time optimise_export picks, so how much the charge before
+        it is worth depends on when that export starts, and the other way round. Every other pass moves one window at
+        a time: a higher charge with the export left late cannot be sold, and an earlier export without the charge
+        runs the battery flat before the evening peak, so each move alone scores worse and the plan stays short of a
+        profitable cycle. This tries the pair together: for each target export, a few higher limits on the charge
+        window before it, with the export re-optimised for each. A trial is kept when its score (the metric plus the
+        export's share of the threshold, as the detailed pass ranks exports) beats the held plan's by the threshold
+        optimise_charge_limit sets for that charge window, and the central forecast gains too, judged as optimise_export
+        gates an export: export_gate_metric, which leaves out metric_keep (#2984), plus the export's gate share (#5969).
+        The best such trial is taken.
+
+        Split export windows are short enough for the single-window passes to walk there step by step, and searching
+        pairs across all of them would cost far more, so this runs only with combine_export_slots.
+
+        Returns the plan's metric, cost, keep, cycle, carbon and import, scored afresh whenever the pass got as far as
+        scoring the plan (the swap passes before it leave the values passed in out of date).
+        """
+        if not (self.combine_export_slots and self.calculate_best_charge and self.calculate_best_export) or self.set_charge_freeze_only:
+            return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+
+        top = self.soc_max
+        if self.best_soc_max > 0:
+            top = min(top, self.best_soc_max)
+
+        held = None  # The plan as it stands, scored on the first export the move applies to
+        held_gate = None  # Its central-forecast gate metric, until a move changes it
+
+        for export_n in range(min(record_export_windows, len(self.export_window_best))):
+            if export_mode_of(self.export_limits_best[export_n]) != EXPORT_MODE_TARGET or not self.allow_this_export_window(export_n):
+                continue
+            window = self.export_window_best[export_n]
+            start_orig = window.get("start_orig", window["start"])
+            keep_start = window["start"]
+            # An export that already runs from its window's start cannot move earlier, so raising the charge alone,
+            # which the charge passes try, covers it
+            if keep_start <= start_orig:
+                continue
+            # Freeze cancels nothing, so over a car slot only a full export may be tried, which freeze-only forbids
+            # (as the detailed pass skips it)
+            no_freeze = self.export_freeze_over_car(start_orig, window["end"])
+            if no_freeze and self.set_export_freeze_only:
+                continue
+            charge_n = self.charge_window_before(start_orig, record_charge_windows)
+            if charge_n < 0 or not self.allow_this_charge_window(charge_n):
+                continue
+            charge_window = self.charge_window_best[charge_n]
+            # Another forced export between the charge and this one would sell the extra energy first (a freeze holds it)
+            if any(
+                other_n != export_n and export_mode_of(self.export_limits_best[other_n]) == EXPORT_MODE_TARGET and self.export_window_best[other_n]["end"] > charge_window["end"] and self.export_window_best[other_n]["start"] < start_orig
+                for other_n in range(min(record_export_windows, len(self.export_window_best)))
+            ):
+                continue
+            held_limit = self.charge_limit_best[charge_n]
+            # optimise_charge_limit's grid and threshold for this window: its step doubles for a window of one plan
+            # interval or less, and the improvement it asks scales with the window's length
+            window_size = charge_window["end"] - charge_window["start"]
+            soc_step = self.best_soc_step * 2 if window_size <= self.plan_interval_minutes else self.best_soc_step
+            min_improvement = self.metric_min_improvement * window_size / float(self.plan_interval_minutes)
+            # Only raise a charge the plan already makes; opening a new one is the levels pass's call
+            if held_limit <= self.reserve or (top - held_limit) < soc_step:
+                continue
+            # The running charge's target is fixed for this planner run (see optimise_charge_limit)
+            if self.charge_keep_target is not None and charge_window["start"] <= self.minutes_now < charge_window["end"]:
+                continue
+
+            if held is None:
+                held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+            held_share = self.export_threshold_penalty(self.export_limits_best[export_n], keep_start, window["end"])
+            held_score = held[0] + held_share
+            # A quarter, half, three quarters and all of the way up, on the grid counted down from the top
+            try_limits = []
+            for step in range(1, 5):
+                try_limit = dp2(top - round((top - held_limit) * (4 - step) / 4.0 / soc_step) * soc_step)
+                if try_limit > held_limit and try_limit not in try_limits:
+                    try_limits.append(try_limit)
+            trials = []
+            for try_limit in try_limits:
+                try_charge_limit = list(self.charge_limit_best)
+                try_charge_limit[charge_n] = try_limit
+                set_window_start(window, start_orig)
+                result = self.optimise_export(export_n, record_export_windows, try_charge_limit, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record, allow_freeze=not no_freeze)
+                set_window_start(window, keep_start)
+                # The plan's own metric, not the one optimise_export ranks with: that carries small nudges to off and 0%
+                n_export, n_start, _, _, _, _, _, _, _, _, n_metric = result
+                share = self.export_threshold_penalty(n_export, n_start, window["end"])
+                score = n_metric + share
+                if self.debug_enable:
+                    self.log("Joint charge/export: charge window {} at {}kWh with export window {} {} from {} scores {} (held {})".format(charge_n, dp2(try_limit), export_n, n_export, self.time_abs_str(n_start), dp2(score), dp2(held_score)))
+                if score < held_score - min_improvement:
+                    trials.append((score, try_limit, n_export, n_start))
+
+            # Best first; take the first the central forecast also pays for. One that wins only in the PV10 or PV90
+            # scenario is the bet the export gate refuses (#5969)
+            held_gate_share = self.export_gate_share(self.export_limits_best[export_n], keep_start, window["end"])
+            chosen = None
+            for score, try_limit, n_export, n_start in sorted(trials, key=lambda trial: trial[0]):
+                if held_gate is None:
+                    held_gate = self.central_gate_metric(self.charge_limit_best, self.export_window_best, self.export_limits_best)
+                try_charge_limit = list(self.charge_limit_best)
+                try_charge_limit[charge_n] = try_limit
+                try_export_window = list(self.export_window_best)
+                try_export_window[export_n] = dict(window, start=n_start, start_orig=start_orig)
+                try_export_limits = list(self.export_limits_best)
+                try_export_limits[export_n] = n_export
+                try_gate = self.central_gate_metric(try_charge_limit, try_export_window, try_export_limits) + self.export_gate_share(n_export, n_start, window["end"])
+                if try_gate < held_gate + held_gate_share - min_improvement:
+                    chosen = (score, try_limit, n_export, n_start)
+                    break
+                if self.debug_enable:
+                    self.log("Joint charge/export: charge window {} at {}kWh with export window {} refused, central forecast {} against {}".format(charge_n, dp2(try_limit), export_n, dp2(try_gate), dp2(held_gate + held_gate_share)))
+            if not chosen:
+                continue
+
+            score, try_limit, n_export, n_start = chosen
+            self.log(
+                "Joint charge/export: charge window {} {} - {} raised from {}kWh to {}kWh with export window {} {} - {} as {}, score {} was {}".format(
+                    charge_n,
+                    self.time_abs_str(charge_window["start"]),
+                    self.time_abs_str(charge_window["end"]),
+                    dp2(held_limit),
+                    dp2(try_limit),
+                    export_n,
+                    self.time_abs_str(n_start),
+                    self.time_abs_str(window["end"]),
+                    n_export,
+                    dp2(score),
+                    dp2(held_score),
+                )
+            )
+            self.charge_limit_best[charge_n] = try_limit
+            self.export_limits_best[export_n] = n_export
+            window["start_orig"] = start_orig
+            set_window_start(window, n_start)
+            # The next export is judged against the plan with this move in it
+            held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+            held_gate = None
+            self.plan_write_debug(debug_mode, "plan_joint_{}_{}.html".format(charge_n, export_n), self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
+
+        if held is None:
+            return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+        # held scores the plan as it now stands, and its run left predict_soc and the other nominal-run results
+        # describing it: the trials run as batches, which do not touch them, and central_gate_metric puts them back
+        best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = held
+        return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+
     def optimise_levels_pass(self, best_metric, metric_keep, debug_mode=False):
         """
         Select the charge and export price levels and create the high level plan
@@ -5830,6 +6149,10 @@ class Plan:
         self.optimise_swap_export(record_charge_windows, record_export_windows, debug_mode=debug_mode)
         self.plan_write_debug(debug_mode, "plan_swap_final.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         self.optimise_swap_charge(record_charge_windows, debug_mode=debug_mode)
+
+        # A long combined export and the charge before it can need to move together (GH#6650). This runs after the swaps,
+        # which can move an export out of the charge window that would otherwise keep the charge from being optimised
+        best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import = self.optimise_export_with_charge(record_charge_windows, record_export_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, debug_mode=debug_mode)
 
         # The last word on export length: the levels and swap passes can leave an export under the minimum (GH#6434)
         if self.drop_short_exports():
