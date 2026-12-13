@@ -1331,7 +1331,8 @@ class Prediction(PredictionBatch):
                         virtual_inverter_limit = inverter_limit + pv_now
                         battery_draw = max(diff, -charge_rate_now_curve_dc_step, -virtual_inverter_limit, -battery_to_max)
                     else:
-                        battery_draw = max(diff, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max)
+                        # diff is the AC surplus; an AC-coupled battery receives it after the inverter's conversion loss (#6761)
+                        battery_draw = max(diff * inverter_loss, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max)
 
                     if battery_draw < 0:
                         battery_state = "e+"

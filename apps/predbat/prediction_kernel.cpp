@@ -93,7 +93,8 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 26: an AC-coupled battery charging from ECO surplus PV receives it after inverter_loss (#6761).
+#define PK_PARITY_REVISION 26
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -1553,7 +1554,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     const double virtual_inverter_limit = inverter_limit + pv_now;
                     battery_draw = std::max({diff, -charge_rate_now_curve_dc_step, -virtual_inverter_limit, -battery_to_max});
                 } else {
-                    battery_draw = std::max({diff, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max});
+                    // diff is the AC surplus; an AC-coupled battery receives it after the inverter's conversion loss (#6761)
+                    battery_draw = std::max({diff * inverter_loss, -charge_rate_now_curve_step * charge_rate_scale, -inverter_limit, -battery_to_max});
                 }
 
                 if (inverter_hybrid) {

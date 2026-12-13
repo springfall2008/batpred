@@ -465,7 +465,7 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         0.1,
         0.2,
         assert_final_metric=0,
-        assert_final_soc=5 + 0.1 * 24,  # For AC Coupled PV arrives as AC
+        assert_final_soc=5 + 0.1 * 0.8 * 24,  # For AC Coupled PV arrives as AC, so the battery receives the surplus after the 0.8 inverter loss (#6761)
         with_battery=True,
         battery_size=10,
         charge_window_best=[{"start": my_predbat.minutes_now + 60, "end": my_predbat.minutes_now + 120, "average": import_rate}],
@@ -1238,6 +1238,38 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         charge=100,
         battery_soc=0,
         hybrid=True,
+    )
+    # ECO, AC-coupled: the 2.5 kW AC surplus reaches the battery as 2.5 * 0.8 = 2 kW, so there is no
+    # phantom import of the conversion loss (#6761) - before the fix the battery took 2.5 kW and the plan imported 0.625 kW
+    failed |= simple_scenario(
+        "battery_eco_pv_surplus_ac_loss",
+        my_predbat,
+        0.5,
+        3,
+        assert_final_metric=0,
+        assert_final_soc=2.0 * 24,
+        with_battery=True,
+        battery_size=100,
+        battery_soc=0,
+        inverter_limit=10,
+        battery_rate_max_charge=10,
+        inverter_loss=0.8,
+        hybrid=False,
+    )
+    failed |= simple_scenario(
+        "battery_eco_pv_surplus_ac_lossless",
+        my_predbat,
+        0.5,
+        3,
+        assert_final_metric=0,
+        assert_final_soc=2.5 * 24,
+        with_battery=True,
+        battery_size=100,
+        battery_soc=0,
+        inverter_limit=10,
+        battery_rate_max_charge=10,
+        inverter_loss=1.0,
+        hybrid=False,
     )
     failed |= simple_scenario(
         "battery_charge_part1",
