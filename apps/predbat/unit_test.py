@@ -215,6 +215,7 @@ from tests.test_web_functions import run_web_functions_tests, run_web_logo_image
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
+from tests.test_web_security import run_web_security_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
@@ -258,7 +259,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter, test_minute_data_rebased_counter_step
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -401,8 +402,9 @@ from tests.test_plan_scenario_summary import run_test_plan_scenario_summary
 from tests.test_rate_replicate_missing_slots import test_rate_replicate
 from tests.test_find_charge_window import test_find_charge_window
 from tests.test_fetch_pv_mid_cycle import test_fetch_pv_mid_cycle
-from tests.test_fetch_no_load_source import test_fetch_no_load_source
-from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source
+from tests.test_fetch_no_load_source import test_fetch_no_load_source, test_fetch_extra_load_forecast
+from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source, test_fetch_ge_cloud_download_tail
+from tests.test_fetch_historical_paths import test_fetch_historical_paths
 from tests.test_fetch_sensor_data import test_fetch_sensor_data
 from tests.test_set_rate_thresholds import run_set_rate_thresholds_tests
 from tests.test_random_scenarios import (
@@ -797,6 +799,7 @@ def main():
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
         ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
+        ("minute_data_rebased_counter_step", test_minute_data_rebased_counter_step, "Minute data drops a re-based lifetime counter's one-off step", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -850,6 +853,9 @@ def main():
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
         ("fetch_sensor_data", test_fetch_sensor_data, "fetch_sensor_data behaviour tests (alerts, iBoost, change detection, rate sources, gas/carbon, load bands)", False),
+        ("fetch_historical_paths", test_fetch_historical_paths, "get_historical weighted-history tests (weighted days_previous, negative-index wrap, empty and zero-weight guards, age clamp)", False),
+        ("fetch_ge_cloud_download_tail", test_fetch_ge_cloud_download_tail, "download_ge_data tail tests (minute_data conversions, derived now-values, immediate-sensor branches)", False),
+        ("fetch_extra_load_forecast", test_fetch_extra_load_forecast, "fetch_extra_load_forecast tests (string/dict/$attribute sources, empty-entity and exception guards, additive merge, ml pass-through)", False),
         ("save_restore_options_per_engine", test_save_restore_options_are_per_engine, "Save/restore options are per engine tests", False),
         ("load_free_slot", test_load_free_slot, "Load free slot tests", False),
         ("octopus_slots_change", test_octopus_slots_change, "Octopus slots change-detection signature tests (in-progress re-clock vs genuine change)", False),
@@ -920,6 +926,7 @@ def main():
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
+        ("web_security", run_web_security_tests, "Web listener and file security regressions", False),
         ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
         ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
