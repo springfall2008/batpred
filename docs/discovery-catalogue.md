@@ -252,15 +252,24 @@ Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 
 ```
 
 A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
-site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+site id, Sigenergy's system id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
 (casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
 another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
 account covering several devices never takes a slot over. Only the integrations whose entities are named this way use it
-(SolaX Cloud and Enphase today); another integration's account or station id never takes a slot over:
+(SolaX Cloud, Enphase and Sigenergy today); another integration's account or station id never takes a slot over:
 
 ```text
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
+Teslemetry's entities (`predbat_teslemetry_*`) name no serial or account at all, so it is recognised by its entities
+themselves: a manual slot whose per-inverter entry is exactly one of the entity ids the Powerwall's record binds is
+taken over. Only Teslemetry publishes those entities, and an entity counts only when exactly one discovered inverter
+binds it. A longer entity id that merely starts with one of them does not count:
+
+```text
+Warn: Coordinator: Inverter slot 0: teslemetry inverter with entity number.predbat_teslemetry_schedule_charge_soc is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
 So an install still carrying an older `givenergy_cloud.yaml` template's bindings for its own serial ends up
@@ -501,17 +510,19 @@ serial is taken over; it warns about any other inverter you configured by hand a
 Teslemetry does the same, logging `Teslemetry: discovery configuration matches the previous automatic configuration`
 or a `Warn: Teslemetry: discovery ...` line per difference. A `soc_max`, `battery_rate_max`, `inverter_limit`,
 `export_limit` or `battery_min_soc` you set in `apps.yaml` is yours, as before, and so is `battery_export_permitted`
-now: each is an `Info` line. No Tesla entity names the Powerwall's serial or site id, so a slot you configured by hand
-as `TESLA` is never taken over, even one naming Teslemetry's own `predbat_teslemetry_*` entities. It warns about each:
-Teslemetry drives one site, so that slot is almost certainly the same Powerwall, counted and driven twice until you
-remove it from `apps.yaml`.
+now: each is an `Info` line. A slot you configured by hand that binds any of Teslemetry's own `predbat_teslemetry_*`
+entities, such as the previous automatic configuration saved into `apps.yaml`, is taken over (see Takeover above). It
+warns about any other slot you configured by hand as `TESLA`, such as one left from a Tesla template naming the Home
+Assistant integration's entities: Teslemetry drives one site, so that slot is almost certainly the same Powerwall,
+counted and driven twice until you remove it from `apps.yaml`.
 
 Sigenergy does the same, logging `SigenergyAPI: discovery configuration matches the previous automatic configuration`
 or a `Warn: SigenergyAPI: discovery ...` line per difference. Each record counts its system's third-party PV lifetime
 in `pv_today` through `extra_entities`, so `pv_today` is compared by what it counts, in any order. An `export_limit` or
 `battery_min_soc` you set in `apps.yaml` is yours, as before, and is an `Info` line. Sigenergy's entities are named by
-the system id, not a serial, so a slot you configured by hand as `SIG` or `SIGCLOUD` is never taken over, even one
-naming Sigenergy's own entities; it warns about each.
+the system id (its last 12 characters, lowercased), not a serial, so each record reports that as its account id: a slot
+you configured by hand whose entities name it, such as the previous automatic configuration saved into `apps.yaml`, is
+taken over (see Takeover above). It warns about any other slot you configured by hand as `SIG` or `SIGCLOUD`.
 
 Sunsynk does the same, logging `Sunsynk: discovery configuration matches the previous automatic configuration` or a
 `Warn: Sunsynk: discovery ...` line per difference. As with Growatt, an energy total is bound only when every inverter

@@ -2310,7 +2310,7 @@ class _RecordingCoordinator:
         self.opt_ins = []
         self.reports = []
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Record the opt-in and accept it."""
         self.opt_ins.append({"component_name": component_name, "skip_settings": skip_settings, "keep_user_settings": keep_user_settings, "include_pv_only": include_pv_only, "reset_settings": reset_settings})
         return True
