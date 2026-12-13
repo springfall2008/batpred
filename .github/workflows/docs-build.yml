@@ -1,0 +1,32 @@
+name: docs-build
+# Builds the documentation site the way publish-docs.yml does, with --strict, so a link to a missing
+# page or a heading anchor that does not exist fails the PR instead of reaching the published site.
+# MkDocs is the check for anchors because it is what builds the site: its anchors differ from
+# markdownlint's (" - " becomes "-", non-ASCII letters are dropped), so MD051 is off for docs/ only.
+on:
+  pull_request:
+    paths:
+    - "docs/**"
+    - "mkdocs.yml"
+    - ".github/workflows/docs-build.yml"
+  # On main too, so a docs change pushed without a PR is checked before the next release publishes it
+  push:
+    branches: [main]
+    paths:
+    - "docs/**"
+    - "mkdocs.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mkdocs-strict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.14"
+    # Same pin as publish-docs.yml: validation.anchors needs 1.6, and 2.x is a breaking rewrite
+    - run: pip install "mkdocs>=1.6,<2"
+    - run: mkdocs build --strict
