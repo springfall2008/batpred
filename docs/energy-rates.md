@@ -46,7 +46,7 @@ If you configure both `metric_octopus_*` and `metric_spot_*`, the `metric_octopu
 The Predbat Octopus and Kraken (EDF / E.ON) components auto-configure `metric_octopus_*`. If you have set `metric_spot_*`, `metric_energidataservice_*` or `metric_stromligning_*` yourself in `apps.yaml`,
 your entry is kept and the rates for that direction (import or export) are not auto-configured, and a note is logged once. The other direction is still auto-configured.
 
-A `metric_octopus_*` entry of your own is not treated as a different source, so auto-configuration still replaces it.
+A `metric_octopus_*` entry of your own is not treated as a different source, so auto-configuration still replaces it, unless you have also set one of the lower-ranked sources above for that direction. Then the `metric_octopus_*` line is left alone and, because it out-ranks them, is the one used, so remove it.
 
 The [standing charge](#standing-charge) is not a rate source and is handled separately.
 
@@ -79,7 +79,7 @@ You don't need to set **metric_octopus_import**, **metric_octopus_export**, **me
 With **octopus_automatic** on (the default), Predbat finds the tariffs whose agreements are active on your account and points those settings at its own `predbat_octopus_` sensors.
 It sets the export and gas settings only when it finds an export or gas tariff.
 It re-checks your account every 30 minutes, so a change of tariff is picked up without editing `apps.yaml`.
-Any of these lines left in `apps.yaml` (for example the Octopus Energy integration's `re:` patterns from a template) are replaced for a tariff you have.
+Any of these lines left in `apps.yaml` (for example the Octopus Energy integration's `re:` patterns from a template) are replaced for a tariff you have, unless you have set your own `metric_spot_*`, `metric_energidataservice_*` or `metric_stromligning_*` source for that direction. In that case your source is kept and the `metric_octopus_*` line is left as it is, so delete it, because it out-ranks your source. See [Which rate source is used](#which-rate-source-is-used).
 A line for a tariff you don't have, such as **metric_octopus_export** with no export tariff, is not replaced: a `re:` pattern that matches no sensor is disabled with a warning in the log, and a sensor name that gives no rates records an error.
 So delete them all, which also keeps `apps.yaml` showing what is really used.
 Remove any **rates_import_octopus_url** or **rates_export_octopus_url** lines too: they take precedence over these settings, so Predbat would use the rates at those URLs instead.
@@ -106,7 +106,7 @@ Instead of the Octopus Energy direct method, Predbat can also work with the [Oct
 
 You can keep the Octopus Energy integration installed for your own dashboards and automations while Predbat uses its direct connection.
 If you also set up the [direct connection](#octopus-energy-direct) (`octopus_api_account` and `octopus_api_key`), then with **octopus_automatic** on (the default) Predbat points its rate and Intelligent settings (`metric_octopus_import`, `octopus_intelligent_slot`, `octopus_ready_time`, `octopus_charge_limit` and so on)
-at its own entities for the tariffs and Intelligent devices it finds on your account, replacing any lines in `apps.yaml` that point them at the integration's entities
+at its own entities for the tariffs and Intelligent devices it finds on your account, replacing any lines in `apps.yaml` that point them at the integration's entities (except for a direction where you have set your own `metric_spot_*`, `metric_energidataservice_*` or `metric_stromligning_*` source - see [Which rate source is used](#which-rate-source-is-used))
 (the ready time and charge limit are left alone if the Ohme integration has taken the car slots). You can remove those lines so `apps.yaml` shows what is really used.
 
 The Octopus Energy integration connects to your Octopus Energy account and retrieves the tariffs you are on, and the current tariff rates.
