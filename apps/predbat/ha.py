@@ -317,23 +317,24 @@ class HAHistory(ComponentBase):
         self.history_data = {}
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
-        # Untracked entities whose empty reads may be cached (allow_empty_cache), and for each one found empty,
-        # (epoch it was checked, days it was checked over)
-        self.empty_cacheable = set()
+        # Untracked entities whose empty reads may be cached (allow_empty_cache), each with how long in seconds an empty
+        # read of it is kept, and for each one found empty, (epoch it was checked, days it was checked over)
+        self.empty_cacheable = {}
         self.untracked_empty = {}
         self.history_lock = threading.Lock()
 
-    def allow_empty_cache(self, entity_id):
+    def allow_empty_cache(self, entity_id, recheck_seconds=HISTORY_EMPTY_RECHECK_SECONDS):
         """
-        Let an untracked read of entity_id that finds no history be cached as empty for HISTORY_EMPTY_RECHECK_SECONDS.
+        Let an untracked read of entity_id that finds no history be cached as empty for recheck_seconds.
 
         For a caller that reads a rarely-set entity untracked on every rebuild of a view, such as the History view's event
         and rate override sensors. Without it each rebuild reads the entity's whole window again, and a history store that
         has to scan the window to prove it empty (Loki) is slow, and times out under load. Other untracked reads, such as a
         chart or an ad hoc lookup, are not cached: an entity that has just had its first value must show it at once.
+        recheck_seconds must be longer than the gap between the caller's reads, or the entry has expired by the next one.
         """
         with self.history_lock:
-            self.empty_cacheable.add(entity_id)
+            self.empty_cacheable[entity_id] = recheck_seconds
 
     def add_entity(self, entity_id, days):
         """
@@ -353,7 +354,7 @@ class HAHistory(ComponentBase):
         A failed read (None from the interface) is not cached, so it is tried again.
 
         An untracked read is not cached, except that one of an entity passed to allow_empty_cache that finds no history
-        is answered [[]] from then on, for HISTORY_EMPTY_RECHECK_SECONDS and for up to as many days as it was read over.
+        is answered [[]] from then on, for the recheck it was opted in with and for up to as many days as it was read over.
         """
         result = None
         now = datetime.now(self.local_tz)
@@ -369,7 +370,7 @@ class HAHistory(ComponentBase):
                 result = [store.to_records()]
             elif not tracked and entity_id in self.empty_cacheable:
                 empty = self.untracked_empty.get(entity_id, None)
-                if empty and empty[1] >= days and 0 <= now.timestamp() - empty[0] < HISTORY_EMPTY_RECHECK_SECONDS:
+                if empty and empty[1] >= days and 0 <= now.timestamp() - empty[0] < self.empty_cacheable[entity_id]:
                     result = [[]]
 
         if result is None:

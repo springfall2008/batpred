@@ -1215,7 +1215,7 @@ def test_hahistory_empty_vs_failed_reads(my_predbat=None):
 
 
 def test_hahistory_untracked_empty_cache(my_predbat=None):
-    """An untracked read of an entity passed to allow_empty_cache that finds nothing is answered [[]] from a cache for HISTORY_EMPTY_RECHECK_SECONDS; other untracked reads are not cached"""
+    """An untracked read of an entity passed to allow_empty_cache that finds nothing is answered [[]] from a cache for its recheck (HISTORY_EMPTY_RECHECK_SECONDS by default); other untracked reads are not cached"""
     from ha import HISTORY_EMPTY_RECHECK_SECONDS
 
     print("\n=== Testing HAHistory untracked empty cache ===")
@@ -1278,6 +1278,19 @@ def test_hahistory_untracked_empty_cache(my_predbat=None):
     check(ha_history.get_history(failing_id, days=2, tracked=False) is None, "a failed read answers None")
     ha_history.get_history(failing_id, days=2, tracked=False)
     check(len(calls_for(ha, failing_id)) == 2 and failing_id not in ha_history.untracked_empty, "a failed read is not cached, so it is tried again")
+
+    # A caller can ask for a longer recheck than the default, for reads further apart than HISTORY_EMPTY_RECHECK_SECONDS
+    slow_id = "binary_sensor.predbat_rate_override_import"
+    slow_recheck = HISTORY_EMPTY_RECHECK_SECONDS * 2
+    ha.answers[slow_id] = [[]]
+    ha_history.allow_empty_cache(slow_id, recheck_seconds=slow_recheck)
+    ha_history.get_history(slow_id, days=2, tracked=False)
+    checked_epoch, checked_days = ha_history.untracked_empty[slow_id]
+    ha_history.untracked_empty[slow_id] = (checked_epoch - HISTORY_EMPTY_RECHECK_SECONDS - 60, checked_days)
+    check(ha_history.get_history(slow_id, days=2, tracked=False) == [[]] and len(calls_for(ha, slow_id)) == 1, "an entry past the default recheck but within the entity's own is still a cache hit")
+    ha_history.untracked_empty[slow_id] = (checked_epoch - slow_recheck - 60, checked_days)
+    ha_history.get_history(slow_id, days=2, tracked=False)
+    check(len(calls_for(ha, slow_id)) == 2, "an entry past the entity's own recheck is read again")
 
     # An entity that was not opted in is never cached
     ha_history.get_history(chart_id, days=2, tracked=False)

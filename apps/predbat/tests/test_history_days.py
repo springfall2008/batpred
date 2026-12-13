@@ -914,13 +914,15 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
         return None
 
     allowed = []
+    rechecks = []
 
     class _History:
         """Stands in for the ha_history component, recording which entities are opted in to the empty-read cache."""
 
-        def allow_empty_cache(self, entity_id):
-            """Record the opt-in."""
+        def allow_empty_cache(self, entity_id, recheck_seconds=None):
+            """Record the opt-in and the recheck it asks for."""
             allowed.append(entity_id)
+            rechecks.append(recheck_seconds)
 
     class _Components:
         """Stands in for the component registry, answering only ha_history."""
@@ -950,6 +952,12 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
         failed = True
     if set(allowed) != want:
         print("ERROR: every event entity should be opted in to the empty-read cache, opted in {}".format(sorted(allowed)))
+        failed = True
+    # The History view rebuilds about once a plan slot, so a recheck no longer than the longest gap between rebuilds would
+    # have expired by the next one and never save a read
+    slow_rebuild_seconds = my_predbat.history_refresh_minutes() * 60
+    if not rechecks or any(recheck is None or recheck <= slow_rebuild_seconds for recheck in rechecks):
+        print("ERROR: the empty-read recheck should be longer than the longest gap between rebuilds ({}s), got {}".format(slow_rebuild_seconds, rechecks))
         failed = True
     tracked = [entity_id for entity_id, is_tracked in reads if is_tracked]
     if tracked:
