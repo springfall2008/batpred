@@ -32,15 +32,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history, so the diff below finds the merge base even when GitHub has no merge ref for the PR
-          fetch-depth: 0
+          # HEAD is the PR's merge commit; its first parent is the base tip it was merged onto
+          fetch-depth: 2
       - name: Check the PR does not change the generated frontend files
         # The standing rebuild PR from rebuild-bundle is the one PR that changes them
         if: github.event.pull_request.head.ref != 'ci/rebuild-ui-bundle' || github.event.pull_request.head.repo.full_name != github.repository
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          changed=$(git diff --name-only "$BASE_SHA"...HEAD -- 'apps/predbat/predbat_ui*')
+          # Against the merge commit's own parent, not pull_request.base.sha, which can lag behind it
+          changed=$(git diff --name-only HEAD^1 HEAD -- 'apps/predbat/predbat_ui*')
           if [ -n "$changed" ]; then
             echo "This PR changes generated Modern UI files:"
             echo "$changed"
@@ -56,12 +55,18 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Test frontend
-        working-directory: frontend
-        run: npm test
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+      # After the build: some tests read the built bundle, and the committed one is main's, not this PR's
+      - name: Test frontend
+        working-directory: frontend
+        run: npm test
+      - name: Check the rebuild PR's bundle matches its source
+        if: github.event.pull_request.head.ref == 'ci/rebuild-ui-bundle' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          git add -A -N -- 'apps/predbat/predbat_ui*'
+          git diff --exit-code --stat -- 'apps/predbat/predbat_ui*'
       # So a reviewer can try the PR's UI: unzip into the Predbat folder over the existing predbat_ui* files
       - uses: actions/upload-artifact@v4
         with:
@@ -116,6 +121,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # main's current tip, not the pushed commit: a rebuild PR merged since then must be in the branch's base,
+          # or this PR conflicts with it. Any newer frontend change on main has its own run queued behind this one.
+          ref: main
           token: ${{ secrets.UI_BUNDLE_TOKEN || github.token }}
       # Replace the whole bundle so chunks the build no longer makes are deleted from Git too
       - name: Remove the committed bundle
