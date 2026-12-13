@@ -799,8 +799,9 @@ def test_download_open_meteo_data_models_averaged(my_predbat):
                 "time": times,
                 "global_tilted_irradiance_ecmwf_ifs025": [400.0, 400.0],
                 "global_tilted_irradiance_icon_seamless": [600.0, 600.0],
-                "temperature_2m_ecmwf_ifs025": [20.0, 20.0],
-                "temperature_2m_icon_seamless": [30.0, 30.0],
+                # mean 15 C, deliberately NOT the 25 C default, so dropping temperature from the merge changes P50
+                "temperature_2m_ecmwf_ifs025": [10.0, 10.0],
+                "temperature_2m_icon_seamless": [20.0, 20.0],
                 "wind_speed_10m_ecmwf_ifs025": [1.0, 1.0],
                 "wind_speed_10m_icon_seamless": [3.0, 3.0],
             }
@@ -822,7 +823,7 @@ def test_download_open_meteo_data_models_averaged(my_predbat):
             print("ERROR: No data returned")
             failed = True
         else:
-            t_cell = pvwatts_cell_temperature(500.0, 25.0, 2.0)
+            t_cell = pvwatts_cell_temperature(500.0, 15.0, 2.0)
             eta_temp = max(0.5, min(1.1, 1.0 - 0.004 * (t_cell - 25.0)))
             expected_pv50 = round(0.5 * 4.0 * eta_temp, 4)
             pv50 = sorted_data[0].get("pv_estimate", 0)
