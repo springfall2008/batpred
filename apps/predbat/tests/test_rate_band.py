@@ -12,8 +12,11 @@ Tests for RateBand (rate_band.py): the low/high price range a rate source gives 
 """
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
+from futurerate import FutureRate
 from rate_band import RateBand
+from tests.test_fetch_sensor_data import _run_fetch
 
 MIDNIGHT = datetime(2026, 12, 13, 0, 0, tzinfo=timezone.utc)
 
@@ -85,6 +88,43 @@ def _test_reconcile():
     return failed
 
 
+def _test_fetch_agilepredict_band(my_predbat):
+    """
+    Through the real fetch_sensor_data(): the AgilePredict range reaches the minutes the forecast fills, and no
+    others - not the minutes the rate sensor prices, nor the minutes copied from the day before.
+    """
+    entity = "sensor.metric_octopus_import_band_test"
+    ha = my_predbat.ha_interface
+    ha.dummy_items[entity] = {"state": "on", "rates": [{"value_inc_vat": 25.5, "valid_from": (my_predbat.midnight_utc).isoformat(), "valid_to": (my_predbat.midnight_utc + timedelta(hours=1)).isoformat()}]}
+    prices = []
+    for slot in range(-2, 4):
+        when = my_predbat.midnight_utc + timedelta(minutes=120 + slot * 30)
+        prices.append({"date_time": when.isoformat(), "agile_pred": 30.0, "agile_low": 28.0, "agile_high": 33.0})
+    payload = [{"name": "Region | G", "created_at": my_predbat.midnight_utc.isoformat(), "prices": prices}]
+    args = {
+        "load_today": "sensor.load_today_test",
+        "metric_octopus_import": entity,
+        "futurerate_agilepredict": True,
+        "futurerate_agilepredict_region": "G",
+        "futurerate_adjust_auto": False,
+        "futurerate_adjust_import": True,
+        "futurerate_adjust_export": False,
+    }
+    try:
+        with patch.object(FutureRate, "download_agilepredict_data", return_value=payload):
+            _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=("rate_import", "rate_import_band", "rate_export_band"))
+    finally:
+        ha.dummy_items.pop(entity, None)
+    band = watched["rate_import_band"]
+    failed = _check("forecast minute rate", watched["rate_import"].get(120), 30.0)
+    failed |= _check("forecast minute range", band.get(120), (28.0, 33.0))
+    failed |= _check("last forecast minute range", band.get(179), (28.0, 33.0))
+    failed |= _check("sensor-priced minute has no forecast range", 0 in band, False)
+    failed |= _check("copied minute has no range", 24 * 60 in band, False)
+    failed |= _check("no export range", watched["rate_export_band"], {})
+    return failed
+
+
 def test_rate_band(my_predbat=None):
     """Run the RateBand tests."""
     print("**** Running rate band tests ****")
@@ -93,4 +133,7 @@ def test_rate_band(my_predbat=None):
         if fn():
             print("  FAIL: {}".format(name))
             failed = True
+    if my_predbat is not None and _test_fetch_agilepredict_band(my_predbat):
+        print("  FAIL: fetch_agilepredict_band")
+        failed = True
     return failed

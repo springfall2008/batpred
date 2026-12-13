@@ -78,6 +78,7 @@ from const import (
 )
 from predbat_metrics import metrics
 from futurerate import FutureRate
+from rate_band import RateBand
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
@@ -1916,6 +1917,9 @@ class Fetch:
         m.data_age_days.set(self.load_minutes_age)
         m.data_age_required_days.set(max(self.max_days_previous - 1, 0))
 
+        # The low/high range the rate sources give with their prices, if any (rate_band.py)
+        band_import = RateBand()
+        band_export = RateBand()
         import_rates = self.fetch_import_rates()
 
         # Gas rates if set
@@ -1992,6 +1996,9 @@ class Fetch:
         self.future_energy_rates_import = PackedRates.pack(future_energy_rates_import)
         self.future_energy_rates_export = PackedRates.pack(future_energy_rates_export)
         del future_energy_rates_import, future_energy_rates_export
+        # The forecast only fills minutes the fetched rates have no price for, so only those take its range
+        band_import.merge(futurerate.band_import.without(import_rates))
+        band_export.merge(futurerate.band_export.without(export_rates))
 
         # Replicate and scan import rates
         if import_rates:
@@ -2079,6 +2086,9 @@ class Fetch:
             self.log("Warning: No export rate data provided")
             self.record_status(message="Error: No export rate data provided", had_errors=True)
         self.rate_export = export_rates
+        # Each range stays only on the minutes whose final rate is still the price it came with
+        self.rate_import_band = band_import.reconcile(self.rate_import)
+        self.rate_export_band = band_export.reconcile(self.rate_export)
         # Not for the tariff comparison, which fetches with save off and would log every tariff it tries
         if save:
             self.log_replay_rates()
