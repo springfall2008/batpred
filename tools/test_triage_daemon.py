@@ -3176,7 +3176,7 @@ class PrReviewSkillTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
         self.assertIn("do not fetch or visit the URL", text)
-        self.assertIn("git log -1 --format=%an HEAD -- <path>", text)
+        self.assertIn("git log --no-merges -1 --format=%an origin/main..HEAD -- <path>", text)
         self.assertIn("is not a candidate", text)
         self.assertIn("any security finding from step 3a, confirmed or not", text)
         self.assertIn("most severe first: security findings from step 3a", text)
