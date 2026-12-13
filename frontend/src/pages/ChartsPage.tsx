@@ -156,15 +156,15 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {data?.ready && data.chart === 'power' && <PowerChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'cost' && <CostChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'rates' && <RatesChart data={data} plan={plan} />}
-      {data?.ready && data.chart === 'inday' && <InDayChart data={data} />}
-      {data?.ready && data.chart === 'solar' && <SolarChart data={data} />}
-      {data?.ready && data.chart === 'savings' && <SavingsChart data={data} />}
-      {data?.ready && data.chart === 'degradation' && <BatteryDegradationChart data={data} />}
-      {data?.ready && data.chart === 'marginal' && <MarginalCostsChart data={data} />}
+      {data?.ready && data.chart === 'inday' && <InDayChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'solar' && <SolarChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'savings' && <SavingsChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'degradation' && <BatteryDegradationChart data={data} timezone={plan.timezone} />}
+      {data?.ready && data.chart === 'marginal' && <MarginalCostsChart data={data} timezone={plan.timezone} />}
       {data?.ready && data.chart === 'curves' && <CurvesChart data={data} />}
-      {plan.carbon_enable && data?.ready && data.chart === 'carbon' && <CarbonChart data={data} />}
-      {loadMlEnabled && data?.ready && data.chart === 'loadml' && <LoadMlChart data={data} />}
-      {predheatEnabled && data?.ready && data.chart === 'predheat' && <PredheatChart data={data} />}
+      {plan.carbon_enable && data?.ready && data.chart === 'carbon' && <CarbonChart data={data} timezone={plan.timezone} />}
+      {loadMlEnabled && data?.ready && data.chart === 'loadml' && <LoadMlChart data={data} timezone={plan.timezone} />}
+      {predheatEnabled && data?.ready && data.chart === 'predheat' && <PredheatChart data={data} timezone={plan.timezone} />}
     </div>
   )
 }

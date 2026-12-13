@@ -87,7 +87,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
 }
 
 /** Render daily costs and savings with their cumulative totals. */
-export default function SavingsChart({ data }: { data: SavingsChartData }) {
+export default function SavingsChart({ data, timezone }: { data: SavingsChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -161,7 +161,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
               color: textColour,
               maxTicksLimit: 10,
               callback(value) {
-                return formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, timezone)
               }
             }
           },
@@ -186,7 +186,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x))
+                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, timezone)
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol)}`
@@ -199,7 +199,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data.currency_symbol, points, themeRevision, window])
+  }, [data.currency_symbol, points, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="savings-chart-heading">

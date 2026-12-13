@@ -29,3 +29,27 @@ test('unsupported plan zones fall back to browser time for labels, dates and tic
   assert.equal(planHour(value, zone), planHour(value))
   assert.equal(formatPlanTime(value, 'Europe/Madrid', options), '00:30')
 })
+
+test('chart times use the plan zone, and every chart and the Overview clock are given it', () => {
+  const chartSource = readFileSync(new URL('../src/utils/chartZoom.ts', import.meta.url), 'utf8')
+  const Chart = { defaults: { events: [], plugins: {} }, register() {} }
+  const chartModule = { exports: {} }
+  vm.runInNewContext(ts.transpileModule(chartSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, {
+    module: chartModule, exports: chartModule.exports, require: name => name === 'chart.js' ? { Chart } : name === './planTime' ? module.exports : {}
+  })
+  const { formatChartTimestamp } = chartModule.exports
+  const options = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+  assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), options, 'Europe/Madrid'), '00:30')
+  assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), options, 'Europe/London'), '23:30')
+  // A chart that names its own zone in the options keeps it.
+  assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), { ...options, timeZone: 'Europe/London' }, 'Europe/Madrid'), '23:30')
+
+  const chartsPage = readFileSync(new URL('../src/pages/ChartsPage.tsx', import.meta.url), 'utf8')
+  for (const chart of ['InDay', 'Solar', 'Savings', 'BatteryDegradation', 'MarginalCosts', 'Carbon', 'LoadMl', 'Predheat']) {
+    assert.match(chartsPage, new RegExp(`<${chart}Chart data=\\{data\\} timezone=\\{plan\\.timezone\\} />`))
+    const component = readFileSync(new URL(`../src/components/${chart}Chart.tsx`, import.meta.url), 'utf8')
+    assert.doesNotMatch(component, /Intl\.DateTimeFormat\(undefined/, `${chart}Chart formats a time without the plan zone`)
+  }
+  const overview = readFileSync(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
+  assert.equal(overview.match(/timeZone: resolvePlanTimeZone\(plan\.timezone\)/g)?.length, 2)
+})

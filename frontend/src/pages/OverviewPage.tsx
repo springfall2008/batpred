@@ -32,7 +32,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useStoredState } from '../hooks/useStoredState'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { formatPlanTime } from '../utils/planTime'
+import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
 import { formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type OverviewWeatherEffect } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
@@ -335,13 +335,16 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
 
   const now = useCurrentTime()
 
+  // Predbat's clock, not the browser's, so it agrees with the plan times shown beside it.
   const time = new Intl.DateTimeFormat(undefined, {
+    timeZone: resolvePlanTimeZone(plan.timezone),
     hour: '2-digit',
     minute: '2-digit',
     hour12: false
   }).format(now)
 
   const date = new Intl.DateTimeFormat(undefined, {
+    timeZone: resolvePlanTimeZone(plan.timezone),
     weekday: 'long',
     day: 'numeric',
     month: 'long'

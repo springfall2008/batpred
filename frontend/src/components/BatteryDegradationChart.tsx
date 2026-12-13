@@ -38,7 +38,7 @@ function latest(points: ChartPoint[]): number | null {
 }
 
 /** Show Predbat's recent battery capacity estimates. */
-export default function BatteryDegradationChart({ data }: { data: BatteryDegradationChartData }) {
+export default function BatteryDegradationChart({ data, timezone }: { data: BatteryDegradationChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-degradation-range', 28, [7, 14, 28])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -101,7 +101,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
-              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' }, timezone)
             }
           },
           y: {
@@ -122,7 +122,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x)),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, timezone),
               label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)}${item.dataset.yAxisID === 'y1' ? '%' : ' kWh'}`
             }
           }
@@ -132,7 +132,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data.inverters.length, inverters, themeRevision, window])
+  }, [data.inverters.length, inverters, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="degradation-chart-heading">
