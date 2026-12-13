@@ -354,6 +354,7 @@ def test_ge_cloud(my_predbat=None):
         ("device_refresh_failed_read_retried", _test_device_refresh_failed_read_retried, "Failed device refresh retried an hour later"),
         ("note_load_reading", _test_note_load_reading, "New status readings date the house load for the IOG load test"),
         ("meter_has_load_reading", _test_meter_has_load_reading, "A meter response is a new load reading only with what load_today reads"),
+        ("ems_meter_read_skipped", _test_ems_meter_read_skipped, "Behind an EMS an unused device meter is not read with an API key"),
         ("poll_after_hold", _test_poll_after_hold, "Refused poll not counted; first run after a hold polls"),
         ("status_poll_minutes", _test_status_poll_minutes, "ge_cloud_status_poll_minutes parsing"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
@@ -1690,6 +1691,113 @@ def _test_note_load_reading(my_predbat):
         got = await poll(110)
         if got is not None:
             print("ERROR: nothing should be recorded when status is polled every 5 minutes, got {}".format(got))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_ems_meter_read_skipped(my_predbat):
+    """Behind an EMS, with a personal API key, a battery or PV inverter's meter is read only while something uses its
+    meter sensors (#6702): the EMS supplies the house load, import, export and solar, so each poll saves a call per
+    device. Read as before with a partner (OAuth) connection, without an EMS, when apps.yaml names one of the
+    device's meter sensors, and for a PV inverter under ge_cloud_automatic_split_pv. A device not read no longer
+    holds back the house load reading time."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.status_poll_seconds = 30 * 60
+        devices = {"gateway": None, "ems": "ems001", "battery": ["inv001", "inv002"], "battery_meters": {}, "pv": ["pv001"], "site_ids": {}}
+        ge_cloud.devices_dict = devices
+        ge_cloud.device_list, ge_cloud.ems_device, ge_cloud.gateway_device = ge_cloud.select_poll_devices(devices)
+        # As ge_cloud_automatic binds them under an EMS: nothing names a battery or PV inverter's meter sensors
+        ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_ems001_consumption_derived_today"]
+        ge_cloud.config_args["import_today"] = ["sensor.predbat_gecloud_ems001_grid_import_total"]
+        ge_cloud.config_args["soc_percent"] = ["sensor.predbat_gecloud_inv001_battery_percent", "sensor.predbat_gecloud_inv002_battery_percent"]
+        hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        status_times = {}
+        meter_calls = []
+
+        async def get_status(device, previous):
+            return {"time": status_times[device]}
+
+        async def get_data(endpoint, serial="", *args, **kwargs):
+            if endpoint != GE_API_INVERTER_METER:
+                return None
+            meter_calls.append(serial)
+            today = {"solar": 1.0, "consumption": 12.5, "grid": {"import": 3.0, "export": 1.0}, "battery": {"charge": 2.0, "discharge": 1.5}}
+            return {"time": status_times[serial], "today": today, "total": {"consumption": 21566.6}}
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        async def no_settings(device, previous=None, **kwargs):
+            return {}
+
+        ge_cloud.async_get_inverter_status = get_status
+        ge_cloud.async_get_inverter_data_retry = get_data
+        for name in ("publish_meter", "publish_info", "publish_site_export_limit", "async_get_device_info", "async_get_account", "update_site", "charger_control_tick"):
+            setattr(ge_cloud, name, nothing)
+        ge_cloud.async_get_inverter_settings = no_settings
+        ge_cloud.device_info_due = lambda device: False
+        ge_cloud.check_control_reread_triggers = lambda first: None
+
+        async def poll(minute):
+            """One status poll at hour + minute, every device reporting a reading taken 20 s before it (the EMS 10 s before)"""
+            meter_calls.clear()
+            now = hour + timedelta(minutes=minute)
+            for device in ge_cloud.device_list:
+                status_times[device] = (now - timedelta(seconds=10 if device == "ems001" else 20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ge_cloud._now_utc_exact = now
+            ge_cloud.last_status_poll = None
+            await ge_cloud.run(seconds=minute * 60, first=False)
+            return sorted(meter_calls)
+
+        # A reading of inv001 from an earlier poll, when its meter was still read, would hold the load time back
+        ge_cloud.load_read_at["inv001"] = hour - timedelta(minutes=5)
+        calls = await poll(30)
+        if calls != ["ems001"]:
+            print("ERROR: behind an EMS with an API key only the EMS meter should be read, got {}".format(calls))
+            return 1
+        if "inv001" in ge_cloud.load_read_at or ge_cloud.meter_new.get("inv001") or ge_cloud.meter_new.get("pv001"):
+            print("ERROR: a device not read should leave no load reading behind, got {} {}".format(ge_cloud.load_read_at, ge_cloud.meter_new))
+            return 1
+        got = ge_cloud.base.load_reading_at.get("gecloud")
+        if got is None or got[0] != hour + timedelta(minutes=30, seconds=-10):
+            print("ERROR: the house load should be dated by the EMS reading alone, got {}".format(got))
+            return 1
+
+        # A hand-written apps.yaml naming one of inv002's meter sensors (here behind an attribute) keeps that one read
+        ge_cloud.config_args["battery_charge_today"] = {"entity": "sensor.predbat_gecloud_inv002_battery_charge_today$state"}
+        calls = await poll(60)
+        if calls != ["ems001", "inv002"]:
+            print("ERROR: a device whose meter sensor apps.yaml names should be read, got {}".format(calls))
+            return 1
+        ge_cloud.config_args.pop("battery_charge_today")
+
+        # ge_cloud_automatic_split_pv binds pv_today to each PV inverter's own solar total
+        ge_cloud.config_args["ge_cloud_automatic_split_pv"] = True
+        calls = await poll(90)
+        if calls != ["ems001", "pv001"]:
+            print("ERROR: under ge_cloud_automatic_split_pv the PV inverter's meter should be read, got {}".format(calls))
+            return 1
+        ge_cloud.config_args.pop("ge_cloud_automatic_split_pv")
+
+        # A partner (OAuth) connection is not held to the personal key's daily allowance
+        ge_cloud.auth_method = "oauth"
+        calls = await poll(120)
+        if calls != ["ems001", "inv001", "inv002", "pv001"]:
+            print("ERROR: with OAuth every device's meter should be read, got {}".format(calls))
+            return 1
+        ge_cloud.auth_method = "api_key"
+
+        # No EMS: every inverter's meter is read, as before
+        devices = dict(devices, ems=None)
+        ge_cloud.devices_dict = devices
+        ge_cloud.device_list, ge_cloud.ems_device, ge_cloud.gateway_device = ge_cloud.select_poll_devices(devices)
+        calls = await poll(150)
+        if calls != ["inv001", "inv002", "pv001"]:
+            print("ERROR: without an EMS every inverter's meter should be read, got {}".format(calls))
             return 1
         return 0
 
