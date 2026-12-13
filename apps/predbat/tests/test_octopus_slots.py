@@ -652,13 +652,11 @@ def run_load_octopus_slots_cases(my_predbat):
     slots4.append({"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT), "charge_in_kwh": -20, "source": "null", "location": "AT_HOME"})
     expected_slots6.append({"start": minutes_start, "end": minutes_end, "kwh": 20.0, "average": 4, "cost": 20.0 * 4, "soc": 20.0, "octopus": True})
 
-    # A slot beyond the cap is at the max rate (10) and marked over_cap, so a session cannot lower it; one within it
-    # carries its dispatch rate (4), which a session's lower import rate may undercut (#6759)
+    # A slot within the cap carries its dispatch rate (4), which a session's lower import rate may undercut (#6759);
+    # one beyond it is at the max rate (10) and carries none, so a session cannot lower it
     for expected_list in (expected_slots, expected_slots2, expected_slots3, expected_slots4, expected_slots5, expected_slots6, expected_slots7, expected_slots8):
         for expected_slot in expected_list:
-            if expected_slot["average"] == 10:
-                expected_slot["over_cap"] = True
-            else:
+            if expected_slot["average"] != 10:
                 expected_slot["dispatch_rate"] = 4
 
     failed |= run_load_octopus_slot_test("test1", my_predbat, slots, expected_slots, False, 2.0, 0.0, 1.0)
@@ -670,7 +668,7 @@ def run_load_octopus_slots_cases(my_predbat):
     seventh = expected_slots1b[6]
     expected_slots1b[6:7] = [
         {"start": seventh["start"], "end": seventh["start"] + 15, "kwh": 1.25, "average": 4, "cost": 5.0, "soc": 0.0, "octopus": True, "dispatch_rate": 4},
-        {"start": seventh["start"] + 15, "end": seventh["end"], "kwh": 3.75, "average": 10, "cost": 37.5, "soc": 0.0, "octopus": True, "over_cap": True},
+        {"start": seventh["start"] + 15, "end": seventh["end"], "kwh": 3.75, "average": 10, "cost": 37.5, "soc": 0.0, "octopus": True},
     ]
     failed |= run_load_octopus_slot_test("test1b", my_predbat, slots2, expected_slots1b, False, 2.0, 0.0, 1.0)
 

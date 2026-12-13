@@ -105,20 +105,49 @@ def _run(my_predbat):
     my_predbat.reprice_dispatch_slots_in_sessions()
     failed |= _check_slots("t4 back at the dispatch rate", my_predbat, built)
 
+    # execute_plan()'s car hold and publish_car_plan() take the first slot as the one covering now
+    print("Test 4b: a dispatch in progress past the session's end - no part ending before now is left first")
+    now_late = 905  # 15:05, the session (13:00-15:00) over, the dispatch (13:30-16:00) still running
+    rates = _cycle(my_predbat, now_late, planned=dispatch)
+    failed |= _check_slots("t4b rebuilt at the dispatch rate", my_predbat, built)
+    my_predbat.rate_import = _session_rates(rates)
+    my_predbat.reprice_dispatch_slots_in_sessions()
+    failed |= _check_slots("t4b the session's past part merged back", my_predbat, built)
+    # A second, later 0p window still splits out, the past part merged into the part covering now
+    rates = _cycle(my_predbat, now_late, planned=dispatch)
+    session_rates = _session_rates(rates)
+    for minute in range(930, 945):
+        session_rates[minute] = 0
+    my_predbat.rate_import = session_rates
+    my_predbat.reprice_dispatch_slots_in_sessions()
+    failed |= _check_slots(
+        "t4b later window split, past part merged",
+        my_predbat,
+        [
+            _slot(DISPATCH_START, 930, 15.36, RATE_LOW, 25.36, dispatch_rate=RATE_LOW),
+            _slot(930, 945, 1.92, 0, 27.28, dispatch_rate=RATE_LOW),
+            _slot(945, DISPATCH_END, 1.92, RATE_LOW, 29.2, dispatch_rate=RATE_LOW),
+        ],
+    )
+    first = my_predbat.car_charging_slots[0][0]
+    failed |= _check("t4b first slot covers now", first["start"] <= my_predbat.minutes_now < first["end"], "got {}".format(first))
+    for minute in range(now_late, DISPATCH_END, 5):
+        failed |= _check("t4b no premium at minute {}".format(minute), _premium(my_predbat, minute) == 0, "got {}".format(_premium(my_predbat, minute)))
+
     print("Test 5: beyond the cap the car keeps the peak rate, and its premium is the one today_cost() charges")
     my_predbat.args["octopus_slot_max"] = 2  # One hour: 13:30-14:30 in the cap, 14:30-16:00 beyond it
     rates = _cycle(my_predbat, NOW, planned=dispatch)
     failed |= _check_slots(
         "t5 built",
         my_predbat,
-        [_slot(DISPATCH_START, 870, 7.68, RATE_LOW, 17.68, dispatch_rate=RATE_LOW), _slot(870, DISPATCH_END, 11.52, RATE_DAY, 29.2, over_cap=True)],
+        [_slot(DISPATCH_START, 870, 7.68, RATE_LOW, 17.68, dispatch_rate=RATE_LOW), _slot(870, DISPATCH_END, 11.52, RATE_DAY, 29.2)],
     )
     my_predbat.rate_import = _session_rates(rates)
     my_predbat.reprice_dispatch_slots_in_sessions()
     failed |= _check_slots(
         "t5 priced",
         my_predbat,
-        [_slot(DISPATCH_START, 870, 7.68, 0, 17.68, dispatch_rate=RATE_LOW), _slot(870, DISPATCH_END, 11.52, RATE_DAY, 29.2, over_cap=True)],
+        [_slot(DISPATCH_START, 870, 7.68, 0, 17.68, dispatch_rate=RATE_LOW), _slot(870, DISPATCH_END, 11.52, RATE_DAY, 29.2)],
     )
     over_cap = my_predbat.octopus_over_cap_minutes(0, my_predbat.octopus_slots[0])
     for minute in range(DISPATCH_START, DISPATCH_END, 5):

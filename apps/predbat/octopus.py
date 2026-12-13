@@ -4848,9 +4848,13 @@ class Octopus:
 
         Only a slot load_octopus_slots() marked with its dispatch_rate is touched: one within the cap, priced at
         rate_min_base, which load_octopus_slots() sets afresh every cycle, so a session that has ended cannot leave a
-        lower rate behind. A slot beyond the cap (over_cap) keeps the peak rate, as today_cost() charges it
-        (over_cap_premium()), a tariff-priced slot is left to reprice_charger_schedule_slots(), and an uncapped one
-        (octopus_slot_low_rate off) carries no dispatch rate of its own to cap the split at.
+        lower rate behind. A slot beyond the cap keeps the peak rate, as today_cost() charges it (over_cap_premium()),
+        a tariff-priced slot is left to reprice_charger_schedule_slots(), and an uncapped one (octopus_slot_low_rate
+        off) - none of them carries a dispatch rate to cap the split at.
+
+        A dispatch in progress keeps its start (unless octopus_intelligent_consider_full trims it), so a split can fall
+        before now. Any part that would end by now is merged into the part covering now: execute_plan()'s car hold and
+        publish_car_plan() take a car's first slot as the one covering now, as load_octopus_slots() leaves it.
         """
         for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
             new_slots = []
@@ -4859,6 +4863,9 @@ class Octopus:
                     new_slots.append(slot)
                     continue
                 chunks = self.split_slot_by_rate(slot["start"], slot["end"], slot["kwh"], rate_cap=slot["dispatch_rate"])
+                while len(chunks) > 1 and chunks[0][1] <= self.minutes_now:
+                    # The past part takes the rate of the part covering now: the prediction starts from now
+                    chunks[0:2] = [(chunks[0][0], chunks[1][1], chunks[0][2] + chunks[1][2], chunks[1][3])]
                 if len(chunks) == 1 and chunks[0][3] == slot["average"]:
                     new_slots.append(slot)
                     continue
@@ -5159,15 +5166,14 @@ class Octopus:
                     chunks.append((run_start, run_end, run_kwh, self.rate_min_base if run_low else self.rate_max_base, not run_low))
 
             for chunk_start, chunk_end, chunk_kwh, slot_average, over_cap in chunks:
-                # tariff_rate: reprice_charger_schedule_slots() prices it on this cycle's rates; over_cap: billed at the
-                # peak rate whatever the house pays; dispatch_rate: within the cap, so reprice_dispatch_slots_in_sessions()
-                # prices it at a session's lower import rate - set here every cycle, never carried over from the last
+                # tariff_rate: reprice_charger_schedule_slots() prices it on this cycle's rates; dispatch_rate: within
+                # the cap, so reprice_dispatch_slots_in_sessions() prices it at a session's lower import rate - set here
+                # every cycle, never carried over from the last. Beyond the cap a slot gets neither: it is billed at the
+                # peak rate whatever the house pays.
                 slot_flags = {}
                 if tariff_rate_slot:
                     slot_flags["tariff_rate"] = True
-                if over_cap:
-                    slot_flags["over_cap"] = True
-                elif capped and not tariff_rate_slot:
+                if capped and not tariff_rate_slot and not over_cap:
                     slot_flags["dispatch_rate"] = slot_average
                 kwh_original = chunk_kwh
                 end_minutes_original = chunk_end
