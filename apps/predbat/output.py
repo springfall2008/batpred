@@ -3161,7 +3161,8 @@ class Output:
             if "hold for car" in status_text:
                 status_icon = "mdi:car"
             elif status_text.startswith("demand"):
-                status_icon = "mdi:house"
+                # "house" is only an alias of the MDI icon "home"; Home Assistant does not resolve aliases, so it would draw nothing (#6606)
+                status_icon = "mdi:home"
             elif status_text.startswith("charg"):
                 status_icon = "mdi:battery-charging"
             elif status_text.startswith("export"):
