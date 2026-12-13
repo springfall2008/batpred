@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import './Popup.css'
 
-// The part of the trigger not cut off by the viewport or by a scrolling or clipping ancestor; null once none is left.
+// The trigger's rect while any of it is inside the viewport and every scrolling or clipping ancestor; null once none is.
 function visibleRect(trigger: HTMLElement, viewport: { left: number, top: number, right: number, bottom: number }) {
   const rect = trigger.getBoundingClientRect()
   let { left, top, right, bottom } = viewport
@@ -16,8 +16,8 @@ function visibleRect(trigger: HTMLElement, viewport: { left: number, top: number
   return rect.right < left || rect.left > right || rect.bottom < top || rect.top > bottom ? null : rect
 }
 
-// Returns false when the trigger has scrolled out of view, so the popup is not left floating.
-function positionPopup(popup: HTMLElement, trigger: HTMLElement) {
+// Returns false when the trigger has scrolled out of view, so the popup is not left floating; shows it only to measure and place it.
+function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible: boolean) => void) {
   const viewport = window.visualViewport
   const left = (viewport?.offsetLeft ?? 0) + 8
   const top = (viewport?.offsetTop ?? 0) + 8
@@ -25,6 +25,7 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement) {
   const bottom = top + (viewport?.height ?? window.innerHeight) - 16
   const anchor = visibleRect(trigger, { left: left - 8, top: top - 8, right: left + width + 8, bottom: bottom + 8 })
   if (!anchor) return false
+  show(true)
   popup.style.maxWidth = `min(var(--popup-width, 320px), ${width}px)`
   const box = popup.getBoundingClientRect()
   const above = anchor.top - box.height - 8
@@ -50,8 +51,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
   // While the trigger is scrolled out of view the popup hides, but stays active so it returns when scrolled back.
   const update = () => {
-    show(true)
-    if (!positionPopup(popup, trigger)) show(false)
+    if (!positionPopup(popup, trigger, show)) show(false)
   }
   const listeners: [EventTarget | null, string, EventListener, boolean?][] = [
     [window, 'scroll', update, true],
@@ -59,8 +59,8 @@ function bindPopup(popup: HTMLSpanElement | null) {
     [window.visualViewport, 'resize', update],
     [window.visualViewport, 'scroll', update],
     [document, 'keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') close() }],
-    // A tap elsewhere closes it even when the trigger cannot take focus.
-    [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }]
+    // A tap elsewhere closes it even when the trigger cannot take focus; capture, as the plan's action control stops pointerdown bubbling.
+    [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }, true]
   ]
   const close = () => {
     if (!active) return

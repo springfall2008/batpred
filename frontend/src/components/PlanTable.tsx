@@ -282,6 +282,7 @@ function RateCell({
 
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const predictedPointerType = useRef('')
 
   useEffect(() => {
     if (!open) {
@@ -451,9 +452,13 @@ function RateCell({
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
                   aria-label="Predicted rate"
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
                   onClick={(event) => {
                     // A tap shows the explanation (Popup opens it) instead of opening the rate editor.
-                    if ((event.nativeEvent as PointerEvent).pointerType !== 'mouse') event.stopPropagation()
+                    // The type comes from pointerdown, as a click is not a PointerEvent in every browser.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
                   }}
                 >
                   <NordPoolIcon />

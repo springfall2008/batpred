@@ -102,3 +102,19 @@ test('a tap toggles the popup, also when the tap focused the trigger, and a tap 
   tapOn({})
   assert.equal(popup.hidden, true)
 })
+
+test('a tap elsewhere is seen in the capture phase, so a control that stops pointerdown bubbling still closes it', () => {
+  const { trigger, document } = setup('below', 100, 100)
+  const added = []
+  const add = document.addEventListener.bind(document)
+  document.addEventListener = (type, listener, capture) => { added.push([type, capture]); add(type, listener, capture) }
+  trigger.dispatchEvent(new Event('focusin'))
+  assert.deepEqual(added.find(([type]) => type === 'pointerdown'), ['pointerdown', true])
+})
+
+test('the predicted-rate icon takes its pointer type from pointerdown, as a click is not a PointerEvent everywhere', () => {
+  const table = readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8')
+  assert.match(table, /onPointerDown=\{\(event\) => \{\s*predictedPointerType\.current = event\.pointerType/)
+  assert.match(table, /if \(predictedPointerType\.current !== 'mouse'\) event\.stopPropagation\(\)/)
+  assert.doesNotMatch(table, /nativeEvent as PointerEvent/)
+})
