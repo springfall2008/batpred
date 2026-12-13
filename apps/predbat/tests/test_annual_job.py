@@ -271,7 +271,9 @@ def test_annual_job(my_predbat):
                 await process.wait()
             await job.cancel()
 
-    asyncio.run(oversized_progress())
+    # A short grace still drives terminate -> timeout -> kill, without spending the real 5 s.
+    with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+        asyncio.run(oversized_progress())
 
     return failed
 
