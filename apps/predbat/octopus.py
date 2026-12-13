@@ -4844,25 +4844,25 @@ class Octopus:
         house, so the prediction's car premium (the car rate above the import rate) is nothing. A free, saving or
         Axle session or a rate override applied after that can take the import rate below the dispatch rate, and
         the whole dispatch rate would then be charged as a premium although today_cost() bills the car at the import
-        rate there. Each such slot is split where the lower rate starts and stops and priced at it, the dispatch rate
-        kept in dispatch_rate so a later cycle prices it from that again. A slot beyond the cap (over_cap) keeps the
-        peak rate, as today_cost() charges it (over_cap_premium()), and a tariff-priced slot is left to
-        reprice_charger_schedule_slots().
+        rate there. Each such slot is split where the lower rate starts and stops and priced at it.
+
+        Only a slot load_octopus_slots() marked with its dispatch_rate is touched: one within the cap, priced at
+        rate_min_base, which load_octopus_slots() sets afresh every cycle, so a session that has ended cannot leave a
+        lower rate behind. A slot beyond the cap (over_cap) keeps the peak rate, as today_cost() charges it
+        (over_cap_premium()), a tariff-priced slot is left to reprice_charger_schedule_slots(), and an uncapped one
+        (octopus_slot_low_rate off) carries no dispatch rate of its own to cap the split at.
         """
         for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
             new_slots = []
             for slot in self.car_charging_slots[car_n]:
-                if not slot.get("octopus", False) or slot.get("tariff_rate", False) or slot.get("over_cap", False) or slot["end"] <= slot["start"]:
+                if "dispatch_rate" not in slot or slot["end"] <= slot["start"]:
                     new_slots.append(slot)
                     continue
-                dispatch_rate = slot.get("dispatch_rate", slot["average"])
-                chunks = self.split_slot_by_rate(slot["start"], slot["end"], slot["kwh"], rate_cap=dispatch_rate)
+                chunks = self.split_slot_by_rate(slot["start"], slot["end"], slot["kwh"], rate_cap=slot["dispatch_rate"])
                 if len(chunks) == 1 and chunks[0][3] == slot["average"]:
                     new_slots.append(slot)
                     continue
-                for new_slot in self.car_slot_parts(slot, chunks):
-                    new_slot["dispatch_rate"] = dispatch_rate
-                    new_slots.append(new_slot)
+                new_slots.extend(self.car_slot_parts(slot, chunks))
             self.car_charging_slots[car_n] = new_slots
 
     def car_slot_parts(self, slot, chunks):
@@ -5160,12 +5160,15 @@ class Octopus:
 
             for chunk_start, chunk_end, chunk_kwh, slot_average, over_cap in chunks:
                 # tariff_rate: reprice_charger_schedule_slots() prices it on this cycle's rates; over_cap: billed at the
-                # peak rate whatever the house pays, so reprice_dispatch_slots_in_sessions() leaves it alone
+                # peak rate whatever the house pays; dispatch_rate: within the cap, so reprice_dispatch_slots_in_sessions()
+                # prices it at a session's lower import rate - set here every cycle, never carried over from the last
                 slot_flags = {}
                 if tariff_rate_slot:
                     slot_flags["tariff_rate"] = True
                 if over_cap:
                     slot_flags["over_cap"] = True
+                elif capped and not tariff_rate_slot:
+                    slot_flags["dispatch_rate"] = slot_average
                 kwh_original = chunk_kwh
                 end_minutes_original = chunk_end
                 start_minutes, end_minutes, kwh = chunk_start, chunk_end, chunk_kwh

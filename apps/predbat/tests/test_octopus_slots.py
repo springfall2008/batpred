@@ -224,7 +224,7 @@ def run_charger_schedule_slot_tests(my_predbat, now_utc, time_format):
 
     # The same slot from Octopus Intelligent (no source) is still one slot at the dispatch rate
     slot_iog = [{"start": start.strftime(time_format), "end": end.strftime(time_format), "energy": -12.0, "location": "AT_HOME"}]
-    expected_iog = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 4, "cost": 48.0, "soc": 0.0, "octopus": True}]
+    expected_iog = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 4, "cost": 48.0, "soc": 0.0, "octopus": True, "dispatch_rate": 4}]
     failed |= run_load_octopus_slot_test("charger_schedule_vs_dispatch", my_predbat, slot_iog, expected_iog, False, 0.0, 0.0, 1.0)
 
     # rate_add_io_slots: a charger schedule changes no rate and marks nothing as a dispatch, planned or completed
@@ -379,7 +379,7 @@ def run_boost_slot_tests(my_predbat, now_utc, time_format):
 
     # The same slot from Octopus Intelligent (smart-charge) is still one slot at the dispatch rate
     slot_iog = [{"start": start.strftime(time_format), "end": end.strftime(time_format), "energy": -12.0, "source": "smart-charge", "location": "AT_HOME"}]
-    expected_iog = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 4, "cost": 48.0, "soc": 0.0, "octopus": True}]
+    expected_iog = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 4, "cost": 48.0, "soc": 0.0, "octopus": True, "dispatch_rate": 4}]
     failed |= run_load_octopus_slot_test("boost_vs_smart_charge", my_predbat, slot_iog, expected_iog, False, 0.0, 0.0, 1.0)
 
     # A BOOST that stays inside one rate band is still one slot, marked tariff_rate
@@ -644,12 +644,6 @@ def run_load_octopus_slots_cases(my_predbat):
             expected_slots5.append({"start": minutes_start - 30, "end": minutes_end, "kwh": 5 * 1.5, "average": slot5_rate, "cost": slot5_rate * 5.0 * 1.5, "soc": 7.5, "octopus": True})
             expected_slots8.append({"start": minutes_start - 30, "end": minutes_end, "kwh": 5 * 1.5, "average": slot5_rate, "cost": slot5_rate * 5.0 * 1.5, "soc": 7.5, "octopus": True})
 
-    # A slot beyond the cap is at the max rate (10) and marked over_cap, so a session cannot lower it (#6759)
-    for expected_list in (expected_slots, expected_slots2, expected_slots3, expected_slots4, expected_slots5, expected_slots7, expected_slots8):
-        for expected_slot in expected_list:
-            if expected_slot["average"] == 10:
-                expected_slot["over_cap"] = True
-
     # Extra test
     start = now_utc - timedelta(minutes=121)
     end = now_utc + timedelta(minutes=25)
@@ -657,6 +651,15 @@ def run_load_octopus_slots_cases(my_predbat):
     minutes_end = int((end - midnight_utc).total_seconds() / 60)
     slots4.append({"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT), "charge_in_kwh": -20, "source": "null", "location": "AT_HOME"})
     expected_slots6.append({"start": minutes_start, "end": minutes_end, "kwh": 20.0, "average": 4, "cost": 20.0 * 4, "soc": 20.0, "octopus": True})
+
+    # A slot beyond the cap is at the max rate (10) and marked over_cap, so a session cannot lower it; one within it
+    # carries its dispatch rate (4), which a session's lower import rate may undercut (#6759)
+    for expected_list in (expected_slots, expected_slots2, expected_slots3, expected_slots4, expected_slots5, expected_slots6, expected_slots7, expected_slots8):
+        for expected_slot in expected_list:
+            if expected_slot["average"] == 10:
+                expected_slot["over_cap"] = True
+            else:
+                expected_slot["dispatch_rate"] = 4
 
     failed |= run_load_octopus_slot_test("test1", my_predbat, slots, expected_slots, False, 2.0, 0.0, 1.0)
 
@@ -666,7 +669,7 @@ def run_load_octopus_slots_cases(my_predbat):
     expected_slots1b[0]["start"] += 15
     seventh = expected_slots1b[6]
     expected_slots1b[6:7] = [
-        {"start": seventh["start"], "end": seventh["start"] + 15, "kwh": 1.25, "average": 4, "cost": 5.0, "soc": 0.0, "octopus": True},
+        {"start": seventh["start"], "end": seventh["start"] + 15, "kwh": 1.25, "average": 4, "cost": 5.0, "soc": 0.0, "octopus": True, "dispatch_rate": 4},
         {"start": seventh["start"] + 15, "end": seventh["end"], "kwh": 3.75, "average": 10, "cost": 37.5, "soc": 0.0, "octopus": True, "over_cap": True},
     ]
     failed |= run_load_octopus_slot_test("test1b", my_predbat, slots2, expected_slots1b, False, 2.0, 0.0, 1.0)
@@ -698,7 +701,7 @@ def run_load_octopus_slots_cases(my_predbat):
     ]
 
     loaded_slots = my_predbat.load_octopus_slots(0, sample_bad, False)
-    expected_loaded = "[{'start': 870, 'end': 900, 'kwh': 1.29, 'average': 4, 'cost': 5.16, 'soc': 1.29, 'octopus': True}, {'start': 900, 'end': 930, 'kwh': 3.17, 'average': 4, 'cost': 12.68, 'soc': 4.46, 'octopus': True}, {'start': 930, 'end': 960, 'kwh': 3.18, 'average': 4, 'cost': 12.72, 'soc': 7.64, 'octopus': True}, {'start': 960, 'end': 990, 'kwh': 3.14, 'average': 4, 'cost': 12.56, 'soc': 10, 'octopus': True}, {'start': 990, 'end': 1050, 'kwh': 7.47, 'average': 4, 'cost': 29.88, 'soc': 10, 'octopus': True}, {'start': 1050, 'end': 1080, 'kwh': 3.0, 'average': 4, 'cost': 12.0, 'soc': 10, 'octopus': True}]"
+    expected_loaded = "[{'start': 870, 'end': 900, 'kwh': 1.29, 'average': 4, 'cost': 5.16, 'soc': 1.29, 'octopus': True, 'dispatch_rate': 4}, {'start': 900, 'end': 930, 'kwh': 3.17, 'average': 4, 'cost': 12.68, 'soc': 4.46, 'octopus': True, 'dispatch_rate': 4}, {'start': 930, 'end': 960, 'kwh': 3.18, 'average': 4, 'cost': 12.72, 'soc': 7.64, 'octopus': True, 'dispatch_rate': 4}, {'start': 960, 'end': 990, 'kwh': 3.14, 'average': 4, 'cost': 12.56, 'soc': 10, 'octopus': True, 'dispatch_rate': 4}, {'start': 990, 'end': 1050, 'kwh': 7.47, 'average': 4, 'cost': 29.88, 'soc': 10, 'octopus': True, 'dispatch_rate': 4}, {'start': 1050, 'end': 1080, 'kwh': 3.0, 'average': 4, 'cost': 12.0, 'soc': 10, 'octopus': True, 'dispatch_rate': 4}]"
     if str(loaded_slots) != expected_loaded:
         print("ERROR: Loaded slots should be {}\ngot {}".format(expected_loaded, loaded_slots))
         failed = True
@@ -715,7 +718,7 @@ def run_load_octopus_slots_cases(my_predbat):
     active_start = midnight_utc + timedelta(minutes=my_predbat.minutes_now - 30)
     active_end = midnight_utc + timedelta(minutes=my_predbat.minutes_now + 60)
     slot_active_zero = [{"start": active_start.strftime(TIME_FORMAT), "end": active_end.strftime(TIME_FORMAT), "charge_in_kwh": 0, "source": "null", "location": "AT_HOME"}]
-    expected_active_zero = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 5.0, "average": 4, "cost": 20.0, "soc": 0.0, "octopus": True}]
+    expected_active_zero = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 5.0, "average": 4, "cost": 20.0, "soc": 0.0, "octopus": True, "dispatch_rate": 4}]
     failed |= run_load_octopus_slot_test("zero_kwh_active", my_predbat, slot_active_zero, expected_active_zero, False, 0.0, 0.0, 1.0)
 
     # Fully-past slot with chargeKwh = 0: still dropped (end is before minutes_now)
