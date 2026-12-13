@@ -1195,6 +1195,7 @@ def test_sigenergy_automatic_config_maps_dc_charger_energy(my_predbat):
     api.systems = {"SIG001": {"systemName": "Home"}}
     api.history_totals = {"SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34, "TO_EVAC": 0.0}}
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"], "DC only: got {}".format(api.set_args.get("car_charging_energy"))
@@ -1209,6 +1210,7 @@ def test_sigenergy_automatic_config_maps_dc_charger_energy(my_predbat):
         "SIG003": {"TO_LOAD": 50.0},
     }
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     expected = [
@@ -1228,6 +1230,7 @@ def test_sigenergy_automatic_config_maps_dc_charger_energy(my_predbat):
     api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
     api.args["car_charging_energy"] = "sensor.my_charger_energy"
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert "car_charging_energy" not in api.set_args, api.set_args.get("car_charging_energy")
