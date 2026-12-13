@@ -11,6 +11,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    # Release tags too, for release-bundle-check. GitHub ignores the paths filter for tag pushes
+    tags: ["v*"]
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-build.yml"
@@ -25,11 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The merge commit and its first parent (the base), to see which files the PR changes
-          fetch-depth: 2
+          # Full history, so the diff below finds the merge base even when GitHub has no merge ref for the PR
+          fetch-depth: 0
       - name: Check the PR does not change the generated frontend files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          changed=$(git diff --name-only HEAD^1 HEAD -- 'apps/predbat/predbat_ui*')
+          changed=$(git diff --name-only "$BASE_SHA"...HEAD -- 'apps/predbat/predbat_ui*')
           if [ -n "$changed" ]; then
             echo "This PR changes generated Modern UI files:"
             echo "$changed"
@@ -100,7 +104,9 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: rebuild Modern UI bundle"
+          # [skip ci]: a push made with UI_BUNDLE_TOKEN would otherwise start every push-to-main workflow
+          # again (the quick test suite, the kernel build) for a commit that changes only generated files
+          git commit -m "chore: rebuild Modern UI bundle [skip ci]"
           # A commit that landed on main during the build: put this one on top. A frontend change in
           # it starts its own run, queued behind this one, which rebuilds from it
           for attempt in 1 2 3; do
@@ -110,3 +116,31 @@ jobs:
             git pull --rebase origin main
           done
           exit 1
+
+  # A release tagged in the couple of minutes between a frontend merge and its rebuild commit would
+  # ship the previous UI, because the add-on and the updater install the tag's tree as it is. Fail
+  # loudly so the release can be re-tagged once the rebuild commit has landed.
+  release-bundle-check:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Check the tagged bundle matches its source
+        run: |
+          git add -A -N -- 'apps/predbat/predbat_ui*'
+          if ! git diff --exit-code --stat -- 'apps/predbat/predbat_ui*'; then
+            echo "::error::This tag's Modern UI bundle is out of date with frontend/. Wait for the 'chore: rebuild Modern UI bundle' commit on main, then tag again."
+            exit 1
+          fi
