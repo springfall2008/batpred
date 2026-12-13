@@ -41,6 +41,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
   const trigger = popup.parentElement
   let active = false
   let pointerType = ''
+  let wasOpen = false
   const show = (visible: boolean) => {
     if (visible === !popup.hidden) return
     popup.hidden = !visible
@@ -79,10 +80,15 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
   const press = (event: PointerEvent) => {
     pointerType = event.pointerType
+    wasOpen = active
   }
-  // A tap opens it too, for triggers such as icons inside a button that never take focus.
+  // A tap toggles it, so triggers that never take focus (an icon inside a button, a button on iOS) still open it.
+  // It checks the state from before the tap, as focusing the trigger during the tap may already have opened it.
   const tap = () => {
-    if (pointerType && pointerType !== 'mouse') open()
+    if (pointerType && pointerType !== 'mouse') {
+      if (wasOpen) close()
+      else open()
+    }
   }
   const leave = () => {
     if (!trigger.matches(':hover, :focus-within')) close()

@@ -61,7 +61,8 @@ test('a touch tap does not open on hover, but focus still does', () => {
 test('the Config page help renders through Popup, not a clipped ::after', () => {
   const page = readFileSync(new URL('../src/pages/ConfigPage.tsx', import.meta.url), 'utf8')
   const css = readFileSync(new URL('../src/pages/ConfigPage.css', import.meta.url), 'utf8')
-  assert.match(page, /<Popup className="config-help-popup">\{item\.description\}<\/Popup>/)
+  assert.match(page, /\{item\.description && <button type="button" className="config-help" aria-label=\{`Help for \$\{item\.friendly_name\}`\} aria-describedby=\{`config-help-\$\{item\.name\}`\}>/)
+  assert.match(page, /<Popup id=\{`config-help-\$\{item\.name\}`\} className="config-help-popup">\{item\.description\}<\/Popup>/)
   assert.doesNotMatch(page, /data-tooltip/)
   assert.doesNotMatch(css, /config-help::after/)
 })
@@ -79,14 +80,22 @@ test('scrolling the trigger out of view hides the popup until it scrolls back', 
   assert.equal(popup.hidden, false)
 })
 
-test('a tap opens a trigger that cannot take focus, and a tap elsewhere closes it', () => {
+test('a tap toggles the popup, also when the tap focused the trigger, and a tap elsewhere closes it', () => {
   const { popup, trigger, document } = setup('below', 100, 100)
+  const tap = (focus) => {
+    trigger.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch' }))
+    if (focus) trigger.dispatchEvent(new Event('focusin'))
+    trigger.dispatchEvent(new Event('click'))
+  }
   trigger.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'mouse' }))
   trigger.dispatchEvent(new Event('click'))
   assert.equal(popup.hidden, true, 'a mouse click leaves it to hover')
-  trigger.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch' }))
-  trigger.dispatchEvent(new Event('click'))
-  assert.equal(popup.hidden, false)
+  tap(true)
+  assert.equal(popup.hidden, false, 'focus opened it and the same tap keeps it open')
+  tap(false)
+  assert.equal(popup.hidden, true, 'a second tap closes it')
+  tap(false)
+  assert.equal(popup.hidden, false, 'a trigger that never takes focus opens on a tap')
   const tapOn = (target) => document.dispatchEvent(Object.defineProperty(new Event('pointerdown'), 'target', { value: target }))
   tapOn(trigger)
   assert.equal(popup.hidden, false, 'a tap on the trigger keeps it open')
