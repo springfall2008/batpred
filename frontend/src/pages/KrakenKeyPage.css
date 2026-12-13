@@ -1,0 +1,13 @@
+.kraken-page { max-width: 52rem; margin: 0 auto; color: var(--color-text); }
+.kraken-page h1 { font-size: 1.5rem; }
+.kraken-page p, .kraken-page li { line-height: 1.5; }
+.kraken-page label:not(.kraken-confirm) { display: block; margin: 1rem 0 .4rem; font-weight: 600; }
+.kraken-page textarea, .kraken-page select, .kraken-page input:not([type='checkbox']) { box-sizing: border-box; padding: .65rem; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); font: inherit; }
+.kraken-page textarea { width: 100%; min-height: 6rem; font-family: monospace; }
+.kraken-page input:not([type='checkbox']) { width: 100%; }
+.kraken-page button { margin: .75rem 0; padding: .55rem .9rem; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); cursor: pointer; }
+.kraken-page button:disabled { opacity: .5; cursor: not-allowed; }
+.kraken-result { margin-top: 1rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); }
+.kraken-result pre { padding: .75rem; overflow-wrap: anywhere; white-space: pre-wrap; background: var(--color-bg); }
+.kraken-confirm { display: block; }
+.kraken-error { color: var(--color-danger); }

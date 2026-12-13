@@ -123,7 +123,13 @@ def _src(records, **options):
         "keep_user_settings": frozenset(options.get("keep_user_settings", ())),
         "include_pv_only": options.get("include_pv_only", False),
         "reset_settings": frozenset(options.get("reset_settings", ())),
+        "match_account_ids": options.get("match_account_ids", False),
     }
+
+
+def _account_src(records, **options):
+    """A gecloud source of records that opts in to slot takeover by account id (match_account_ids), as SolaX and Enphase do."""
+    return _src(records, match_account_ids=True, **options)
 
 
 def _rw(entity_id):
@@ -202,6 +208,103 @@ def test_build_takeover():
     again, w = build_bindings(apps, copy.deepcopy(apps), [_src([_rec("CE1111G111")])], b)
     assert again == b and w == ["Inverter slot 0: gecloud inverter ce1111g111 is also configured manually in apps.yaml - discovery is taking over this slot"], (again, w)
     print("PASS: takeover of a matching manual slot")
+    return 0
+
+
+def _account_rec(serial, account_id, entities=None):
+    """A cloud record for serial whose account_ids name account_id (an Enphase site, a SolaX plant), its entities named by the account."""
+    record = _rec(serial, entities or {"charge_rate": _rw("number.predbat_cloud_{}_charge_rate".format(account_id))})
+    record["account_ids"] = {"site_id": account_id}
+    return record
+
+
+def test_build_takeover_by_account_id():
+    """A manual slot naming a record's account id (and no serial) is taken over, warned as an account id, and stays so across passes."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    record = _account_rec("122530006866", "4815162")
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src([record])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == ["Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    results, args = _passes(apps, [_account_src([record])])
+    for again, warnings, _ in results:
+        assert _layout(again) == [("discovered", "gecloud:122530006866", 0)], _layout(again)
+    assert args["num_inverters"] == 1 and args["inverter_type"] == ["GEC"], args
+    print("PASS: takeover by account id")
+    return 0
+
+
+def test_build_account_id_shared_by_two_records_does_not_match():
+    """An account id two records share names neither device, so the manual slot that names it is left alone."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    records = [_account_rec("aa1111aa11", "4815162", {"charge_rate": _rw("number.a_rate")}), _account_rec("bb2222bb22", "4815162", {"charge_rate": _rw("number.b_rate")})]
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src(records)], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:aa1111aa11", 1), ("discovered", "gecloud:bb2222bb22", 2)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: a shared account id does not match")
+    return 0
+
+
+def test_build_short_account_id_does_not_match():
+    """An account id shorter than MIN_SERIAL_LENGTH is too likely to occur by chance and never matches."""
+    apps = _manual_apps("number.predbat_cloud_12345_charge_rate", types=["CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src([_account_rec("122530006866", "12345")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    print("PASS: a short account id does not match")
+    return 0
+
+
+def test_build_two_account_id_slots_one_device():
+    """Two manual slots both name the device by its account id (a saved cloud copy twice): slot 0 is taken over, slot 1 cleared, naming the account id."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.predbat_cloud_4815162_charge_rate", types=["CloudType", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names account id 4815162, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: two account id slots are one device")
+    return 0
+
+
+def test_build_account_id_inside_a_longer_number_does_not_match():
+    """An account id must stand alone in an entity id: inside another device's longer number (a 10-digit serial) it names nothing.
+
+    Without that, site 220712 took over a Sunsynk slot whose serial 2207120345 contains it, and then cleared the real slot.
+    """
+    apps = _manual_apps("number.ss_2207120345_charge_limit", "number.predbat_cloud_220712_charge_rate", types=["SunsynkHA", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src([_account_rec("122530006866", "220712")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    assert w == ["Inverter slot 1: gecloud account id 220712 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    print("PASS: an account id inside a longer number does not match")
+    return 0
+
+
+def test_build_account_id_and_serial_slots_one_device():
+    """Two manual slots name the device, slot 0 by account id and slot 1 by serial: the lowest is taken over and the other cleared."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.local_122530006866_charge_rate", types=["CloudType", "Local"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_account_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names 122530006866, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: account id and serial slots are one device")
+    return 0
+
+
+def test_build_account_id_needs_the_source_option():
+    """A source that does not opt in to match_account_ids never takes a slot over by account id: the manual slot is kept and the device takes a slot of its own.
+
+    A component's account_ids join slot matching only when it says its entities are named by them (SolaX plants, Enphase sites); a
+    station id from a component whose entities carry the serial could otherwise take over an unrelated slot.
+    """
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    record = _account_rec("122530006866", "4815162")
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([record])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    assert all("account_ids" not in entry for entry in b["inverters"]), b["inverters"]
+    print("PASS: account-id takeover needs the source option")
     return 0
 
 
@@ -828,6 +931,22 @@ def test_replay_shortens_long_list():
     return 0
 
 
+def test_replay_trailing_unbound_slot_keeps_list_length():
+    """The last slot's record binds no soc_max and apps.yaml gives none: the list still has an entry for every slot, None at the last.
+
+    Index writes alone left it one short (["sensor.a_capacity"] for two inverters), so inverter 1 read past its end and
+    logged "Out of range index" every cycle. A second pass writes nothing.
+    """
+    records = [_rec("a11111", {"charge_rate": _rw("number.a_rate"), "soc_max": _ro("sensor.a_capacity")}), _rec("b22222", {"charge_rate": _rw("number.b_rate")})]
+    b, args = _bind({}, records, args={})
+    _apply(b, {}, args)
+    assert args["num_inverters"] == 2 and args["soc_max"] == ["sensor.a_capacity", None], args
+    again, _ = build_bindings({}, args, [_src(records)], b)
+    assert _apply(again, {}, args) == [], args
+    print("PASS: a trailing unbound slot keeps the list as long as the slot count")
+    return 0
+
+
 def test_replay_tuning_untouched():
     """inverter_battery_rate_min at the discovered slot is neither read nor written."""
     apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
@@ -1034,9 +1153,10 @@ def test_replay_hole_cleared():
     b, args = _bind(apps, [_rec("gw1111g111", {"charge_rate": _rw("number.gw_rate")}, serials=["ce1111g111", "ce2222g222"])])
     assert _layout(b) == [("discovered", "gecloud:gw1111g111", 0), ("free", None, 1), ("manual", None, 2)], _layout(b)
     written = _apply(b, apps, args)
-    assert written == [("battery_power_invert", 0), ("charge_rate", None), ("grid_power_invert", 0), ("inverter_type", None), ("load_power_invert", 0), ("pv_power", 0)], written
+    # Lists whose later slots have no entry are written whole, so every list is as long as the slot count
+    assert written == [("battery_power_invert", None), ("charge_rate", None), ("grid_power_invert", None), ("inverter_type", None), ("load_power_invert", None), ("pv_power", None)], written
     assert args["charge_rate"] == ["number.gw_rate", None, "number.givtcp_sa9999s999_charge_rate"] and args["inverter_type"] == ["GEC", None, "GE"], args
-    assert args["pv_power"] == [0] and args["num_inverters"] == 3, args
+    assert args["pv_power"] == [0, None, None] and args["battery_power_invert"] == [False, None, None] and args["num_inverters"] == 3, args
     print("PASS: hole cleared")
     return 0
 
@@ -1707,6 +1827,46 @@ def test_replay_unbound_single_value_is_inverter_zeros():
     return 0
 
 
+def _site_temp_source(**options):
+    """One record binding charge_rate and the site setting battery_temperature_history (sensor.rec_temp)."""
+    temp = {"entity_id": "sensor.rec_temp", "access": "r"}
+    return _src([_rec("a11111", {"charge_rate": _rw("number.a_rate"), "battery_temperature_history": temp})], **options)
+
+
+def test_kept_site_setting_yields_to_apps_yaml():
+    """A site setting the source keeps, and apps.yaml gives a value, is not decided: args keep the user's value."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    desired = desired_args(bindings, apps, args)
+    assert "battery_temperature_history" not in desired, desired.get("battery_temperature_history")
+    _apply(bindings, apps, args)
+    assert args["battery_temperature_history"] == "sensor.mine", args["battery_temperature_history"]
+    print("PASS: a kept site setting yields to apps.yaml")
+    return 0
+
+
+def test_site_setting_written_when_not_kept():
+    """A site setting the source does not keep is written from the record whatever apps.yaml gives."""
+    source = _site_temp_source()
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    assert desired_args(bindings, apps, args)["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a site setting not kept is written from the record")
+    return 0
+
+
+def test_kept_site_setting_written_when_apps_yaml_has_none():
+    """A kept site setting that apps.yaml does not give is written from the record."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    bindings, _ = build_bindings({}, {}, [source], None)
+    assert desired_args(bindings, {}, {})["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a kept site setting with no user value is written from the record")
+    return 0
+
+
 def test_unbound_setting_keeps_user_value_by_default():
     """With no source option, a per-inverter setting the record does not bind keeps the user's value: a list entry per slot, a single value at slot 0."""
     source = _src([_rec("a11111"), _rec("b11111")])
@@ -1807,6 +1967,13 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_nothing()
     failures += test_build_manual_plus_discovered()
     failures += test_build_takeover()
+    failures += test_build_takeover_by_account_id()
+    failures += test_build_account_id_shared_by_two_records_does_not_match()
+    failures += test_build_short_account_id_does_not_match()
+    failures += test_build_account_id_and_serial_slots_one_device()
+    failures += test_build_account_id_needs_the_source_option()
+    failures += test_build_account_id_inside_a_longer_number_does_not_match()
+    failures += test_build_two_account_id_slots_one_device()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()
@@ -1832,6 +1999,9 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
     failures += test_replay_unbound_single_value_is_inverter_zeros()
+    failures += test_kept_site_setting_yields_to_apps_yaml()
+    failures += test_site_setting_written_when_not_kept()
+    failures += test_kept_site_setting_written_when_apps_yaml_has_none()
     failures += test_unbound_setting_keeps_user_value_by_default()
     failures += test_unbound_power_sensor_keeps_its_invert()
     failures += test_reset_setting_cleared_unless_the_record_binds_it()
@@ -1852,6 +2022,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_clears_unbound()
     failures += test_replay_clear_entry_whole_value()
     failures += test_replay_shortens_long_list()
+    failures += test_replay_trailing_unbound_slot_keeps_list_length()
     failures += test_replay_tuning_untouched()
     failures += test_replay_written_tuning_from_the_record()
     failures += test_replay_written_tuning_user_wins()

@@ -66,11 +66,13 @@ class MockBase:
         self.had_errors = False
         self.components = None
         self.num_cars = 0
-        # As reset() leaves them: no car force-held off by a charger, and none a charger can hold (see car_charger_control.py)
+        # As reset() leaves them: no car force-held off by a charger, and none a guest's (see car_charger_control.py)
         self.car_force_hold_until = {}
-        self.car_force_holdable = {}
+        self.car_charging_guest = {}
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
+        # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)
+        self.load_reading_at = {}
         self.currency_symbols = "£p"
         self.arg_errors = {}
         self.args = {key: value for key, value in kwargs.items() if value is not None}
