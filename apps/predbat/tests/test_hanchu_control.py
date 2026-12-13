@@ -1611,10 +1611,11 @@ def test_hanchu_run_defers_startup_when_telemetry_fails():
 
     automatic_config() runs on the first cycle ALONE, so a first cycle without telemetry would map
     only the args backed by cached values and permanently skip soc_max and the energy args; run()
-    returns False to leave ComponentBase's first flag set so the startup path is retried.
+    returns False to leave ComponentBase's first flag set so the startup path is retried. automatic is
+    on so the inverter_type check below can fail: with it off run() would never call automatic_config().
     """
     failed = False
-    client = MockHanchu()
+    client = MockHanchu(automatic=True)
     responses = full_cycle_responses()
     responses[4] = (200, envelope(data=None, success=False, code=500, msg="device offline"))
     with patched_session(responses):
