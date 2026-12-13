@@ -11,8 +11,12 @@
 
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from ha import run_async
 from output import split_status_warning
+from web import WebInterface
 
 
 class FakeComponent:
@@ -699,6 +703,38 @@ def test_component_health_status(my_predbat):
             failed = 1
         else:
             print("OK: LoadML failure outside calculation still fails the run status")
+
+        # An exited task can indicate a failure or expected teardown.
+        my_predbat.components = FakeComponents({"octopus": False})
+        for requested, stopping, fatal, expect_error in (
+            (True, True, False, False),
+            (False, False, False, True),
+            (True, False, False, True),
+            (False, True, True, True),
+            (True, True, True, True),
+        ):
+            with (
+                patch.object(my_predbat, "restart_requested", False, create=True),
+                patch.multiple(my_predbat, stop_thread=stopping, fatal_error=fatal),
+                patch.object(my_predbat, "record_status") as record_status,
+                patch.object(my_predbat, "dashboard_item") as dashboard_item,
+            ):
+                if requested:
+                    handler = SimpleNamespace(base=my_predbat, log=my_predbat.log)
+                    assert run_async(WebInterface.html_restart(handler, None)).status == 200
+                my_predbat.record_final_run_status("Idle", "")
+                record_status.assert_called_once()
+                if expect_error:
+                    assert "Octopus Energy Direct" in record_status.call_args.args[0]
+                    assert record_status.call_args.kwargs["had_errors"]
+                    assert record_status.call_args.kwargs["notify"]
+                    assert dashboard_item.call_args.kwargs["state"] == "off"
+                else:
+                    assert record_status.call_args.args == ("Idle",)
+                    assert not record_status.call_args.kwargs.get("had_errors", False)
+                    assert not record_status.call_args.kwargs["notify"]
+                    dashboard_item.assert_not_called()
+                assert my_predbat.fatal_error == fatal
 
         # --- Pre-existing error takes precedence, and is not overwritten by the component check ---
         my_predbat.had_errors = True

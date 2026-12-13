@@ -380,6 +380,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Per-car charging reading from the last fetch cycle; empty until the first one, which the web UI can poll before
         self.car_charging_now_state = []
         self.fatal_error = False
+        self.restart_requested = False
         self.components = None
         self.CONFIG_ITEMS = copy.deepcopy(CONFIG_ITEMS)
         self.apply_currency_scale()
@@ -1370,10 +1371,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
     def record_final_run_status(self, status, status_extra):
         """
         Publish the component health dashboard item and record the final run status for this cycle.
-        Any component that is active but not alive fails the run, even if the plan itself computed successfully.
+        Skip the health check during an intentional restart, when component tasks are being stopped.
         """
+        restarting = self.stop_thread and self.restart_requested and not self.fatal_error
         failed_components = []
-        if self.components:
+        if self.components and not restarting:
             all_components = self.components.get_all()
             active_components = self.components.get_active()
             error_count = 0
@@ -1442,7 +1444,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.record_status(
                 status,
                 debug="best_charge_limit={} best_charge_window={} best_export_limit= {} best_export_window={}".format(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best),
-                notify=True,
+                notify=not restarting,
                 extra=status_extra,
             )
 

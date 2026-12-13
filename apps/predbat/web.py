@@ -7711,11 +7711,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
     async def html_restart(self, request):
         """
-        Handle restart request by setting fatal_error to trigger restart
+        Request a restart through the standalone loop.
         """
         try:
             self.log("Restart requested from web interface")
-            self.base.fatal_error = True
+            self.base.restart_requested = True
             return web.json_response({"success": True, "message": "Restart initiated"})
         except Exception as e:
             self.log(f"ERROR: Failed to initiate restart: {str(e)}")
