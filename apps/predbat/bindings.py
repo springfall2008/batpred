@@ -334,7 +334,8 @@ def _discovered_entry(source, record):
     rest_url = _record_rest_url(record)
     if rest_url is not None:
         entry["rest_url"] = rest_url
-    accounts = _record_account_ids(record)
+    # Only a source whose entities are named by its account ids (match_account_ids) carries them into slot matching
+    accounts = _record_account_ids(record) if source.get("match_account_ids") else []
     if accounts:
         entry["account_ids"] = accounts
     extras = _record_extra_entities(record)
@@ -637,7 +638,8 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     """Return (bindings, warnings) for the apps.yaml snapshot, live args, the opted-in sources and the previous bindings. Writes nothing.
 
     sources: one dict per opted-in component, {"name", "records", "skip_settings", "keep_user_settings",
-    "include_pv_only", "reset_settings"}. A per-inverter setting the record does not bind keeps the user's own value at
+    "include_pv_only", "reset_settings", "match_account_ids"}; with match_account_ids a manual slot naming one of the
+    source's account ids (unique to one record) is taken over as if it named the serial. A per-inverter setting the record does not bind keeps the user's own value at
     that slot (from scan_args), unless it is one of the source's reset_settings, which is cleared (_fill_user_fallbacks()).
     previous: the bindings the last call returned, or None. A record previous placed
     keeps its slot. A source that reports no driven record, or is absent from sources, keeps every slot
@@ -700,12 +702,16 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
             previous_serial_slots.setdefault(serial, entry["slot"])
 
     candidate_serials = sorted({serial for _, record in fresh for serial in _record_serials(record)} | {serial for entry in retained for serial in entry.get("serials", [])})
-    # An account id names one device only when one record carries it: an account shared by several devices names none of them
+    # An account id names one device only when one record carries it: an account shared by several devices names none of them.
+    # Every record counts towards that, but only a source that opted in to match_account_ids (its entities are named by the
+    # account, not a serial) offers its ids for matching: another component's station id would only risk a false takeover
     account_owners = {}
     for device_id, accounts in [(record["device_id"], _record_account_ids(record)) for _, record in fresh] + [(entry["device_id"], entry.get("account_ids") or []) for entry in retained]:
         for account in accounts:
             account_owners.setdefault(account, set()).add(device_id)
-    candidate_accounts = sorted(account for account, owners in account_owners.items() if len(owners) == 1)
+    offered = {account for source, record in fresh if source.get("match_account_ids") for account in _record_account_ids(record)}
+    offered |= {account for entry in retained for account in entry.get("account_ids") or []}
+    candidate_accounts = sorted(account for account, owners in account_owners.items() if len(owners) == 1 and account in offered)
     slots = _manual_entries(apps_yaml, args, args if scan_args is None else scan_args, candidate_serials, candidate_accounts)
     slots.extend(_free_entry(index) for index in range(len(slots), MAX_INVERTERS))
 
@@ -963,9 +969,13 @@ def _entry_writes(desired, live):
     """The indices to write one at a time to turn a live list into desired, or None when it takes one whole-value write.
 
     A whole-value write is needed when live is not a list, is longer than desired, or an entry must become
-    None: set_arg(setting, None, index) would delete the whole key.
+    None: set_arg(setting, None, index) would delete the whole key. It is also needed when live is shorter and desired
+    ends in None: an index write pads only up to the index it sets, so the list would stay short of the slot count and
+    the last inverter would read past its end ("Out of range index", every cycle).
     """
     if not isinstance(live, list) or len(live) > len(desired):
+        return None
+    if len(live) < len(desired) and desired and desired[-1] is None:
         return None
     changed = [index for index, value in enumerate(desired) if slot_value(live, index) != value]
     return None if any(desired[index] is None for index in changed) else changed
