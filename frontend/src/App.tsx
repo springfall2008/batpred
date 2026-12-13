@@ -448,6 +448,8 @@ function App() {
      * Status is live operational data.
      */
     const statusTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchStatus().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -459,6 +461,8 @@ function App() {
      * The plan changes less frequently.
      */
     const planTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPlan().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -470,6 +474,8 @@ function App() {
      * Power Flow is live data.
      */
     const powerFlowTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPowerFlow().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -478,8 +484,9 @@ function App() {
     }, 5000)
 
     /*
-     * Browsers throttle timers in hidden tabs, so poll at once when the
-     * tab comes back rather than showing stale data until the next tick.
+     * The timers skip their polls while the tab is hidden, so a forgotten
+     * background tab doesn't keep Predbat busy. Poll at once when the tab
+     * comes back rather than showing stale data until the next tick.
      */
     function refreshOnVisible() {
       if (!document.hidden) {

@@ -37,7 +37,7 @@ Some views reload themselves to stay current: Config, Discovery and Components e
 They only reload while the browser tab is visible, and first check that Predbat answers.
 If it doesn't (usually because the Home Assistant session ended while the tab was in the background), the page stays as it is and shows **Predbat could not be reached** with a **Reload** button.
 Click **Reload** to reload the whole Home Assistant page, which starts a new session; the page also reloads by itself once Predbat answers again.
-The modern interface shows the same **Reload** button on its warning when it can't refresh its data.
+The modern interface shows the same **Reload** button on its warning when it can't refresh its data. It also stops polling Predbat while its tab is hidden, and refreshes as soon as you return to it.
 
 ### Dash View
 
