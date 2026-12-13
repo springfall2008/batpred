@@ -77,6 +77,8 @@ test('the Plan column help is a labelled button described by its Popup', () => {
   assert.match(table, /<button type="button" className="plan-tooltip-trigger" aria-label=\{`Help for \$\{label\}`\} aria-describedby=\{helpId\}>/)
   assert.match(table, /<Popup id=\{helpId\}>\{help\}<\/Popup>/)
   assert.doesNotMatch(table, /tabIndex=\{0\} aria-label=\{help\}/)
+  // The icon and short mobile label are visual only, so the column is named once by its full label.
+  assert.equal(table.match(/className=\{\['plan-column-(?:icon|label-mobile)'[^\n]*\n\s*aria-hidden="true"/g)?.length, 2)
 })
 
 test('scrolling the trigger out of view hides the popup until it scrolls back', () => {

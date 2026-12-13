@@ -1323,19 +1323,20 @@ function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHea
       {icon && (
         <span
           className={['plan-column-icon', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          role="img"
-          aria-label={mobileName}
+          aria-hidden="true"
           title={mobileName}
         >
           <FontAwesomeIcon icon={icon} aria-hidden="true" />
         </span>
       )}
 
+      {/* The full label names the column for screen readers at every width; the icon and short label are visual only. */}
       <span className="plan-column-label">{label}</span>
 
       {!icon && (
         <span
           className={['plan-column-label-mobile', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
+          aria-hidden="true"
           title={mobileName}
         >
           {mobileName}
