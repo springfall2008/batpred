@@ -150,6 +150,7 @@ from tests.test_saving_session import (
     test_octopus_free_session_null_code,
     test_kraken_flextras_free_electricity,
     test_saving_session_notify_config,
+    test_saving_session_malformed_first_joined_event,
     test_saving_session_default_rate,
     test_saving_session_axle_conflict,
     test_saving_session_join_service_fallback,
@@ -163,6 +164,10 @@ from tests.test_saving_session import (
     test_templates_do_not_watch_octopus_saving_session,
     test_saving_session_select_entity_join_defers_notify,
     test_saving_session_zero_octopoints_joined_is_free_slot,
+    test_saving_session_legacy_html_fallback,
+    test_saving_session_flexibility_api_payload,
+    test_saving_session_fetch_fallback_and_malformed,
+    test_saving_session_load_slot_injection,
 )
 from tests.test_secrets import run_secrets_tests
 from tests.test_env_config import run_env_config_tests
@@ -985,6 +990,7 @@ def main():
         ("octopus_free_session_null_code", test_octopus_free_session_null_code, "Octopus free-session code: null acceptance test (issue #4835)", False),
         ("kraken_flextras_free_electricity", test_kraken_flextras_free_electricity, "EDF Flextras booked hours priced at 0p via octopus_free_electricity", False),
         ("saving_session_notify", test_saving_session_notify_config, "Saving session notification config tests", False),
+        ("saving_session_malformed_first_joined_event", test_saving_session_malformed_first_joined_event, "Malformed first joined event is logged and skipped, not fatal (except handler formats raw values)", False),
         ("saving_session_default_rate", test_saving_session_default_rate, "Saving session default rate injection test", False),
         ("saving_session_axle_conflict", test_saving_session_axle_conflict, "Saving session Axle conflict avoidance test (issue #4120)", False),
         ("saving_session_join_service_fallback", test_saving_session_join_service_fallback, "Saving session join service fallback test (issue #4548 point 3)", False),
@@ -998,6 +1004,10 @@ def main():
         ("templates_no_saving_session_watch", test_templates_do_not_watch_octopus_saving_session, "apps.yaml templates and docs do not watch octopus_saving_session or car_charging_soc (issue #6106)", False),
         ("saving_session_select_entity_join_defers_notify", test_saving_session_select_entity_join_defers_notify, "Select-entity join defers the joined notification test (issue #4593)", False),
         ("saving_session_zero_octopoints_free_slot", test_saving_session_zero_octopoints_joined_is_free_slot, "Joined zero octopoints session becomes a free import slot test (issue #4851)", False),
+        ("saving_session_legacy_html_fallback", test_saving_session_legacy_html_fallback, "Legacy HTML fallback for free sessions (download_octopus_free_legacy/create_free_session_simple)", False),
+        ("saving_session_flexibility_api_payload", test_saving_session_flexibility_api_payload, "Flexibility API payload branches in get_saving_session_data (null reward, unparseable dates, free events)", False),
+        ("saving_session_fetch_fallback_and_malformed", test_saving_session_fetch_fallback_and_malformed, "fetch_octopus_sessions legacy entity fallback and malformed joined times", False),
+        ("saving_session_load_slot_injection", test_saving_session_load_slot_injection, "load_saving_slot rate-injection defensive branches", False),
         ("alert_feed", test_alert_feed, "Alert feed tests", False),
         ("fox_api", run_fox_api_tests, "Fox API tests", False),
         ("tou_schedule", run_tou_schedule_tests, "Shared TOU slot programme tests", False),
