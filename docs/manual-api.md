@@ -222,10 +222,10 @@ sequence:
         {% set start = start_time if start_time is defined else '???' %}
         {% set duration = (run_duration | float ) if run_duration is defined else '???' %}
         {% set dow = "" if day_of_week is not defined or day_of_week == "Default" else ("%s " | format(day_of_week[:3])) %}
-        {% if mode == '???' or start == '???' %} 
+        {% if mode == '???' or start == '???' %}
           {{ "???" }}
         {% else %}
-          {% set time = ':'.join((start_time).split(':')[:2]) %} 
+          {% set time = ':'.join((start_time).split(':')[:2]) %}
           {% if duration != '???' %}
             {{ "%s?enabled=true&start_time=%s%s&duration=%.2f" | format(mode, dow, time, duration) }}
           {% else %}
