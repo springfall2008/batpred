@@ -126,6 +126,35 @@ def _test_fetch_agilepredict_band(my_predbat):
     return failed
 
 
+def _test_fetch_slot_band(my_predbat):
+    """
+    Through the real fetch_sensor_data(): low / high keys on a metric_spot_import sensor's slots become the import
+    range, scaled like the price, and a rate override on one slot removes its range. The same sensor read through
+    metric_octopus_import gives the same range.
+    """
+    entity = "sensor.spot_band_test"
+    ha = my_predbat.ha_interface
+    slots = []
+    for slot in range(4):
+        start = my_predbat.midnight_utc + timedelta(minutes=slot * 30)
+        slots.append({"start": start.isoformat(), "end": (start + timedelta(minutes=30)).isoformat(), "value": 0.30, "low": 0.25, "high": 0.45})
+    ha.dummy_items[entity] = {"state": "on", "raw_today": slots}
+    override = [{"start": "01:00:00", "end": "01:30:00", "rate": 5.0}]
+    failed = False
+    try:
+        for arg in ("metric_spot_import", "metric_octopus_import"):
+            args = {"load_today": "sensor.load_today_test", arg: entity, "rates_import_override": override, "futurerate_agilepredict": False}
+            _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=("rate_import", "rate_import_band"))
+            band = watched["rate_import_band"]
+            failed |= _check(arg + " slot range", band.get(0), (25.0, 45.0))
+            failed |= _check(arg + " last slot range", band.get(119), (25.0, 45.0))
+            failed |= _check(arg + " overridden slot rate", watched["rate_import"].get(60), 5.0)
+            failed |= _check(arg + " overridden slot has no range", 60 in band, False)
+    finally:
+        ha.dummy_items.pop(entity, None)
+    return failed
+
+
 def _test_publish_range(my_predbat):
     """publish_rates() puts the range on the import sensor as results_range, and nothing on a side without one."""
     saved = (my_predbat.rate_import_band, my_predbat.rate_export_band)
@@ -154,7 +183,7 @@ def test_rate_band(my_predbat=None):
             print("  FAIL: {}".format(name))
             failed = True
     if my_predbat is not None:
-        for name, fn in [("fetch_agilepredict_band", _test_fetch_agilepredict_band), ("publish_range", _test_publish_range)]:
+        for name, fn in [("fetch_agilepredict_band", _test_fetch_agilepredict_band), ("fetch_slot_band", _test_fetch_slot_band), ("publish_range", _test_publish_range)]:
             if fn(my_predbat):
                 print("  FAIL: {}".format(name))
                 failed = True

@@ -64,6 +64,7 @@ from utils import (
     migrate_octopus_url,
 )
 from component_base import ComponentBase, new_http_session
+from rate_band import RateBand
 from billing import BillingReader, billing_slot_key, saving_session_rate
 from mock_base import MockBase as SharedMockBase
 import aiohttp
@@ -6052,7 +6053,7 @@ class Octopus:
         self.dynamic_load_car_stripped = stripped
         return rates
 
-    def fetch_octopus_rates(self, entity_id, adjust_key=None, spot_arg=None):
+    def fetch_octopus_rates(self, entity_id, adjust_key=None, spot_arg=None, band_out=None):
         """
         Fetch the Octopus rates from the sensor
 
@@ -6062,6 +6063,7 @@ class Octopus:
         :param spot_arg: The metric_spot_xxx apps.yaml name that replaces this call's metric_octopus_xxx setting for sensors
             that supply raw_today / raw_tomorrow. When given and the rates came from those attributes a one-off
             deprecation warning is logged
+        :param band_out: optional RateBand, given the low/high range of any slots that carry one (rate_band.py)
         """
         data_all = []
         rate_data = {}
@@ -6116,6 +6118,8 @@ class Octopus:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, io_adjusted = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, adjust_key=adjust_key, scale=scale)
+            if band_out is not None:
+                band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             # A fetch without adjust_key has no markers to give, so it must not wipe the ones an earlier
             # import fetch found (#5286)
             if adjust_key:
