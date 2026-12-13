@@ -827,9 +827,9 @@
 }
 
 /*
- * A device that cannot hover opens the explanation with a tap instead. Hiding the
- * tooltip there also stops iOS treating the first tap as a hover (it holds back the
- * click when :hover changes what is visible).
+ * A device that cannot hover opens the explanation with a tap instead (the menu or
+ * the explanation sheet). Popup also opens on any non-mouse tap, so without this
+ * rule a tap would show the tooltip as well as the menu. Keep it.
  */
 @media (hover: none) {
   .plan-action-tooltip {

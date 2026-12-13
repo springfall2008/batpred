@@ -1834,9 +1834,7 @@ export default function PlanTable({
 
                     <td>
                       <div
-                        className={['plan-action-control', menuOpen ? 'is-open' : '']
-                          .filter(Boolean)
-                          .join(' ')}
+                        className="plan-action-control"
                         onPointerDown={(event) => {
                           event.stopPropagation()
                         }}
