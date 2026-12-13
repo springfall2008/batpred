@@ -722,7 +722,7 @@ def run_web_power_flow_tests(my_predbat):
         if not my_predbat.car_charging_power_configured:
             print("  ERROR: a wrongly-signed charger is still a configured charger")
             failed += 1
-        if len(warnings) != 1 or "sensor.car_charger_negative (-6680 W)" not in warnings[0]:
+        if len(warnings) != 1 or "sensor.car_charger_negative (reads -6680 W, car_charging_power_invert is false)" not in warnings[0]:
             print(f"  ERROR: expected one warning naming the sensor and its reading, got {warnings}")
             failed += 1
 
@@ -787,10 +787,68 @@ def run_web_power_flow_tests(my_predbat):
         if any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
             print("  ERROR: a reading within the noise floor should not be warned about")
             failed += 1
+
+        # #6587: car_charging_power_invert flips a sensor that reads negative while charging, as
+        # battery_power_invert and grid_power_invert do for the inverter sensors
+        print("Test: car_charging_power_invert flips a negative charger to positive without a warning")
+        my_predbat.car_charging_power_negative_warned = set()
+        logged.clear()
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": -6.68, "unit_of_measurement": "kW"}
+        my_predbat.args["car_charging_power"] = "sensor.car_charger_negative"
+        my_predbat.args["car_charging_power_invert"] = True
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 6680:
+            print(f"  ERROR: expected the inverted reading to be 6680 W, got {my_predbat.car_charging_power}")
+            failed += 1
+        if any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
+            print("  ERROR: an inverted charger reading positive should not be warned about")
+            failed += 1
+
+        print("Test: car_charging_power_invert as a list applies to each charger by its position")
+        # The None is a regular expression auto_config() found nothing for; the entry after it must
+        # still be read with its own invert setting, not its neighbour's
+        my_predbat.args["car_charging_power"] = ["sensor.car_charger_power", None, "sensor.car_charger_negative"]
+        my_predbat.args["car_charging_power_invert"] = [False, False, True]
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 3200 + 6680:
+            print(f"  ERROR: expected 3200 W plus the inverted 6680 W, got {my_predbat.car_charging_power}")
+            failed += 1
+
+        print("Test: a single invert value applies to every charger without a per-cycle warning")
+        logged.clear()
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative_2"] = {"state": -3000, "unit_of_measurement": "W"}
+        my_predbat.args["car_charging_power"] = ["sensor.car_charger_negative", "sensor.car_charger_negative_2"]
+        my_predbat.args["car_charging_power_invert"] = True
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 6680 + 3000 or any(message.startswith("Warn") for message in logged):
+            print(f"  ERROR: expected both chargers inverted (9680 W) and no warnings, got {my_predbat.car_charging_power} and {logged}")
+            failed += 1
+
+        print("Test: an invert list shorter than the sensor list leaves the rest as read, without a per-cycle warning")
+        logged.clear()
+        my_predbat.args["car_charging_power"] = ["sensor.car_charger_negative", "sensor.car_charger_power"]
+        my_predbat.args["car_charging_power_invert"] = [True]
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 6680 + 3200 or any(message.startswith("Warn") for message in logged):
+            print(f"  ERROR: expected 6680 W inverted plus 3200 W as read and no warnings, got {my_predbat.car_charging_power} and {logged}")
+            failed += 1
+
+        print("Test: the negative warning shows the sensor's own reading and the invert setting")
+        my_predbat.car_charging_power_negative_warned = set()
+        logged.clear()
+        my_predbat.args["car_charging_power"] = "sensor.car_charger_power"
+        my_predbat.args["car_charging_power_invert"] = True
+        my_predbat.update_car_charging_power()
+        warnings = [message for message in logged if message.startswith("Warn: car_charging_power reads negative")]
+        if my_predbat.car_charging_power != 0 or len(warnings) != 1 or "sensor.car_charger_power (reads 3200 W, car_charging_power_invert is true)" not in warnings[0]:
+            print(f"  ERROR: expected 0 W and one warning with the raw reading and the invert setting, got {my_predbat.car_charging_power} and {warnings}")
+            failed += 1
     finally:
         my_predbat.log = original_log
         my_predbat.car_charging_power_negative_warned = set()
         my_predbat.args.pop("car_charging_power", None)
+        my_predbat.args.pop("car_charging_power_invert", None)
+        my_predbat.ha_interface.dummy_items.pop("sensor.car_charger_negative_2", None)
         for entity_id in ("sensor.car_charger_negative", "sensor.car_charger_negative_2", "sensor.car_charger_noise"):
             my_predbat.ha_interface.dummy_items.pop(entity_id, None)
 
