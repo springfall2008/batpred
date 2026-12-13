@@ -133,7 +133,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`) and **Teslemetry** (`teslemetry_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`) and **Sigenergy** (`sigenergy_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -505,6 +505,13 @@ now: each is an `Info` line. No Tesla entity names the Powerwall's serial or sit
 as `TESLA` is never taken over, even one naming Teslemetry's own `predbat_teslemetry_*` entities. It warns about each:
 Teslemetry drives one site, so that slot is almost certainly the same Powerwall, counted and driven twice until you
 remove it from `apps.yaml`.
+
+Sigenergy does the same, logging `SigenergyAPI: discovery configuration matches the previous automatic configuration`
+or a `Warn: SigenergyAPI: discovery ...` line per difference. Each record counts its system's third-party PV lifetime
+in `pv_today` through `extra_entities`, so `pv_today` is compared by what it counts, in any order. An `export_limit` or
+`battery_min_soc` you set in `apps.yaml` is yours, as before, and is an `Info` line. Sigenergy's entities are named by
+the system id, not a serial, so a slot you configured by hand as `SIG` or `SIGCLOUD` is never taken over, even one
+naming Sigenergy's own entities; it warns about each.
 
 ## What is, and is not, redacted
 
