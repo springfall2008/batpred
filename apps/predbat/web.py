@@ -2313,8 +2313,9 @@ class WebInterface(ComponentBase):
                     results[start] = sub
         return results
 
-    def get_entity_results(self, entity):
-        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
+    def get_entity_results(self, entity, attribute="results"):
+        """The time series a published entity carries in attribute (results unless given), empty if none."""
+        results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get(attribute, {})
         return results
 
     def get_header(self, title, refresh=0, codemirror=False):
@@ -4328,6 +4329,9 @@ chart.render();
             "import": rates_with_current_value(self.prefix + ".rates"),
             "export": rates_with_current_value(self.prefix + ".rates_export"),
             "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            # time -> [low, high] where the rate source gave a range with its prices (empty when none did)
+            "import_range": self.get_entity_results(self.prefix + ".rates", "results_range"),
+            "export_range": self.get_entity_results(self.prefix + ".rates_export", "results_range"),
             "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
             "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
         }
@@ -4751,6 +4755,11 @@ chart.render();
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to.
+            # Coloured as ApexCharts' first two default colours, which the Import and Export lines take
+            for name, key, color in (("Import forecast range", "import_range", "#008FFB"), ("Export forecast range", "export_range", "#00E396")):
+                if rates_series[key]:
+                    series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
             inday_series = self.get_inday_chart_data()["series"]

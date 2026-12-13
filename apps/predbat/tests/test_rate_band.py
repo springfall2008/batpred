@@ -14,6 +14,7 @@ Tests for RateBand (rate_band.py): the low/high price range a rate source gives 
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from const import TIME_FORMAT
 from futurerate import FutureRate
 from rate_band import RateBand
 from tests.test_fetch_sensor_data import _run_fetch
@@ -125,6 +126,25 @@ def _test_fetch_agilepredict_band(my_predbat):
     return failed
 
 
+def _test_publish_range(my_predbat):
+    """publish_rates() puts the range on the import sensor as results_range, and nothing on a side without one."""
+    saved = (my_predbat.rate_import_band, my_predbat.rate_export_band)
+    try:
+        minute = (my_predbat.minutes_now // my_predbat.plan_interval_minutes) * my_predbat.plan_interval_minutes
+        my_predbat.rate_import_band = {minute: (18.004, 24.5)}
+        my_predbat.rate_export_band = {}
+        rates = {m: 20.0 for m in range(-24 * 60, my_predbat.minutes_now + my_predbat.forecast_minutes + 24 * 60)}
+        my_predbat.publish_rates(rates, False)
+        my_predbat.publish_rates(rates, True)
+        stamp = (my_predbat.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+        attributes = my_predbat.dashboard_values[my_predbat.prefix + ".rates"]["attributes"]
+        failed = _check("import results_range", attributes.get("results_range"), {stamp: [18.0, 24.5]})
+        failed |= _check("export has no results_range", "results_range" in my_predbat.dashboard_values[my_predbat.prefix + ".rates_export"]["attributes"], False)
+    finally:
+        my_predbat.rate_import_band, my_predbat.rate_export_band = saved
+    return failed
+
+
 def test_rate_band(my_predbat=None):
     """Run the RateBand tests."""
     print("**** Running rate band tests ****")
@@ -133,7 +153,9 @@ def test_rate_band(my_predbat=None):
         if fn():
             print("  FAIL: {}".format(name))
             failed = True
-    if my_predbat is not None and _test_fetch_agilepredict_band(my_predbat):
-        print("  FAIL: fetch_agilepredict_band")
-        failed = True
+    if my_predbat is not None:
+        for name, fn in [("fetch_agilepredict_band", _test_fetch_agilepredict_band), ("publish_range", _test_publish_range)]:
+            if fn(my_predbat):
+                print("  FAIL: {}".format(name))
+                failed = True
     return failed

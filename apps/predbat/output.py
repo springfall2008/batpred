@@ -2320,12 +2320,21 @@ class Output:
         """
         Publish the rates for charts
         Create rates/time every plan_interval_minutes
+
+        Where a rate source gave a low/high range with its prices (rate_import_band / rate_export_band), the
+        import and export sensors also carry it as results_range: time -> [low, high], on the same times as
+        results, for the minutes that have one.
         """
         rates_time = {}
+        range_time = {}
+        band = {} if gas else (self.rate_export_band if export else self.rate_import_band)
         for minute in range(-24 * 60, self.minutes_now + self.forecast_minutes + 24 * 60, self.plan_interval_minutes):
             minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
             stamp = minute_timestamp.strftime(TIME_FORMAT)
             rates_time[stamp] = dp2(rates.get(minute, 0))
+            if minute in band:
+                price_low, price_high = band[minute]
+                range_time[stamp] = [dp2(price_low), dp2(price_high)]
 
         if export:
             self.publish_rates_export()
@@ -2335,21 +2344,20 @@ class Output:
             self.publish_rates_import()
 
         if export:
-            self.dashboard_item(
-                self.prefix + ".rates_export",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_export_min),
-                    "max": dp2(self.rate_export_max),
-                    "average": dp2(self.rate_export_average),
-                    "threshold": dp2(self.rate_export_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Export rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_export_min),
+                "max": dp2(self.rate_export_max),
+                "average": dp2(self.rate_export_average),
+                "threshold": dp2(self.rate_export_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Export rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates_export", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         elif gas:
             self.dashboard_item(
                 self.prefix + ".rates_gas",
@@ -2366,21 +2374,20 @@ class Output:
                 },
             )
         else:
-            self.dashboard_item(
-                self.prefix + ".rates",
-                state=dp2(rates.get(self.minutes_now, 0)),
-                attributes={
-                    "min": dp2(self.rate_min),
-                    "max": dp2(self.rate_max),
-                    "average": dp2(self.rate_average),
-                    "threshold": dp2(self.rate_import_cost_threshold),
-                    "results": self.filtered_times(rates_time),
-                    "friendly_name": "Import rates",
-                    "state_class": "measurement",
-                    "unit_of_measurement": self.currency_symbols[1],
-                    "icon": "mdi:currency-usd",
-                },
-            )
+            attributes = {
+                "min": dp2(self.rate_min),
+                "max": dp2(self.rate_max),
+                "average": dp2(self.rate_average),
+                "threshold": dp2(self.rate_import_cost_threshold),
+                "results": self.filtered_times(rates_time),
+                "friendly_name": "Import rates",
+                "state_class": "measurement",
+                "unit_of_measurement": self.currency_symbols[1],
+                "icon": "mdi:currency-usd",
+            }
+            if range_time:
+                attributes["results_range"] = self.filtered_times(range_time)
+            self.dashboard_item(self.prefix + ".rates", state=dp2(rates.get(self.minutes_now, 0)), attributes=attributes)
         return rates
 
     def over_cap_premium(self, over_cap_minutes, minute, car_energy):
