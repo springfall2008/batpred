@@ -3164,6 +3164,24 @@ class PrReviewSkillTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    def test_runs_the_security_scan_on_every_pr(self):
+        """Every review checks that the PR sends no user data off the network without consent, gives
+        no third party control or a route to the data (a fake 'fallback' URL harvesting credentials),
+        and opens no incoming connection without the user's say-so. Any such finding makes it Red,
+        and the body always shows the scan ran."""
+        text = self.SKILL.read_text()
+        self.assertIn("## 3a. Security scan", text)
+        self.assertIn("Do this on every PR, whoever wrote it", text)
+        for rule in ("**No user data leaves their network without their consent.**", "**No third party can take control of the system or extract its data.**", "**No incoming connections without the user's permission.**"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+        self.assertIn("do not fetch or visit the URL", text)
+        self.assertIn("git log -1 --format=%an HEAD -- <path>", text)
+        self.assertIn("is not a candidate", text)
+        self.assertIn("any security finding from step 3a, confirmed or not", text)
+        self.assertIn("most severe first: security findings from step 3a", text)
+        self.assertIn("<security scan line>", text)
+
     def test_never_runs_the_prs_code(self):
         """A BOT_REVIEW label can land on a fork's PR, and this session holds a credential that can
         post to the repo, so the review must stay a reading exercise."""
