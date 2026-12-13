@@ -87,7 +87,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
 }
 
 /** Render daily costs and savings with their cumulative totals. */
-export default function SavingsChart({ data, timezone }: { data: SavingsChartData; timezone?: string }) {
+export default function SavingsChart({ data }: { data: SavingsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -160,8 +160,9 @@ export default function SavingsChart({ data, timezone }: { data: SavingsChartDat
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
               callback(value) {
-                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, timezone)
+                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
               }
             }
           },
@@ -186,7 +187,7 @@ export default function SavingsChart({ data, timezone }: { data: SavingsChartDat
           tooltip: {
             callbacks: {
               title(items) {
-                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, timezone)
+                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC')
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol)}`
@@ -199,7 +200,7 @@ export default function SavingsChart({ data, timezone }: { data: SavingsChartDat
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data.currency_symbol, points, themeRevision, window, timezone])
+  }, [data.currency_symbol, points, themeRevision, window])
 
   return (
     <section className="battery-chart-card" aria-labelledby="savings-chart-heading">

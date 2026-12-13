@@ -45,10 +45,18 @@ test('chart times use the plan zone, and every chart and the Overview clock are 
   assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), { ...options, timeZone: 'Europe/London' }, 'Europe/Madrid'), '23:30')
 
   const chartsPage = readFileSync(new URL('../src/pages/ChartsPage.tsx', import.meta.url), 'utf8')
-  for (const chart of ['InDay', 'Solar', 'Savings', 'BatteryDegradation', 'MarginalCosts', 'Carbon', 'LoadMl', 'Predheat']) {
+  for (const chart of ['InDay', 'MarginalCosts', 'Carbon', 'LoadMl', 'Predheat']) {
     assert.match(chartsPage, new RegExp(`<${chart}Chart data=\\{data\\} timezone=\\{plan\\.timezone\\} />`))
     const component = readFileSync(new URL(`../src/components/${chart}Chart.tsx`, import.meta.url), 'utf8')
     assert.doesNotMatch(component, /Intl\.DateTimeFormat\(undefined/, `${chart}Chart formats a time without the plan zone`)
+  }
+  // Daily charts are keyed by YYYY-MM-DD, which parses as UTC midnight: a zone west of UTC would show the day before.
+  const day = { day: 'numeric', month: 'short' }
+  assert.equal(formatChartTimestamp(Date.parse('2026-12-07'), day, 'America/New_York'), formatChartTimestamp(Date.parse('2026-12-06'), day, 'UTC'))
+  for (const chart of ['Savings', 'BatteryDegradation']) {
+    const component = readFileSync(new URL(`../src/components/${chart}Chart.tsx`, import.meta.url), 'utf8')
+    assert.doesNotMatch(component, /Intl\.DateTimeFormat\(undefined|timezone/, `${chart}Chart dates must not shift with a zone`)
+    assert.equal(component.match(/formatChartTimestamp\([^\n]*'UTC'\)/g)?.length, 2)
   }
   const overview = readFileSync(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
   assert.equal(overview.match(/timeZone: resolvePlanTimeZone\(plan\.timezone\)/g)?.length, 2)

@@ -38,7 +38,7 @@ function latest(points: ChartPoint[]): number | null {
 }
 
 /** Show Predbat's recent battery capacity estimates. */
-export default function BatteryDegradationChart({ data, timezone }: { data: BatteryDegradationChartData; timezone?: string }) {
+export default function BatteryDegradationChart({ data }: { data: BatteryDegradationChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-degradation-range', 28, [7, 14, 28])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -101,7 +101,8 @@ export default function BatteryDegradationChart({ data, timezone }: { data: Batt
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
-              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' }, timezone)
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
+              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
             }
           },
           y: {
@@ -122,7 +123,7 @@ export default function BatteryDegradationChart({ data, timezone }: { data: Batt
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, timezone),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC'),
               label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)}${item.dataset.yAxisID === 'y1' ? '%' : ' kWh'}`
             }
           }
@@ -132,7 +133,7 @@ export default function BatteryDegradationChart({ data, timezone }: { data: Batt
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data.inverters.length, inverters, themeRevision, window, timezone])
+  }, [data.inverters.length, inverters, themeRevision, window])
 
   return (
     <section className="battery-chart-card" aria-labelledby="degradation-chart-heading">

@@ -24,7 +24,6 @@ import './BatteryChart.css'
 Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, Tooltip, Legend)
 
 type SolarChartProps = {
-  timezone?: string
   data: SolarChartData
 }
 
@@ -159,7 +158,7 @@ function makeSolarOverlayPlugin(now: number, nowColour: string): Plugin<'line'> 
 }
 
 /** Render measured solar power and Predbat's current and historical forecasts. */
-export default function SolarChart({ data, timezone }: SolarChartProps) {
+export default function SolarChart({ data }: SolarChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [view, setView] = useStoredState<SolarView>('predbat-chart-solar-view', 'power', ['power', 'accuracy'])
   const [powerDays, setPowerDays] = useStoredState<number>('predbat-chart-solar-power-range', 1, [1, 3, 7])
@@ -339,10 +338,11 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
             ticks: {
               color: textColour,
               maxTicksLimit: days === 1 ? 9 : 8,
+              // shortcut: browser time zone, because utils/solarChart.ts cuts days at browser midnight; move both to the plan zone together.
               callback(value) {
                 return formatChartTimestamp(value, days === 1
                   ? { hour: '2-digit', minute: '2-digit' }
-                  : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone)
+                  : { weekday: 'short', day: 'numeric', hour: '2-digit' })
               }
             }
           },
@@ -363,7 +363,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }, timezone)
+                })
               },
               label(item) {
                 return `${item.dataset.label}: ${Number(item.parsed.y).toFixed(2)} ${view === 'accuracy' ? 'kWh' : 'kW'}`
@@ -376,7 +376,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, calibratedPoints, comparisonAvailability.range, comparisonAvailability.raw, comparisons, days, energyActualPoints, energyForecastPoints, generatedAt, highPoints, lowPoints, rawPoints, themeRevision, view, window, timezone])
+  }, [actualPoints, calibratedPoints, comparisonAvailability.range, comparisonAvailability.raw, comparisons, days, energyActualPoints, energyForecastPoints, generatedAt, highPoints, lowPoints, rawPoints, themeRevision, view, window])
 
   function toggleComparison(key: ComparisonKey) {
     setComparisons((current) => {
