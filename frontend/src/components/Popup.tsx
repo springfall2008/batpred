@@ -54,6 +54,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
   let leaving: ReturnType<typeof setTimeout> | undefined
   // Pressing the popup itself (to read, select or scroll it) moves focus away; keep it until Escape or a press elsewhere.
   let held = false
+  let pointer: { x: number, y: number } | undefined
   const show = (visible: boolean) => {
     if (visible === !popup.hidden) return
     popup.hidden = !visible
@@ -72,7 +73,8 @@ function bindPopup(popup: HTMLSpanElement | null) {
     [window.visualViewport, 'scroll', update],
     [document, 'keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') close() }],
     // A tap elsewhere closes it even when the trigger cannot take focus; capture, as the plan's action control stops pointerdown bubbling.
-    [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }, true]
+    [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }, true],
+    [document, 'pointermove', (event) => { pointer = { x: (event as PointerEvent).clientX, y: (event as PointerEvent).clientY } }, true]
   ]
   const close = () => {
     clearTimeout(leaving)
@@ -107,10 +109,20 @@ function bindPopup(popup: HTMLSpanElement | null) {
     }
   }
   // Hovering the popup keeps it open (a top-layer popup does not count as hovering its trigger); the short wait lets the pointer cross the gap.
+  // The pointer is in the gap between the trigger and the popup, however slowly it is crossing it.
+  const crossing = () => {
+    if (!pointer || popup.hidden) return false
+    const from = trigger.getBoundingClientRect()
+    const to = popup.getBoundingClientRect()
+    return pointer.x >= Math.min(from.left, to.left) && pointer.x <= Math.max(from.right, to.right)
+      && pointer.y >= Math.min(from.bottom, to.bottom) && pointer.y <= Math.max(from.top, to.top)
+  }
   const leave = () => {
     clearTimeout(leaving)
     leaving = setTimeout(() => {
-      if (!held && !trigger.matches(':hover, :focus-within') && !popup.matches(':hover')) close()
+      if (held || trigger.matches(':hover, :focus-within') || popup.matches(':hover')) return
+      if (crossing()) leave()
+      else close()
     }, 150)
   }
   // A click on the popup's text is not a click on the control it belongs to, nor on whatever lies under it.

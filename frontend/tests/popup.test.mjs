@@ -10,8 +10,10 @@ const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.Rea
 function setup(placement, left, top, height = 60) {
   const window = Object.assign(new EventTarget(), { visualViewport: Object.assign(new EventTarget(), { offsetLeft: 20, offsetTop: 10, width: 400, height: 300 }) })
   const document = new EventTarget()
-  // The hover-leave wait runs at once here.
-  const context = { window, document, exports: {}, require: () => ({}), setTimeout: (callback) => callback(), clearTimeout: () => {} }
+  // flush() runs the pending hover-leave wait.
+  let timer
+  const context = { window, document, exports: {}, require: () => ({}), setTimeout: (callback) => { timer = callback }, clearTimeout: () => { timer = undefined } }
+  const flush = () => { const run = timer; timer = undefined; run?.() }
   vm.runInNewContext(code, context)
   const trigger = Object.assign(new EventTarget(), {
     matches: () => false,
@@ -24,11 +26,11 @@ function setup(placement, left, top, height = 60) {
     getBoundingClientRect: () => ({ width: 200, height: popup.style.maxHeight ? Math.min(height, parseFloat(popup.style.maxHeight)) : height })
   })
   const cleanup = context.bindPopup(popup)
-  return { popup, trigger, window, document, cleanup }
+  return { popup, trigger, window, document, cleanup, flush }
 }
 
 test('hover flips above the bottom edge and clamps to the zoomed viewport', () => {
-  const { popup, trigger, window } = setup('below', 330, 260)
+  const { popup, trigger, window, flush } = setup('below', 330, 260)
   trigger.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
   assert.equal(popup.hidden, false)
   assert.equal(popup.style.left, '212px')
@@ -37,6 +39,7 @@ test('hover flips above the bottom edge and clamps to the zoomed viewport', () =
   window.visualViewport.dispatchEvent(new Event('resize'))
   assert.equal(popup.style.left, '162px')
   trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
   assert.equal(popup.hidden, true)
 })
 
@@ -155,22 +158,42 @@ test('scrolling inside the popup does not re-measure it, and clicks on it stay w
 })
 
 test('the pointer can move from the trigger onto the popup without closing it', () => {
-  const { popup, trigger } = setup('below', 100, 100)
+  const { popup, trigger, flush } = setup('below', 100, 100)
   trigger.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
   popup.matches = (selector) => selector === ':hover'
   trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
   assert.equal(popup.hidden, false)
   popup.matches = () => false
   popup.dispatchEvent(new Event('mouseleave'))
+  flush()
   assert.equal(popup.hidden, true)
 })
 
 test('pressing the popup keeps it open when focus leaves, until a press elsewhere', () => {
-  const { popup, trigger, document } = setup('below', 100, 100)
+  const { popup, trigger, document, flush } = setup('below', 100, 100)
   trigger.dispatchEvent(new Event('focusin'))
   popup.dispatchEvent(new Event('pointerdown'))
   trigger.dispatchEvent(new Event('focusout'))
+  flush()
   assert.equal(popup.hidden, false)
   document.dispatchEvent(Object.defineProperty(new Event('pointerdown'), 'target', { value: {} }))
   assert.equal(popup.hidden, true)
+})
+
+test('a slow crossing of the gap keeps the popup open for as long as the pointer is in it', () => {
+  // Trigger 100..120 x 100..120; the popup opens below at top 128, so the gap is y 120..128.
+  const { popup, trigger, document, flush } = setup('below', 100, 100)
+  popup.getBoundingClientRect = () => ({ left: 10, right: 210, top: popup.style.top === '128px' ? 128 : 0, bottom: 188, width: 200, height: 60 })
+  trigger.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
+  assert.equal(popup.style.top, '128px')
+  const move = (x, y) => document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: x, clientY: y }))
+  move(110, 124)
+  trigger.dispatchEvent(new Event('mouseleave'))
+  flush()
+  flush()
+  assert.equal(popup.hidden, false, 'still crossing after two waits')
+  move(400, 124)
+  flush()
+  assert.equal(popup.hidden, true, 'left the gap sideways')
 })
