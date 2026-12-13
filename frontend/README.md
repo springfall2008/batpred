@@ -29,9 +29,10 @@ npm run build
 the backend files beside them. `npm run bundle` is an alias for the same build.
 Run the build before testing in Home Assistant, but do not commit the generated
 files: a pull request changes only the source in `frontend/`, and CI fails one that
-changes `apps/predbat/predbat_ui*`. After a merge, CI rebuilds the files on `main`
-and commits them. Each pull request's CI run also uploads its build as the
-`predbat-ui-bundle` artefact, for trying the change without building it.
+changes `apps/predbat/predbat_ui*`. After a merge, CI rebuilds the files from `main`
+and opens or updates one "Rebuild Modern UI bundle" pull request with them. Each
+pull request's CI run also uploads its build as the `predbat-ui-bundle` artefact,
+for trying the change without building it.
 
 Assets are served with conditional caching and compression for text files.
 Stable filenames overwrite older versions during Predbat updates.

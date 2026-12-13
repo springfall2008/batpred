@@ -2,8 +2,8 @@ name: Frontend build
 # The generated Modern UI bundle (apps/predbat/predbat_ui*) is built here, not in pull requests.
 # PRs change only frontend/ source: the frontend-build job checks it builds and that the PR leaves
 # the bundle alone, so parallel frontend PRs no longer conflict on it. After a merge, the
-# rebuild-bundle job builds main and commits the bundle if it changed, the same way the
-# kernel-binaries job in code-quality.yml commits the prediction kernel binaries.
+# rebuild-bundle job builds main and, if the bundle changed, opens or updates one standing
+# "Rebuild Modern UI bundle" PR for the owner to merge.
 #
 # The bundle stays in Git because the add-on and the in-app updater (download.py) install
 # apps/predbat/ straight from the Git tree of a release tag, main or a branch.
@@ -30,6 +30,8 @@ jobs:
           # Full history, so the diff below finds the merge base even when GitHub has no merge ref for the PR
           fetch-depth: 0
       - name: Check the PR does not change the generated frontend files
+        # The standing rebuild PR from rebuild-bundle is the one PR that changes them
+        if: github.event.pull_request.head.ref != 'ci/rebuild-ui-bundle' || github.event.pull_request.head.repo.full_name != github.repository
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -62,24 +64,29 @@ jobs:
           path: apps/predbat/predbat_ui*
           retention-days: 14
 
+  # Opens or updates one standing "Rebuild Modern UI bundle" PR from the ci/rebuild-ui-bundle branch
+  # for the owner to merge, rather than pushing to main, so main keeps its approval gate and no token
+  # needs to bypass the ruleset
   rebuild-bundle:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
-    # Merges close together queue rather than race; each run builds the newest main
+      pull-requests: write
+    # One run at a time. GitHub keeps only the newest pending run, which is fine because each run
+    # builds the newest main and replaces the standing PR's commit
     concurrency:
       group: frontend-rebuild-bundle
       cancel-in-progress: false
+    env:
+      BUNDLE_BRANCH: ci/rebuild-ui-bundle
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-          # main's ruleset has to let this push through. UI_BUNDLE_TOKEN is a token for an identity on
-          # the ruleset's bypass list; without it the workflow token is used, which works only where
-          # the GitHub Actions app itself is allowed to bypass
-          token: ${{ secrets.UI_BUNDLE_TOKEN || github.token }}
+          # No token in .git/config while npm runs: only the last step gets one, through env
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -87,39 +94,44 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        # No dependency install scripts: the build doesn't need them
+        run: npm ci --ignore-scripts
       - name: Test frontend
         working-directory: frontend
         run: npm test
       - name: Build frontend
         working-directory: frontend
         run: npm run build
-      - name: Commit the rebuilt bundle
+      - name: Open or update the rebuild PR
+        env:
+          # UI_BUNDLE_TOKEN (optional) is a PAT or App token: a PR opened with it runs the PR checks,
+          # which a PR opened with the workflow token does not
+          GH_TOKEN: ${{ secrets.UI_BUNDLE_TOKEN || github.token }}
         run: |
+          open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BUNDLE_BRANCH" --state open --json number --jq '.[0].number // empty')
           # -A so renamed or removed chunks are deleted from Git too; nothing outside the bundle is staged
           git add -A -- 'apps/predbat/predbat_ui*'
           if git diff --cached --quiet; then
-            echo "Modern UI bundle unchanged"
+            echo "Modern UI bundle matches main"
+            if [ -n "$open_pr" ]; then
+              gh pr close "$open_pr" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "main's bundle already matches its source."
+            fi
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # [skip ci]: a push made with UI_BUNDLE_TOKEN would otherwise start every push-to-main workflow
-          # again (the quick test suite, the kernel build) for a commit that changes only generated files
-          git commit -m "chore: rebuild Modern UI bundle [skip ci]"
-          # A commit that landed on main during the build: put this one on top. A frontend change in
-          # it starts its own run, queued behind this one, which rebuilds from it
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            git pull --rebase origin main
-          done
-          exit 1
+          git commit -m "chore: rebuild Modern UI bundle"
+          # The branch only ever holds main plus this one commit, so replacing it is safe
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BUNDLE_BRANCH"
+          if [ -z "$open_pr" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUNDLE_BRANCH" \
+              --title "chore: rebuild Modern UI bundle" \
+              --body "Generated by the rebuild-bundle job in frontend-build.yml from main at ${GITHUB_SHA}. Merge it to ship the frontend changes merged since the last rebuild; later frontend merges update this PR."
+          fi
 
   # A release tagged in the couple of minutes between a frontend merge and its rebuild commit would
-  # ship the previous UI, because the add-on and the updater install the tag's tree as it is. Fail
-  # loudly so the release can be re-tagged once the rebuild commit has landed.
+  # ship the previous UI, because the add-on and the updater install the tag's tree as it is. This runs
+  # after the release is published, so it reports a bad release rather than preventing one.
   release-bundle-check:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -141,6 +153,6 @@ jobs:
         run: |
           git add -A -N -- 'apps/predbat/predbat_ui*'
           if ! git diff --exit-code --stat -- 'apps/predbat/predbat_ui*'; then
-            echo "::error::This tag's Modern UI bundle is out of date with frontend/. Wait for the 'chore: rebuild Modern UI bundle' commit on main, then tag again."
+            echo "::error::This tag's Modern UI bundle is out of date with frontend/. Merge the 'chore: rebuild Modern UI bundle' PR, then cut a follow-up patch release."
             exit 1
           fi
