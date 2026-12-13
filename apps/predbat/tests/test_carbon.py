@@ -1288,6 +1288,17 @@ def _test_refresh_health(my_predbat=None):
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
         run_async(api.run(3600, False))
     assert api.health_message() == message, api.health_message()
+    # While the next attempt is in flight the streak's error stays readable, so the status never pairs the start time with no error
+    seen = []
+
+    def session_factory(*args, **kwargs):
+        """Record what Predbat's thread would read mid-fetch, then fail the request."""
+        seen.append(api.health_message())
+        return create_aiohttp_mock_session(exception=asyncio.TimeoutError())
+
+    with patch("carbon.aiohttp.ClientSession", side_effect=session_factory):
+        run_async(api.run(4500, False))
+    assert seen == [message], seen
     assert any("total timeout=30s" in line and "TimeoutError" in line for line in api.log_messages)
     assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
     response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))

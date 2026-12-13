@@ -63,7 +63,9 @@ class CarbonAPI(ComponentBase):
             postcode = postcode.split(" ")[0]
 
         collected_data = []
-        self.last_fetch_error = None
+        # Kept local until the fetch ends: health_message() reads last_fetch_error from Predbat's thread, and a failure
+        # streak must not show no error while the next attempt is in flight
+        fetch_error = None
 
         url = f"https://api.carbonintensity.org.uk/regional/intensity/{date_from}/fw48h/postcode/{postcode}"
         timeout = aiohttp.ClientTimeout(total=30, connect=10, sock_read=20)
@@ -100,20 +102,21 @@ class CarbonAPI(ComponentBase):
                             raise
                         except Exception as e:
                             collected_data = []
-                            self.last_fetch_error = f"{type(e).__name__}: {e!r}"
-                            self.log(f"Warn: Carbon API: Failed to parse JSON response: {self.last_fetch_error}")
+                            fetch_error = f"{type(e).__name__}: {e!r}"
+                            self.log(f"Warn: Carbon API: Failed to parse JSON response: {fetch_error}")
                             record_api_call("carbon", False, "decode_error")
                     else:
-                        self.last_fetch_error = f"HTTP {response.status}"
+                        fetch_error = f"HTTP {response.status}"
                         self.log(f"Warn: Carbon API: Failed to fetch data, API status code {response.status}")
                         record_api_call("carbon", False, "server_error")
         except Exception as e:
-            self.last_fetch_error = f"{type(e).__name__}: {e!r}"
-            self.log(f"Warn: Carbon API: Request failed: {self.last_fetch_error}; total timeout={timeout.total}s, connect={timeout.connect}s, read={timeout.sock_read}s; URL={url}")
+            fetch_error = f"{type(e).__name__}: {e!r}"
+            self.log(f"Warn: Carbon API: Request failed: {fetch_error}; total timeout={timeout.total}s, connect={timeout.connect}s, read={timeout.sock_read}s; URL={url}")
             record_api_call("carbon", False, "connection_error")
         if collected_data:
-            self.last_fetch_error = None
+            # failing_since first: health_message() reads the error before the start time, so it never pairs a start with no error
             self.failing_since = None
+            self.last_fetch_error = None
             record_api_call("carbon")
             self.update_success_timestamp()
             self.last_updated_timestamp = self.last_updated_time()
@@ -128,12 +131,12 @@ class CarbonAPI(ComponentBase):
                 self.log("Warn: Carbon API: Forecast for postcode {} only reaches {:.1f} hours ahead, short of the 48 hours the API normally publishes - the rest of the plan will repeat the previous day".format(postcode, hours_ahead))
 
             return True
-        if self.last_fetch_error is None:
+        if fetch_error is None:
             record_api_call("carbon", False, "decode_error")
         self.failures_total += 1
+        self.last_fetch_error = fetch_error or "No usable forecast returned (see Carbon API log)"
         if self.failing_since is None:
             self.failing_since = datetime.now(timezone.utc)
-        self.last_fetch_error = self.last_fetch_error or "No usable forecast returned (see Carbon API log)"
         self.log("Warn: Carbon API: Refresh failed; retaining previous forecast from {}".format(self.last_updated_timestamp))
         return False
 
@@ -162,12 +165,15 @@ class CarbonAPI(ComponentBase):
 
     def health_message(self):
         """Explain a long-running refresh failure or a missing current forecast in the run status."""
+        # One read of each, the error first: fetch_carbon_data() on the component's thread sets the error before a streak's
+        # start time and clears the start time before the error, so a start time read here always has its error
+        last_fetch_error = self.last_fetch_error
         failing_since = self.failing_since
         if self.refresh_failing_too_long(failing_since):
             # A fixed start time rather than a running duration, so the status text (and its notification) only changes when the error does
-            return "Refresh failing since {}: {}".format(failing_since.astimezone(self.local_tz).strftime("%a %H:%M"), self.last_fetch_error)
+            return "Refresh failing since {}: {}".format(failing_since.astimezone(self.local_tz).strftime("%a %H:%M"), last_fetch_error)
         if not self.has_current_forecast():
-            return self.last_fetch_error or "No current carbon forecast"
+            return last_fetch_error or "No current carbon forecast"
         return None
 
     @staticmethod
