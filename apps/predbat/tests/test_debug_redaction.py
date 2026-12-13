@@ -33,11 +33,15 @@ class DebugRedactionTests(unittest.TestCase):
 
     def test_debug_denylist(self):
         """Both stored and downloaded diagnostics scrub sensitive values under ordinary keys."""
+        from log_secrets import LogRedaction
         from userinterface import UserInterface
         import yaml
 
+        class DebugInterface(UserInterface, LogRedaction):
+            """UserInterface with the log redaction cache PredBat inherits through hass.Hass."""
+
         with tempfile.TemporaryDirectory() as root:
-            instance = UserInterface.__new__(UserInterface)
+            instance = DebugInterface.__new__(DebugInterface)
             instance.now_utc = datetime(2026, 10, 24, tzinfo=timezone.utc)
             instance.config_root = root
             instance.config_root_p = root

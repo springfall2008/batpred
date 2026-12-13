@@ -22,7 +22,7 @@ import os
 from datetime import timedelta
 from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
-from utils import collect_log_secret_values, compile_log_secret_pattern, redact_log_line
+from utils import redact_log_line
 import functools
 import io
 import itertools
@@ -1600,8 +1600,8 @@ class UserInterface:
             except Exception as e:
                 self.log("Warn: Failed to add the discovery catalogue to the debug dump: {}".format(e))
 
-        secret_values = collect_log_secret_values(self.args, getattr(self, "secrets", None), self.args.get("redact_strings"), self.args.get("redact_strings_labelled"))
-        secret_pattern = compile_log_secret_pattern(secret_values)
+        # The same cached pattern log() uses, so the dump and the log redact exactly the same values
+        secret_pattern = self._log_secret_pattern()
         if write_file:
             with open(filename, "w") as file:
                 dump_debug_yaml(debug, file, secret_pattern)
