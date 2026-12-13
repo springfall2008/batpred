@@ -537,20 +537,24 @@ class Coordinator:
         if changed:
             self.apply_hybrid()
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
         """Opt a component in to automatic configuration by the coordinator; returns True, as the coordinator will configure it.
 
         The options are stored under the component's name and a pass runs at once. skip_settings are left exactly
         as args hold them; keep_user_settings yield to an apps.yaml value at the slot; include_pv_only lets records
         with no inverter_type contribute pv_power and pv_today. A per-inverter setting a slot's record does not bind keeps
         the user's own value there (bindings._fill_user_fallbacks()), except reset_settings, which are cleared whatever
-        apps.yaml gives.
+        apps.yaml gives. match_account_ids is for a component whose entities are named by an account id (a SolaX plant,
+        an Enphase site) rather than a serial: an inverter slot configured by hand that names one of its records' account
+        ids is taken over, as one naming the serial is. Off by default, so a component's account_ids never take a slot over
+        unless it says they name its entities.
         """
         options = {
             "skip_settings": frozenset(skip_settings or ()),
             "keep_user_settings": frozenset(keep_user_settings or ()),
             "include_pv_only": bool(include_pv_only),
             "reset_settings": frozenset(reset_settings or ()),
+            "match_account_ids": bool(match_account_ids),
         }
         with self.lock:
             self.automatic[component_name] = options
