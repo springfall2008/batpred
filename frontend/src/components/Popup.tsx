@@ -27,12 +27,20 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible:
   if (!anchor) return false
   show(true)
   popup.style.maxWidth = `min(var(--popup-width, 320px), ${width}px)`
+  popup.style.maxHeight = ''
   const box = popup.getBoundingClientRect()
-  const above = anchor.top - box.height - 8
-  const below = anchor.bottom + 8
-  const openBelow = above < top || (popup.dataset.placement === 'below' && below + box.height <= bottom)
+  const roomAbove = anchor.top - 8 - top
+  const roomBelow = bottom - anchor.bottom - 8
+  const fitsAbove = box.height <= roomAbove
+  const fitsBelow = box.height <= roomBelow
+  // The preferred side if it fits, else the side that fits, else the side with more room (scrolling the rest).
+  const openBelow = popup.dataset.placement === 'below'
+    ? fitsBelow || (!fitsAbove && roomBelow >= roomAbove)
+    : !fitsAbove && (fitsBelow || roomBelow > roomAbove)
+  const height = Math.min(box.height, Math.max(0, openBelow ? roomBelow : roomAbove))
+  if (height < box.height) popup.style.maxHeight = `${height}px`
   popup.style.left = `${Math.max(left, Math.min(anchor.left + (anchor.width - box.width) / 2, left + width - box.width))}px`
-  popup.style.top = `${Math.max(top, Math.min(openBelow ? below : above, bottom - box.height))}px`
+  popup.style.top = `${Math.max(top, Math.min(openBelow ? anchor.bottom + 8 : anchor.top - 8 - height, bottom - height))}px`
   return true
 }
 
@@ -43,6 +51,9 @@ function bindPopup(popup: HTMLSpanElement | null) {
   let active = false
   let pointerType = ''
   let wasOpen = false
+  let leaving: ReturnType<typeof setTimeout> | undefined
+  // Pressing the popup itself (to read, select or scroll it) moves focus away; keep it until Escape or a press elsewhere.
+  let held = false
   const show = (visible: boolean) => {
     if (visible === !popup.hidden) return
     popup.hidden = !visible
@@ -54,7 +65,8 @@ function bindPopup(popup: HTMLSpanElement | null) {
     if (!positionPopup(popup, trigger, show)) show(false)
   }
   const listeners: [EventTarget | null, string, EventListener, boolean?][] = [
-    [window, 'scroll', update, true],
+    // Scrolling the popup's own overflow must not re-measure it, which would reset that scroll.
+    [window, 'scroll', (event) => { if (event.target !== popup) update() }, true],
     [window, 'resize', update],
     [window.visualViewport, 'resize', update],
     [window.visualViewport, 'scroll', update],
@@ -63,6 +75,8 @@ function bindPopup(popup: HTMLSpanElement | null) {
     [document, 'pointerdown', (event) => { if (!trigger.contains(event.target as Node)) close() }, true]
   ]
   const close = () => {
+    clearTimeout(leaving)
+    held = false
     if (!active) return
     active = false
     show(false)
@@ -84,14 +98,25 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
   // A tap toggles it, so triggers that never take focus (an icon inside a button, a button on iOS) still open it.
   // It checks the state from before the tap, as focusing the trigger during the tap may already have opened it.
-  const tap = () => {
-    if (pointerType && pointerType !== 'mouse') {
+  // Enter or Space on a button (a click with no pointer, detail 0) opens it again after Escape.
+  const tap = (event: MouseEvent) => {
+    if (event.detail === 0) open()
+    else if (pointerType && pointerType !== 'mouse') {
       if (wasOpen) close()
       else open()
     }
   }
+  // Hovering the popup keeps it open (a top-layer popup does not count as hovering its trigger); the short wait lets the pointer cross the gap.
   const leave = () => {
-    if (!trigger.matches(':hover, :focus-within')) close()
+    clearTimeout(leaving)
+    leaving = setTimeout(() => {
+      if (!held && !trigger.matches(':hover, :focus-within') && !popup.matches(':hover')) close()
+    }, 150)
+  }
+  // A click on the popup's text is not a click on the control it belongs to, nor on whatever lies under it.
+  const keep = (event: MouseEvent) => event.stopPropagation()
+  const hold = () => {
+    held = true
   }
   trigger.addEventListener('pointerenter', hover)
   trigger.addEventListener('pointerdown', press)
@@ -99,7 +124,13 @@ function bindPopup(popup: HTMLSpanElement | null) {
   trigger.addEventListener('mouseleave', leave)
   trigger.addEventListener('focusin', open)
   trigger.addEventListener('focusout', leave)
+  popup.addEventListener('click', keep)
+  popup.addEventListener('mouseleave', leave)
+  popup.addEventListener('pointerdown', hold)
   return () => {
+    popup.removeEventListener('pointerdown', hold)
+    popup.removeEventListener('click', keep)
+    popup.removeEventListener('mouseleave', leave)
     close()
     trigger.removeEventListener('pointerenter', hover)
     trigger.removeEventListener('pointerdown', press)

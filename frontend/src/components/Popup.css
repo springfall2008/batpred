@@ -19,5 +19,6 @@
   letter-spacing: normal;
   white-space: normal;
   overflow-wrap: anywhere;
-  pointer-events: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }

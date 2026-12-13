@@ -7,20 +7,22 @@ import ts from 'typescript'
 const source = readFileSync(new URL('../src/components/Popup.tsx', import.meta.url), 'utf8')
 const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 
-function setup(placement, left, top) {
+function setup(placement, left, top, height = 60) {
   const window = Object.assign(new EventTarget(), { visualViewport: Object.assign(new EventTarget(), { offsetLeft: 20, offsetTop: 10, width: 400, height: 300 }) })
   const document = new EventTarget()
-  const context = { window, document, exports: {}, require: () => ({}) }
+  // The hover-leave wait runs at once here.
+  const context = { window, document, exports: {}, require: () => ({}), setTimeout: (callback) => callback(), clearTimeout: () => {} }
   vm.runInNewContext(code, context)
   const trigger = Object.assign(new EventTarget(), {
     matches: () => false,
     contains: (node) => node === trigger,
     getBoundingClientRect: () => ({ left, top, bottom: top + 20, right: left + 20, width: 20 })
   })
-  const popup = {
+  const popup = Object.assign(new EventTarget(), {
+    matches: () => false,
     parentElement: trigger, hidden: true, style: {}, dataset: { placement },
-    getBoundingClientRect: () => ({ width: 200, height: 60 })
-  }
+    getBoundingClientRect: () => ({ width: 200, height: popup.style.maxHeight ? Math.min(height, parseFloat(popup.style.maxHeight)) : height })
+  })
   const cleanup = context.bindPopup(popup)
   return { popup, trigger, window, document, cleanup }
 }
@@ -117,4 +119,58 @@ test('the predicted-rate icon takes its pointer type from pointerdown, as a clic
   assert.match(table, /onPointerDown=\{\(event\) => \{\s*predictedPointerType\.current = event\.pointerType/)
   assert.match(table, /if \(predictedPointerType\.current !== 'mouse'\) event\.stopPropagation\(\)/)
   assert.doesNotMatch(table, /nativeEvent as PointerEvent/)
+})
+
+test('Enter or Space (a click with no pointer) reopens the popup after Escape', () => {
+  const { popup, trigger, document } = setup('below', 100, 100)
+  trigger.dispatchEvent(new Event('focusin'))
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  assert.equal(popup.hidden, true)
+  trigger.dispatchEvent(Object.assign(new Event('click'), { detail: 0 }))
+  assert.equal(popup.hidden, false)
+  trigger.dispatchEvent(Object.assign(new Event('click'), { detail: 0 }))
+  assert.equal(popup.hidden, false, 'a second key press keeps it open; Escape or leaving closes it')
+})
+
+test('help taller than either side opens on the side with more room and scrolls', () => {
+  // Viewport 18..302 (after the 8 px inset), trigger at 120..140: 94 px above, 154 px below.
+  const { popup, trigger } = setup('above', 100, 120, 500)
+  trigger.dispatchEvent(new Event('focusin'))
+  assert.equal(popup.style.maxHeight, '154px')
+  assert.equal(popup.style.top, '148px')
+})
+
+test('scrolling inside the popup does not re-measure it, and clicks on it stay with the popup', () => {
+  const { popup, trigger, window } = setup('below', 100, 100)
+  trigger.dispatchEvent(new Event('focusin'))
+  popup.style.top = 'kept'
+  window.dispatchEvent(Object.defineProperty(new Event('scroll'), 'target', { value: popup }))
+  assert.equal(popup.style.top, 'kept')
+  let reached = false
+  trigger.addEventListener('click', () => { reached = true })
+  const click = new Event('click', { bubbles: true })
+  popup.dispatchEvent(click)
+  assert.equal(click.cancelBubble, true, 'the click is stopped at the popup')
+  assert.equal(reached, false)
+})
+
+test('the pointer can move from the trigger onto the popup without closing it', () => {
+  const { popup, trigger } = setup('below', 100, 100)
+  trigger.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
+  popup.matches = (selector) => selector === ':hover'
+  trigger.dispatchEvent(new Event('mouseleave'))
+  assert.equal(popup.hidden, false)
+  popup.matches = () => false
+  popup.dispatchEvent(new Event('mouseleave'))
+  assert.equal(popup.hidden, true)
+})
+
+test('pressing the popup keeps it open when focus leaves, until a press elsewhere', () => {
+  const { popup, trigger, document } = setup('below', 100, 100)
+  trigger.dispatchEvent(new Event('focusin'))
+  popup.dispatchEvent(new Event('pointerdown'))
+  trigger.dispatchEvent(new Event('focusout'))
+  assert.equal(popup.hidden, false)
+  document.dispatchEvent(Object.defineProperty(new Event('pointerdown'), 'target', { value: {} }))
+  assert.equal(popup.hidden, true)
 })
