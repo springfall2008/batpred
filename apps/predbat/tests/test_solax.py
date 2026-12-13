@@ -398,7 +398,8 @@ def _solax_automatic_tests():
     api = _discovery_solax()
     opt_ins, refreshes, writes = _recording_opt_in(api)
     assert asyncio.run(api.automatic_config()) is True
-    assert opt_ins == [{}], opt_ins
+    # The plant id names SolaX's entities (predbat_solax_<plant>_...), so a hand-written copy of them is taken over by it
+    assert opt_ins == [{"match_account_ids": True}], opt_ins
     assert refreshes == [1], refreshes
     assert writes == [], writes
     print("✓ opts in with the defaults and writes nothing itself")
