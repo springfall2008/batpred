@@ -2922,7 +2922,7 @@ template:
       state: >
         {% set w = states('input_number.ss_charge_rate') | float(0) %}
         {% set v = states('sensor.ss_battery_voltage') | float(0) %}
-        {% set max_a = w / v | float(0) %}
+        {% set max_a = (w / v) if v > 0 else 0 %}
         {{ [states('input_number.ss_inverter_size')|int, [max_a, states('sensor.ss_battery_charge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
     - name: "ss_inverter_limit_discharge"
       unit_of_measurement: "W"
@@ -2930,7 +2930,7 @@ template:
       state: >
         {% set w = states('input_number.ss_discharge_rate') | float(0) %}
         {% set v = states('sensor.ss_battery_voltage') | float(0) %}
-        {% set max_a = w / v | float(0) %}
+        {% set max_a = (w / v) if v > 0 else 0 %}
         {{ [states('input_number.ss_discharge_rate')|int, [max_a, states('sensor.ss_battery_discharge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
 ```
 
@@ -3014,14 +3014,7 @@ actions:
             {{ max_a | round(0) }}
         action: number.set_value
 mode: restart
-
 ```
-
-### Export Freeze
-
-Some Sunsynk inverters don't support export freeze. If you have one of these, set:
-
-`switch.predbat_set_export_freeze` to a `False`
 
 ## Tesla Powerwall
 
