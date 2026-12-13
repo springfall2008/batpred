@@ -459,7 +459,8 @@ test('a past slot is described by its explanation instead of being disabled', ()
     ]
   })
   // The past slot promises no popup (wide screens open none) and is described by its tooltip text.
-  const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
+  // Column help buttons in the header are described too, so look in the body.
+  const pastButton = html.slice(html.indexOf('<tbody')).match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
   assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
@@ -470,7 +471,8 @@ test('a past slot is described by its explanation instead of being disabled', ()
 test('in the sheet layout a past slot opens a dialog, and the layout query matches the CSS', () => {
   const pastPlan = { ...plan, rows: [{ ...row, time: '2020-01-01T12:00:00Z' }, { ...row, time: '2020-01-01T12:30:00Z' }, { ...row, time: '2099-01-01T12:00:00Z' }] }
   const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
-  const pastButton = renderPlanTable(false, pastPlan, { window }).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
+  const sheetHtml = renderPlanTable(false, pastPlan, { window })
+  const pastButton = sheetHtml.slice(sheetHtml.indexOf('<tbody')).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.match(pastButton[0], /aria-haspopup="dialog"/)
   assert.match(pastButton[0], /aria-expanded="false"/)

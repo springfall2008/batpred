@@ -72,6 +72,13 @@ test('the Config page help renders through Popup, not a clipped ::after', () => 
   assert.doesNotMatch(css, /config-help::after/)
 })
 
+test('the Plan column help is a labelled button described by its Popup', () => {
+  const table = readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8')
+  assert.match(table, /<button type="button" className="plan-tooltip-trigger" aria-label=\{`Help for \$\{label\}`\} aria-describedby=\{helpId\}>/)
+  assert.match(table, /<Popup id=\{helpId\}>\{help\}<\/Popup>/)
+  assert.doesNotMatch(table, /tabIndex=\{0\} aria-label=\{help\}/)
+})
+
 test('scrolling the trigger out of view hides the popup until it scrolls back', () => {
   const { popup, trigger, window } = setup('below', 100, 100)
   const visible = trigger.getBoundingClientRect

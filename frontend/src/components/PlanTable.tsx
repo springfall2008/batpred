@@ -1316,12 +1316,14 @@ type ColumnHeadingProps = {
 
 function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHeadingProps) {
   const mobileName = mobileLabel ?? label
+  const helpId = useId()
 
   return (
     <span className="plan-column-heading">
       {icon && (
         <span
           className={['plan-column-icon', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
+          role="img"
           aria-label={mobileName}
           title={mobileName}
         >
@@ -1334,17 +1336,16 @@ function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHea
       {!icon && (
         <span
           className={['plan-column-label-mobile', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          aria-label={mobileName}
           title={mobileName}
         >
           {mobileName}
         </span>
       )}
 
-      <span className="plan-tooltip-trigger" tabIndex={0} aria-label={help}>
+      <button type="button" className="plan-tooltip-trigger" aria-label={`Help for ${label}`} aria-describedby={helpId}>
         <FontAwesomeIcon icon={faCircleInfo} />
-        <Popup>{help}</Popup>
-      </span>
+        <Popup id={helpId}>{help}</Popup>
+      </button>
     </span>
   )
 }

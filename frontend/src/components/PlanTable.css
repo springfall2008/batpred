@@ -349,6 +349,11 @@
 }
 
 .plan-column-heading .plan-tooltip-trigger {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1;
   font-size: 0.75rem;
   color: var(--color-text-muted);
   opacity: 1;
