@@ -471,11 +471,11 @@ The views that only show data (Dash, Metrics, Plan, Charts, Entities, Compare an
 There is a single login with no different levels of access.
 
 - The login is HTTP Basic authentication, which is not encrypted, so on a network you do not trust put the web interface behind an HTTPS reverse proxy.
-- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, but Predbat refuses a change a browser sends on behalf of another site (cross-site request forgery), using the `Sec-Fetch-Site` header that current browsers send.
+- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, but Predbat refuses a change a browser sends on behalf of another site (cross-site request forgery), using the `Sec-Fetch-Site` header that current browsers send. Older browsers and a proxy that strips that header are not covered.
 - If only one of the two is set then every protected page is refused until you set the other.
 - Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.
 - The `/api/ping`, `/api/status`, `/api/state` (read), `/api/log`, `/api/entities` and `/metrics` data endpoints are not protected, nor is the `/images` route.
-- With or without a login, a change a browser sends on behalf of another site is refused.
+- With or without a login, a change a current browser sends from any other origin, including another port or subdomain of the same site, is refused.
 - The `/api/login` request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.
 - Pages added by plugins are only protected for changes (POST), not for viewing.
 
