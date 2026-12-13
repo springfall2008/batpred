@@ -635,9 +635,14 @@ def run_web_power_flow_tests(my_predbat):
         print("  ERROR: car_charging_power missing from APPS_SCHEMA, apps.yaml validation would reject it")
         failed += 1
     # Declared so the apps.yaml editor's schema and the chat config tool check its shape (#6587)
-    if APPS_SCHEMA.get("car_charging_power_invert", {}).get("type") != "boolean|boolean_list":
-        print("  ERROR: car_charging_power_invert should be in APPS_SCHEMA as boolean|boolean_list, got {}".format(APPS_SCHEMA.get("car_charging_power_invert")))
-        failed += 1
+    from chat_tools import validate_apps_schema_type
+
+    # A typo of true (cspell:disable-next-line)
+    for value, valid in ((True, True), ([True, False], True), ("ture", False), ({"a": 1}, False)):
+        problem = validate_apps_schema_type("car_charging_power_invert", value)
+        if (problem is None) != valid:
+            print("  ERROR: car_charging_power_invert {!r} should be {}, got {}".format(value, "accepted" if valid else "rejected", problem))
+            failed += 1
 
     # -------------------------------------------------------------------------
     print("Test: no car_charging_power configured leaves the reading at zero and unconfigured")
