@@ -1150,6 +1150,92 @@ def test_sigenergy_automatic_config_maps_ac_charger_energy(my_predbat):
     return failed
 
 
+def test_sigenergy_load_lifetime_includes_dc_charger(my_predbat):
+    """load_lifetime is TO_LOAD plus the DC EV charger (TO_EVDC), published again as dc_ev_charge_lifetime.
+
+    TO_LOAD leaves the DC charger out: on a live DC-charger site an overnight car charge balanced only
+    with TO_EVDC as its own branch (import 41.31 + battery discharge 0.21 = TO_LOAD 15.11 + TO_EVDC
+    26.24 + battery charge 0.18). ev_charge_lifetime keeps publishing TO_EVDC under its old name.
+    """
+    failed = False
+    api = MockSigenergyAPI()
+    api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
+    api.history_totals = {
+        "SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34, "FROM_GRID": 9191.04},
+        "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "TO_EVDC": 100.0},
+    }
+
+    for system_id in api.systems:
+        run_async(api.publish_system_entities(system_id))
+
+    load_dc = api.dashboard_items["sensor.predbat_sigenergy_sig001_load_lifetime"]["state"]
+    assert abs(load_dc - 16536.19) < 0.001, "load_lifetime should be TO_LOAD + TO_EVDC = 16536.19, got {}".format(load_dc)
+    dc = api.dashboard_items["sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"]
+    assert abs(dc["state"] - 3508.34) < 0.001, "dc_ev_charge_lifetime should be TO_EVDC, got {}".format(dc["state"])
+    assert dc["attributes"]["unit_of_measurement"] == "kWh" and dc["attributes"]["state_class"] == "total_increasing", dc["attributes"]
+    assert abs(api.dashboard_items["sensor.predbat_sigenergy_sig001_ev_charge_lifetime"]["state"] - 3508.34) < 0.001, "ev_charge_lifetime is still published"
+
+    # Both chargers on one system are both in the load
+    load_both = api.dashboard_items["sensor.predbat_sigenergy_sig002_load_lifetime"]["state"]
+    assert abs(load_both - 5291.04) < 0.001, "load_lifetime should be TO_LOAD + TO_EVAC + TO_EVDC = 5291.04, got {}".format(load_both)
+
+    return failed
+
+
+def test_sigenergy_automatic_config_maps_dc_charger_energy(my_predbat):
+    """car_charging_energy is bound to the DC charger's dc_ev_charge_lifetime, never the old ev_charge_lifetime.
+
+    ev_charge_lifetime has history from before load_lifetime held the DC charger, so subtracting it would
+    take the car out of days whose load never held it. AC and DC chargers are bound side by side.
+    """
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34, "TO_EVAC": 0.0}}
+
+    run_async(api.automatic_config())
+
+    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"], "DC only: got {}".format(api.set_args.get("car_charging_energy"))
+
+    # AC and DC, across two systems
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}, "SIG003": {"systemName": "Barn"}}
+    api.history_totals = {
+        "SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "TO_EVDC": 100.0},
+        "SIG002": {"TO_LOAD": 987.6, "TO_EVDC": 3508.34},
+        "SIG003": {"TO_LOAD": 50.0},
+    }
+
+    run_async(api.automatic_config())
+
+    expected = [
+        "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime",
+        "sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime",
+        "sensor.predbat_sigenergy_sig002_dc_ev_charge_lifetime",
+    ]
+    assert api.set_args.get("car_charging_energy") == expected, "AC and DC: got {}".format(api.set_args.get("car_charging_energy"))
+    mapped_logs = [message for message in api.log_messages if "mapped to their lifetime energy" in message]
+    assert len(mapped_logs) == 1 and "3 EV charger(s)" in mapped_logs[0], mapped_logs
+
+    # The user's own car_charging_energy is kept, and the log names the DC charger to add
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 13027.85, "TO_EVDC": 3508.34}}
+    api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
+    api.args["car_charging_energy"] = "sensor.my_charger_energy"
+
+    run_async(api.automatic_config())
+
+    assert "car_charging_energy" not in api.set_args, api.set_args.get("car_charging_energy")
+    assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
+    assert any("apps.yaml" in message and "sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime" in message for message in api.log_messages), api.log_messages
+
+    return failed
+
+
 def test_sigenergy_automatic_config_no_ac_charger(my_predbat):
     """With no TO_EVAC in any system's history, car_charging_energy is left unset so the threshold heuristic still applies."""
     failed = False
@@ -1180,7 +1266,7 @@ def test_sigenergy_automatic_config_keeps_user_car_charging_energy(my_predbat):
     assert "car_charging_energy" not in api.set_args, "automatic_config must not set car_charging_energy over the user's own, got {}".format(api.set_args.get("car_charging_energy"))
     assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
     # The log must not claim the charger was mapped, and must say how to add it to the user's own list
-    assert not any("mapped to its lifetime energy" in message for message in api.log_messages), api.log_messages
+    assert not any("mapped to their lifetime energy" in message for message in api.log_messages), api.log_messages
     assert any("apps.yaml" in message and "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime" in message for message in api.log_messages), api.log_messages
 
     return failed
@@ -1257,13 +1343,13 @@ def test_sigenergy_run_binds_ac_charger_after_history_refresh(my_predbat):
     run_async(api.run(seconds=300, first=False))
 
     assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"], api.set_args.get("car_charging_energy")
-    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
+    mapped_logs = [message for message in api.log_messages if "mapped to their lifetime energy" in message]
     assert len(mapped_logs) == 1, mapped_logs
 
     # A further refresh with the same chargers neither rebinds nor logs again
     api.data_age = {}
     run_async(api.run(seconds=600, first=False))
-    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
+    mapped_logs = [message for message in api.log_messages if "mapped to their lifetime energy" in message]
     assert len(mapped_logs) == 1, mapped_logs
 
     return failed
@@ -3760,8 +3846,8 @@ def test_sigenergy_fetch_energy_flow(my_predbat):
 
     The raw /energyFlow API returns batteryPower positive=charging, but Predbat
     (and every other sigenergy.py ingestion path) expects positive=discharging.
-    gridPower/pvPower/loadPower/evPower already match Predbat's convention and
-    must pass through unchanged.
+    gridPower/pvPower/evPower already match Predbat's convention and must pass through
+    unchanged; loadPower gains evPower, as the vendor's loadPower leaves the DC EV charger out.
     """
     failed = False
     api = MockSigenergyAPI()
@@ -3793,7 +3879,7 @@ def test_sigenergy_fetch_energy_flow(my_predbat):
     assert flow.get("batteryPower") == -4.0, "batteryPower negated to -4.0 (charging, Predbat convention)"
     assert flow.get("pvPower") == 10.1, "pvPower = 10.1 (unchanged)"
     assert flow.get("gridPower") == 2.5, "gridPower = 2.5 (unchanged, already Predbat convention)"
-    assert flow.get("loadPower") == 3.2, "loadPower = 3.2 (unchanged)"
+    assert abs(flow.get("loadPower") - 3.6) < 0.0001, "loadPower = 3.2 + evPower 0.4, got {}".format(flow.get("loadPower"))
     assert flow.get("evPower") == 0.4, "evPower = 0.4 (unchanged)"
 
     return failed
@@ -3943,16 +4029,19 @@ def test_sigenergy_fetch_energy_flow_third_party_pv_from_balance(my_predbat):
     return False
 
 
-def test_sigenergy_fetch_energy_flow_load_excludes_ev(my_predbat):
-    """energyFlow's loadPower leaves out the DC EV charger: grid import meets load + evPower.
+def test_sigenergy_fetch_energy_flow_load_includes_ev(my_predbat):
+    """energyFlow's loadPower leaves out the DC EV charger, so evPower is added to it.
 
-    Live sample at night with no PV and the battery idle: importing 9.22kW, load 0.42kW, EV 8.8kW.
-    This is why the third-party PV balance has to add evPower back in.
+    Live sample at night with no PV and the battery idle: importing 9.22kW, load 0.42kW, EV 8.8kW. The
+    published load then matches the MQTT-derived load (pv + battery - grid) and load_lifetime, which
+    both hold the charger; car_charging_energy takes it back out of the load history.
     """
     response = {"code": 0, "data": '{"pvPower":0.0,"gridPower":-9.22,"evPower":8.8,"acPower":0.0,"loadPower":0.42,"heatPumpPower":0.0,"batteryPower":0.0,"batterySoc":25.5}'}
     flow = _fetch_energy_flow_with_totals(None, response)
     # Predbat convention: grid +export/-import, so import = -gridPower
-    assert abs(-flow["gridPower"] - (flow["loadPower"] + flow["evPower"])) < 0.01, "import = load + EV: {}".format(flow)
+    assert abs(flow["loadPower"] - 9.22) < 0.01, "loadPower should be house 0.42 + EV 8.8: {}".format(flow)
+    assert abs(flow["loadPower"] - (flow["pvPower"] + flow["batteryPower"] - flow["gridPower"])) < 0.01, "same balance as the MQTT-derived load: {}".format(flow)
+    assert flow["evPower"] == 8.8, "evPower passed through"
     return False
 
 
@@ -3966,6 +4055,7 @@ def test_sigenergy_fetch_energy_flow_third_party_pv_with_ev_charging(my_predbat)
     flow = _fetch_energy_flow_with_totals(AC_COUPLED_TOTALS, response)
     assert abs(flow["pvPower"] - 9.2) < 0.01, "PV includes what the EV took, got {}".format(flow["pvPower"])
     assert flow["evPower"] == 7.0, "evPower passed through"
+    assert abs(flow["loadPower"] - 8.0) < 0.01, "loadPower includes the EV, got {}".format(flow["loadPower"])
     return False
 
 
@@ -8063,6 +8153,8 @@ def run_sigenergy_tests(my_predbat):
         ("automatic_config_keeps_user_battery_min_soc", test_sigenergy_automatic_config_keeps_user_battery_min_soc),
         ("load_lifetime_includes_ac_charger", test_sigenergy_load_lifetime_includes_ac_charger),
         ("automatic_config_maps_ac_charger_energy", test_sigenergy_automatic_config_maps_ac_charger_energy),
+        ("load_lifetime_includes_dc_charger", test_sigenergy_load_lifetime_includes_dc_charger),
+        ("automatic_config_maps_dc_charger_energy", test_sigenergy_automatic_config_maps_dc_charger_energy),
         ("automatic_config_no_ac_charger", test_sigenergy_automatic_config_no_ac_charger),
         ("automatic_config_keeps_user_car_charging_energy", test_sigenergy_automatic_config_keeps_user_car_charging_energy),
         ("automatic_config_zero_ac_charger", test_sigenergy_automatic_config_zero_ac_charger),
@@ -8144,7 +8236,7 @@ def run_sigenergy_tests(my_predbat):
         ("fetch_inverter_realtime_live_sample_holds_grid_and_load", test_sigenergy_fetch_inverter_realtime_live_sample_holds_grid_and_load),
         ("fetch_energy_flow_live_sample_balances", test_sigenergy_fetch_energy_flow_live_sample_balances),
         ("fetch_energy_flow_third_party_pv_from_balance", test_sigenergy_fetch_energy_flow_third_party_pv_from_balance),
-        ("fetch_energy_flow_load_excludes_ev", test_sigenergy_fetch_energy_flow_load_excludes_ev),
+        ("fetch_energy_flow_load_includes_ev", test_sigenergy_fetch_energy_flow_load_includes_ev),
         ("fetch_energy_flow_third_party_pv_with_ev_charging", test_sigenergy_fetch_energy_flow_third_party_pv_with_ev_charging),
         ("fetch_energy_flow_hybrid_pv_not_derived", test_sigenergy_fetch_energy_flow_hybrid_pv_not_derived),
         ("record_reports_hybrid_from_the_ac_coupled_verdict", test_sigenergy_record_reports_hybrid_from_the_ac_coupled_verdict),

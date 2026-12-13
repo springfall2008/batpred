@@ -286,6 +286,11 @@ def run_test_web_if(my_predbat):
 
         time.sleep(0.1)
 
+        res = http_post(base_url + "/api/service", json={"service": "switch/turn_on", "data": {"entity_id": "switch.predbat_active"}}, headers={"Sec-Fetch-Site": "cross-site"})
+        if res.status_code != 403:
+            print("ERROR: /api/service should refuse a cross-site browser request, got {} - {}".format(res.status_code, res.text))
+            failed = 1
+
         # Test /api/state POST
         print("Test POST /api/state")
         address = base_url + "/api/state"
