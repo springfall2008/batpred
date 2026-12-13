@@ -283,6 +283,7 @@ function RateCell({
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const predictedPointerType = useRef('')
+  const predictedHelpId = useId()
 
   useEffect(() => {
     if (!open) {
@@ -431,11 +432,9 @@ function RateCell({
           className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
           onClick={openEditor}
           aria-disabled={isPast}
-          aria-label={
-            override
-              ? `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh, manually overridden`
-              : `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
-          }
+          // The predicted-rate icon inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
+          aria-label={`${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh${isPredicted ? ', predicted' : ''}${override ? ', manually overridden' : ''}`}
+          aria-describedby={isPredicted ? predictedHelpId : undefined}
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
@@ -462,7 +461,7 @@ function RateCell({
                   }}
                 >
                   <NordPoolIcon />
-                  <Popup>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
+                  <Popup id={predictedHelpId}>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
                 </span>
               )}
             </span>
@@ -1343,7 +1342,7 @@ function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHea
         </span>
       )}
 
-      <button type="button" className="plan-tooltip-trigger" aria-label={`Help for ${label}`} aria-describedby={helpId}>
+      <button type="button" className="plan-tooltip-trigger" aria-label="Help" aria-describedby={helpId}>
         <FontAwesomeIcon icon={faCircleInfo} />
         <Popup id={helpId}>{help}</Popup>
       </button>

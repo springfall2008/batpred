@@ -513,3 +513,12 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
+
+test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, import_rate_adjust_type: 'future' }] })
+  const button = html.match(/<button[^>]*aria-label="import rate [^"]*, predicted"[^>]*>/)
+  assert.ok(button, 'the import rate button says the rate is predicted')
+  const describedBy = button[0].match(/aria-describedby="([^"]+)"/)?.[1]
+  assert.match(html, new RegExp(`id="${describedBy}"[^>]*role="tooltip"[^>]*>Predicted rate: Predbat is using Nord Pool data`))
+  assert.doesNotMatch(renderPlanTable(false), /, predicted"/)
+})

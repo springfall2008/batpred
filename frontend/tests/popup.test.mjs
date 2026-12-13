@@ -74,7 +74,8 @@ test('the Config page help renders through Popup, not a clipped ::after', () => 
 
 test('the Plan column help is a labelled button described by its Popup', () => {
   const table = readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8')
-  assert.match(table, /<button type="button" className="plan-tooltip-trigger" aria-label=\{`Help for \$\{label\}`\} aria-describedby=\{helpId\}>/)
+  // Just "Help": the column header already names the column, and a header's name includes its button's.
+  assert.match(table, /<button type="button" className="plan-tooltip-trigger" aria-label="Help" aria-describedby=\{helpId\}>/)
   assert.match(table, /<Popup id=\{helpId\}>\{help\}<\/Popup>/)
   assert.doesNotMatch(table, /tabIndex=\{0\} aria-label=\{help\}/)
   // The icon and short mobile label are visual only, so the column is named once by its full label.
