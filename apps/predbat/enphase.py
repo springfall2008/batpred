@@ -1846,7 +1846,7 @@ class EnphaseAPI(ComponentBase):
         self.login_cooldown_until = datetime.now(timezone.utc) + timedelta(seconds=delay)
         self.log(f"Warn: Enphase: Login rejected ({reason}), cooling down for {delay} seconds (rejection {self.login_reject_count})")
         if unrecoverable or self.login_reject_count >= self.LOGIN_MAX_REJECTS:
-            self.fatal_error_occurred()
+            self.fatal_error_occurred(f"Enphase login rejected ({reason})")
 
     async def login(self):
         """Authenticate with Enlighten: password login, token mint, site discovery."""

@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ha import run_async
+from ha import HAInterface, HA_OUTAGE_LIMIT_SECONDS, run_async
 from output import split_status_warning
 from web import WebInterface
 
@@ -720,11 +720,21 @@ def test_component_health_status(my_predbat):
                 patch.object(my_predbat, "dashboard_item") as dashboard_item,
             ):
                 if requested:
-                    handler = SimpleNamespace(base=my_predbat, log=my_predbat.log)
-                    assert run_async(WebInterface.html_restart(handler, None)).status == 200
+                    handler = WebInterface.__new__(WebInterface)
+                    handler.base = my_predbat
+                    handler.log = my_predbat.log
+                    with patch.object(handler, "request_restart", wraps=handler.request_restart) as request_restart:
+                        assert run_async(handler.html_restart(None)).status == 200
+                    request_restart.assert_called_once_with()
+                    assert my_predbat.restart_requested
                 my_predbat.record_final_run_status("Idle", "")
                 record_status.assert_called_once()
-                if expect_error:
+                if fatal:
+                    assert record_status.call_args.args == ("Error: Predbat stopping due to a fatal error (see log for details)",)
+                    assert record_status.call_args.kwargs["had_errors"]
+                    assert record_status.call_args.kwargs["notify"]
+                    dashboard_item.assert_not_called()
+                elif expect_error:
                     assert "Octopus Energy Direct" in record_status.call_args.args[0]
                     assert record_status.call_args.kwargs["had_errors"]
                     assert record_status.call_args.kwargs["notify"]
@@ -735,6 +745,68 @@ def test_component_health_status(my_predbat):
                     assert not record_status.call_args.kwargs["notify"]
                     dashboard_item.assert_not_called()
                 assert my_predbat.fatal_error == fatal
+
+        # A fatal outage can stop every task while the engine is still finishing a cycle.
+        ha_interface = HAInterface.__new__(HAInterface)
+        ha_interface.base = my_predbat
+        ha_interface.log = my_predbat.log
+        outage = SimpleNamespace(failure=lambda: "expired")
+        for failure_stage, notifications_enabled in (("before sample", True), ("during sample", True), ("inverter re-read", True), ("inverter re-read", False), ("shutdown", True)):
+            with (
+                patch.multiple(
+                    my_predbat,
+                    fatal_error=False,
+                    fatal_error_reason=None,
+                    fatal_error_reported=False,
+                    stop_thread=False,
+                    had_errors=failure_stage == "during sample",
+                    set_status_notify=notifications_enabled,
+                    previous_status=None,
+                    status_state=None,
+                    status_detail="",
+                    status_warning=None,
+                    status_warning_debug="",
+                    current_status="",
+                    record_status=original_record_status,
+                ),
+                patch.object(my_predbat, "dashboard_item") as dashboard_item,
+                patch.object(my_predbat, "call_notify") as call_notify,
+                patch.object(my_predbat.components, "is_alive", return_value=False) as is_alive,
+            ):
+                if failure_stage == "inverter re-read":
+                    with (
+                        patch.object(my_predbat, "plan_once", return_value={"recomputed": True}),
+                        patch.object(my_predbat, "fetch_inverter_data", side_effect=lambda: ha_interface.outage_failure(outage, "connection error") or False),
+                    ):
+                        assert my_predbat.update_pred() == {"recomputed": True, "executed": False}
+                elif failure_stage == "during sample":
+                    is_alive.side_effect = lambda name: ha_interface.outage_failure(outage, "WebSocket closed") or False
+                    my_predbat.record_final_run_status("Idle", "")
+                else:
+                    ha_interface.outage_failure(outage, "WebSocket closed")
+                    ha_interface.fatal_error_occurred("Home Assistant WebSocket failed to reconnect")
+                    if failure_stage == "shutdown":
+                        with patch.object(my_predbat, "components", None):
+                            run_async(my_predbat.terminate())
+                    else:
+                        my_predbat.record_final_run_status("Idle", "")
+                reason = "Home Assistant has been unavailable for {} minutes".format(HA_OUTAGE_LIMIT_SECONDS // 60)
+                message = "Error: Predbat stopping due to a fatal error ({})".format(reason)
+                assert my_predbat.fatal_error
+                dashboard_item.assert_called_once()
+                assert dashboard_item.call_args.args == (my_predbat.prefix + ".status",)
+                assert dashboard_item.call_args.kwargs["state"] == message
+                assert dashboard_item.call_args.kwargs["attributes"]["error"]
+                my_predbat.record_status("Error: HA interface not active", had_errors=True, notify=True)
+                my_predbat.record_status_under_warning("Demand")
+                with patch.object(my_predbat, "components", None):
+                    run_async(my_predbat.terminate())
+                dashboard_item.assert_called_once()
+                assert my_predbat.status_state == message
+                if notifications_enabled:
+                    call_notify.assert_called_once_with(f"{my_predbat.prefix.capitalize()} status change to: {message}")
+                else:
+                    call_notify.assert_not_called()
 
         # --- Pre-existing error takes precedence, and is not overwritten by the component check ---
         my_predbat.had_errors = True

@@ -7715,7 +7715,7 @@ document.addEventListener('DOMContentLoaded', function() {
         """
         try:
             self.log("Restart requested from web interface")
-            self.base.restart_requested = True
+            self.request_restart()
             return web.json_response({"success": True, "message": "Restart initiated"})
         except Exception as e:
             self.log(f"ERROR: Failed to initiate restart: {str(e)}")
