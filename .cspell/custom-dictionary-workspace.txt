@@ -490,6 +490,7 @@ maxrss
 maxsoc
 mbat
 mbuhansen
+mdat
 mdi
 mdlrc
 measurand

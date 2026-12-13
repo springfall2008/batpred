@@ -761,6 +761,14 @@ def run_web_predheat_chart_tests(my_predbat):
                     failed += 1
 
         # -------------------------------------------------------------------------
+        print("Test: a chart name with markup is percent-encoded before it reaches the menu's JS and the entity page's href")
+        payload = "';alert(1)//\"><b>"
+        response = asyncio.run(web.html_charts(FakeChartsRequest({"chart": payload})))
+        if payload in response.text or "';alert(1)" in response.text or "'" in web.default_page or '"' in web.default_page or "<" in web.default_page:
+            print(f"  ERROR: the chart query value was reflected unencoded, default_page={web.default_page!r}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
         print("Test: get_chart() draws the PredHeat charts from PredHeat's 'results' attributes and history, without waiting for a Predbat plan")
         my_predbat.predheat = FakePredHeat()
         # No Predbat plan yet: the battery charts would only say "Loading..."
