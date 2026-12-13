@@ -36,6 +36,7 @@ class MockCarbonAPI(CarbonAPI):
         self.log_messages = []
         self.config_args = {}
         self.prefix = "predbat"
+        self.local_tz = timezone.utc
         self._now_utc = datetime.now(timezone.utc)
         self._last_updated_time = None
 
@@ -1279,8 +1280,14 @@ def _test_refresh_health(my_predbat=None):
     api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
     assert not api.is_alive()
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
-        assert run_async(api.run(2700, False)) is False, "after the grace period a failed refresh fails the run"
-    assert "Refresh failing for 1.0h" in api.health_message() and "TimeoutError" in api.health_message(), api.health_message()
+        # The run still succeeds: the failure is reported as a component error through is_alive() / health_message()
+        assert run_async(api.run(2700, False)) is True
+    message = api.health_message()
+    assert message == "Refresh failing since {}: {}".format(api.failing_since.strftime("%a %H:%M"), api.last_fetch_error) and "TimeoutError" in message, message
+    # The text stays the same as the outage goes on, so it doesn't raise a new status notification every few minutes
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        run_async(api.run(3600, False))
+    assert api.health_message() == message, api.health_message()
     assert any("total timeout=30s" in line and "TimeoutError" in line for line in api.log_messages)
     assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
     response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
@@ -1343,9 +1350,10 @@ def _test_startup_failure_starts(my_predbat=None):
         assert run_async(api.run(0, True)) is True
     assert api.failures_total == 1 and not api.is_alive() and "TimeoutError" in api.health_message()
     assert api.last_updated_time() is None
-    # Later polls still report a failed refresh to the component loop
+    # Later failed polls are counted and reported through health, not by failing the run
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
-        assert run_async(api.run(900, False)) is False
+        assert run_async(api.run(900, False)) is True
+    assert api.failures_total == 2 and not api.is_alive()
     return 0
 
 

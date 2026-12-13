@@ -157,8 +157,8 @@ class CarbonAPI(ComponentBase):
     def health_message(self):
         """Explain a long-running refresh failure or a missing current forecast in the run status."""
         if self.refresh_failing_too_long():
-            hours = (datetime.now(timezone.utc) - self.failing_since).total_seconds() / 3600.0
-            return "Refresh failing for {:.1f}h: {}".format(hours, self.last_fetch_error)
+            # A fixed start time rather than a running duration, so the status text (and its notification) only changes when the error does
+            return "Refresh failing since {}: {}".format(self.failing_since.astimezone(self.local_tz).strftime("%a %H:%M"), self.last_fetch_error)
         if not self.has_current_forecast():
             return self.last_fetch_error or "No current carbon forecast"
         return None
@@ -246,10 +246,10 @@ class CarbonAPI(ComponentBase):
         # loop and never raises.
         self.refresh_discovery()
 
-        # A failed refresh is only an error for the run once the grace period is over or no current forecast is held,
-        # so a brief outage doesn't flag the cycle's status. A failed first fetch still starts the component, so
-        # Predbat's startup doesn't wait on it; is_alive() reports the failure either way.
-        return success or first or self.is_alive()
+        # A failed refresh is reported through is_alive() / health_message() as a component error, as solcast does,
+        # rather than by failing the run: that would set had_errors and hide the component error for the cycle, and a
+        # failed first fetch would hold Predbat's startup in wait_api_started()
+        return True
 
 
 class MockBase(SharedMockBase):  # pragma: no cover
