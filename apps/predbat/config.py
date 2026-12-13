@@ -3200,6 +3200,7 @@ APPS_SCHEMA = {
         "description": "Home Assistant status entity for each EV charger, such as unplugged, connected or charging.",
     },
     "num_cars": {"type": "integer", "zero": True, "description": "Number of EVs or chargers Predbat should model. Car-specific lists normally require one entry per car."},
+    "car_names": {"type": "string_list", "entries": "num_cars", "optional_entries": True, "description": "Optional display names for each car on the modern Overview page, in the same order as other car settings."},
     "car_charging_planned": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "description": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration."},
     "car_charging_plugged": {
         "type": "sensor|sensor_list",
