@@ -27,8 +27,11 @@ npm run build
 `npm run build` writes flat files with stable `predbat_ui` names directly into
 `../apps/predbat/`. It replaces only files with that reserved prefix and preserves
 the backend files beside them. `npm run bundle` is an alias for the same build.
-Run the build and include its generated files before testing in Home Assistant
-or opening a pull request. CI rebuilds them and checks for differences.
+Run the build before testing in Home Assistant, but do not commit the generated
+files: a pull request changes only the source in `frontend/`, and CI fails one that
+changes `apps/predbat/predbat_ui*`. After a merge, CI rebuilds the files on `main`
+and commits them. Each pull request's CI run also uploads its build as the
+`predbat-ui-bundle` artefact, for trying the change without building it.
 
 Assets are served with conditional caching and compression for text files.
 Stable filenames overwrite older versions during Predbat updates.
@@ -52,6 +55,6 @@ Stable filenames overwrite older versions during Predbat updates.
   to `./`, so it stays within the modern UI and works through Home Assistant ingress.
 - Add or update a fixture when an API field has important display behaviour.
 - Prefer a focused regression test for a reported UI problem.
-- Do not edit the generated `apps/predbat/predbat_ui*` files directly.
+- Do not edit or commit the generated `apps/predbat/predbat_ui*` files.
 - Read [the API contract](docs/api-contract.md) and
   [UI conventions](docs/ui-conventions.md) before changing a page.

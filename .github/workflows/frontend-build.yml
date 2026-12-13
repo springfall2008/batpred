@@ -1,15 +1,42 @@
 name: Frontend build
+# The generated Modern UI bundle (apps/predbat/predbat_ui*) is built here, not in pull requests.
+# PRs change only frontend/ source: the frontend-build job checks it builds and that the PR leaves
+# the bundle alone, so parallel frontend PRs no longer conflict on it. After a merge, the
+# rebuild-bundle job builds main and commits the bundle if it changed, the same way the
+# kernel-binaries job in code-quality.yml commits the prediction kernel binaries.
+#
+# The bundle stays in Git because the add-on and the in-app updater (download.py) install
+# apps/predbat/ straight from the Git tree of a release tag, main or a branch.
 on:
   pull_request:
   push:
     branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-build.yml"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   frontend-build:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit and its first parent (the base), to see which files the PR changes
+          fetch-depth: 2
+      - name: Check the PR does not change the generated frontend files
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD -- 'apps/predbat/predbat_ui*')
+          if [ -n "$changed" ]; then
+            echo "This PR changes generated Modern UI files:"
+            echo "$changed"
+            echo "Change only the source in frontend/. main rebuilds apps/predbat/predbat_ui* after the merge."
+            echo "To drop them from your branch: git checkout origin/main -- 'apps/predbat/predbat_ui*'"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -24,12 +51,62 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
-      - name: Check generated frontend files match source
+      # So a reviewer can try the PR's UI: unzip into the Predbat folder over the existing predbat_ui* files
+      - uses: actions/upload-artifact@v4
+        with:
+          name: predbat-ui-bundle
+          path: apps/predbat/predbat_ui*
+          retention-days: 14
+
+  rebuild-bundle:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # Merges close together queue rather than race; each run builds the newest main
+    concurrency:
+      group: frontend-rebuild-bundle
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # main's ruleset has to let this push through. UI_BUNDLE_TOKEN is a token for an identity on
+          # the ruleset's bypass list; without it the workflow token is used, which works only where
+          # the GitHub Actions app itself is allowed to bypass
+          token: ${{ secrets.UI_BUNDLE_TOKEN || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Test frontend
+        working-directory: frontend
+        run: npm test
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Commit the rebuilt bundle
         run: |
-          git diff --exit-code -- 'apps/predbat/predbat_ui*'
-          untracked=$(git ls-files --others --exclude-standard -- 'apps/predbat/predbat_ui*')
-          if [ -n "$untracked" ]; then
-            echo "Generated frontend files are missing from Git:"
-            echo "$untracked"
-            exit 1
+          # -A so renamed or removed chunks are deleted from Git too; nothing outside the bundle is staged
+          git add -A -- 'apps/predbat/predbat_ui*'
+          if git diff --cached --quiet; then
+            echo "Modern UI bundle unchanged"
+            exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: rebuild Modern UI bundle"
+          # A commit that landed on main during the build: put this one on top. A frontend change in
+          # it starts its own run, queued behind this one, which rebuilds from it
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            git pull --rebase origin main
+          done
+          exit 1
