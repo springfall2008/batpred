@@ -2986,6 +2986,7 @@ APPS_SCHEMA = {
     # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
     "web_username": {"type": "string|integer", "description": "Login name for the web interface's settings pages, used with web_password."},
     "web_password": {"type": "string|integer", "description": "Password for the web interface's settings pages, used with web_username. Keep it in secrets.yaml."},
+    "web_bind": {"type": "string", "empty": False, "description": "Network address the built-in web server listens on; defaults to all interfaces (0.0.0.0). Set 127.0.0.1 to allow only the same host."},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
