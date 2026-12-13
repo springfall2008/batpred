@@ -78,6 +78,38 @@ class DebugRedactionTests(unittest.TestCase):
         self.assertEqual(redacted["note"], "key <dummy>")
         self.assertIs(redacted["self"], value)
 
+    def test_yaml_dump_path_redacted(self):
+        """Keys the direct writer hands to yaml.dump (a cycle, a non-plain object) are redacted by DebugYamlDumper."""
+        from io import StringIO
+
+        from userinterface import dump_debug_yaml
+        from utils import compile_log_secret_pattern
+
+        secret = "DUMMY_TOKEN_ABC123"
+        cyclic = {"note": "token " + secret}
+        cyclic["self"] = cyclic
+        debug = {"cyclic": cyclic, "with_object": {"when": datetime(2026, 1, 1, tzinfo=timezone.utc), "note": secret + " in text"}, "account": 12345678}
+        stream = StringIO()
+        dump_debug_yaml(debug, stream, compile_log_secret_pattern({secret: "token", "12345678": "account"}))
+        text = stream.getvalue()
+        self.assertNotIn(secret, text)
+        self.assertNotIn("12345678", text)
+        self.assertIn("<token>", text)
+        self.assertIn("<account>", text)
+        # Without the scalar override the yaml.dump keys would keep the secret
+        with patch("userinterface.DebugYamlDumper.represent_scalar", lambda self, tag, value, style=None: super(type(self), self).represent_scalar(tag, value, style)):
+            stream = StringIO()
+            dump_debug_yaml({"cyclic": cyclic}, stream, compile_log_secret_pattern({secret: "token"}))
+            self.assertIn(secret, stream.getvalue())
+
+    def test_all_digit_secret_redacted(self):
+        """An all-digit credential stored as an int is redacted, while floats are left alone by design."""
+        from userinterface import redact_debug_value
+        from utils import compile_log_secret_pattern
+
+        pattern = compile_log_secret_pattern({"12345678": "account"})
+        self.assertEqual(redact_debug_value({"meter": 12345678, "rate": 12345678.0, "flag": True}, pattern), {"meter": "<account>", "rate": 12345678.0, "flag": True})
+
     def test_native_context_rejects_invalid_soc(self):
         """Non-finite sensor values must fall back before a native pointer is constructed."""
         import prediction_kernel

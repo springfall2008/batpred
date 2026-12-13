@@ -208,26 +208,31 @@ class AnnualJob:
             for reader in readers:
                 reader.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
-            if process.returncode is None:
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
-                try:
-                    await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
-                except asyncio.TimeoutError:
+            try:
+                if process.returncode is None:
                     try:
-                        process.kill()
+                        process.terminate()
                     except ProcessLookupError:
                         pass
-                    await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
-            else:
-                await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
-            if self._generation == generation:
-                self.state = "failed"
-                self.finished_at = time.time()
-                self.error = "The annual run could not be read: {}".format(exception)
-                self.log("Warn: Annual: {}".format(self.error))
+                    try:
+                        await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
+                    except asyncio.TimeoutError:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
+                else:
+                    # Already exited: reap it without reading pipes a descendant may still hold open
+                    await process.wait()
+            except Exception as cleanup_error:  # noqa: BLE001 - the state below must still be settled, or start() refuses every later run
+                self.log("Warn: Annual: could not reap the annual run: {}".format(cleanup_error))
+            finally:
+                if self._generation == generation:
+                    self.state = "failed"
+                    self.finished_at = time.time()
+                    self.error = "The annual run could not be read: {}".format(exception)
+                    self.log("Warn: Annual: {}".format(self.error))
             return
 
         if self._generation != generation:

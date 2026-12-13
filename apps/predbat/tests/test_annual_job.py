@@ -535,4 +535,32 @@ def test_annual_job_error_paths(my_predbat):
         print("  ERROR: a superseded supervisor must not touch state, got {}".format(stale_job.state))
         failed = True
 
+    print("Test: a child whose pipes never close still leaves the run failed, not stuck in running")
+
+    class StuckProcess(ExplodingProcess):
+        """A child that ignores terminate and kill, and whose pipes a descendant holds open."""
+
+        def terminate(self):
+            """Ignore the request, as a child stuck in the kernel would."""
+
+        def kill(self):
+            """Ignore the request too."""
+
+        async def communicate(self):
+            """Never return."""
+            await asyncio.sleep(3600)
+
+    async def supervise_stuck():
+        """Run _supervise against the stuck child with a short grace period."""
+        job = AnnualJob(log=messages.append)
+        job.state = "running"
+        with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+            await asyncio.wait_for(job._supervise(job._generation, StuckProcess()), timeout=5)
+        return job
+
+    stuck_job = asyncio.run(supervise_stuck())
+    if stuck_job.state != "failed":
+        print("  ERROR: a cleanup timeout must still settle the run as failed, got {}".format(stuck_job.state))
+        failed = True
+
     return failed
