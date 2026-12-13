@@ -142,9 +142,15 @@ class CarbonAPI(ComponentBase):
         now = datetime.now(timezone.utc)
         return any(strptime_aware(point["from"], TIME_FORMAT_HA) <= now < strptime_aware(point["to"], TIME_FORMAT_HA) for point in self.carbon_data_points)
 
-    def refresh_failing_too_long(self):
-        """Return True when refreshes have failed continuously for CARBON_UNHEALTHY_AFTER_SECONDS."""
-        return self.failing_since is not None and (datetime.now(timezone.utc) - self.failing_since).total_seconds() >= CARBON_UNHEALTHY_AFTER_SECONDS
+    @staticmethod
+    def refresh_failing_too_long(failing_since):
+        """
+        Return True when refreshes have failed continuously for CARBON_UNHEALTHY_AFTER_SECONDS since failing_since.
+
+        Callers pass one read of self.failing_since: is_alive() and health_message() run on Predbat's thread while a
+        successful fetch clears it on this component's, so reading it twice could see a start time and then None.
+        """
+        return failing_since is not None and (datetime.now(timezone.utc) - failing_since).total_seconds() >= CARBON_UNHEALTHY_AFTER_SECONDS
 
     def is_alive(self):
         """
@@ -152,13 +158,14 @@ class CarbonAPI(ComponentBase):
 
         Unhealthy once the held forecast no longer covers now, or refreshes have failed for an hour.
         """
-        return self.api_started and self.has_current_forecast() and not self.refresh_failing_too_long()
+        return self.api_started and self.has_current_forecast() and not self.refresh_failing_too_long(self.failing_since)
 
     def health_message(self):
         """Explain a long-running refresh failure or a missing current forecast in the run status."""
-        if self.refresh_failing_too_long():
+        failing_since = self.failing_since
+        if self.refresh_failing_too_long(failing_since):
             # A fixed start time rather than a running duration, so the status text (and its notification) only changes when the error does
-            return "Refresh failing since {}: {}".format(self.failing_since.astimezone(self.local_tz).strftime("%a %H:%M"), self.last_fetch_error)
+            return "Refresh failing since {}: {}".format(failing_since.astimezone(self.local_tz).strftime("%a %H:%M"), self.last_fetch_error)
         if not self.has_current_forecast():
             return self.last_fetch_error or "No current carbon forecast"
         return None
