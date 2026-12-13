@@ -1938,6 +1938,8 @@ class Fetch:
         self.rate_import = import_rates
         # A charger's own schedule is costed at the tariff, which the car slots were built too early to know
         self.reprice_charger_schedule_slots()
+        # ...and an Intelligent dispatch at the import rate wherever a session or override takes it below the dispatch rate (#6759)
+        self.reprice_dispatch_slots_in_sessions()
         # Needs this cycle's dispatch decision and the final io_adjusted
         io_confirmed_changed = self.io_confirmed_credit_update(save=save)
 
