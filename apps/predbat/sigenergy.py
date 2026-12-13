@@ -258,6 +258,10 @@ SIGENERGY_HISTORY_NODES = [
     ("FROM_EVDC", "ev_discharge_lifetime", "EV Discharge Lifetime"),
     # The Sigen EV AC charger (EVAC). Published as 0 when a system's history has no such node.
     ("TO_EVAC", "ac_ev_charge_lifetime", "AC EV Charge Lifetime"),
+    # TO_EVDC again under its own name, for car_charging_energy. ev_charge_lifetime above has recorder history
+    # from before load_lifetime included the DC charger, so subtracting it would take the car out of days whose
+    # load never held it. This sensor starts with no history, so only charges that load_lifetime also holds count.
+    ("TO_EVDC", "dc_ev_charge_lifetime", "DC EV Charge Lifetime"),
 ]
 
 # Sankey nodes summed into the published load_lifetime. TO_LOAD leaves the AC charger out - a
@@ -266,7 +270,11 @@ SIGENERGY_HISTORY_NODES = [
 # recorded. But grid import and the live load power (MQTT derives it as pv + battery - grid) both
 # include the charger, so it is added back: load history then agrees with them, and
 # car_charging_energy (bound to TO_EVAC by bind_car_charging_energy()) subtracts the car exactly once.
-SIGENERGY_LOAD_NODES = ("TO_LOAD", "TO_EVAC")
+# TO_LOAD leaves the DC charger (TO_EVDC) out too. On a DC-charger site two overnight car charges balanced
+# only with TO_EVDC as its own branch: import 17.99 + battery discharge 0.15 = 18.14 kWh against TO_LOAD 4.78
+# + TO_EVDC 12.92 + battery charge 0.44 = 18.14, and 41.31 + 0.21 = 41.52 against 15.11 + 26.24 + 0.18 = 41.53.
+# It is added for the same reason, and subtracted through the DC charger's dc_ev_charge_lifetime.
+SIGENERGY_LOAD_NODES = ("TO_LOAD", "TO_EVAC", "TO_EVDC")
 
 # Lifetime kWh a PV source (FROM_SOLAR or FROM_THIRD_PARTY_INV) must have produced to count as
 # fitted. Keeps a few stray Wh of native PV on an AC-coupled install (seen: 0.08kWh) from reading
@@ -572,7 +580,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.system_status = {}   # systemId → latest systemStatus dict
         self.daily_summary = {}   # systemId → latest summary dict
         self.history_totals = {}  # systemId → {sankey node id: lifetime kWh total}
-        self.car_energy_slugs = None  # system slugs whose AC EV charger car_charging_energy was last bound to (None until first checked)
+        self.car_energy_entities = None  # EV charger lifetime entities car_charging_energy was last bound to (None until first checked)
         self.mqtt_period_raw = {}  # systemId → merged raw 'period' fields (MQTT only sends fields that changed)
         self.current_mode = {}    # systemId → energyStorageOperationMode int
         self.last_contended_by = {}  # systemId → mode name of the controller that last displaced Predbat
@@ -1200,7 +1208,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
           pvPower      — always positive
           gridPower    — positive = export to grid, negative = import from grid (same as Predbat)
           batteryPower — positive = charging, negative = discharging (opposite of Predbat - negated below)
-          loadPower    — always positive
+          loadPower    — always positive; excludes the DC EV charger (evPower), which is added to it below
 
         Args:
             system_id: Sigenergy system unique identifier.
@@ -1242,11 +1250,14 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         # a hybrid's PV is never inflated by measurement noise.
         #
         # loadPower excludes the DC EV charger, which is its own branch: a site importing 9.22kW at
-        # night with the battery idle reported load 0.42kW and evPower 8.8kW. heatPumpPower is left
-        # out because no live sample has shown whether loadPower covers it, and adding a term
-        # loadPower already holds would over-report PV, where leaving one out can only under-report.
+        # night with the battery idle reported load 0.42kW and evPower 8.8kW. The charger is added
+        # to the load, as the MQTT-derived load (pv + battery - grid) and load_lifetime both hold it,
+        # and car_charging_energy takes it back out. heatPumpPower is left out because no live sample
+        # has shown whether loadPower covers it, and adding a term loadPower already holds would
+        # over-report PV, where leaving one out can only under-report.
+        load_kw += ev_kw
         if self._has_third_party_pv(system_id):
-            pv_kw = max(pv_kw, load_kw + ev_kw - battery_kw + grid_kw)
+            pv_kw = max(pv_kw, load_kw - battery_kw + grid_kw)
         self.energy_flow[system_id] = {
             "batterySoc": soc,
             "batteryPower": battery_kw,
@@ -2670,7 +2681,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         history = self.history_totals.get(system_id, {})
         for node_id, node_slug, friendly in SIGENERGY_HISTORY_NODES:
             if node_id == "TO_LOAD":
-                # House load plus the AC EV charger, see SIGENERGY_LOAD_NODES
+                # House load plus the EV chargers, see SIGENERGY_LOAD_NODES
                 value = sum(_safe_float(history.get(load_node, 0)) for load_node in SIGENERGY_LOAD_NODES)
             else:
                 value = _safe_float(history.get(node_id, 0))
@@ -3030,39 +3041,46 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.log("SigenergyAPI: automatic_config complete")
 
     def bind_car_charging_energy(self):
-        """Bind car_charging_energy to the AC EV charger lifetime of each system whose charger has recorded energy.
+        """Bind car_charging_energy to the EV charger lifetimes of each system whose charger has recorded energy.
+
+        A Sigen EV AC charger (TO_EVAC) binds ac_ev_charge_lifetime and a DC charger (TO_EVDC) binds
+        dc_ev_charge_lifetime; load_lifetime holds both (SIGENERGY_LOAD_NODES), so each is subtracted once.
 
         Called by automatic_config() and again whenever a history refresh lands, because the first run
-        can see a restored cache from before the charger was read or a failed fetch. Only a TO_EVAC
-        above 0 counts: whether the API omits the node on a system with no AC charger or returns it at
-        0 is not established, and a permanently-zero sensor would read as a charger that is never used,
-        which stops the car_charging_threshold heuristic covering any charger Predbat cannot read. A
-        fitted charger that has never charged has nothing to subtract yet; it is bound once its first
+        can see a restored cache from before the charger was read or a failed fetch. Only a total
+        above 0 counts: whether the API omits a charger node on a system with no such charger or returns
+        it at 0 is not established, and a permanently-zero sensor would read as a charger that is never
+        used, which stops the car_charging_threshold heuristic covering any charger Predbat cannot read.
+        A fitted charger that has never charged has nothing to subtract yet; it is bound once its first
         charge reaches the totals, and its recorder history then covers that charge too. The lifetime
-        totals only grow, so the set of systems never shrinks. A list is right here:
+        totals only grow, so the set of chargers never shrinks. A list is right here:
         minute_data_import_export() sums however many entities it is given. The user's own
         car_charging_energy, such as a charger integration's, is kept (overwrite=False).
         """
-        ev_slugs = [self._system_slug(sid) for sid in self.systems if _safe_float(self.history_totals.get(sid, {}).get("TO_EVAC", 0)) > 0]
-        if ev_slugs == self.car_energy_slugs:
+        entities = []
+        for sid in self.systems:
+            totals = self.history_totals.get(sid, {})
+            for node_id, node_slug in (("TO_EVAC", "ac_ev_charge_lifetime"), ("TO_EVDC", "dc_ev_charge_lifetime")):
+                if _safe_float(totals.get(node_id, 0)) > 0:
+                    entities.append("sensor.{}_sigenergy_{}_{}".format(self.prefix, self._system_slug(sid), node_slug))
+        if entities == self.car_energy_entities:
             return
-        self.car_energy_slugs = ev_slugs
+        self.car_energy_entities = entities
         user_value = (getattr(self.base, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
-        if not ev_slugs:
+        if not entities:
             if user_value is None:
-                self.log("SigenergyAPI: no AC EV charger energy in the lifetime history yet, so car_charging_energy is left unset")
+                self.log("SigenergyAPI: no EV charger energy in the lifetime history yet, so car_charging_energy is left unset")
             return
-        entities = ["sensor.{}_sigenergy_{}_ac_ev_charge_lifetime".format(self.prefix, s) for s in ev_slugs]
         self.set_arg_auto("car_charging_energy", entities, overwrite=False)
         if user_value is not None and user_value != entities:
-            # set_arg_auto() kept the user's own entry, but load_today now includes the Sigen AC charger
+            # set_arg_auto() kept the user's own entry, but load_today now includes the Sigen charger(s)
             self.log(
-                "SigenergyAPI: AC EV charger found on {} system(s), but car_charging_energy is set in apps.yaml so it is kept. load_today includes this charger, so add {} to your car_charging_energy list or its charging stays in the load history.".format(
-                    len(ev_slugs), ", ".join(entities)
+                "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
+                    len(entities), ", ".join(entities)
                 )
             )
         else:
-            self.log("SigenergyAPI: AC EV charger found on {} system(s), car_charging_energy mapped to its lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(ev_slugs)))
+            self.log("SigenergyAPI: {} EV charger(s) found, car_charging_energy mapped to their lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(entities)))
 
     # -----------------------------------------------------------------------
     # Controls

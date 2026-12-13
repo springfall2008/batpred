@@ -838,7 +838,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-When `switch.predbat_debug_enable` is on, Predbat writes a full state dump called `predbat_debug_*.yaml` to the `debug/` folder.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash
@@ -849,7 +849,8 @@ cd coverage
 It lists every config item that differs from its default, recalculates the plan, and writes `plan_orig.html` and
 `plan_final.json` into `coverage/`. Add `--redo` to recompute the rates, load model and Octopus slots instead of reusing the ones in the dump.
 
-Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`.
+Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`, each with `--redo`.
+A dump written since #4853 ships its PV and load step arrays empty, so `--redo` is the only way to replay it; the older cases carry them and give the same plans either way.
 The dumps are recorded data: the saved settings are loaded back in, but not the display attributes of config items (such as their icons).
 There is no need to update them when you change how entities are presented.
 
@@ -976,6 +977,8 @@ For coverage analysis install the 'coverage' library with Python, or use the ver
 1. `./run_cov --quick`
 2. Open `htmlcov/index.html` in your web browser
 
+The suite runs in one process under coverage, so the terminal shows only the line each test starts and ends with. As with `./run_all`, each starts with the time so far, an estimate of the time left and `[N/M]`, which here is the test's place in the run. Everything the tests print goes to `run_cov.log`, which is where to look when one fails.
+
 ### The scripts and files in the coverage directory
 
 Everything here is run from the `coverage/` directory. Scripts that don't set up the Python environment themselves are marked with an asterisk (\*) - activate the environment first (see
@@ -987,7 +990,7 @@ Everything here is run from the `coverage/` directory. Scripts that don't set up
 | --- | --- |
 | `run_all` | Sets up the Python environment, removes any old `predbat.log` (the log file that Predbat writes as it runs), then runs `../apps/predbat/unit_test.py`, passing on any options you give it. See [running the tests](#running-the-tests) |
 | `run_pre_commit` | Sets up the environment, runs the pre-commit checks on all files, then the quick tests. `--checks-only` runs just the checks. See [running the checks locally](#running-the-checks-locally) |
-| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
+| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Shows each test's progress lines and writes the full output to `run_cov.log`. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
 | `run_shuffle` | Sets up the environment, then runs `../tools/shuffle_fuzz.py` with your options. See [finding test order dependencies](#finding-test-order-dependencies) |
 | `setup.csh` | Creates the virtual environment in `coverage/venv` and installs `../requirements.txt` into it. Run by the scripts above, or by hand |
 | `setup.cfg` | Settings for the coverage analysis (it leaves out the installed packages in `site-packages`) |
