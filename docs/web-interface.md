@@ -44,6 +44,7 @@ A car is also shown if you have set [car_charging_power](car-charging.md#configu
 If **switch.predbat_car_energy_reported_load** is on (the default) then your charger sits inside the house CT clamp, so the car is drawn as being fed from the House
 and its power is subtracted from the House figure, which then shows the rest of your household load rather than counting the car twice.
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
+These flow paths are representative of the configured connections; individual energy sources and routes are estimates, not direct measurements.
 
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
@@ -470,6 +471,21 @@ pred_bat:
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
+
+Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
+
+```yaml
+pred_bat:
+  num_cars: 3
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Work car'
+```
+
+The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
 To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
 
