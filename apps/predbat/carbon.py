@@ -231,8 +231,9 @@ class CarbonAPI(ComponentBase):
             if not success:
                 # A successful fetch has already published; a failed one publishes its refresh_error
                 self.publish_carbon_data()
-        elif self.published_slot != self.current_slot(datetime.now(timezone.utc)):
-            # The current value only changes at a half-hour boundary, so don't rewrite the whole forecast every minute
+        elif self.published_slot != self.current_slot(datetime.now(timezone.utc)) or self.get_state_wrapper("sensor." + self.prefix + "_carbon_intensity") is None:
+            # The current value only changes at a half-hour boundary, so don't rewrite the whole forecast every minute,
+            # but do republish a sensor Home Assistant has lost: it doesn't keep these states over a restart (#6756)
             self.publish_carbon_data()
         if self.is_alive():
             # Liveness follows is_alive(), so the registry's 60-minute heartbeat check doesn't end the grace period early

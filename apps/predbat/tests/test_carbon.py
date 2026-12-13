@@ -49,6 +49,11 @@ class MockCarbonAPI(CarbonAPI):
     def dashboard_item(self, entity_id, state, attributes, app=None):
         self.dashboard_items[entity_id] = {"state": state, "attributes": attributes, "app": app}
 
+    def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+        """Read back a published sensor's state, as Predbat's state cache would."""
+        item = self.dashboard_items.get(entity_id)
+        return item["state"] if item else default
+
     def update_success_timestamp(self):
         self._last_updated_time = datetime.now(timezone.utc)
 
@@ -1399,12 +1404,17 @@ def _test_publish_frequency(my_predbat=None):
     api.published_slot = api.published_slot - timedelta(minutes=30)
     run_async(api.run(240, False))
     assert len(publishes) == 2, "a new half-hour slot republishes the current value"
+    # A Home Assistant restart loses the sensor; once the reconnect refresh rebuilds the state cache it is missing (#6756)
+    del api.dashboard_items["sensor.predbat_carbon_intensity"]
+    api.published_slot = api.current_slot(datetime.now(timezone.utc))
+    run_async(api.run(300, False))
+    assert len(publishes) == 3 and "sensor.predbat_carbon_intensity" in api.dashboard_items, "a sensor HA has lost is republished within a minute"
     with patch("carbon.aiohttp.ClientSession") as factory:
         run_async(api.run(900, False))
         factory.assert_not_called()
-    assert len(publishes) == 2, "a cached poll doesn't republish"
+    assert len(publishes) == 3, "a cached poll doesn't republish"
     api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
         run_async(api.run(1800, False))
-    assert len(publishes) == 3 and "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"], "a failed refresh publishes its error"
+    assert len(publishes) == 4 and "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"], "a failed refresh publishes its error"
     return 0
