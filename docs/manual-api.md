@@ -185,6 +185,10 @@ Forecasts created through **select.predbat_load_forecast_delta_api** are one-sho
 When a one-shot forecast is received, Predbat fixes its start time and stores it in the selector option, so the window survives Home Assistant or Predbat restarts and does not move at midnight. The forecast expires at the end of that window.
 An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
 
+A **start_time** of just a time, such as `13:00`, means the next 13:00 window that has not finished, which is today if it is still to come. To schedule a load on a later day, put the day in front of the time in the same format as the manual override selectors, for example `dishwasher?start_time=Mon 13:00&duration=2&energy=1.2`. Use the three-letter day names Mon, Tue, Wed, Thu, Fri, Sat and Sun. Predbat uses that day's window if it has not finished yet, which includes one running now. If the window has already finished, it uses the same day next week.
+
+Predbat only plans as far ahead as [forecast_hours](apps-yaml.md#forecast_hours), which defaults to 48 hours. A load that starts further ahead is kept, and is planned once it comes within range. A day can only be given in the **start_time** of an API command. Give **end_time** as a time only, or use **duration**. A daily `house_load_additional_forecast` entry in `apps.yaml` with a day in its **start_time** is rejected.
+
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
 These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
 
