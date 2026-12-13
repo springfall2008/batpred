@@ -81,6 +81,12 @@ class DebugRedactionTests(unittest.TestCase):
         redacted = redact_debug_value(value, compile_log_secret_pattern({"DUMMY_SECRET_9876": "dummy"}))
         self.assertEqual(redacted["note"], "key <dummy>")
         self.assertIs(redacted["self"], value)
+        # Unchanged containers come back as themselves; a change late in one keeps the entries before it
+        pattern = compile_log_secret_pattern({"DUMMY_SECRET_9876": "dummy"})
+        clean = {"a": [1.0, 2.0], "b": ("x",)}
+        self.assertIs(redact_debug_value(clean, pattern), clean)
+        self.assertEqual(redact_debug_value({"a": 1, "b": "DUMMY_SECRET_9876"}, pattern), {"a": 1, "b": "<dummy>"})
+        self.assertEqual(redact_debug_value((1, 2, "DUMMY_SECRET_9876"), pattern), (1, 2, "<dummy>"))
 
     def test_yaml_dump_path_redacted(self):
         """Keys the direct writer hands to yaml.dump (a cycle, a non-plain object) are redacted by DebugYamlDumper."""

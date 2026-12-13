@@ -214,21 +214,23 @@ class AnnualJob:
                         process.terminate()
                     except ProcessLookupError:
                         pass
+                    # wait(), not communicate(): a descendant holding the pipes open would stall communicate() past the child's exit
                     try:
-                        await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
+                        await asyncio.wait_for(process.wait(), timeout=CANCEL_GRACE_SECONDS)
                     except asyncio.TimeoutError:
                         try:
                             process.kill()
                         except ProcessLookupError:
                             pass
-                        await asyncio.wait_for(process.communicate(), timeout=CANCEL_GRACE_SECONDS)
+                        await asyncio.wait_for(process.wait(), timeout=CANCEL_GRACE_SECONDS)
                 else:
                     # Already exited: reap it without reading pipes a descendant may still hold open
                     await process.wait()
             except Exception as cleanup_error:  # noqa: BLE001 - the state below must still be settled, or start() refuses every later run
                 self.log("Warn: Annual: could not reap the annual run: {}".format(cleanup_error))
             finally:
-                if self._generation == generation:
+                # A cancel() during the cleanup above has already settled the state
+                if self._generation == generation and self.state != "cancelled":
                     self.state = "failed"
                     self.finished_at = time.time()
                     self.error = "The annual run could not be read: {}".format(exception)

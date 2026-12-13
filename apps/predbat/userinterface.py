@@ -602,19 +602,26 @@ def redact_debug_value(value, secret_pattern, active=None):
         return value
     active.add(id(value))
     try:
+        # The copy is started only at the first change, so an unchanged container is never duplicated
+        result = None
         if kind is dict:
-            changed = False
-            result = {}
-            for key, item in value.items():
+            for index, (key, item) in enumerate(value.items()):
                 new_key = redact_debug_value(key, secret_pattern, active) if type(key) is str else key
                 new_item = redact_debug_value(item, secret_pattern, active)
-                changed = changed or new_key is not key or new_item is not item
-                result[new_key] = new_item
-            return result if changed else value
-        items = [redact_debug_value(item, secret_pattern, active) for item in value]
-        if any(new is not old for new, old in zip(items, value)):
-            return items if kind is list else tuple(items)
-        return value
+                if result is None and (new_key is not key or new_item is not item):
+                    result = dict(itertools.islice(value.items(), index))
+                if result is not None:
+                    result[new_key] = new_item
+            return value if result is None else result
+        for index, item in enumerate(value):
+            new_item = redact_debug_value(item, secret_pattern, active)
+            if result is None and new_item is not item:
+                result = list(value[:index])
+            if result is not None:
+                result.append(new_item)
+        if result is None:
+            return value
+        return result if kind is list else tuple(result)
     finally:
         active.discard(id(value))
 
