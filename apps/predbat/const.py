@@ -210,6 +210,9 @@ CAR_CHARGING_NOW_POWER_W = 500
 # A car_charging_power reading at or below minus this many W is taken as a sensor using the wrong sign
 # (negative while charging) and warned about; the 10 W is the same noise floor the power flow diagrams use (#6587)
 CAR_CHARGING_POWER_NEGATIVE_W = 10
+# Default state words that mean a car is planned to charge / is charging (car_charging_planned_response / car_charging_now_response)
+CAR_CHARGING_PLANNED_RESPONSE = ["yes", "on", "enable", "true"]
+CAR_CHARGING_NOW_RESPONSE = ["yes", "on", "enable", "true", "charging"]
 # Planned Octopus dispatch sources the user asks for by hand - never cheap-rate slots, and, like every planned dispatch, dropped while Smart Control is off (#5339)
 OCTOPUS_MANUAL_DISPATCH_SOURCES = ("bump-charge", "BOOST")
 # A manually tracked car with no charge recorded keeps counting from up to this long ago, for energy its charger's history records late
