@@ -159,8 +159,9 @@ test('cost helpers retain today history and format minor currency units', () => 
 for (const chart of ['Battery', 'Rates', 'Cost', 'Power']) {
   test(`${chart} chart axis and tooltip use the plan time zone`, () => {
     const source = fs.readFileSync(new URL(`../src/components/${chart}Chart.tsx`, import.meta.url), 'utf8')
-    assert.match(source, /formatChartTimestamp\(value, \{\s*timeZone: resolvePlanTimeZone\(plan\.timezone\)/)
-    assert.match(source, /new Intl.DateTimeFormat\(undefined, \{\s*timeZone: resolvePlanTimeZone\(plan\.timezone\)/)
+    // Ticks and tooltip title both pass the plan zone, and nothing formats a time in the browser zone.
+    assert.equal(source.match(/formatChartTimestamp\([^)]*?\}, plan\.timezone\)/gs)?.length, 2)
+    assert.doesNotMatch(source, /Intl\.DateTimeFormat\(undefined/)
     if (chart === 'Battery') assert.match(source, /formatPlanTime\(nextAction.time, plan\.timezone/)
   })
 }

@@ -15,7 +15,7 @@ import {
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
+import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
 import {
@@ -403,11 +403,10 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               maxTicksLimit: 9,
               callback(value) {
                 return formatChartTimestamp(value, {
-                  timeZone: resolvePlanTimeZone(plan.timezone),
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -430,15 +429,13 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                const timestamp = Number(items[0]?.parsed.x)
-                return new Intl.DateTimeFormat(undefined, {
-                  timeZone: resolvePlanTimeZone(plan.timezone),
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(timestamp)
+                }, plan.timezone)
               },
               label(item) {
                 const value = Number(item.parsed.y)

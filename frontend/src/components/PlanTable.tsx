@@ -1189,18 +1189,11 @@ function formatTime(value: string, timezone?: string) {
 }
 
 /*
- * A stable local date key used to determine when a new day begins.
- */
-function getDateKey(value: string, timezone?: string) {
-  return planDateKey(value, timezone)
-}
-
-/*
  * Friendly heading displayed between days.
  */
 function formatDateHeading(value: string, timezone?: string) {
-  const todayKey = getDateKey(new Date().toISOString(), timezone)
-  const rowKey = getDateKey(value, timezone)
+  const todayKey = planDateKey(new Date(), timezone)
+  const rowKey = planDateKey(value, timezone)
 
   const prefix = rowKey === todayKey ? 'Today · ' : ''
 
@@ -1334,7 +1327,7 @@ export default function PlanTable({
   const dailyCosts = (() => {
     let offset = 0
     return rows.map((row, index) => {
-      if (index > 0 && getDateKey(rows[index - 1].time, plan.timezone) !== getDateKey(row.time, plan.timezone)) offset = row.total_cost
+      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
       return row.total_cost - offset
     })
   })()
@@ -1749,7 +1742,7 @@ export default function PlanTable({
             {rows.map((row, index) => {
               const previousRow = index > 0 ? rows[index - 1] : undefined
 
-              const newDay = !previousRow || getDateKey(previousRow.time, plan.timezone) !== getDateKey(row.time, plan.timezone)
+              const newDay = !previousRow || planDateKey(previousRow.time, plan.timezone) !== planDateKey(row.time, plan.timezone)
 
               const actions = getPlannedActions(row)
 
