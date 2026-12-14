@@ -156,14 +156,21 @@ class WebHouse:
             data = await self.load()
             if variant not in data["images"]:
                 raise web.HTTPNotFound()
+            path = self.directory / data["images"][variant]
             try:
-                image = (self.directory / data["images"][variant]).read_bytes()
+                # Upload slots are reused, so the filename alone could repeat; its write time and size cannot
+                stat = path.stat()
+                etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+                headers = {"Cache-Control": "no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff"}
+                if request.headers.get("If-None-Match") == etag:
+                    return web.Response(status=304, headers=headers)
+                image = path.read_bytes()
             except OSError:
                 raise web.HTTPServiceUnavailable(text="Saved house image could not be read")
             mime = image_type(image)
             if not mime:
                 raise web.HTTPServiceUnavailable(text="Saved house image is invalid")
-            return web.Response(body=image, content_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+            return web.Response(body=image, content_type=mime, headers=headers)
 
     async def put_image(self, request):
         """Stream and validate an image before saving it to persistent storage."""
@@ -211,8 +218,12 @@ class WebHouse:
     async def reset(self, request):
         """Remove all image references and reset the shared positions."""
         async with self.lock:
-            data = await self.load()
+            try:
+                filenames = list((await self.load())["images"].values())
+            except (web.HTTPServiceUnavailable, web.HTTPInternalServerError):
+                # A manifest this version cannot read must not block the one way to recover from it, so clear every image slot
+                filenames = [f"{variant}-{slot}.{extension}" for variant in VARIANTS for slot in (0, 1) for extension in ("png", "webp")]
             await self.save({"images": {}, "positions": None})
-            for filename in data["images"].values():
+            for filename in filenames:
                 self.remove_image(filename)
             return self.response({"images": {}, "positions": None})
