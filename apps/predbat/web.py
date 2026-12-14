@@ -6900,6 +6900,10 @@ location.replace(modern ? './ui/' : DESTINATION);
                 else:
                     return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
+            # Refresh plan
+            self.base.update_pending = True
+            self.base.plan_valid = False
+
             # Return html plan again
             return web.json_response({"success": True}, status=200)
 
