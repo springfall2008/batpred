@@ -353,8 +353,8 @@ Look through that page to find the right URL for usage charges in your DNO area
 
 (For area A)
 
-Some tariffs have a day rate and a night rate rather than standard unit rates. These include current Intelligent Octopus Go products (`IOG-SMB-...`) and Economy 7 (`E-2R-...` tariff codes). Their `standard-unit-rates` URL returns no results.
-You should still configure the `standard-unit-rates` URL. When it returns no results, Predbat reads the `day-unit-rates` and `night-unit-rates` beside it and applies the night rate in a fixed off-peak window, which it picks from the tariff code:
+Some tariffs have a day rate and a night rate rather than standard unit rates. These include current Intelligent Octopus Go products (`IOG-SMB-...`) and Economy 7 (`E-2R-...` tariff codes). Their `standard-unit-rates` URL returns either no results or an error saying the tariff has day and night rates.
+You should still configure the `standard-unit-rates` URL. When it returns either answer, Predbat reads the `day-unit-rates` and `night-unit-rates` beside it and applies the night rate in a fixed off-peak window, which it picks from the tariff code:
 
 - Intelligent Octopus Go: 23:30-05:30 local time.
 - GO: 00:30-05:30 local time.

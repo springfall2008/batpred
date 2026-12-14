@@ -451,8 +451,8 @@ def test_octopus_download_rates(my_predbat):
     day_rate = 34.75
     night_rate = 8.0
 
-    def make_day_night_get(day_results, night_results, requested):
-        """Answer standard-unit-rates with no results and day/night-unit-rates with the given rows."""
+    def make_day_night_get(day_results, night_results, requested, standard_status=200, standard_detail="This tariff has day and night rates, not standard."):
+        """Answer day/night-unit-rates with the given rows and standard-unit-rates with no results (200), or with an HTTP error carrying standard_detail."""
         def fake_get(url, **kwargs):
             requested.append(url)
             response = Mock()
@@ -461,8 +461,11 @@ def test_octopus_download_rates(my_predbat):
                 response.json.return_value = {"results": day_results, "next": None}
             elif "night-unit-rates" in url:
                 response.json.return_value = {"results": night_results, "next": None}
-            else:
+            elif standard_status == 200:
                 response.json.return_value = {"results": [], "next": None}
+            else:
+                response.status_code = standard_status
+                response.json.return_value = {"detail": standard_detail}
             return response
         return fake_get
 
@@ -486,11 +489,13 @@ def test_octopus_download_rates(my_predbat):
     else:
         print("✓ Test 17 passed - IOG day/night rates used when standard-unit-rates is empty")
 
-    # Test 18: Economy 7 (E-2R-) - night rate on the fixed 00:30-07:30 UTC window
-    print("\nTest 18: download_octopus_rates_func - Economy 7 with empty standard-unit-rates")
+    # Test 18: Economy 7 (E-2R-) - a dual-register tariff answers standard-unit-rates with HTTP 400
+    # "This tariff has day and night rates, not standard." (the answer #2724 and the Kraken fix for
+    # GH#5166 were written for); night rate on the fixed 00:30-07:30 UTC window
+    print("\nTest 18: download_octopus_rates_func - Economy 7 whose standard-unit-rates answers HTTP 400")
     test_url = "https://api.octopus.energy/v1/products/VAR-22-11-01/electricity-tariffs/E-2R-VAR-22-11-01-G/standard-unit-rates/"
     requested = []
-    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested)):
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested, standard_status=400)):
         result = my_predbat.download_octopus_rates_func(test_url)
     expected = {0: day_rate, 29: day_rate, 30: night_rate, 7 * 60 + 29: night_rate, 7 * 60 + 30: day_rate, 23 * 60 + 59: day_rate}
     got = {minute: result.get(minute) for minute in expected}
@@ -498,7 +503,29 @@ def test_octopus_download_rates(my_predbat):
         print(f"✗ Test 18 failed - Expected {expected}, got {got}")
         failed = True
     else:
-        print("✓ Test 18 passed - Economy 7 day/night rates used when standard-unit-rates is empty")
+        print("✓ Test 18 passed - Economy 7 day/night rates used when standard-unit-rates answers 400 day and night rates")
+
+    # Test 18b: the same Economy 7 URL answering 200 with no results also falls back
+    print("\nTest 18b: download_octopus_rates_func - Economy 7 with empty standard-unit-rates")
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, [])):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 18b failed - Expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 18b passed - Economy 7 day/night rates used when standard-unit-rates is empty")
+
+    # Test 18c: any other HTTP 400 is still a failed download - no day/night fetch, empty result
+    print("\nTest 18c: download_octopus_rates_func - unrelated HTTP 400 is not a day/night fallback")
+    requested = []
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested, standard_status=400, standard_detail="Invalid tariff code")):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    if result != {} or any("day-unit-rates" in url or "night-unit-rates" in url for url in requested):
+        print(f"✗ Test 18c failed - Expected empty dict and no day/night fetch, got {len(result)} minutes, requested {requested}")
+        failed = True
+    else:
+        print("✓ Test 18c passed - Unrelated HTTP 400 stays a failed download")
 
     # Test 19: no rates on the day/night endpoints either - still empty, so download_octopus_rates retries and warns as before
     print("\nTest 19: download_octopus_rates_func - empty standard-unit-rates and no day/night rates")
@@ -574,6 +601,21 @@ def test_octopus_download_rates(my_predbat):
         failed = True
     else:
         print("✓ Test 22 passed - Announced day/night price change applies from its date")
+
+    # Test 23: a change dated 00:00 falls inside Intelligent Go's 23:30-05:30 night window. The
+    # standard-unit-rates path switches price at 00:00 exactly, so the fallback must split that
+    # night at the change rather than keep the old night rate until 05:30.
+    print("\nTest 23: download_octopus_rates_func - announced change inside an IOG night window splits it")
+    test_url = "https://api.octopus.energy/v1/products/IOG-SMB-FIX-12M-26-09-02/electricity-tariffs/E-1R-IOG-SMB-FIX-12M-26-09-02-G/standard-unit-rates/"
+    with patch('octopus.http_get', side_effect=make_day_night_get(announced_day_rows, announced_night_rows, [])):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {12 * 60: day_rate, 23 * 60 + 30: night_rate, 23 * 60 + 59: night_rate, 24 * 60: new_night_rate, 24 * 60 + 5 * 60 + 29: new_night_rate, 24 * 60 + 5 * 60 + 30: new_day_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 23 failed - Expected the new night rate from 00:00 inside the night window, expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 23 passed - Announced change splits the IOG night window at 00:00")
 
     if failed:
         print("\n=== Some download_octopus_rates tests FAILED ===")

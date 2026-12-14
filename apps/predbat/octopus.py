@@ -1007,6 +1007,30 @@ def _tariff_code_from_url(url):
     return match.group(1) if match else ""
 
 
+def _is_day_night_only_response(response):
+    """Tell whether an HTTP response is Octopus's "This tariff has day and night rates, not standard." answer to a standard-unit-rates request."""
+    try:
+        data = response.json()
+    except (HttpJSONDecodeError, ValueError):
+        return False
+    detail = data.get("detail", "") if isinstance(data, dict) else ""
+    return isinstance(detail, str) and "day and night rates" in detail
+
+
+def _rate_change_stamps(rates_list):
+    """Return the sorted valid_from and valid_to instants of rates_list - the moments at which its price can change."""
+    stamps = set()
+    for rate in rates_list:
+        for key in ("valid_from", "valid_to"):
+            value = rate.get(key) or ""
+            if value:
+                try:
+                    stamps.add(strptime_aware(value, DATE_TIME_STR_FORMAT))
+                except ValueError:
+                    continue
+    return sorted(stamps)
+
+
 def _day_night_schedule(windows, now, result_day, result_night, include_announced=False):
     """
     Build a rate schedule from day and night unit rates and the off-peak windows they switch on.
@@ -1016,7 +1040,8 @@ def _day_night_schedule(windows, now, result_day, result_night, include_announce
     on UTC midnights, over an 8-day schedule starting 2 days back. The night rate fills each window
     and the day rate each gap between consecutive windows. Rate rows whose valid_from is after now
     are ignored unless include_announced is set, in which case an announced price change applies from
-    its own valid_from as it does on the standard-unit-rates path. Returns valid_from/valid_to/value_inc_vat
+    its own valid_from as it does on the standard-unit-rates path, splitting any window it falls inside.
+    Without it, each window takes the rate in force at its start. Returns valid_from/valid_to/value_inc_vat
     rows in the shape the standard-unit-rates endpoint returns.
     """
     mdata = []
@@ -1059,10 +1084,21 @@ def _day_night_schedule(windows, now, result_day, result_night, include_announce
         if night_end < next_start:
             intervals.append((night_end, next_start, result_day))
 
+    # With announced changes included, an interval is split wherever one of its register's rows
+    # starts or ends inside it, so a change dated 00:00 takes effect at 00:00 rather than at the
+    # start of the night window already under way, as it does on the standard-unit-rates path.
+    day_stamps = _rate_change_stamps(result_day) if include_announced else []
+    night_stamps = _rate_change_stamps(result_night) if include_announced else []
+
     for interval_start, interval_end, rates in intervals:
-        rate = _rate_for_time(rates, interval_start, now=None if include_announced else now)
-        if rate is not None:
-            mdata.append({"valid_from": interval_start.strftime(DATE_TIME_STR_FORMAT), "valid_to": interval_end.strftime(DATE_TIME_STR_FORMAT), "value_inc_vat": rate})
+        stamps = night_stamps if rates is result_night else day_stamps
+        boundaries = [interval_start]
+        boundaries += [stamp for stamp in stamps if interval_start < stamp < interval_end]
+        boundaries.append(interval_end)
+        for part_start, part_end in zip(boundaries, boundaries[1:]):
+            rate = _rate_for_time(rates, part_start, now=None if include_announced else now)
+            if rate is not None:
+                mdata.append({"valid_from": part_start.strftime(DATE_TIME_STR_FORMAT), "valid_to": part_end.strftime(DATE_TIME_STR_FORMAT), "value_inc_vat": rate})
     return mdata
 
 
@@ -4019,11 +4055,12 @@ class Octopus:
         """
         Download octopus rates directly from a URL.
 
-        A day/night product (every current Intelligent Octopus Go product, and Economy 7) answers its
-        standard-unit-rates URL with an empty result and publishes its prices only on day-unit-rates
-        and night-unit-rates, so an empty standard-unit-rates download falls back to those (GH#4921).
+        A day/night product publishes its prices only on day-unit-rates and night-unit-rates. Current
+        Intelligent Octopus Go products answer their standard-unit-rates URL with an empty result, and
+        a dual-register tariff such as Economy 7 with HTTP 400 "This tariff has day and night rates",
+        so either answer falls back to the day and night endpoints (GH#4921).
         """
-        mdata = self.download_octopus_results(url)
+        mdata = self.download_octopus_results(url, day_night_ok="standard-unit-rates" in url)
         if mdata is None:
             return {}
         mdata = filter_payment_method(mdata)
@@ -4056,11 +4093,14 @@ class Octopus:
         # Announced price changes apply from their own date, matching the standard-unit-rates rows minute_data consumes
         return _day_night_schedule([_night_window_minutes(window)], self.now_utc, result_day, result_night, include_announced=True)
 
-    def download_octopus_results(self, url):
+    def download_octopus_results(self, url, day_night_ok=False):
         """
         Download every page of results from an Octopus REST URL.
 
-        Returns the list of result rows, or None when the download failed.
+        Returns the list of result rows, or None when the download failed. With day_night_ok set, the
+        HTTP 400 "This tariff has day and night rates" answer a dual-register tariff gives on its
+        standard-unit-rates URL returns an empty list instead, so the caller can fall back to the
+        day-unit-rates and night-unit-rates endpoints.
         """
         mdata = []
 
@@ -4076,6 +4116,9 @@ class Octopus:
                 self.log("Warn: Octopus: Unable to download Octopus data from URL {} ({})".format(url, type(e).__name__))
                 self.record_status("Warn: Unable to download Octopus data from cloud", debug=url, had_errors=True)
                 return None
+            if day_night_ok and r.status_code == 400 and _is_day_night_only_response(r):
+                self.log("Octopus: URL {} has no standard unit rates (tariff has day and night rates)".format(url))
+                return []
             if r.status_code not in [200, 201]:
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {}, code {}".format(url, r.status_code))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
