@@ -35,6 +35,7 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import NordPoolIcon from './NordPoolIcon'
+import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
@@ -271,7 +272,13 @@ function RateCell({
 
   const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
 
-  const isPredicted = (type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type) === 'future'
+  const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
+
+  const rateSource = getRateSource(adjustType)
+
+  const isPredicted = adjustType === 'future'
+
+  const rateLabel = `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
 
   const [value, setValue] = useState('')
 
@@ -431,8 +438,10 @@ function RateCell({
           aria-disabled={isPast}
           aria-label={
             override
-              ? `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh, manually overridden`
-              : `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
+              ? `${rateLabel}, manually overridden`
+              : rateSource
+                ? `${rateLabel}, ${rateSource.label.toLowerCase()}`
+                : rateLabel
           }
         >
           <span className="plan-rate-values">
@@ -444,15 +453,25 @@ function RateCell({
                   aria-hidden="true"
                 />
               )}
-              <span>{rate.toFixed(2)}{currencyMinor}</span>
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{rate.toFixed(2)}{currencyMinor}</span>
 
-              {isPredicted && (
+              {isPredicted && rateSource && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
-                  data-tooltip="Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate."
-                  aria-label="Predicted rate"
+                  data-tooltip={rateSource.description}
+                  aria-label={rateSource.label}
                 >
                   <NordPoolIcon />
+                </span>
+              )}
+
+              {rateSource?.marker && (
+                <span
+                  className={`plan-rate-source is-${rateSource.kind} plan-tooltip-trigger`}
+                  data-tooltip={`${rateSource.label}: ${rateSource.description}`}
+                  aria-hidden="true"
+                >
+                  {rateSource.marker}
                 </span>
               )}
             </span>
