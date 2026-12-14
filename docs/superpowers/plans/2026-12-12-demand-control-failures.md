@@ -1,5 +1,12 @@
 # Demand (Eco) Mode Control Failures Implementation Plan
 
+> **Superseded in part.** This is the plan the first implementation followed; the shipped code differs from it, and the
+> [spec](../specs/2026-12-12-demand-control-failures-design.md) and the code are the contract. Review replaced the
+> directional verdicts (wrong way, too small, too big, `DEMAND_NOISE_W`, `DEMAND_BIG_*`) with a single idle check on gross
+> fleet activity; `export_headroom=False` skips only the export-limit cap, not the hybrid AC headroom cap; and the
+> `DEMAND_*` thresholds were tuned against fleet data, with windows left unjudged for unchanged readings, load above
+> the fleet's discharge capability and load reading zero while PV generates.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Report a control failure when, over a 15-minute window in Demand mode, the whole site's battery goes the wrong way, delivers much less than load - PV, or moves much more than it.
@@ -137,7 +144,7 @@ Expected: pass, 0 errors.
 **Interfaces:**
 - Consumes: Task 1's `set_demand`, `clear_demand`, `observe_demand`, `demand`, constants `DEMAND_RESERVE_MARGIN_PERCENT`, `DEMAND_FULL_PERCENT`, `GRACE_S`.
 - Produces:
-  - `expected_battery_rates(self, inverter, export_headroom=True)` - `export_headroom=False` skips the hybrid AC and export-limit caps on discharge (they apply only to forced export). Default keeps today's behaviour.
+  - `expected_battery_rates(self, inverter, export_headroom=True)` - `export_headroom=False` skips the export-limit cap on discharge (it applies only to forced export); the hybrid AC headroom cap left after PV still applies. Default keeps today's behaviour.
   - `demand_battery_capability(self) -> tuple[int, int]` - summed `(charge_w, discharge_w)` over inverters from `expected_battery_rates(inverter, export_headroom=False)`, an inverter contributing 0 charge when `soc_percent >= DEMAND_FULL_PERCENT` and 0 discharge when `soc_percent <= reserve_percent + DEMAND_RESERVE_MARGIN_PERCENT`; a None rate contributes 0.
   - `record_control_expectations(self, status_per_inverter, monitor_slots, now=None, demand=False)` - after the existing per-inverter handling, `demand` True -> `monitor.set_demand(now, grace_s=<largest grace of any inverter, computed as for the slot modes>)`, otherwise `monitor.clear_demand()`. The read-only/calibration early return already clears everything.
 

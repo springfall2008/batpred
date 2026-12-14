@@ -2552,6 +2552,73 @@ def test_demand_stuck_inverter_is_restarted(my_predbat):
     return failed
 
 
+def demand_flag_excluded_states(my_predbat):
+    """
+    Each state that holds or freezes the battery in Demand leaves it unjudged, and Holiday Demand is judged.
+
+    On a plain Demand day a car or iBoost hold replaces the status itself, so the hold terms of the Demand condition
+    are only reached on Holiday Demand ("Demand (Holiday), Hold for car"); both are run. A hold on an inverter with a timed
+    pause also requests a pause, so the holiday holds are run again without one, and freeze export only without one, where
+    only their status term can exclude them.
+    """
+    saved = {name: getattr(my_predbat, name) for name in ("holiday_days_left", "iboost_enable", "iboost_prevent_discharge", "iboost_running_full", "set_freeze_export_during_demand")}
+    failed = False
+    plain = dict(set_charge_window=True, set_export_window=True, soc_kw=5)
+    car = dict(plain, car_charging_now=True, assert_pause_discharge=True, assert_immediate_soc_target=50)
+    iboost = dict(plain, assert_pause_discharge=True, assert_immediate_soc_target=50)
+    freeze = dict(plain, has_timed_pause=False, assert_charge_rate=0)
+    cases = [
+        # (scenario, holiday, iBoost hold, freeze export in Demand, run_execute_test arguments, judged)
+        ("demand_flag_holiday", True, False, False, dict(plain, assert_status="Demand (Holiday)"), True),
+        ("demand_flag_hold_car", False, False, False, dict(car, assert_status="Hold for car"), False),
+        ("demand_flag_holiday_hold_car", True, False, False, dict(car, assert_status="Demand (Holiday), Hold for car", assert_immediate_charge_soc_target_array=[50, 50]), False),
+        ("demand_flag_hold_iboost", False, True, False, dict(iboost, assert_status="Hold for iBoost"), False),
+        ("demand_flag_holiday_hold_iboost", True, True, False, dict(iboost, assert_status="Demand (Holiday), Hold for iBoost", assert_immediate_charge_soc_target_array=[50, 50]), False),
+        # Without a timed pause a hold stops discharge through the rate instead, so only its status term can exclude it
+        (
+            "demand_flag_holiday_hold_car_no_pause",
+            True,
+            False,
+            False,
+            dict(car, assert_status="Demand (Holiday), Hold for car", assert_immediate_charge_soc_target_array=[50, 50], has_timed_pause=False, assert_pause_discharge=False, assert_discharge_rate=0, assert_reserve=51),
+            False,
+        ),
+        (
+            "demand_flag_holiday_hold_iboost_no_pause",
+            True,
+            True,
+            False,
+            dict(iboost, assert_status="Demand (Holiday), Hold for iBoost", assert_immediate_charge_soc_target_array=[50, 50], has_timed_pause=False, assert_pause_discharge=False, assert_discharge_rate=0, assert_reserve=51),
+            False,
+        ),
+        ("demand_flag_freeze_export", False, False, True, dict(freeze, assert_status="Demand [Freeze exporting]"), False),
+        ("demand_flag_holiday_freeze_export", True, False, True, dict(freeze, assert_status="Demand (Holiday) [Freeze exporting]"), False),
+    ]
+    try:
+        for name, holiday, iboost_hold, freeze_export, kwargs, judged in cases:
+            # Start each from a recorded Demand, so an excluded state has to clear it
+            my_predbat.holiday_days_left = 0
+            my_predbat.iboost_enable = my_predbat.iboost_prevent_discharge = my_predbat.iboost_running_full = False
+            my_predbat.set_freeze_export_during_demand = False
+            if run_execute_test(my_predbat, name + "_before", assert_status="Demand", **plain):
+                return True
+            if my_predbat.control_monitor.demand is None:
+                print("ERROR: setup - plain Demand before {} should record Demand".format(name))
+                return True
+            my_predbat.holiday_days_left = 2 if holiday else 0
+            my_predbat.iboost_enable = my_predbat.iboost_prevent_discharge = my_predbat.iboost_running_full = iboost_hold
+            my_predbat.set_freeze_export_during_demand = freeze_export
+            if run_execute_test(my_predbat, name, **kwargs):
+                return True
+            if (my_predbat.control_monitor.demand is not None) != judged:
+                print("ERROR: {} should {}record Demand, got {}".format(name, "" if judged else "not ", my_predbat.control_monitor.demand))
+                failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 def test_execute_plan_demand_flag(my_predbat):
     """execute_plan() records Demand for a plain Demand plan with load and PV sensors, and not while charging."""
     saved_monitor = my_predbat.control_monitor
@@ -2595,6 +2662,7 @@ def test_execute_plan_demand_flag(my_predbat):
         if my_predbat.control_monitor.demand is not None:
             print("ERROR: Demand still recorded while charging")
             failed = True
+        failed |= demand_flag_excluded_states(my_predbat)
     finally:
         my_predbat.control_monitor = saved_monitor
         for name, value in saved_args.items():

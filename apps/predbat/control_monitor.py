@@ -511,6 +511,9 @@ class ControlMonitor:
         if verdict == DEMAND_IDLE:
             event = self._demand_event(demand, window_start)
             if event is not None:
+                # Re-confirmed now: a Demand failure can run for days, and recent_events() and prune() go by "at",
+                # so leaving it at the first window would drop a still-failing event out of the 24-hour count
+                event["at"] = now
                 event["slot_end"] = max(event["slot_end"], now)
                 event["failed_minutes"] += elapsed / 60.0
                 event["requested_w"] = int(round(average_expected))

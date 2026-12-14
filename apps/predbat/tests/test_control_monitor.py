@@ -941,6 +941,20 @@ def test_demand_failure_counted_again_after_a_pass():
     return False
 
 
+def test_demand_long_failure_stays_in_24h_count():
+    """A Demand failure still failing after more than 24 hours stays in the 24-hour count and survives prune()."""
+    monitor = demand_monitor()
+    offsets = minutes(GRACE_S, int((DEFAULT_WINDOW_S + 2 * 3600) / 60))
+    feed_demand(monitor, offsets, load=2000, pv=0, battery=0)
+    now = T0 + offsets[-1]
+    monitor.prune(now)
+    recent = monitor.recent_events(now)
+    if monitor.total != 1 or len(recent) != 1 or recent[0]["at"] < now - DEMAND_WINDOW_S or recent[0]["slot_start"] != T0:
+        print("ERROR: a Demand failure running past 24 hours left the 24-hour count: total {} recent {}".format(monitor.total, recent))
+        return True
+    return False
+
+
 def test_demand_too_few_readings():
     """A window with fewer readings than the minimum is not judged."""
     saved = control_monitor.DEMAND_MIN_READINGS
@@ -1217,6 +1231,7 @@ def run_control_monitor_tests(my_predbat):
         ("demand_window_fails_once", test_demand_window_fails_once_per_failing_run),
         ("demand_cross_charging", test_demand_cross_charging_not_flagged),
         ("demand_counted_again_after_pass", test_demand_failure_counted_again_after_a_pass),
+        ("demand_long_failure_in_24h", test_demand_long_failure_stays_in_24h_count),
         ("demand_too_few_readings", test_demand_too_few_readings),
         ("demand_unchanged_readings", test_demand_unchanged_readings_not_judged),
         ("demand_load_over_limit", test_demand_load_over_limit_not_judged),
