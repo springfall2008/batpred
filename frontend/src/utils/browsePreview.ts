@@ -8,7 +8,7 @@ export function previewBlockedBySize(size: number | undefined): string | null {
     : null
 }
 
-/** Why fetched content can't be shown, or null when it can: it may have grown since the listing, or be binary. */
-export function previewBlockedByContent(text: string): string | null {
-  return previewBlockedBySize(new Blob([text]).size) ?? (text.includes('\u0000') ? 'This looks like a binary file, so it can’t be previewed.' : null)
+/** Why fetched bytes can't be shown, or null when they can: the file may have grown since the listing, or be binary. */
+export function previewBlockedByContent(bytes: Uint8Array): string | null {
+  return previewBlockedBySize(bytes.byteLength) ?? (bytes.includes(0) ? 'This looks like a binary file, so it can’t be previewed.' : null)
 }

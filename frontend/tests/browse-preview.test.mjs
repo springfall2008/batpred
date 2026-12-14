@@ -12,7 +12,7 @@ const transpile = (path) => ts.transpileModule(fs.readFileSync(new URL(path, imp
 }).outputText
 
 const utils = { exports: {} }
-vm.runInNewContext(transpile('../src/utils/browsePreview.ts'), { module: utils, exports: utils.exports, Blob })
+vm.runInNewContext(transpile('../src/utils/browsePreview.ts'), { module: utils, exports: utils.exports, Uint8Array })
 const { PREVIEW_MAX_BYTES, previewBlockedByContent, previewBlockedBySize } = utils.exports
 
 test('the preview limit uses the same 1024-based megabytes as the file list', () => {
@@ -23,11 +23,14 @@ test('the preview limit uses the same 1024-based megabytes as the file list', ()
 })
 
 test('fetched content is refused when it has grown past the limit or is binary', () => {
-  assert.match(previewBlockedByContent('x'.repeat(PREVIEW_MAX_BYTES + 1)), /too large to preview/)
-  assert.match(previewBlockedByContent('SQLite format 3\u0000'), /binary file/)
-  assert.equal(previewBlockedByContent('INFO: plan ready'), null)
+  const encode = (text) => new TextEncoder().encode(text)
+  assert.match(previewBlockedByContent(encode('x'.repeat(PREVIEW_MAX_BYTES + 1))), /too large to preview/)
+  assert.match(previewBlockedByContent(encode('SQLite format 3\u0000')), /binary file/)
+  assert.equal(previewBlockedByContent(encode('INFO: plan ready')), null)
   // 600k three-byte characters are 1.8 MB on disk, though only 600k characters long
-  assert.match(previewBlockedByContent('€'.repeat(600 * 1024)), /1\.8 MB, too large to preview/)
+  assert.match(previewBlockedByContent(encode('€'.repeat(600 * 1024))), /1\.8 MB, too large to preview/)
+  // 800 KB of bytes that are not UTF-8 stays under the limit, though decoding would triple it
+  assert.equal(previewBlockedByContent(new Uint8Array(800 * 1024).fill(0xff)), null)
 })
 
 /** Render the real FilePreview with shimmed hooks and a recording fetch. */
@@ -45,7 +48,7 @@ function filePreview(file, respond) {
   }
   const module = { exports: {} }
   vm.runInNewContext(transpile('../src/pages/BrowsePage.tsx'), {
-    module, exports: module.exports, AbortController,
+    module, exports: module.exports, AbortController, Uint8Array, TextDecoder,
     fetch: (url, init) => { requests.push({ url, signal: init?.signal }); return Promise.resolve(respond()) },
     require(specifier) {
       if (specifier === 'react') return hooks
@@ -64,7 +67,7 @@ const response = (body, headers = {}) => ({
   ok: true,
   headers: { get: (name) => headers[name] ?? null },
   body: { cancel: async () => {} },
-  text: async () => body,
+  arrayBuffer: async () => new TextEncoder().encode(body).buffer,
 })
 
 test('a file listed over the limit is not fetched and offers a download', () => {

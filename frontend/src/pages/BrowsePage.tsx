@@ -37,9 +37,10 @@ export function FilePreview({ file }: { file: FileManagerFile }) {
           void response.body?.cancel()
           return { notice: tooLarge }
         }
-        const text = await response.text()
-        const notice = previewBlockedByContent(text)
-        return notice ? { notice } : { text }
+        // Measure the raw bytes: decoding first turns each invalid byte into a 3-byte U+FFFD and overstates the size.
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        const notice = previewBlockedByContent(bytes)
+        return notice ? { notice } : { text: new TextDecoder().decode(bytes) }
       })
       .then((next) => { if (!controller.signal.aborted) setPreview(next) })
       .catch((reason) => { if (!controller.signal.aborted) setPreview({ text: `Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}` }) })
