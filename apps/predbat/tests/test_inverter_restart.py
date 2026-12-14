@@ -317,6 +317,46 @@ def test_inverter_restart_inverter():
     return failed
 
 
+def test_engine_give_up_clears_after_quiet_day(my_predbat):
+    """Through the engine, which counts each failure before deciding: a quiet day after a give up lets the next burst restart the inverter again."""
+    harness = EngineHarness(my_predbat)
+    try:
+        inverter = FakeInverter()
+        harness.failures(inverter, RESTART_FAILURES)
+        restart_at = T0 + (RESTART_FAILURES - 1) * 600
+        later = harness.failures(inverter, RESTART_FAILURES, start=restart_at + SETTLE_S + 60)
+        failed = check(later[-1] == ACTION_GIVE_UP, "did not give up: {}".format(later))
+        last_failure = restart_at + SETTLE_S + 60 + (RESTART_FAILURES - 1) * 600
+        quiet = last_failure + RESTART_COOLDOWN_S + 60
+        again = harness.failures(inverter, RESTART_FAILURES, start=quiet)
+        failed |= check(again[-1] == ACTION_RESTART, "no restart after a quiet day: {}".format(again))
+        failed |= check(len(inverter.reasons) == 2, "expected a second restart: {}".format(inverter.reasons))
+        failed |= check(0 not in my_predbat.inverter_restart_policy.gave_up, "give up not cleared: {}".format(my_predbat.inverter_restart_policy.gave_up))
+        return failed
+    finally:
+        harness.close()
+
+
+def test_engine_give_up_holds_while_failing(my_predbat):
+    """A given-up inverter that keeps failing, never a whole day apart, is never restarted again."""
+    harness = EngineHarness(my_predbat)
+    try:
+        inverter = FakeInverter()
+        harness.failures(inverter, RESTART_FAILURES)
+        restart_at = T0 + (RESTART_FAILURES - 1) * 600
+        harness.failures(inverter, RESTART_FAILURES, start=restart_at + SETTLE_S + 60)
+        last_failure = restart_at + SETTLE_S + 60 + (RESTART_FAILURES - 1) * 600
+        # One failure every 20 hours for a week, then a burst: never a quiet day, so never restarted
+        sparse = harness.failures(inverter, 8, start=last_failure + 20 * HOUR, spacing=20 * HOUR)
+        burst = harness.failures(inverter, RESTART_FAILURES, start=last_failure + 9 * 20 * HOUR)
+        failed = check(ACTION_RESTART not in sparse + burst, "restarted while still failing: {} {}".format(sparse, burst))
+        failed |= check(len(inverter.reasons) == 1, "restarted a second time: {}".format(inverter.reasons))
+        failed |= check(0 in my_predbat.inverter_restart_policy.gave_up, "give up cleared without a quiet day")
+        return failed
+    finally:
+        harness.close()
+
+
 def run_inverter_restart_tests(my_predbat):
     """Run the inverter restart tests; returns True on failure."""
     failed = False
@@ -341,6 +381,8 @@ def run_inverter_restart_tests(my_predbat):
         ("engine_read_only", test_engine_read_only),
         ("engine_restarts_once_and_publishes", test_engine_restarts_once_and_publishes),
         ("engine_gives_up_and_notifies", test_engine_gives_up_and_notifies),
+        ("engine_give_up_clears_after_quiet_day", test_engine_give_up_clears_after_quiet_day),
+        ("engine_give_up_holds_while_failing", test_engine_give_up_holds_while_failing),
         ("engine_failed_press_not_recorded", test_engine_failed_press_not_recorded),
         ("engine_restores_history", test_engine_restores_history),
     ]:

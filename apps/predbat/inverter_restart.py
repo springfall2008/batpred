@@ -54,8 +54,19 @@ class InverterRestartPolicy:
 
     def note_failure(self, inverter_id, now):
         """Record one control failure on an inverter at epoch seconds now."""
+        # Judge the quiet spell before this failure is added, or the failure being reported would always break it
+        self._clear_give_up_if_quiet(inverter_id, now)
         self.failures.setdefault(inverter_id, []).append(now)
         self._prune(inverter_id, now)
+
+    def _clear_give_up_if_quiet(self, inverter_id, now):
+        """Clear a give-up once the inverter has gone RESTART_COOLDOWN_S since the give-up and since its last recorded failure."""
+        given_up_at = self.gave_up.get(inverter_id)
+        if given_up_at is None:
+            return
+        quiet_since = max([given_up_at] + self.failures.get(inverter_id, []))
+        if now - quiet_since >= RESTART_COOLDOWN_S:
+            self.gave_up.pop(inverter_id, None)
 
     def _prune(self, inverter_id, now):
         """Forget failures older than RESTART_COOLDOWN_S, the longest span any rule looks back over."""
@@ -82,17 +93,13 @@ class InverterRestartPolicy:
         Return what to do about an inverter now: ACTION_RESTART, ACTION_GIVE_UP or None.
 
         ACTION_GIVE_UP is returned once, when failures come back after a restart; the caller notifies.
-        While given up nothing is returned until the inverter goes RESTART_COOLDOWN_S with no failures.
+        While given up nothing is returned until the inverter goes RESTART_COOLDOWN_S with no failures:
+        note_failure() clears the give-up when the failure it records ends such a quiet spell.
         """
         self._prune(inverter_id, now)
-        given_up_at = self.gave_up.get(inverter_id)
-        if given_up_at is not None:
-            if self.failures.get(inverter_id):
-                return None
-            # A whole cooldown with no failures: the inverter is behaving again, so allow a future restart
-            if now - given_up_at < RESTART_COOLDOWN_S:
-                return None
-            self.gave_up.pop(inverter_id, None)
+        self._clear_give_up_if_quiet(inverter_id, now)
+        if inverter_id in self.gave_up:
+            return None
 
         if len(self._evidence(inverter_id, now)) < RESTART_FAILURES:
             return None
