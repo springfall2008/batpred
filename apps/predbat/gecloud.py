@@ -151,6 +151,9 @@ EMS_LEAF_SETTINGS = {
     "enable_ac_charge_upper_percent_limit": False,
     "enable_ac_charge_1_upper_soc_percent_limit": False,
 }
+# The sensors publish_meter() makes from a device's meter-data/latest read: under an EMS a device behind it is read
+# for its meter only while something in apps.yaml names one of its own (see meter_read_wanted(), #6702)
+GE_CLOUD_METER_ENTITY_SUFFIXES = tuple("_{}_{}".format(name, period) for period in ("today", "total") for name in ("solar", "consumption", "battery_charge", "battery_discharge", "grid_import", "grid_export"))
 # A slot 1 repair write that failed is not tried again for this long, doubling on each further failure up
 # to the maximum, so a register GivEnergy keeps refusing does not cost RETRIES API calls on every settings cycle
 EMS_REPAIR_BACKOFF_SECONDS = 60 * 60
@@ -2680,8 +2683,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
             # export slot 1 target (reached, it stops exporting and carries on as normal) - never a battery inverter's own
             # reserve. The EMS charge target is the charge limit, so a battery inverter's upper limit switch is not bound:
             # repair_ems_baseline holds it at 100% and off.
-            bound["reserve"] = [f"number.{self.prefix}_gecloud_{ems}_discharge_soc_limit_1" for _ in range(num_inverters)]
-            bound["discharge_target_soc"] = [f"number.{self.prefix}_gecloud_{ems}_export_soc_limit_1" for _ in range(num_inverters)]
+            bound["reserve"] = [f"number.{self.prefix}_gecloud_{ems}_discharge_soc_percent_limit_1" for _ in range(num_inverters)]
+            bound["discharge_target_soc"] = [f"number.{self.prefix}_gecloud_{ems}_export_soc_percent_limit_1" for _ in range(num_inverters)]
             bound["charge_limit_enable"] = None
 
             # EMS Produces the data for all inverters
@@ -2988,8 +2991,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
             control("discharge_start_time", "select", ems, "export_start_time_slot_1", **time_select)
             control("discharge_end_time", "select", ems, "export_end_time_slot_1", **time_select)
             # As async_automatic_config: reserve and export target on the EMS, no battery inverter upper limit switch
-            control("reserve", "number", ems, "discharge_soc_limit_1")
-            control("discharge_target_soc", "number", ems, "export_soc_limit_1")
+            control("reserve", "number", ems, "discharge_soc_percent_limit_1")
+            control("discharge_target_soc", "number", ems, "export_soc_percent_limit_1")
             entities.pop("charge_limit_enable", None)
             for setting, suffix in (("battery_power", "battery_power"), ("pv_power", "solar_power"), ("load_power", "consumption_power"), ("grid_power", "grid_power")):
                 if index == 0:
@@ -3645,11 +3648,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
                 # data path that actually drives optimisation.
                 inverter_auth_denied = inverter_auth_denied or self.api_auth_failed
                 await self.publish_status(device, self.status[device])
-                self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
-                await self.publish_meter(device, self.meter[device])
-                # A complete reading needs a new status time and a meter call that brought a new house load reading
-                if self.status_time_seen.get(device) != time_seen and self.meter_new.get(device):
-                    self.load_read_at[device] = self.load_reading_time(device)
+                if self.meter_read_wanted(device):
+                    self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
+                    await self.publish_meter(device, self.meter[device])
+                    # A complete reading needs a new status time and a meter call that brought a new house load reading
+                    if self.status_time_seen.get(device) != time_seen and self.meter_new.get(device):
+                        self.load_read_at[device] = self.load_reading_time(device)
+                else:
+                    # Behind an EMS with nothing reading its meter (#6702): no call, and the house load is dated by the
+                    # devices still read, so an earlier reading of this one must not hold note_load_reading() back
+                    self.meter_new[device] = False
+                    self.load_read_at.pop(device, None)
                 if first or devices_changed or self.device_info_due(device):
                     self.info[device] = await self.async_get_device_info(device, self.info.get(device, {}))
                     if self.info[device]:
@@ -4150,6 +4159,37 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
     def ems_leaf(self, device):
         """True for a battery inverter under an EMS: Predbat drives the EMS, and writes only this device's rates"""
         return bool(self.ems_device) and device != self.ems_device and device in self.devices_dict.get("battery", [])
+
+    def meter_read_wanted(self, device):
+        """
+        Whether the status poll reads device's meter (meter-data/latest). Always, except for a device behind an EMS
+        with a personal API key, which is read only while something uses its meter sensors (#6702): ge_cloud_automatic
+        takes the house load, import, export and solar from the EMS, so each battery or PV inverter's meter call would
+        spend the daily allowance on counters nothing reads. A partner (OAuth) connection is not held to that allowance.
+
+        Something uses them when any apps.yaml value names one of the device's meter sensors (a hand-written
+        configuration, or the PV-only record ge_cloud_automatic_split_pv binds to its own solar total), or, before
+        automatic config has first written that binding, when ge_cloud_automatic_split_pv is on for a PV inverter.
+        A device not read keeps its last published counters, which no longer update.
+        """
+        if not self.ems_device or device == self.ems_device or self.auth_method == "oauth":
+            return True
+        if self.automatic and self.inverter_control and device in (self.devices_dict.get("pv") or []) and self.get_arg("ge_cloud_automatic_split_pv", default=False):
+            return True
+        stem = "sensor.{}_gecloud_{}".format(self.prefix, device).lower()
+        meter_entities = [stem + suffix for suffix in GE_CLOUD_METER_ENTITY_SUFFIXES]
+        pending = list(self.args.values())
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
+            elif isinstance(value, str):
+                text = value.lower()
+                if any(entity in text for entity in meter_entities):
+                    return True
+        return False
 
     def ems_watched_slot_keys(self, device):
         """
