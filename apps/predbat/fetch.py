@@ -55,6 +55,8 @@ from const import (
     CAR_CHARGING_LIMIT_UNCAPPED,
     DISPATCH_SOURCE_CHARGER_SCHEDULE,
     CAR_CHARGING_NOW_POWER_W,
+    CAR_CHARGING_NOW_RESPONSE,
+    CAR_CHARGING_PLANNED_RESPONSE,
     CAR_MANUAL_SOC_LATE_MINUTES,
     CAR_MANUAL_SOC_UNPLUG_MINUTES,
     CAR_MANUAL_SOC_IDLE_MINUTES,
@@ -830,8 +832,9 @@ class Fetch:
 
         history_age = (self.now_utc - str2time(records[0]["last_updated"])).days
         # No extrapolation past the newest record: load_energy_h0 is republished every cycle, so extrapolating
-        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle
-        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False)
+        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle.
+        # Each record is a measurement, so a repeated reading means nothing was used: don't spread a rise back over it
+        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False, spread_held=False)
 
         # Mark the minutes before load_today's history that load_energy_h0 measured, then walk from oldest to
         # newest carrying the energy added so far forward, so the data keeps incrementing all the way to minute 0
@@ -4196,8 +4199,8 @@ class Fetch:
         self.car_charging_exclusive = [False for c in range(self.num_cars)]
         self.car_charging_plan_enable = [True for c in range(self.num_cars)]
 
-        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", ["yes", "on", "enable", "true"])]
-        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", ["yes", "on", "enable", "true", "charging"])]
+        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", CAR_CHARGING_PLANNED_RESPONSE)]
+        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", CAR_CHARGING_NOW_RESPONSE)]
         self.car_charging_from_battery = self.get_arg("car_charging_from_battery")
 
         # Car charging planned sensor

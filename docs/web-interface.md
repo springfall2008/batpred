@@ -44,16 +44,17 @@ A car is also shown if you have set [car_charging_power](car-charging.md#configu
 If **switch.predbat_car_energy_reported_load** is on (the default) then your charger sits inside the house CT clamp, so the car is drawn as being fed from the House
 and its power is subtracted from the House figure, which then shows the rest of your household load rather than counting the car twice.
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
+These flow paths are representative of the configured connections; individual energy sources and routes are estimates, not direct measurements.
 
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - turns Predbat's debug mode on and creates a Predbat debug file which contains your entire Predbat Home Assistant configuration;
+- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
 all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
 This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
-- **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode to have already been turned on. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
+- **History** - a **Download recent** link that downloads the 16 most recent automatically-captured [debug history snapshots](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
 
 Note that GitHub does not accept .yaml file attachments. The debug file download arrives already named `predbat_debug.yaml.txt`, so it can be attached to an issue as-is, but a downloaded apps.yaml still needs renaming, e.g. to `apps.txt`, before GitHub will take it.
 
@@ -84,8 +85,6 @@ Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibr
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
 - **Control Failures** - shows how many charge, export and freeze slots in the last 24 hours (and in total) the battery did not follow Predbat's command, with a table of recent failures - see [control failure data](output-data.md#control-failure-data)
 
-![image](images/web-interface-metrics-view.png)
-
 ### Plan View
 
 This view provides an easy way to see what Predbat is planning for your battery/inverter. It displays the current Predbat plan in (by default) 30 minute segments showing import and export rates,
@@ -94,7 +93,7 @@ Predbat's planned state for the battery (charging, discharging, etc), predicted 
 ![image](images/web-interface-plan-view.png)
 
 Buttons enable you to easily swap between 'Plan' which shows the current Predbat Plan from now going forwards, a 'History' view of the plan from Midnight yesterday up to now,
-and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml.md#savings-max-charge-slots).
+and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml-advanced.md#savings-max-charge-slots).
 The starting battery SoC for this simulation is carried forward from the end of the previous day's 'Without Predbat' simulation (not the actual midnight SoC), so that the simulated
 'without Predbat' universe remains self-consistent — i.e. if Predbat had not been running, the battery may have had a different SoC at midnight than it actually did.
 This means the starting SoC shown in the 'Yesterday without Predbat' view can differ significantly from the 'History' view, which reflects what actually happened.
@@ -152,7 +151,7 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
     - A status table for the charge and discharge grids: whether a learned grid is in use, where the grid in use came from, how much evidence it has, its temperature range, when it was learned and when the history was last scanned
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
-    See [Checking the grids](apps-yaml.md#checking-the-grids)
+    See [Checking the grids](apps-yaml-advanced.md#checking-the-grids)
 - **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
     - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
     - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
@@ -180,6 +179,11 @@ The Compare View provides access to Predbat's [Compare Energy Tariff feature](co
 
 ![image](images/web-interface-compare-view.png)
 
+### WhatIf View
+
+The WhatIf view runs Predbat's [What If annual prediction](annual-prediction.md#using-the-whatif-tab), which estimates a year of electricity costs with and without solar, a battery and Predbat's planning, so you can see what each would save.
+It does not change anything in your running Predbat. If you have set a [web login](apps-yaml.md#web-interface), WhatIf asks for it. See [the What If annual prediction page](annual-prediction.md) for how to fill in the form and read the results.
+
 ### Chat View
 
 The Chat tab gives you a conversational way to ask about your Predbat setup, backed by a large
@@ -193,9 +197,10 @@ A banner across the top of the page is a standing reminder that tool results - i
 lines and configuration - are sent to whichever provider you have configured, and on to whoever
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
-[chat component's security note](components.md#security-note-chat) before enabling the feature -
-in particular, the web interface has no login of its own, so anyone who can reach it can use the
-chat and read every saved conversation.
+[chat component's security note](components-ai.md#security-note-chat) before enabling the feature -
+in particular, unless you set `web_username` and `web_password` (see
+[Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
+anyone who can reach it can use the chat and read every saved conversation.
 
 #### Finding your way around
 
@@ -204,7 +209,7 @@ conversation you are reading. Click the title to drop down the list of your save
 newest first, each showing when it was last updated and its running cost; click one to switch to
 it, or the &#10005; beside it to delete it. The pencil next to the title renames the conversation
 you are in. Deleting hides a conversation immediately, but its stored copy is not removed - it
-remains on disk until it ages out after `chat_expiry_days` of inactivity, the same as any
+remains on disk until it ages out after the chat component's `expiry_days` of inactivity, the same as any
 conversation you have not touched.
 
 Only one reply runs at a time across the whole installation - not just per conversation - so the
@@ -268,7 +273,7 @@ and **HA state access**. They are the same switches as `switch.predbat_chat_conf
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
 for HA state access includes the MCP server, and applies the moment you make it rather than
 waiting for the Save button. See the
-[chat component's switch table](components.md#ai-chat-agent-chat) for what each one allows.
+[chat component's switch table](components-ai.md#ai-chat-agent-chat) for what each one allows.
 
 #### Choosing a provider and a model
 
@@ -317,6 +322,10 @@ Normal and info log messages are coloured Green, Warnings are Orange, and Errors
 The Download tab gives the ability to download the logfile.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
+
+### Plugins Menu
+
+The Plugins menu only appears when you have installed a [plugin](plugins.md) that adds its own pages; each page it registers is listed there, so most people will not see this menu.
 
 ### Settings Menu
 
@@ -389,7 +398,7 @@ These are intended for debugging and developer activities, in normal use you can
 
 #### Kraken API Key
 
-The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
+The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components-energy.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
 In the modern interface, open **System → Kraken API Key**.
 
@@ -418,6 +427,12 @@ Both interfaces are available together. The classic interface is the default; se
 The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+
+### Read the Dashboard Power Flow diagram
+
+**Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
+
+If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
 
 ### Configure the Overview page
 
@@ -456,6 +471,21 @@ pred_bat:
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
+
+Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
+
+```yaml
+pred_bat:
+  num_cars: 3
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Work car'
+```
+
+The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
 To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
 
