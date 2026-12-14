@@ -2898,10 +2898,10 @@ charge_rate:
   - number.ss_prog1_power_2
 
 charge_start_time:
-  - select.ss_prog1_time_2
+  - sensor.predbat_sk_0_charge_start_time
 
 charge_end_time:
-  - select.ss_prog1_time_2
+  - sensor.predbat_sk_0_charge_end_time
 
 charge_enable:
   - select.ss_prog1_charge_2
