@@ -636,7 +636,7 @@ class Execute:
             # Monitor or Control SoC only, and the plan asked for a pause (Freeze Export during Demand)
             inverter.adjust_pause_mode(pause_charge=pause_charge, pause_discharge=pause_discharge)
             inverter.pause_held_unmanaged = True
-        elif getattr(inverter, "pause_held_unmanaged", False):
+        elif inverter.pause_held_unmanaged:
             # Monitor or Control SoC only, and nothing asks for the pause Predbat wrote last time: release it once.
             # Only a pause Predbat wrote is released, so one the user set by hand is left alone. The flag is not kept
             # across a restart, so a pause held then is left until something else writes the pause mode.

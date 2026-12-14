@@ -645,7 +645,7 @@ the charge and discharge rates Predbat was already going to set rather than over
 Rate changes below 5% of the inverter's maximum are not written at all, so balancing only writes a register
 when it genuinely changes what the inverter is doing.
 
-In **Control charge** and **Control charge & discharge** modes, if the inverter supports [battery pause mode](apps-yaml.md#schedule) then the pause mode will also be set whenever balancing holds an inverter’s charge or discharge rate at 0, to prevent trickle charging/discharging, and released when the hold ends.
+In **Control charge** and **Control charge & discharge** modes, if the inverter supports [battery pause mode](apps-yaml-inverter.md#schedule) then the pause mode will also be set whenever balancing holds an inverter’s charge or discharge rate at 0, to prevent trickle charging/discharging, and released when the hold ends.
 
 If your inverter has a [limited life-span flash memory](caution.md#flash-memory) and the option is available,
 you are still recommended to turn on "real time registers" using `switch.givtcp_xxxx_real_time_control` for

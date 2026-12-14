@@ -59,6 +59,7 @@ class ActiveTestInverter:
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
         self.reserve_hold_active = False
+        self.pause_held_unmanaged = False
         self.inv_has_discharge_enable_time = True
         self.inv_has_ge_eco_toggle = False
         self.inv_has_ge_inverter_mode = False
@@ -1530,6 +1531,9 @@ def test_rate_limit_zero_pauses_battery(my_predbat):
         return failed
     saved = save_balance_state(my_predbat)
     saved_limits = [(inverter.battery_rate_max_charge, inverter.battery_rate_max_discharge) for inverter in my_predbat.inverters]
+    saved_freeze_demand = my_predbat.set_freeze_export_during_demand
+    saved_charge_window = my_predbat.set_charge_window
+    saved_export_window = my_predbat.set_export_window
     try:
         # (charge limit W, discharge limit W, plan pause_charge, plan pause_discharge, expected pause_charge, expected pause_discharge)
         cases = [
@@ -1636,7 +1640,6 @@ def test_rate_limit_zero_pauses_battery(my_predbat):
         my_predbat.balance_inverters_enable = False
 
         # Freeze Export during Demand pauses charge; a limit of 0 on discharge must add to that, giving a pause of both
-        saved_freeze_demand = my_predbat.set_freeze_export_during_demand
         my_predbat.set_freeze_export_during_demand = True
         for inverter in my_predbat.inverters:
             inverter.battery_rate_max_discharge = 0
@@ -1651,8 +1654,6 @@ def test_rate_limit_zero_pauses_battery(my_predbat):
             inverter.battery_rate_max_discharge = 2600 / MINUTE_WATT
 
         # Control SoC only (both windows off): a limit of 0 alone must not write a pause
-        saved_charge_window = my_predbat.set_charge_window
-        saved_export_window = my_predbat.set_export_window
         my_predbat.set_charge_window = False
         my_predbat.set_export_window = False
         for inverter in my_predbat.inverters:
@@ -1685,6 +1686,9 @@ def test_rate_limit_zero_pauses_battery(my_predbat):
             inverter.pause_charge = False
             inverter.pause_discharge = False
         my_predbat.inverter_balance_overridden = {}
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
+        my_predbat.set_charge_window = saved_charge_window
+        my_predbat.set_export_window = saved_export_window
         restore_balance_state(my_predbat, saved)
     return failed
 
