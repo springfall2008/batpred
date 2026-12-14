@@ -37,6 +37,9 @@ class DatabaseEngine:
 
         self.db = sqlite3.connect(self.base.config_root + "/predbat.db")
         self.db_cursor = self.db.cursor()
+        # SQLite keeps up to 2 MiB of pages per connection by default; the history reads here are
+        # indexed and small, so cap it at 256 KiB (a negative cache_size is in KiB)
+        self.db_cursor.execute("PRAGMA cache_size=-256")
         self.entity_id_cache = {}
 
         self._cleanup_db()
@@ -110,11 +113,22 @@ class DatabaseEngine:
 
     def _get_all_entities_db(self):
         """
-        Get all entity names from the SQLLite database
+        Get all entity names with a current state from the SQLLite database
         """
-        self.db_cursor.execute("SELECT entity_name FROM entities")
+        self.db_cursor.execute("SELECT entities.entity_name FROM entities INNER JOIN latest ON latest.entity_index = entities.entity_index")
         rows = self.db_cursor.fetchall()
         return [row[0] for row in rows]
+
+    def _delete_state_db(self, entity_id):
+        """
+        Delete the current state for an entity while retaining its history.
+        """
+        entity_id = entity_id.lower()
+        entity_index = self._get_entity_index_db(entity_id)
+        if entity_index is None:
+            return False
+        self.db_cursor.execute("DELETE FROM latest WHERE entity_index = ?", (entity_index,))
+        return self.db_cursor.rowcount > 0
 
     def _commit_db(self):
         """

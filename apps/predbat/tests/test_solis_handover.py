@@ -184,7 +184,7 @@ def test_executor_handover():
             set_read_only=True,
             inverter_needs_reset=True,
             inverter_needs_reset_force="set_read_only",
-            inverters=[SimpleNamespace(inverter_type="SolisCloud")],
+            inverters=[SimpleNamespace(inverter_type="SolisCloud", start_current_hold_cycle=lambda: None)],
             components=SimpleNamespace(get_component=lambda name: component if name == "solis" else None),
             record_status=lambda *args, **kwargs: calls.append((args, kwargs)),
             isCharging=True,
@@ -213,9 +213,47 @@ def test_executor_handover():
     assert executor.solis_read_only_component() is None
 
 
+async def test_folded_parallel_slave_left_alone():
+    """The read-only handover clears only the master of a folded parallel pair: the slave's schedule is not Predbat's, so it is neither read nor written."""
+    api = make_handover_api()
+    master, slave = "TEST001", "SLAVE01"
+    api.inverter_sn = [master, slave]
+    api.automatic = True
+    detail = {"batteryHealthSoh": 100.0, "batteryType": "PYLON_LV", "batteryList": [{"batteryTypeName": "PYLON_LV", "battSn": "PYLON"}]}
+    api.inverter_details = {master: dict(detail), slave: dict(detail)}
+    api.parallel_slaves = api.parse_parallel_slaves({master: slave})
+    api.charge_discharge_time_windows[slave] = {1: {"charge_enable": 1, "discharge_enable": 0}}
+    api.cached_values[slave] = {cid: "1" for cid in range(5916, 5928)}
+    transport = api._execute_request
+    touched = set()
+
+    async def recording_transport(endpoint, payload):
+        """Note which inverter each request is for, then answer as the device."""
+        touched.add(payload.get("inverterSn"))
+        return await transport(endpoint, payload)
+
+    api._execute_request = recording_transport
+    assert await api.perform_read_only_reset()
+    assert touched == {master}, touched
+    assert api.charge_discharge_time_windows[slave][1]["charge_enable"] == 1, "the slave's schedule must be left as it is"
+
+    # Unfolded (no solis_automatic), the slave is a battery inverter Predbat drives and is cleared too
+    api = make_handover_api()
+    api.inverter_sn = [master, slave]
+    api.inverter_details = {master: dict(detail), slave: dict(detail)}
+    api.parallel_slaves = api.parse_parallel_slaves({master: slave})
+    api.charge_discharge_time_windows[slave] = {1: {"charge_enable": 0, "discharge_enable": 0}}
+    api.cached_values[slave] = {cid: "0" for cid in range(5916, 5928)}
+    transport = api._execute_request
+    touched = set()
+    api._execute_request = recording_transport
+    assert await api.perform_read_only_reset()
+    assert touched == {master, slave}, touched
+
+
 def run_solis_handover_tests():
     """Run the bounded hardware-readback and executor integration regressions."""
-    for test in [test_verified_cleanup, test_refusal_and_missing_data, test_explicit_transition_only, test_cross_thread_ack_and_timeout, test_budget_scales_with_slots, test_handover_waits_for_polling]:
+    for test in [test_verified_cleanup, test_refusal_and_missing_data, test_explicit_transition_only, test_cross_thread_ack_and_timeout, test_budget_scales_with_slots, test_handover_waits_for_polling, test_folded_parallel_slave_left_alone]:
         asyncio.run(test())
     test_executor_handover()
     print("PASSED: Solis Demo handover readback, refusal, timeout and executor regressions")

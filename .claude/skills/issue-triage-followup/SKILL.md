@@ -51,6 +51,7 @@ Compare your updated understanding against the original triage comment's classif
 - If nothing material changed, say so — confirming the original assessment still holds is a legitimate outcome, not a reason to avoid posting.
 - If the classification, priority, or root-cause should change given the new information, update it. You may change or remove a label **you previously applied as the bot** (classification, priority, `waiting_for_user`, and the `duplicate` and `AUTOCLOSE_CANDIDATE` labels of a parked believed-fixed issue). Never remove a label a human added. Treat `duplicate` and `AUTOCLOSE_CANDIDATE` as the bot's only if an earlier bot comment on the issue says it parked the issue or marked it a duplicate. If you can't tell, leave the label and say in your comment that a maintainer should review it.
 - Apply the same duplicate check as `/issue-triage` step 4 if the new information suggests one.
+- Any setting you suggest follows "Suggesting a setting change" in `/issue-triage` step 5. If an earlier bot comment suggested a setting that doesn't meet that bar, say so in this comment and withdraw the suggestion.
 
 If the bot's most recent prior comment (the one you found in step 1) carries a one-line bug statement (`/issue-triage` step 3), that statement is a standing claim and this review must settle it rather than silently carry it forward or drop it — including when nothing material changed, one of:
 
@@ -76,7 +77,7 @@ The parking rule in `/issue-triage` step 9 applies to any new "believed fixed" l
 
 Do **not** touch the `BOT_TRIAGED` or `BOT_REVIEW` labels — the daemon manages both.
 
-If the `mcp__shared-memory__*` tools are available and this review changed what is known, `update` the issue's existing memory (found by `issue:<number>`) rather than storing a second one. If none exists, `store` one as `/issue-triage` step 9 describes. The public-safety rules in CLAUDE.md's "Shared team memory" apply.
+If the `mcp__shared-memory__*` tools are available and this review changed what is known, `update` the issue's existing memory (found by `issue:<number>`) rather than storing a second one. If none exists, `store` one as `/issue-triage` step 9 describes. If you store a finding as its own memory, separate from the issue's status memory, link it with `relate_memories(<finding>, <issue memory>, "derived-from")`; if it replaces an earlier finding, also link it `supersedes` that one. The public-safety rules in CLAUDE.md's "Shared team memory" apply.
 
 ## Guardrails
 

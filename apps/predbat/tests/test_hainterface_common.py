@@ -44,6 +44,7 @@ class MockDatabaseManager:
         self.state_data = {}  # entity_id -> {"state": value, "attributes": dict, "last_changed": datetime}
         self.get_state_calls = []
         self.set_state_calls = []
+        self.delete_state_calls = []
         self.get_history_calls = []
 
     def get_state_db(self, entity_id):
@@ -74,6 +75,12 @@ class MockDatabaseManager:
         """Mock get_all_entities_db - returns list of entity IDs"""
         return list(self.state_data.keys())
 
+    def delete_state_db(self, entity_id):
+        """Mock delete_state_db - removes and reports a stored current state"""
+        entity_id = entity_id.lower()
+        self.delete_state_calls.append(entity_id)
+        return self.state_data.pop(entity_id, None) is not None
+
     def get_history_db(self, sensor, now, days=30, from_time=None):
         """Mock get_history_db - records the request and returns empty list"""
         self.get_history_calls = getattr(self, "get_history_calls", []) + [{"sensor": sensor, "now": now, "days": days, "from_time": from_time}]
@@ -94,6 +101,7 @@ class MockBase:
         self.args = {}
         self.CONFIG_ITEMS = []
         self.SERVICE_REGISTER_LIST = []
+        self.dashboard_index_app = {}
         self.update_pending = False
         self.callback_calls = []
         self.watch_list_calls = []
@@ -120,6 +128,23 @@ class MockBase:
     def fatal_error_occurred(self):
         """Mock fatal_error_occurred - tracks calls"""
         self.fatal_error_occurred_called = True
+
+
+def make_fake_time(clock, sleeps=None):
+    """
+    Stand-in for the 'time' module as seen by ha.py (use with patch("ha.time", ...)), driven by clock[0].
+    Patching ha.time rather than ha.time.monotonic keeps the fake clock away from asyncio and threading,
+    which share the real time module. sleep() advances the clock instead of waiting.
+    """
+    import time as real_time
+    from types import SimpleNamespace
+
+    def fake_sleep(seconds):
+        clock[0] += seconds
+        if sleeps is not None:
+            sleeps.append(seconds)
+
+    return SimpleNamespace(monotonic=lambda: clock[0], time=real_time.time, sleep=fake_sleep)
 
 
 class MockWebsocket:
