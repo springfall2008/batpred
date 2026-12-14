@@ -15,9 +15,9 @@ export const HOUSE_VARIANTS = ['day-house', 'day-car', 'day-heat-pump', 'day-car
 // Saved positions apply to the built-in artwork only while no image is uploaded, as they were fitted to the uploads otherwise (#6786)
 export const activeHousePositions = (positions: HousePositions | null, customImage: boolean, anyCustomImage: boolean) =>
   customImage ? positions ?? DEFAULT_HOUSE_POSITIONS : anyCustomImage ? null : positions
-// Unknown (undefined) features keep their variations, so the editor is never empty before the data loads; uploaded variations always stay
+// Only the variations Overview can pick for this system (getOverviewSceneKey); an unknown (undefined) feature keeps both, and uploaded variations always stay
 export const availableHouseVariants = (images: string[], hasCar?: boolean, hasHeatPump?: boolean) =>
-  (HOUSE_VARIANTS as readonly string[]).filter(name => images.includes(name) || ((hasCar !== false || !name.includes('car')) && (hasHeatPump !== false || !name.includes('heat-pump'))))
+  (HOUSE_VARIANTS as readonly string[]).filter(name => images.includes(name) || ((hasCar === undefined || name.includes('car') === hasCar) && (hasHeatPump === undefined || name.includes('heat-pump') === hasHeatPump)))
 export const HOUSE_SETTINGS_EVENT = 'predbat-house-settings-changed'
 export const houseImageUrl = (variant: string) => `../api/house/image/${encodeURIComponent(variant)}`
 export function housePointFromPointer(x: number, y: number, bounds: { left: number; top: number; width: number; height: number }): HousePoint {

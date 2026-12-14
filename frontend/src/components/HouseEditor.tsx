@@ -85,7 +85,7 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
     setPoint(key, draft[key].x + movement[0] * step, draft[key].y + movement[1] * step)
   }
   const variants = availableHouseVariants(settings?.images ?? [], hasCar, hasHeatPump)
-  const variant = variants.includes(chosenVariant) ? chosenVariant : 'day-house'
+  const variant = variants.includes(chosenVariant) ? chosenVariant : variants[0]
   const groups = GROUPS.filter(item => !item.feature || variants.some(name => name.includes(item.feature!)))
   const custom = settings?.images.includes(variant) ?? false
   // Overview ignores saved positions here (activeHousePositions), so show what it draws instead of editable handles
@@ -99,7 +99,7 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
     {error && <p role="alert" className="theme-message">{error}</p>}
     {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
       <div className="house-editor-controls">
-        <label>Variation <select ref={variantRef} value={variant} onChange={event => setVariant(event.target.value)}>{variants.map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</select></label>
+        <label>Variation <select ref={variantRef} value={variant} onChange={event => setVariant(event.target.value)}>{(['day', 'night'] as const).map(time => <optgroup key={time} label={time === 'day' ? 'Day' : 'Night'}>{variants.filter(name => name.startsWith(`${time}-`)).map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</optgroup>)}</select></label>
         <span className="house-variant-state">{custom ? 'Custom image' : 'Original artwork'}</span>
         <span className="house-image-actions">
           <label className={`house-upload${busy ? ' is-disabled' : ''}`}>{custom ? 'Replace image' : 'Upload image'}<input className="visually-hidden" type="file" accept="image/png,image/webp" disabled={busy} onChange={event => { upload(event.target.files?.[0]); event.target.value = '' }} /></label>

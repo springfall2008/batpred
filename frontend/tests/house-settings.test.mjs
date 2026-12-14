@@ -42,7 +42,7 @@ test('saved positions apply to the built-in artwork only while no image is uploa
 test('the editor offers only the variations the Overview can show, plus any uploaded ones', () => {
   assert.equal(availableHouseVariants([]).length, 16)
   assert.deepEqual([...availableHouseVariants([], false, false)], ['day-house', 'day-house-snow', 'night-house', 'night-house-snow'])
-  assert.ok(availableHouseVariants([], true, false).every(name => !name.includes('heat-pump')))
-  assert.equal(availableHouseVariants([], true, false).length, 8)
+  assert.deepEqual([...availableHouseVariants([], true, true)], ['day-car-heat-pump', 'day-car-heat-pump-snow', 'night-car-heat-pump', 'night-car-heat-pump-snow'])
+  assert.equal(availableHouseVariants([], true).length, 8)
   assert.ok(availableHouseVariants(['night-car-snow'], false, false).includes('night-car-snow'))
 })
