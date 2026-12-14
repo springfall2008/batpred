@@ -365,6 +365,25 @@ def test_plan_persistence(my_predbat):
         print("  Test 1: save_plan() round-trip")
         my_predbat.save_plan()
 
+        # A rejected write should retry on an unchanged cycle with the same plan version.
+        print("  Test 1a: retry a rejected plan save")
+        original_save = storage.save
+
+        async def reject_plan_write(*args, **kwargs):
+            """Simulate a backend that reports a failed write without raising."""
+            return False
+
+        try:
+            storage.save = reject_plan_write
+            assert my_predbat.save_plan_if_changed() is False
+            version = my_predbat.plan_version
+        finally:
+            storage.save = original_save
+        assert my_predbat.save_plan_if_changed() is True
+        assert run_async(storage.load("predbat", "plan"))["plan_version"] == version
+        assert my_predbat.plan_version == version
+        assert my_predbat.save_plan_if_changed() is False
+
         # Clear state so load_plan() has something to restore
         my_predbat.charge_window_best = []
         my_predbat.charge_limit_best = []
