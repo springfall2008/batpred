@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { SCENE_IMAGES } from './houseImages'
-import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, HOUSE_VARIANTS, houseImageUrl, housePointFromPointer, loadHouseSettings, type HousePositions, type HouseSettings } from './houseSettings'
+import { availableHouseVariants, DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, housePointFromPointer, loadHouseSettings, type HousePositions, type HouseSettings } from './houseSettings'
 import './HouseEditor.css'
 
 type PointKey = keyof HousePositions
-const GROUPS: { name: string; keys: PointKey[] }[] = [
+const GROUPS: { name: string; keys: PointKey[]; feature?: 'car' | 'heat-pump' }[] = [
   { name: 'Grid card', keys: ['cardGrid'] }, { name: 'Solar card', keys: ['cardSolar'] },
   { name: 'Home card', keys: ['cardHome'] }, { name: 'Battery card', keys: ['cardBattery'] },
-  { name: 'Car card', keys: ['cardCar'] }, { name: 'Heat pump card', keys: ['cardHeatPump'] },
+  { name: 'Car card', keys: ['cardCar'], feature: 'car' }, { name: 'Heat pump card', keys: ['cardHeatPump'], feature: 'heat-pump' },
   { name: 'Solar to battery flow', keys: ['solarStart', 'solarBend', 'solarEnd'] },
   { name: 'Battery to home flow', keys: ['homeStart', 'homeBend', 'homeEnd'] },
   { name: 'Battery and grid flow', keys: ['gridStart', 'gridBend', 'gridEnd'] },
-  { name: 'Battery to car flow', keys: ['carStart', 'carBend', 'carEnd'] }
+  { name: 'Battery to car flow', keys: ['carStart', 'carBend', 'carEnd'], feature: 'car' }
 ]
 const describeVariant = (variant: string) => {
   const features = [variant.includes('car') && 'car', variant.includes('heat-pump') && 'heat pump'].filter(Boolean)
@@ -19,11 +19,11 @@ const describeVariant = (variant: string) => {
 }
 const clonePositions = (positions: HousePositions) => structuredClone(positions)
 
-export default function HouseEditor() {
+export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean; hasHeatPump?: boolean }) {
   const [settings, setSettings] = useState<HouseSettings | null>(null)
   const [draft, setDraft] = useState<HousePositions>(() => clonePositions(DEFAULT_HOUSE_POSITIONS))
-  const [variant, setVariant] = useState<string>('day-house')
-  const [groupIndex, setGroupIndex] = useState(0)
+  const [chosenVariant, setVariant] = useState<string>('day-house')
+  const [groupName, setGroupName] = useState(GROUPS[0].name)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [imageVersion, setImageVersion] = useState(0)
@@ -83,16 +83,19 @@ export default function HouseEditor() {
     const step = event.shiftKey ? 10 : 1
     setPoint(key, draft[key].x + movement[0] * step, draft[key].y + movement[1] * step)
   }
+  const variants = availableHouseVariants(settings?.images ?? [], hasCar, hasHeatPump)
+  const variant = variants.includes(chosenVariant) ? chosenVariant : 'day-house'
+  const groups = GROUPS.filter(item => !item.feature || variants.some(name => name.includes(item.feature!)))
   const custom = settings?.images.includes(variant) ?? false
   const preview = custom ? `${houseImageUrl(variant)}?v=${imageVersion}` : SCENE_IMAGES[variant]
-  const group = GROUPS[groupIndex]
+  const group = groups.find(item => item.name === groupName) ?? groups[0]
 
   return <section id="house-images" className="theme-section house-editor"><h2>Custom house images</h2>
     <p>Replace the Overview artwork with your own PNG or WebP images (up to 10 MB, 5:4 recommended) and move the energy lines to match. All images share one set of line positions, so keep the house features in the same places.</p>
     {error && <p role="alert" className="theme-message">{error}</p>}
     {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
       <div className="house-editor-controls">
-        <label>Variation <select value={variant} onChange={event => setVariant(event.target.value)}>{HOUSE_VARIANTS.map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</select></label>
+        <label>Variation <select value={variant} onChange={event => setVariant(event.target.value)}>{variants.map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</select></label>
         <span className="house-variant-state">{custom ? 'Custom image' : 'Original artwork'}</span>
         <span className="house-image-actions">
           <label className={`house-upload${busy ? ' is-disabled' : ''}`}>{custom ? 'Replace image' : 'Upload image'}<input className="visually-hidden" type="file" accept="image/png,image/webp" disabled={busy} onChange={event => { upload(event.target.files?.[0]); event.target.value = '' }} /></label>
@@ -100,7 +103,7 @@ export default function HouseEditor() {
         </span>
       </div>
       <div className="house-editor-controls">
-        <label>Line <select value={groupIndex} onChange={event => setGroupIndex(Number(event.target.value))}>{GROUPS.map((item, index) => <option value={index} key={item.name}>{item.name}</option>)}</select></label>
+        <label>Line <select value={group.name} onChange={event => setGroupName(event.target.value)}>{groups.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}</select></label>
         <small>Drag the points, or focus one and use the arrow keys (Shift moves further).</small>
       </div>
       <div className="house-preview"><img src={preview} alt={`${describeVariant(variant)}, ${custom ? 'custom image' : 'original artwork'}`} /><svg ref={svgRef} viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-label="Line position editor" onPointerMove={movePoint} onPointerUp={() => { dragging.current = null }} onPointerCancel={() => { dragging.current = null }}>

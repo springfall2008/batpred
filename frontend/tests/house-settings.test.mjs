@@ -8,7 +8,7 @@ const source = fs.readFileSync(new URL('../src/components/houseSettings.ts', imp
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 const module = { exports: {} }
 vm.runInNewContext(compiled, { module, exports: module.exports })
-const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS, activeHousePositions } = module.exports
+const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS, activeHousePositions, availableHouseVariants } = module.exports
 
 test('pointer coordinates map to the same image-relative point for wide and tall previews', () => {
   for (const bounds of [{ left: 10, top: 20, width: 800, height: 400 }, { left: 30, top: 40, width: 300, height: 700 }]) {
@@ -37,4 +37,12 @@ test('saved positions apply to the built-in artwork only while no image is uploa
   assert.equal(activeHousePositions(saved, false, true), null)
   assert.equal(activeHousePositions(null, true, true), DEFAULT_HOUSE_POSITIONS)
   assert.equal(activeHousePositions(null, false, false), null)
+})
+
+test('the editor offers only the variations the Overview can show, plus any uploaded ones', () => {
+  assert.equal(availableHouseVariants([]).length, 16)
+  assert.deepEqual([...availableHouseVariants([], false, false)], ['day-house', 'day-house-snow', 'night-house', 'night-house-snow'])
+  assert.ok(availableHouseVariants([], true, false).every(name => !name.includes('heat-pump')))
+  assert.equal(availableHouseVariants([], true, false).length, 8)
+  assert.ok(availableHouseVariants(['night-car-snow'], false, false).includes('night-car-snow'))
 })
