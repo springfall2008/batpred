@@ -79,26 +79,35 @@ pred_bat:
   discharge_end_time:
     - "00:01:00"
 
-  # Service for start/stop. You need to manually add the automations from Solarman integration to Home assistant.
-  # The automation examples are available in the config file: https://github.com/davidrapan/ha-solarman/blob/7dc398af465d31cdc790c158e37b661d69811680/custom_components/solarman/inverter_definitions/sofar_hyd5-20ktl.yaml
+  # These button services call the automations in sofar_modbus_package.yaml.
+  # The package derives register bounds from the shared battery_rate_max helper below.
   charge_start_service:
-    service: automation.trigger
-    entity_id: automation.sofar_passive_force_charge
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_force_charge
   charge_stop_service:
-    service: automation.trigger
-    entity_id: automation.sofar_passive_self_use
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_self_use
+  charge_freeze_service:
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_charge_freeze
   discharge_start_service:
-    service: automation.trigger
-    entity_id: automation.sofar_passive_force_discharge
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_force_discharge
+  discharge_stop_service:
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_self_use
+  discharge_freeze_service:
+    service: input_button.press
+    entity_id: input_button.predbat_sofar_discharge_freeze
 
   # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
   # If you have a second inverter for PV only please add the two values together
   inverter_limit:
     - 20000
 
-  # Set the maximum charge/discharge rate of the battery
+  # Shared limit helper from sofar_modbus_package.yaml; changing it updates Predbat and the Modbus automations.
   battery_rate_max:
-    - 20000
+    - input_number.predbat_sofar_battery_rate_max
 
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
   # When enabled Predbat will model this limit

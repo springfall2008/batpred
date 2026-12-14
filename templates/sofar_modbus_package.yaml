@@ -1,0 +1,131 @@
+# Home Assistant package for the SFMB Sofar HYD Modbus controls.
+#
+# Install in <config>/packages/ and enable packages in configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Set input_text.predbat_sofar_solarman_device_id to the device ID from the
+# Solarman integration. Set input_number.predbat_sofar_battery_rate_max to the
+# battery power limit; Predbat and the register-writing script both read it.
+
+input_number:
+  predbat_sofar_battery_rate_max:
+    name: Predbat Sofar battery rate max
+    initial: 20000
+    min: 0
+    max: 30000
+    step: 1
+    mode: box
+    unit_of_measurement: W
+
+input_text:
+  predbat_sofar_solarman_device_id:
+    name: Predbat Sofar Solarman device ID
+    initial: YOUR_SOLARMAN_DEVICE_ID
+    min: 0
+    max: 32
+    mode: text
+
+script:
+  predbat_sofar_write_registers:
+    alias: Predbat Sofar write Passive Mode registers
+    mode: queued
+    fields:
+      operation:
+        name: Operation
+        required: true
+        selector:
+          select:
+            options:
+              - force_charge
+              - self_use
+              - charge_freeze
+              - force_discharge
+              - discharge_freeze
+    sequence:
+      - condition: template
+        value_template: >-
+          {{ operation in ['force_charge', 'self_use', 'charge_freeze', 'force_discharge', 'discharge_freeze']
+             and is_number(states('input_number.predbat_sofar_battery_rate_max'))
+             and 0 <= (states('input_number.predbat_sofar_battery_rate_max') | int(-1)) <= 30000 }}
+      - action: solarman.write_multiple_registers
+        data:
+          device: "{{ states('input_text.predbat_sofar_solarman_device_id') }}"
+          address: 4487
+          values: >-
+            {% set limit = states('input_number.predbat_sofar_battery_rate_max') | int %}
+            {% set grid_power = limit if operation == 'force_charge' else 0 %}
+            {% set min_power = 0 if operation == 'charge_freeze' else 0 - limit %}
+            {% set max_power = 0 - limit if operation == 'force_discharge' else 0 if operation == 'discharge_freeze' else limit %}
+            {% set grid_unsigned = grid_power if grid_power >= 0 else grid_power + 4294967296 %}
+            {% set min_unsigned = min_power if min_power >= 0 else min_power + 4294967296 %}
+            {% set max_unsigned = max_power if max_power >= 0 else max_power + 4294967296 %}
+            [{{ (grid_unsigned // 65536) | int }}, {{ (grid_unsigned % 65536) | int }}, {{ (min_unsigned // 65536) | int }}, {{ (min_unsigned % 65536) | int }}, {{ (max_unsigned // 65536) | int }}, {{ (max_unsigned % 65536) | int }}]
+
+input_button:
+  predbat_sofar_force_charge:
+    name: Predbat Sofar force charge
+  predbat_sofar_self_use:
+    name: Predbat Sofar self-use
+  predbat_sofar_charge_freeze:
+    name: Predbat Sofar charge freeze
+  predbat_sofar_force_discharge:
+    name: Predbat Sofar force discharge
+  predbat_sofar_discharge_freeze:
+    name: Predbat Sofar discharge freeze
+
+automation:
+  - id: predbat_sofar_force_charge
+    alias: Predbat Sofar force charge
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_button.predbat_sofar_force_charge
+    actions:
+      - action: script.predbat_sofar_write_registers
+        data:
+          operation: force_charge
+
+  - id: predbat_sofar_self_use
+    alias: Predbat Sofar self-use
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_button.predbat_sofar_self_use
+    actions:
+      - action: script.predbat_sofar_write_registers
+        data:
+          operation: self_use
+
+  - id: predbat_sofar_charge_freeze
+    alias: Predbat Sofar charge freeze
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_button.predbat_sofar_charge_freeze
+    actions:
+      - action: script.predbat_sofar_write_registers
+        data:
+          operation: charge_freeze
+
+  - id: predbat_sofar_force_discharge
+    alias: Predbat Sofar force discharge
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_button.predbat_sofar_force_discharge
+    actions:
+      - action: script.predbat_sofar_write_registers
+        data:
+          operation: force_discharge
+
+  - id: predbat_sofar_discharge_freeze
+    alias: Predbat Sofar discharge freeze
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_button.predbat_sofar_discharge_freeze
+    actions:
+      - action: script.predbat_sofar_write_registers
+        data:
+          operation: discharge_freeze

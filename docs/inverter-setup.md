@@ -695,9 +695,15 @@ A Sofar HYD inverter can also be read and controlled locally over Modbus with th
 
 - Predbat configuration - [sofar_modbus.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml) template for Predbat (in templates directory).
   Copy it over the top of your `apps.yaml` and change the sensor names to match your installation
-- Predbat starts and stops charges and discharges by triggering three Home Assistant automations that switch the inverter's passive mode:
-  `automation.sofar_passive_force_charge`, `automation.sofar_passive_force_discharge` and `automation.sofar_passive_self_use` (used to stop both).
-  You need to create these automations yourself; the Solarman integration's Sofar HYD definition file, linked from the template, has examples
+- Install [sofar_modbus_package.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus_package.yaml) in your Home Assistant `packages` directory and enable packages in `configuration.yaml`.
+  Set `input_text.predbat_sofar_solarman_device_id` to the device ID shown by the Solarman integration.
+- The package creates the input buttons and automations used by the template for force charge, force discharge, self-use, Freeze Charge and Freeze Export.
+  `input_number.predbat_sofar_battery_rate_max` is the single source for the battery limit: Predbat reads it through `battery_rate_max`, and the package script uses it to calculate the signed register values.
+  It starts at 20,000 W; change its `initial` value in the package and restart Home Assistant to change the limit for both.
+- Force Charge also sets the inverter's maximum grid-buy power to that same limit; the other modes set it to 0.
+- Both stop services return the inverter to self-use. Freeze Charge sets minimum battery power to 0; Freeze Export sets maximum battery power to 0. Both set desired grid power to 0.
+  Negative 32-bit limits are encoded as two unsigned Modbus registers.
+- Passive Mode register writes may affect inverter EEPROM; avoid unnecessary frequent changes.
 - As with the MQTT route, Predbat cannot set a target or reserve SoC on the inverter, so it turns charging and discharging on and off itself, and `charge_limit` and `reserve` are fixed values in the template
 
 ## SolarEdge Inverters
