@@ -2,6 +2,8 @@
 
 Predbat supports a REST API operated via its Web Interface, this is normally intended for use when Predbat runs in a Docker or Standalone rather than in Home Assistant.
 
+Current browsers mark every request with a `Sec-Fetch-Site` header, and Predbat refuses a change (any request other than GET, HEAD or OPTIONS) with HTTP 403 unless it comes from the same origin, so another site cannot make one through your browser (cross-site request forgery). This also refuses a page on the same domain but a different port or subdomain. A request with no header at all is allowed: that covers scripts and tools such as `curl` and HA `rest_command`, but also older browsers (Safari before 16.4, Firefox before 90, Chrome before 76) and a reverse proxy that strips the header, which this check therefore does not protect.
+
 ## /api/state - Method GET
 
 entity_id -> The entity to get, if not specified all entities are returned
