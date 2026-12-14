@@ -8254,10 +8254,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 return web.Response(text="Access denied", status=403)
 
             if os.path.isfile(file_abs_path):
-                # Read file content
-                with open(file_abs_path, "rb") as f:
-                    content = f.read()
-
                 # Set appropriate content type based on file extension
                 file_ext = os.path.splitext(download_file)[1].lower()
                 content_type = "application/octet-stream"
@@ -8275,10 +8271,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 elif file_ext in [".md"]:
                     content_type = "text/markdown"
 
-                # Create response with download headers
-                response = web.Response(body=content, content_type=content_type)
-                response.headers["Content-Disposition"] = f'attachment; filename="{download_file}"'
-                return response
+                # Stream from disk: Browse sends files too large to preview here, so don't read them into memory
+                # (aiohttp answers 403 itself if the file can't be opened)
+                return web.FileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
             else:
                 return web.Response(text="File not found", status=404)
         except PermissionError:

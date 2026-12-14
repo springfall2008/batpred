@@ -32,6 +32,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
+from aiohttp.test_utils import TestClient, TestServer
 
 from const import TIME_FORMAT
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
@@ -1255,8 +1256,11 @@ def test_web_browse_download_handlers(my_predbat):
 
         # html_browse file viewing: syntax class per extension, missing file, traversal denial
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.yaml"}))))
-        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html or 'href="./download?path=.&amp;file=task6.yaml" class="download-button"' not in html:
+        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html:
             print("  ERROR: viewing a yaml file should render it with the yaml syntax class")
+            failed = True
+        if 'href="./download?path=.&amp;file=task6.yaml" class="download-button"' not in html:
+            print("  ERROR: the file viewer's Download button should link to the download route")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.py"}))))
         if "code-content python" not in html:
@@ -1354,26 +1358,32 @@ def test_web_browse_download_handlers(my_predbat):
                 print(f"  ERROR: downloading {name} should be {content_type}, got {response.status} {response.content_type}")
                 failed = True
 
-        # html_download_file PermissionError branch: script the open failure rather than making one
-        # real with chmod 0 - as root a chmod-000 file still opens, and on Windows chmod raises
-        # nothing at all (the technique test_chat_tools.py's read_source test rejected for the same reason).
-        perm_path = os.path.join(SCRATCH_DIR, "task6_perm.txt")
-        with open(perm_path, "w") as f:
-            f.write("secret\n")
-        real_open = open
-        perm_real = os.path.realpath(perm_path)
+        # html_download_file streams through a real server: the body arrives intact with the attachment
+        # header, and a file aiohttp can't open becomes a 403 rather than an error page
+        async def fetch_downloads():
+            """Serve the download route and fetch one readable file and one that can't be opened."""
+            app = aiohttp_web.Application()
+            app.router.add_get("/download", web_iface.html_download_file)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                ok = await client.get("/download", params={"path": ".", "file": "task6_big.log"})
+                ok_result = (ok.status, await ok.read(), ok.headers.get("Content-Disposition"))
+                with patch("pathlib.Path.open", side_effect=PermissionError(13, "Permission denied")):
+                    denied = await client.get("/download", params={"path": ".", "file": "task6.txt"})
+                return ok_result, denied.status
+            finally:
+                await client.close()
 
-        def refusing_open(file, mode="r", *args, **kwargs):
-            """Refuse only the read of the permission-test file; everything else passes through."""
-            if os.path.realpath(str(file)) == perm_real:
-                raise PermissionError(13, "Permission denied")
-            return real_open(file, mode, *args, **kwargs)
-
-        with patch("builtins.open", new=refusing_open):
-            response = asyncio.run(web_iface.html_download_file(_FakeRequest(query={"path": ".", "file": "task6_perm.txt"})))
-            if response.status != 403:
-                print("  ERROR: downloading an unreadable file should be denied with 403")
-                failed = True
+        (ok_status, ok_body, ok_disposition), denied_status = asyncio.run(fetch_downloads())
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "rb") as f:
+            big_body = f.read()
+        if ok_status != 200 or ok_body != big_body or ok_disposition != 'attachment; filename="task6_big.log"':
+            print(f"  ERROR: downloading a large file should stream it whole as an attachment, got {ok_status} {len(ok_body)} bytes {ok_disposition}")
+            failed = True
+        if denied_status != 403:
+            print(f"  ERROR: downloading an unreadable file should be denied with 403, got {denied_status}")
+            failed = True
     finally:
         os.chdir(old_cwd)
 
