@@ -24,6 +24,7 @@ coverage/apps.yaml is never touched; the cwd is restored in a finally block.
 """
 
 import asyncio
+import gzip
 import json
 import os
 import shutil
@@ -1369,13 +1370,24 @@ def test_web_browse_download_handlers(my_predbat):
             try:
                 ok = await client.get("/download", params={"path": ".", "file": "task6_big.log"})
                 ok_result = (ok.status, await ok.read(), ok.headers.get("Content-Disposition"))
+                # aiohttp would serve a .gz sibling in place of the named file to a gzip-accepting client
+                sidecar = await client.get("/download", params={"path": ".", "file": "task6.txt"}, headers={"Accept-Encoding": "gzip"})
+                ok_result += (await sidecar.read(),)
                 with patch("pathlib.Path.open", side_effect=PermissionError(13, "Permission denied")):
                     denied = await client.get("/download", params={"path": ".", "file": "task6.txt"})
                 return ok_result, denied.status
             finally:
                 await client.close()
 
-        (ok_status, ok_body, ok_disposition), denied_status = asyncio.run(fetch_downloads())
+        with open(os.path.join(SCRATCH_DIR, "task6.txt"), "rb") as f:
+            txt_body = f.read()
+        with gzip.open(os.path.join(SCRATCH_DIR, "task6.txt.gz"), "wb") as f:
+            f.write(b"stale sibling")
+        (ok_status, ok_body, ok_disposition, sidecar_body), denied_status = asyncio.run(fetch_downloads())
+        os.remove(os.path.join(SCRATCH_DIR, "task6.txt.gz"))
+        if sidecar_body != txt_body:
+            print(f"  ERROR: downloading task6.txt should send that file, not its .gz sibling, got {sidecar_body!r}")
+            failed = True
         with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "rb") as f:
             big_body = f.read()
         if ok_status != 200 or ok_body != big_body or ok_disposition != 'attachment; filename="task6_big.log"':

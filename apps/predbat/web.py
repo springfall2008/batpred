@@ -234,6 +234,14 @@ class UIFileResponse(web.FileResponse):
             await super()._start_compression(request)
 
 
+class BrowseFileResponse(web.FileResponse):
+    """Send exactly the requested file, never a pre-compressed sibling."""
+
+    def _get_file_path_stat_encoding(self, accept_encoding):
+        """Ignore Accept-Encoding so a download of X never serves X.gz or X.br in its place."""
+        return super()._get_file_path_stat_encoding("")
+
+
 def _optional_float(value):
     """Return a finite float for an optional Home Assistant value, otherwise None."""
     try:
@@ -8273,7 +8281,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 # Stream from disk: Browse sends files too large to preview here, so don't read them into memory
                 # (aiohttp answers 403 itself if the file can't be opened)
-                return web.FileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
+                return BrowseFileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
             else:
                 return web.Response(text="File not found", status=404)
         except PermissionError:
