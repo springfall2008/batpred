@@ -2993,6 +2993,7 @@ APPS_SCHEMA = {
     # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
     "web_username": {"type": "string|integer", "description": "Login name for the web interface's settings pages, used with web_password."},
     "web_password": {"type": "string|integer", "description": "Password for the web interface's settings pages, used with web_username. Keep it in secrets.yaml."},
+    "web_bind": {"type": "string", "empty": False, "description": "Network address the built-in web server listens on; defaults to all interfaces (0.0.0.0). Set 127.0.0.1 to allow only the same host."},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
@@ -3214,6 +3215,7 @@ APPS_SCHEMA = {
         "description": "Home Assistant status entity for each EV charger, such as unplugged, connected or charging.",
     },
     "num_cars": {"type": "integer", "zero": True, "description": "Number of EVs or chargers Predbat should model. Car-specific lists normally require one entry per car."},
+    "car_names": {"type": "string_list", "entries": "num_cars", "optional_entries": True, "description": "Optional display names for each car on the modern Overview page, in the same order as other car settings."},
     "car_charging_planned": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "description": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration."},
     "car_charging_plugged": {
         "type": "sensor|sensor_list",
