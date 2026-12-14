@@ -46,7 +46,12 @@ test('history picker shows dated buttons and events, with yesterday selected', (
   const buttons = picker.props.children.flat()
   assert.equal(buttons.length, 3)
   assert.equal(buttons[0].props.children[0], new Date('2026-12-03T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
-  assert.match(buttons[1].props.children[1].props.title, /Free electricity/)
+  const dot = buttons[1].props.children[1]
+  assert.match(dot.props.title, /Free electricity/)
+  assert.equal(dot.props.children[0].props['aria-hidden'], 'true')
+  assert.equal(dot.props.children[1].props.className, 'visually-hidden')
+  assert.match(dot.props.children[1].props.children, /events: Free electricity/)
+  assert.equal(buttons[0].props.children[1], null)
   assert.equal(buttons[2].props.children[0], 'Yesterday + today')
   assert.equal(buttons[2].props['aria-pressed'], true)
 })
@@ -56,6 +61,7 @@ test('yesterday events mark the default history button', () => {
   const picker = find(tree, (node) => node.props?.['aria-label'] === 'History day')
   const button = picker.props.children.flat().at(-1)
   assert.match(button.props.children[1].props.title, /Saving session/)
+  assert.match(button.props.children[1].props.children[1].props.children, /events: Saving session/)
 })
 
 test('a removed history day falls back to yesterday and clears its stale plan', () => {

@@ -37,6 +37,17 @@ const EMPTY_OVERRIDES: PlanOverrides = {
   manual_soc: []
 }
 
+// The dot is hidden from screen readers, which read the event names instead; the title is for mouse users
+function eventDot(events: string[] | undefined) {
+  if (!events?.length) return null
+  return (
+    <span className="plan-history-event" title={`${events.join(', ')} on this day: the bill may not show it the way Predbat priced it`}>
+      <span aria-hidden="true"> ●</span>
+      <span className="visually-hidden">{`, events: ${events.join(', ')}`}</span>
+    </span>
+  )
+}
+
 export default function PlanPage({
   plan,
   mode,
@@ -125,13 +136,13 @@ export default function PlanPage({
             <button key={day} type="button" className={historyDay === day ? 'is-active' : ''} aria-pressed={historyDay === day}
               onClick={() => { if (day !== historyDay) { setHistoryDay(day); setHistoryStatus('loading') } }}>
               {new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
-              {historyDayEvents[day]?.length > 0 && <span className="plan-history-event" title={`${historyDayEvents[day].join(', ')} on this day: the bill may not show it the way Predbat priced it`} aria-label={`Events: ${historyDayEvents[day].join(', ')}`}> ●</span>}
+              {eventDot(historyDayEvents[day])}
             </button>
           ))}
           <button type="button" className={!historyDayAvailable || historyDay === 'yesterday' ? 'is-active' : ''} aria-pressed={!historyDayAvailable || historyDay === 'yesterday'}
             onClick={() => { setHistoryDay('yesterday'); setHistoryStatus(null) }}>
             Yesterday + today
-            {yesterday?.history_events?.length ? <span className="plan-history-event" title={`${yesterday.history_events.join(', ')} on this day: the bill may not show it the way Predbat priced it`} aria-label={`Events: ${yesterday.history_events.join(', ')}`}> ●</span> : null}
+            {eventDot(yesterday?.history_events)}
           </button>
         </div>
       )}
