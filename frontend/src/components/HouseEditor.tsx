@@ -28,6 +28,7 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
   const [busy, setBusy] = useState(false)
   const [imageVersion, setImageVersion] = useState(0)
   const svgRef = useRef<SVGSVGElement>(null)
+  const variantRef = useRef<HTMLSelectElement>(null)
   const dragging = useRef<PointKey | null>(null)
   const savedPositions = settings?.positions ?? DEFAULT_HOUSE_POSITIONS
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedPositions)
@@ -95,11 +96,11 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
     {error && <p role="alert" className="theme-message">{error}</p>}
     {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
       <div className="house-editor-controls">
-        <label>Variation <select value={variant} onChange={event => setVariant(event.target.value)}>{variants.map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</select></label>
+        <label>Variation <select ref={variantRef} value={variant} onChange={event => setVariant(event.target.value)}>{variants.map(name => <option value={name} key={name}>{describeVariant(name)}{settings.images.includes(name) ? ' (custom)' : ''}</option>)}</select></label>
         <span className="house-variant-state">{custom ? 'Custom image' : 'Original artwork'}</span>
         <span className="house-image-actions">
           <label className={`house-upload${busy ? ' is-disabled' : ''}`}>{custom ? 'Replace image' : 'Upload image'}<input className="visually-hidden" type="file" accept="image/png,image/webp" disabled={busy} onChange={event => { upload(event.target.files?.[0]); event.target.value = '' }} /></label>
-          {custom && <button type="button" disabled={busy} onClick={() => void request(houseImageUrl(variant), { method: 'DELETE' })}>Remove image</button>}
+          {custom && <button type="button" disabled={busy} onClick={() => void request(houseImageUrl(variant), { method: 'DELETE' }).then(() => variantRef.current?.focus())}>Remove image</button>}
         </span>
       </div>
       <div className="house-editor-controls">
