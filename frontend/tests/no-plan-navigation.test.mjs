@@ -9,86 +9,14 @@ const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 
-function render({ plan = null, status = null, availability = { plan: true, status: true }, warning = null, complete = true } = {}) {
-  let stateIndex = 0
-  const values = { 0: plan, 1: status, 6: warning ? { powerFlow: warning } : {}, 7: availability, 8: complete }
-  const components = new Map()
-  const component = name => {
-    if (!components.has(name)) components.set(name, Object.assign(() => null, { displayName: name }))
-    return components.get(name)
-  }
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports, console, URLSearchParams,
-    window: { location: { pathname: '/ui/', search: '' } },
-    localStorage: { getItem: () => null },
-    require(name) {
-      if (name === 'react') return {
-        useState(initial) { const index = stateIndex++; return [index in values ? values[index] : typeof initial === 'function' ? initial() : initial, () => {}] },
-        useRef: initial => ({ current: initial }), useEffect() {}, lazy: () => component('Lazy'), Suspense: component('Suspense')
-      }
-      if (name === 'react/jsx-runtime') return require(name)
-      if (name.endsWith('.css')) return {}
-      if (name.includes('useStoredState')) return { useStoredState: () => ['horizontal', () => {}] }
-      if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
-      if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
-      return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
-    }
-  })
-  return module.exports.default()
-}
-function nodes(node) {
-  if (!node || typeof node !== 'object') return []
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
-}
-function text(tree) {
-  const children = value => typeof value === 'string' ? value : value?.props ? [value.props.children].flat(Infinity).map(children).join(' ') : ''
-  return children(tree)
-}
-const status = { status: 'Import rates are all zero', mode: 'Monitor', version: 'v10', debug_enable: true }
-
-test('no plan keeps navigation, status and debug tools available', () => {
-  const tree = render({ status })
-  const all = nodes(tree)
-  assert.ok(all.some(node => node.type?.displayName === './components/AppNavigation'))
-  assert.ok(all.some(node => node.type?.displayName === './components/StatusCard'))
-  assert.ok(all.some(node => node.type?.displayName === './components/DebugPanel' && node.props.planData === null))
-  assert.match(text(tree), /No plan available/)
-  assert.ok(all.some(node => node.type === 'button' && node.props.children === 'Retry'))
-})
-
-test('a connection failure has a distinct message and retains navigation', () => {
-  const tree = render({ availability: { plan: false, status: false } })
-  assert.match(text(tree), /Unable to load Predbat data/)
-  assert.ok(nodes(tree).some(node => node.type?.displayName === './components/AppNavigation'))
-})
-
-test('a newly available plan restores the normal dashboard', () => {
-  const tree = render({ status, plan: { plan: { timestamp: '2026-12-07T10:00:00Z' } } })
-  assert.doesNotMatch(text(tree), /No plan available/)
-  assert.ok(nodes(tree).some(node => node.type?.displayName === './components/PlanSummary'))
-})
-
-
-test('recovered status and plan requests show no plan instead of the old connection error', () => {
-  const tree = render({ status, availability: { plan: true, status: true } })
-  assert.match(text(tree), /No plan available/)
-  assert.doesNotMatch(text(tree), /Unable to load Predbat data/)
-})
-
-test('planless dashboard displays polling warnings', () => {
-  const tree = render({ status, warning: 'Power flow could not be refreshed.' })
-  assert.match(text(tree), /Power flow could not be refreshed/)
-})
-
-test('polling clears a startup failure after both endpoints recover without a plan', async () => {
+// Runs App with real hook state, fake timers and a fake fetch, so tests don't depend on hook order.
+function mount(respond) {
   const state = []
   const refs = []
   const effects = []
   const timers = new Map()
   let stateIndex = 0
   let refIndex = 0
-  let online = false
   const component = name => Object.assign(() => null, { displayName: name })
   const module = { exports: {} }
   const react = {
@@ -109,11 +37,7 @@ test('polling clears a startup failure after both endpoints recover without a pl
       setTimeout() {}, clearTimeout() {}
     },
     localStorage: { getItem: () => null, setItem() {} },
-    fetch: async url => {
-      if (!online) throw new Error('offline')
-      const data = url.endsWith('/plan_data') ? { unchanged: true } : url.endsWith('/status') ? status : {}
-      return { ok: true, json: async () => data }
-    },
+    fetch: async url => ({ ok: true, json: async () => respond(url.slice(url.lastIndexOf('/') + 1)) }),
     require(name) {
       if (name === 'react') return react
       if (name === 'react/jsx-runtime') return require(name)
@@ -121,29 +45,87 @@ test('polling clears a startup failure after both endpoints recover without a pl
       if (name.includes('useStoredState')) return { useStoredState: () => ['horizontal', () => {}] }
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
-      if (name.includes('planData')) return { resolvePlanData: (response, cached) => response.unchanged ? cached : response }
+      if (name.includes('planData')) return { resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
     }
   })
-  function update() { stateIndex = 0; refIndex = 0; return module.exports.default() }
-  update()
-  for (const effect of effects.splice(0)) effect()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.match(text(update()), /Unable to load Predbat data/)
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const app = {
+    render() { stateIndex = 0; refIndex = 0; return module.exports.default() },
+    async tick(delay) { for (const callback of timers.get(delay)) callback(); await settle() },
+    async start() { app.render(); for (const effect of effects.splice(0)) effect(); await settle(); return app.render() }
+  }
+  return app
+}
+function nodes(node) {
+  if (!node || typeof node !== 'object') return []
+  return [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+}
+function text(tree) {
+  const children = value => typeof value === 'string' ? value : value?.props ? [value.props.children].flat(Infinity).map(children).join(' ') : ''
+  return children(tree)
+}
+const status = { status: 'Import rates are all zero', mode: 'Monitor', version: 'v10', debug_enable: true }
+const offline = () => { throw new Error('offline') }
+const noPlan = name => name === 'plan_data' ? { unchanged: true } : name === 'status' ? status : {}
+
+test('no plan keeps navigation, status and debug tools available', async () => {
+  const tree = await mount(noPlan).start()
+  const all = nodes(tree)
+  assert.ok(all.some(node => node.type?.displayName === './components/AppNavigation'))
+  assert.ok(all.some(node => node.type?.displayName === './components/StatusCard'))
+  assert.ok(all.some(node => node.type?.displayName === './components/DebugPanel' && node.props.planData === null))
+  assert.ok(all.some(node => node.type === 'h1' && node.props.children === 'No plan available'))
+  assert.ok(all.some(node => node.type === 'button' && node.props.children === 'Retry'))
+})
+
+test('a connection failure has a distinct message and retains navigation', async () => {
+  const tree = await mount(offline).start()
+  assert.match(text(tree), /Unable to load Predbat data/)
+  assert.ok(nodes(tree).some(node => node.type?.displayName === './components/AppNavigation'))
+})
+
+test('a newly available plan restores the normal dashboard', async () => {
+  const tree = await mount(name => name === 'plan_data' ? { plan: { timestamp: '2026-12-07T10:00:00Z' } } : noPlan(name)).start()
+  assert.doesNotMatch(text(tree), /No plan available/)
+  assert.ok(nodes(tree).some(node => node.type?.displayName === './components/PlanSummary'))
+  assert.ok(nodes(tree).some(node => node.type?.displayName === './components/StatusCard'))
+})
+
+test('planless dashboard displays polling warnings', async () => {
+  const app = mount(name => name === 'power_flow' ? offline() : noPlan(name))
+  await app.start()
+  await app.tick(5000)
+  assert.match(text(app.render()), /Power flow could not be refreshed/)
+})
+
+test('retry is disabled and says so while its requests run', async () => {
+  let pending = false
+  const app = mount(name => pending ? new Promise(() => {}) : noPlan(name))
+  const button = tree => nodes(tree).find(node => node.type === 'button')
+  const retry = button(await app.start())
+  pending = true
+  retry.props.onClick()
+  const busy = button(app.render())
+  assert.equal(busy.props.disabled, true)
+  assert.equal(busy.props.children, 'Retrying…')
+})
+
+test('polling clears a startup failure after both endpoints recover without a plan', async () => {
+  let online = false
+  const app = mount(name => online ? noPlan(name) : offline())
+  assert.match(text(await app.start()), /Unable to load Predbat data/)
   online = true
-  for (const callback of timers.get(5000)) callback()
-  for (const callback of timers.get(30000)) callback()
-  await new Promise(resolve => setImmediate(resolve))
-  const recovered = text(update())
+  await app.tick(5000)
+  await app.tick(30000)
+  const recovered = text(app.render())
   assert.match(recovered, /No plan available/)
   assert.doesNotMatch(recovered, /Unable to load Predbat data/)
   online = false
-  for (const callback of timers.get(5000)) callback()
-  await new Promise(resolve => setImmediate(resolve))
-  const oneMissedPoll = text(update())
+  await app.tick(5000)
+  const oneMissedPoll = text(app.render())
   assert.match(oneMissedPoll, /No plan available/)
   assert.doesNotMatch(oneMissedPoll, /Unable to load Predbat data/)
-  for (const callback of timers.get(5000)) callback()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.match(text(update()), /Unable to load Predbat data/)
+  await app.tick(5000)
+  assert.match(text(app.render()), /Unable to load Predbat data/)
 })

@@ -127,6 +127,7 @@ function App() {
   const [updateRequested, setUpdateRequested] = useState(false)
   const [configUpdatePending, setConfigUpdatePending] = useState(false)
   const [chartLoading, setChartLoading] = useState(false)
+  const [retrying, setRetrying] = useState(false)
 
   useEffect(() => {
     if (!updateRequested) return
@@ -380,8 +381,10 @@ function App() {
    */
   async function retryAll() {
     setControlError(null)
+    setRetrying(true)
 
     await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+    setRetrying(false)
   }
 
   useEffect(() => {
@@ -482,6 +485,27 @@ function App() {
     </div>
   ) : null
 
+  const statusCard = statusData && (
+    <StatusCard
+      status={statusData.status}
+      mode={statusData.mode}
+      version={statusData.version}
+      latestVersion={statusData.latest_version}
+      updateAvailable={statusData.update_available}
+      updating={updating || updateRequested}
+      lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null}
+      configOk={statusData.config_ok}
+      active={statusData.active}
+      readOnly={statusData.read_only}
+      debugEnabled={statusData.debug_enable}
+      onModeChange={(value) => updateControl('mode', value)}
+      onActiveChange={(value) => updateControl('active', value)}
+      onReadOnlyChange={(value) => updateControl('set_read_only', value)}
+      onDebugChange={(value) => updateControl('debug_enable', value)}
+      onUpdate={installLatestUpdate}
+    />
+  )
+
   function renderShell(content: ReactNode) {
     return (
       <>
@@ -513,11 +537,11 @@ function App() {
 
   if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
     return renderShell(
-            <main id="main-content" tabIndex={-1}>
-              <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
-              </Suspense>
-            </main>
+      <main id="main-content" tabIndex={-1}>
+        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
+          {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+        </Suspense>
+      </main>
     )
   }
 
@@ -525,125 +549,93 @@ function App() {
   if (!planData?.plan || !statusData) {
     const loadFailed = requestAvailability.plan === false || requestAvailability.status === false
     return renderShell(
-            <main id="main-content" tabIndex={-1} className="dashboard-main">
-              {!initialLoadComplete ? (
-                <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
-              ) : (
-                <div className="dashboard-load-error" role="status">
-                  <strong>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</strong>
-                  <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
-                  <button type="button" onClick={retryAll}>Retry</button>
-                </div>
-              )}
-              {apiWarning && <div className="api-error-notice" role="alert">{apiWarning}</div>}
-              {statusData && (
-                <>
-                  <StatusCard
-                    status={statusData.status} mode={statusData.mode} version={statusData.version}
-                    latestVersion={statusData.latest_version} updateAvailable={statusData.update_available}
-                    updating={updating || updateRequested} lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null} configOk={statusData.config_ok}
-                    active={statusData.active} readOnly={statusData.read_only} debugEnabled={statusData.debug_enable}
-                    onModeChange={(value) => updateControl('mode', value)}
-                    onActiveChange={(value) => updateControl('active', value)}
-                    onReadOnlyChange={(value) => updateControl('set_read_only', value)}
-                    onDebugChange={(value) => updateControl('debug_enable', value)} onUpdate={installLatestUpdate}
-                  />
-                  {livePowerFlow && <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />}
-                  {statusData.debug_enable && <DebugPanel planData={planData} statusData={statusData} powerFlowData={powerFlowData} />}
-                </>
-              )}
-            </main>
+      <main id="main-content" tabIndex={-1} className="dashboard-main">
+        {!initialLoadComplete ? (
+          <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
+        ) : (
+          <div className="dashboard-load-error" role="status">
+            <h1>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</h1>
+            <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
+            <button type="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
+          </div>
+        )}
+        {apiWarning && <div className="api-error-notice" role="alert">{apiWarning}</div>}
+        {statusData && (
+          <>
+            {statusCard}
+            {livePowerFlow && <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />}
+            {statusData.debug_enable && <DebugPanel planData={planData} statusData={statusData} powerFlowData={powerFlowData} />}
+          </>
+        )}
+      </main>
     )
   }
 
   return renderShell(
-          <main id="main-content" tabIndex={-1} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
-            {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
+    <main id="main-content" tabIndex={-1} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
+      {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
 
-            {currentPage === 'plan' ? (
-              <PlanPage
-                plan={planData.plan}
-                mode={statusData.mode}
-                batterySoc={livePowerFlow?.soc_percent ?? null}
-                batteryStale={powerFreshness === 'stale'}
-                socBoundaries={themeSettings.draft.socBoundaries}
-                yesterday={planData.yesterday}
-                baseline={planData.baseline}
-                overrides={planData.overrides}
-                debugEnabled={statusData.debug_enable}
-                onOverrideSubmitted={() => {
-                  fetchStatus().catch(() => {
-                    /*
-                     * fetchStatus() already handles its API error.
-                     */
-                  })
-                }}
-              />
-            ) : currentPage === 'overview' ? (
-              livePowerFlow ? (
-                <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
-                  <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
-                </Suspense>
-              ) : (
-                <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
-              )
-            ) : currentPage === 'charts' ? (
-              <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
-            ) : (
-              <>
-                {apiWarning && (
-                  <div className="api-error-notice" role="alert">
-                    {apiWarning}
-                  </div>
-                )}
+      {currentPage === 'plan' ? (
+        <PlanPage
+          plan={planData.plan}
+          mode={statusData.mode}
+          batterySoc={livePowerFlow?.soc_percent ?? null}
+          batteryStale={powerFreshness === 'stale'}
+          socBoundaries={themeSettings.draft.socBoundaries}
+          yesterday={planData.yesterday}
+          baseline={planData.baseline}
+          overrides={planData.overrides}
+          debugEnabled={statusData.debug_enable}
+          onOverrideSubmitted={() => {
+            fetchStatus().catch(() => {
+              /*
+               * fetchStatus() already handles its API error.
+               */
+            })
+          }}
+        />
+      ) : currentPage === 'overview' ? (
+        livePowerFlow ? (
+          <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
+            <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
+          </Suspense>
+        ) : (
+          <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
+        )
+      ) : currentPage === 'charts' ? (
+        <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+      ) : (
+        <>
+          {apiWarning && (
+            <div className="api-error-notice" role="alert">
+              {apiWarning}
+            </div>
+          )}
 
-                <StatusCard
-                  status={statusData.status}
-                  mode={statusData.mode}
-                  version={statusData.version}
-                  latestVersion={statusData.latest_version}
-                  updateAvailable={statusData.update_available}
-                  updating={updating || updateRequested}
-                  lastUpdated={planFreshness === 'unavailable' ? null : planData.plan.timestamp ?? null}
-                  configOk={statusData.config_ok}
+          {statusCard}
 
-                  active={statusData.active}
-                  readOnly={statusData.read_only}
-                  debugEnabled={statusData.debug_enable}
+          <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
-                  onModeChange={(value) => updateControl('mode', value)}
+          <PlanDescription description={planData.plan?.description} />
 
-                  onActiveChange={(value) => updateControl('active', value)}
+          {livePowerFlow ? (
+            <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
+          ) : (
+            <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
+          )}
 
-                  onReadOnlyChange={(value) => updateControl('set_read_only', value)}
+          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
 
-                  onDebugChange={(value) => updateControl('debug_enable', value)}
-
-                  onUpdate={installLatestUpdate}
-                />
-
-                <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
-
-                <PlanDescription description={planData.plan?.description} />
-
-                {livePowerFlow ? (
-                  <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
-                ) : (
-                  <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
-                )}
-
-                <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
-
-                {statusData.debug_enable && (
-                  <DebugPanel
-                    planData={planData}
-                    statusData={statusData}
-                    powerFlowData={powerFlowData}
-                  />
-                )}
-              </>
-            )}
-          </main>
+          {statusData.debug_enable && (
+            <DebugPanel
+              planData={planData}
+              statusData={statusData}
+              powerFlowData={powerFlowData}
+            />
+          )}
+        </>
+      )}
+    </main>
   )
 }
 

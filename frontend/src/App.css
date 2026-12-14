@@ -103,6 +103,15 @@
   box-shadow: var(--shadow-card);
 }
 
+.dashboard-load-error h1 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.dashboard-load-error button:disabled {
+  opacity: 0.6;
+}
+
 .dashboard-load-error span {
   font-size: 0.8rem;
   color: var(--color-text-secondary);
