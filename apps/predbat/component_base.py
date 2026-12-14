@@ -52,6 +52,14 @@ _http_session_factory = None
 _fatal_error_lock = Lock()
 
 
+def set_fatal_error(base, reason):
+    """Latch the first fatal cause before signalling engine shutdown."""
+    with _fatal_error_lock:
+        if not base.fatal_error:
+            base.fatal_error_reason = reason
+            base.fatal_error = True
+
+
 def set_http_session_factory(factory):
     """Install the process-wide factory that new_http_session() (and so ComponentBase.http_session()) uses.
 
@@ -794,10 +802,7 @@ class ComponentBase(ABC):
         """
         Signal a fatal error and retain its cause for final run status.
         """
-        with _fatal_error_lock:
-            if not self.base.fatal_error:
-                self.base.fatal_error_reason = reason or self.__class__.__name__
-                self.base.fatal_error = True
+        set_fatal_error(self.base, reason or self.__class__.__name__)
 
     def request_restart(self):
         """Ask the host to restart Predbat."""

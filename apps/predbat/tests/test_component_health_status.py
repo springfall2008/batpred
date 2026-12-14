@@ -704,6 +704,34 @@ def test_component_health_status(my_predbat):
         else:
             print("OK: LoadML failure outside calculation still fails the run status")
 
+        # A web restart can arrive during execution, before the standalone loop starts teardown.
+        my_predbat.components = FakeComponents({"octopus": True})
+        handler = WebInterface.__new__(WebInterface)
+        handler.base = my_predbat
+        handler.log = my_predbat.log
+
+        def request_restart_during_execution(refetch_inverter):
+            """Request a restart while the prediction cycle is still on the scheduler's stack."""
+            assert run_async(handler.html_restart(None)).status == 200
+            assert my_predbat.restart_requested and not my_predbat.stop_thread
+            return "Idle", ""
+
+        with (
+            patch.multiple(my_predbat, restart_requested=False, stop_thread=False, comparison=None),
+            patch.object(my_predbat, "plan_once", return_value={"recomputed": True}),
+            patch.object(my_predbat, "execute_once", side_effect=request_restart_during_execution),
+            patch.object(my_predbat, "load_previous_value_from_ha", return_value=None),
+            patch.object(my_predbat, "update_savings_totals"),
+            patch.object(my_predbat, "_capture_debug_history"),
+            patch.object(my_predbat, "save_current_config"),
+            patch.object(my_predbat, "record_status") as record_status,
+        ):
+            assert my_predbat.update_pred(scheduled=False) == {"recomputed": True, "executed": True}
+            assert my_predbat.restart_requested and not my_predbat.stop_thread
+            record_status.assert_called_once()
+            assert record_status.call_args.args == ("Idle",)
+            assert not record_status.call_args.kwargs["notify"]
+
         # An exited task can indicate a failure or expected teardown.
         my_predbat.components = FakeComponents({"octopus": False})
         for requested, stopping, fatal, expect_error in (

@@ -118,6 +118,7 @@ from utils import (
 from octopus import Octopus
 from energydataservice import Energidataservice
 from stromligning import Stromligning
+from component_base import set_fatal_error
 from components import Components, COMPONENT_LIST
 from execute import Execute
 from marginal import Marginal, MARGINAL_TIME_OFFSETS
@@ -1375,9 +1376,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Publish the component health dashboard item and record the final run status for this cycle.
         Component liveness is unreliable during a fatal error or intentional restart teardown.
         """
-        restarting = self.stop_thread and self.restart_requested
+        restart_teardown = self.stop_thread and self.restart_requested
         failed_components = []
-        if self.components and not (restarting or self.fatal_error):
+        if self.components and not (restart_teardown or self.fatal_error):
             all_components = self.components.get_all()
             active_components = self.components.get_active()
             error_count = 0
@@ -1450,7 +1451,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.record_status(
                 status,
                 debug="best_charge_limit={} best_charge_window={} best_export_limit= {} best_export_window={}".format(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best),
-                notify=not restarting,
+                # A pending restart silences successful completion before teardown starts.
+                notify=not self.restart_requested,
                 extra=status_extra,
             )
 
@@ -2783,7 +2785,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 self.log("Error: HA interface not active and db_primary is {}".format(self.ha_interface.db_primary))
             else:
                 self.log("Error: HA interface not active")
-            self.fatal_error = True
+            set_fatal_error(self, "HA interface not active")
             raise Exception("HA interface not active")
 
         self.check_entity_refresh()
@@ -2876,7 +2878,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         """
         if not self.ha_interface or (not self.ha_interface.websocket_active and not self.ha_interface.db_primary):
             self.log("Error: HA interface not active")
-            self.fatal_error = True
+            set_fatal_error(self, "HA interface not active")
             raise Exception("HA interface not active")
 
         self.check_entity_refresh()
