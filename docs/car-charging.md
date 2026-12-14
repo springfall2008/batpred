@@ -92,16 +92,16 @@ and does not treat them as a configuration error, so the sensor can be used exac
 Do **not** wrap such a sensor in a template that substitutes zero (for example `| float(0)`). For a daily incrementing sensor, a zero part way through the day looks exactly like the midnight reset,
 so Predbat starts counting the day's energy again from that point and the charging before it is counted twice.
 
-*TIP:* You can also use **car_charging_energy** to remove other house load kWh from the data Predbat uses for the forecast,
-e.g. if you want to remove Mixergy hot water tank heating data from the forecast such as if you sometimes heat on gas, and sometimes electric depending upon import rates.<BR>
-car_charging_energy can be set to a list of energy sensors, one per line if you have multiple EV car chargers, or want to exclude multiple loads such as heat pump load, e.g.:
+car_charging_energy can be set to a list of energy sensors, one per line, if you have more than one EV charger, e.g.:
 
 ```yaml
   car_charging_energy:
-    - 're:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session|sensor.wallbox_portal_added_energy)'
-    - sensor.mixergy_ID_energy
-    - sensor.ashp_energy_today
+    - sensor.myenergi_zappi_12345678_charge_added_session
+    - sensor.wallbox_portal_added_energy
 ```
+
+*TIP:* To remove other loads, such as a heat pump or a hot water tank, from the data Predbat forecasts from, use [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), not **car_charging_energy**.
+If you listed other loads in **car_charging_energy** before, [check whether you need to move them](apps-yaml.md#do-i-need-to-set-load_exclude_energy).
 
 - **input_number.predbat_car_charging_energy_scale** - Used to define a scaling factor (in the range of 0 to 1.0)
 to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Wh to kWh). Default 1.0, i.e. no scaling.

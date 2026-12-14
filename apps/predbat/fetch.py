@@ -37,6 +37,7 @@ from utils import (
     strptime_aware,
     is_entity_id,
     intelligent_device_is_charger,
+    load_exclude_entity_ids,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
@@ -465,6 +466,8 @@ class Fetch:
             raw += self.get_from_incrementing(data, idx)
             if self.car_charging_hold and self.car_charging_energy:
                 subtract_energy += self.get_from_incrementing(self.car_charging_energy, idx)
+            if self.load_exclude_subtract and self.load_exclude_energy:
+                subtract_energy += self.get_from_incrementing(self.load_exclude_energy, idx)
             if self.iboost_energy_subtract and self.iboost_energy_today:
                 subtract_energy += self.get_from_incrementing(self.iboost_energy_today, idx)
         load = max(0.0, raw - subtract_energy)
@@ -1064,8 +1067,11 @@ class Fetch:
                          e.g. the rate history the ML load model adds as a training feature. A missing
                          history is then reported once as information instead of as a fetch failure, as
                          Home Assistant legitimately has no history for entities its recorder isn't storing.
+        :param key: an apps.yaml item name, an entity id, or a list of entity ids whose histories are summed
         """
-        if "." not in key:
+        if isinstance(key, list):
+            entity_ids = key
+        elif "." not in key:
             entity_ids = self.get_arg(key, indirect=False)
         else:
             entity_ids = key
@@ -1730,6 +1736,9 @@ class Fetch:
 
         # Car charging hold - when enabled battery is held during car charging in simulation
         self.car_charging_energy = self.load_car_energy(self.now_utc)
+
+        # Other loads the user takes out of the load history (load_exclude_energy)
+        self.load_exclude_energy = self.load_excluded_energy(self.now_utc)
 
         # Log current values
         self.log("Current data so far today: load {}kWh, import {}kWh, export {}kWh, PV {}kWh".format(dp2(self.load_minutes_now), dp2(self.import_today_now), dp2(self.export_today_now), dp2(self.pv_today_now)))
@@ -5463,4 +5472,63 @@ class Fetch:
                 self.car_charging_energy_warned = False
         else:
             self.log("Car charging hold {}, threshold {}kWh".format(self.car_charging_hold, self.car_charging_threshold * 60.0))
+        self.car_charging_energy_extra_check()
         return self.car_charging_energy
+
+    def car_charging_energy_extra_check(self):
+        """
+        Log once when apps.yaml lists more car_charging_energy entries than there are cars (#6769).
+
+        car_charging_energy is read one entry per car for manual SoC tracking, so an entry beyond num_cars is
+        no car's, and is only taken out of the load history (and only while car_charging_hold is on). That is
+        how other loads were excluded before load_exclude_energy existed, so it keeps working, with a pointer
+        to the new setting. A second charger for one car lands here too, which is why it is information,
+        not a warning. Shares its once flag with the warning a charger integration gives when it replaces
+        the list (ComponentBase.note_car_energy_dropped()), so the user gets one or the other.
+        """
+        if self.car_charging_energy_extra_warned:
+            return
+        raw = (getattr(self, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
+        if not isinstance(raw, list):
+            return
+        entries = [entry for entry in raw if entry]
+        if len(entries) > self.num_cars:
+            self.car_charging_energy_extra_warned = True
+            self.log(
+                "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "
+                "If any of them is not an EV charger (a heat pump or hot water tank, say), move it to load_exclude_energy, which removes it whatever car_charging_hold is set to".format(
+                    len(entries), self.num_cars, entries[self.num_cars :], "is" if len(entries) - self.num_cars == 1 else "are"
+                )
+            )
+
+    def load_exclude_entities(self):
+        """
+        The sensors load_exclude_energy names, as a list of entity ids.
+
+        load_exclude_energy maps a name of the user's choosing to a kWh sensor that counts up through the day,
+        for a load (a heat pump, a hot water tank) to take out of the load history so the forecast leaves it
+        out. Anything other than such a mapping is warned about once and ignored.
+        """
+        value = self.get_arg("load_exclude_energy", None, indirect=False)
+        if not value:
+            return []
+        if not isinstance(value, dict):
+            if not self.load_exclude_warned:
+                self.log("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
+                self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
+                self.load_exclude_warned = True
+            return []
+        entities, bad = load_exclude_entity_ids(value)
+        if bad and not self.load_exclude_warned:
+            self.log("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
+            self.load_exclude_warned = True
+        return entities
+
+    def load_excluded_energy(self, now_utc):
+        """
+        The summed history of the load_exclude_energy sensors, as an incrementing series like car_charging_energy, or {} when none are set.
+        """
+        entities = self.load_exclude_entities()
+        if not entities:
+            return {}
+        return self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")

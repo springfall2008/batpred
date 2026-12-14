@@ -25,6 +25,7 @@ from utils import clock_change_minutes, minutes_since_midnight
 import aiohttp
 import asyncio
 import math
+import re
 import sys
 import time
 import traceback
@@ -357,10 +358,61 @@ class ComponentBase(ABC):
         if user_configured and warned is not None and arg not in warned:
             warned.add(arg)
             if overwrite:
-                self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
+                # A car_charging_energy list that also held other loads gets its own warning instead (#6769)
+                if not (arg == "car_charging_energy" and self.note_car_energy_dropped(raw_value, value)):
+                    self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
             else:
                 self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
         return user_configured
+
+    def note_car_energy_dropped(self, raw_value, value):
+        """
+        Warn when a charger integration replaces a car_charging_energy list longer than the chargers it found (#6769).
+
+        Before load_exclude_energy, other loads (a heat pump, a hot water tank) were listed in car_charging_energy
+        to take them out of the load history. A charger integration replaces the whole list with its own
+        chargers, so those loads silently go back into the forecast, and the usual note - remove the apps.yaml
+        entry - is the wrong advice. More entries than chargers found means something besides a charger was
+        listed, so this names the entries no longer used and points at load_exclude_energy. An re: pattern
+        that matches one of the found chargers is counted as that charger. Returns whether it warned, so the
+        caller gives the usual note otherwise.
+        """
+        raw_list = raw_value if isinstance(raw_value, list) else [raw_value]
+        value_list = value if isinstance(value, list) else [value]
+        raw_list = [entry for entry in raw_list if entry]
+        if len(raw_list) <= len(value_list):
+            return False
+
+        def replaced_by_charger(entry):
+            """Whether this apps.yaml entry is one of the chargers auto-discovery found, literally or as an re: pattern."""
+            if entry in value_list:
+                return True
+            if isinstance(entry, str) and entry.startswith("re:"):
+                try:
+                    return any(isinstance(found, str) and re.match(entry[3:], found) for found in value_list)
+                except re.error:
+                    return False
+            return False
+
+        dropped = [entry for entry in raw_list if not replaced_by_charger(entry)]
+        if not dropped:
+            return False
+        self.log(
+            "Warn: apps.yaml lists {} car_charging_energy entries but auto-discovery found {} {} and is using {} instead, so {} {} no longer removed from the load history. "
+            "If {} (a heat pump or hot water tank, say), move {} to load_exclude_energy".format(
+                len(raw_list),
+                len(value_list),
+                "charger" if len(value_list) == 1 else "chargers",
+                value,
+                dropped,
+                "is" if len(dropped) == 1 else "are",
+                "it is not an EV charger" if len(dropped) == 1 else "they are not EV chargers",
+                "it" if len(dropped) == 1 else "them",
+            )
+        )
+        # The num_cars check in Fetch would otherwise say much the same about the user's list
+        self.base.car_charging_energy_extra_warned = True
+        return True
 
     def apps_yaml_value(self, arg):
         """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.

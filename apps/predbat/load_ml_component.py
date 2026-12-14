@@ -23,7 +23,7 @@ import asyncio
 import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
-from utils import get_now_from_cumulative, dp2, dp4, minute_data
+from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids
 from load_predictor import LoadPredictor, MODEL_VERSION
 from const import TIME_FORMAT, PREDICT_STEP
 import json
@@ -365,6 +365,16 @@ class LoadMLComponent(ComponentBase):
                 if iboost_energy:
                     self.log("ML Component: Applying iBoost energy subtraction")
                     load_minutes = self.iboost_subtraction(load_minutes, iboost_energy, step=PREDICT_STEP)
+
+            # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
+            # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
+            # Fetch warns about a badly formed setting, so it is read quietly here
+            exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+            if exclude_entities:
+                exclude_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, exclude_entities, required_unit="kWh", pad=False)
+                if exclude_energy:
+                    self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
+                    load_minutes = self.iboost_subtraction(load_minutes, exclude_energy, step=PREDICT_STEP)
 
             # Re-read car charging settings dynamically so switch changes are picked up without a restart.
             # Note: car_charging_from_battery does not affect EV subtraction from load history; it only controls

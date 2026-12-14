@@ -1314,6 +1314,20 @@ def is_entity_id(value):
     return isinstance(value, str) and "." in value
 
 
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = [entity for entity in value.values() if is_entity_id(entity)]
+    bad = [(name, entity) for name, entity in value.items() if not is_entity_id(entity)]
+    return entities, bad
+
+
 def is_data_numerical(history, attribute=None):
     """
     Check if history data is numerical (supports both state and attribute checking)

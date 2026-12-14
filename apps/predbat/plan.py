@@ -289,6 +289,13 @@ class Plan:
         if self.car_energy_reported_load and not car_energy_sensor_used:
             load_last_period_energy = max(load_last_period_energy - car_load_planned, 0)
 
+        # The load forecast leaves the load_exclude_energy loads out, so a heat pump running now is not a sign the forecast is low
+        if self.load_exclude_subtract and self.load_exclude_energy:
+            excluded_last_period = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP))
+            if excluded_last_period > 0:
+                load_last_period_energy = max(load_last_period_energy - excluded_last_period, 0)
+                self.log("Dynamic load adjust excluded {:.2f}kWh of load_exclude_energy from the last {} minutes".format(excluded_last_period, PREDICT_STEP))
+
         minutes_end_slot = int((self.minutes_now + self.plan_interval_minutes) / self.plan_interval_minutes) * self.plan_interval_minutes
         # A car charging now outside its plan is modelled whether or not dynamic load is on: execute_plan() holds the battery for it
         # either way, and an export window the plan picked over it would skip that hold
