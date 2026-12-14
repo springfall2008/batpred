@@ -106,7 +106,7 @@ The following `apps.yaml` settings can be overridden using predbat_manual_api:
 You can set **inverter_limit_charge** or **inverter_limit_discharge** to 0 to stop the battery charging or discharging, for example:
 
 ```text
-inverter_limit_charge[0]=0
+inverter_limit_charge(0)=0
 ```
 
 Many inverters will still trickle charge or discharge at around 150-200W when the rate is set to 0.
