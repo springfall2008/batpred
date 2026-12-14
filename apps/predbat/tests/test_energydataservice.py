@@ -622,6 +622,103 @@ def test_energydataservice_dst_fill_forward(my_predbat):
     return failed
 
 
+def test_energydataservice_fetch_edges(my_predbat):
+    """Pin the fetch warning paths, debug log, tariff lookup, unparseable entries and naive midnight."""
+    failed = 0
+    print("Test energy data service fetch edges")
+
+    today = my_predbat.midnight_utc.strftime("%Y-%m-%d")
+    tz_offset = int(my_predbat.midnight_utc.tzinfo.utcoffset(my_predbat.midnight_utc).total_seconds() / 3600)
+    tz_offset = f"{tz_offset:02d}"
+    ha = my_predbat.ha_interface
+
+    logs = []
+    had_instance_log = "log" in my_predbat.__dict__
+    saved_log = my_predbat.__dict__.get("log")
+    saved_debug = my_predbat.debug_enable
+    my_predbat.log = lambda message, *args, **kwargs: logs.append(str(message))
+    my_predbat.debug_enable = True
+    try:
+        # Tariff lookup: valid hours match the HH:MM and H tariff keys, raw_tomorrow is absent
+        ha.dummy_items["sensor.eds_edge_tariffs"] = {
+            "use_cent": False,
+            "raw_today": [
+                {"hour": f"{today}T00:00:00+{tz_offset}:00", "price": 10.0},
+                {"hour": f"{today}T01:00:00+{tz_offset}:00", "price": 11.0},
+            ],
+            "tariffs": {"00:00": 5.0, "1": 2.0},
+        }
+        rates = my_predbat.fetch_energidataservice_rates("sensor.eds_edge_tariffs")
+        # The local-midnight entry is always minute 0, whatever the harness timezone: 10.0 + the 5.0 tariff, scaled by 100
+        if rates.get(0) != 1500.0:
+            print(f"ERROR: tariff-adjusted minute 0 expected 1500.0, got {rates.get(0)}")
+            failed = 1
+        # The 01:00 entry misses the HH:MM key and falls back to the bare H key: 11.0 + 2.0, scaled by 100
+        if rates.get(60) != 1300.0:
+            print(f"ERROR: tariff-adjusted minute 60 expected 1300.0, got {rates.get(60)}")
+            failed = 1
+        if not any("Fetch Energi Data Service rates from sensor.eds_edge_tariffs" in line for line in logs):
+            print("ERROR: debug_enable should log the fetch source")
+            failed = 1
+        if not any("'raw_tomorrow'" in line and "No Energi Data Service data" in line for line in logs):
+            print("ERROR: missing raw_tomorrow should warn")
+            failed = 1
+
+        # Unparseable hours: every entry is dropped with a warning, nothing is invented
+        logs.clear()
+        ha.dummy_items["sensor.eds_edge_invalid"] = {
+            "use_cent": False,
+            "raw_today": [
+                {"hour": None, "price": 30.0},
+                {"hour": "garbage", "price": 20.0},
+            ],
+            "tariffs": {"garbage": 7.0},
+        }
+        rates = my_predbat.fetch_energidataservice_rates("sensor.eds_edge_invalid")
+        if rates:
+            print(f"ERROR: unparseable hours should yield no rates, got {rates}")
+            failed = 1
+        invalid_warnings = [line for line in logs if "Invalid time format" in line]
+        if len(invalid_warnings) != 2:
+            print(f"ERROR: expected one warning per unparseable entry, got {invalid_warnings}")
+            failed = 1
+
+        # No raw data at all: both attributes warn and the result is empty
+        logs.clear()
+        ha.dummy_items["sensor.eds_edge_empty"] = {"use_cent": False}
+        rates = my_predbat.fetch_energidataservice_rates("sensor.eds_edge_empty")
+        if rates:
+            print(f"ERROR: empty sensor should yield no rates, got {rates}")
+            failed = 1
+        if not any("'raw_today'" in line and "No Energi Data Service data" in line for line in logs):
+            print("ERROR: missing raw_today should warn")
+            failed = 1
+        if not any("'raw_tomorrow'" in line and "No Energi Data Service data" in line for line in logs):
+            print("ERROR: missing raw_tomorrow should warn")
+            failed = 1
+
+        # A naive midnight baseline and an adjust_key are both accepted without shifting the offsets
+        naive_midnight = my_predbat.midnight_utc.replace(tzinfo=None)
+        data = [{"hour": f"{today}T00:00:00", "price": 10.0}, {"hour": f"{today}T01:00:00", "price": 11.0}]
+        rates_naive = my_predbat.minute_data_hourly_rates(data, my_predbat.forecast_days + 1, naive_midnight, rate_key="price", from_key="hour", scale=1.0, use_cent=True)
+        if rates_naive.get(0) != 10.0 or rates_naive.get(60) != 11.0:
+            print(f"ERROR: naive midnight baseline misaligned: {rates_naive.get(0)}, {rates_naive.get(60)}")
+            failed = 1
+        rates_adjusted = my_predbat.minute_data_hourly_rates(data, my_predbat.forecast_days + 1, naive_midnight, rate_key="price", from_key="hour", scale=1.0, use_cent=True, adjust_key="is_intelligent_adjusted")
+        if rates_adjusted != rates_naive:
+            print(f"ERROR: adjust_key changed the minute map: {rates_adjusted}")
+            failed = 1
+    finally:
+        my_predbat.debug_enable = saved_debug
+        if had_instance_log:
+            my_predbat.__dict__["log"] = saved_log
+        else:
+            my_predbat.__dict__.pop("log", None)
+
+    print("  ✓ Energy data service fetch edges handled correctly")
+    return failed
+
+
 def run_energydataservice_tests(my_predbat):
     """Run all Energi Data Service tests."""
     failed = 0
@@ -629,4 +726,5 @@ def run_energydataservice_tests(my_predbat):
     failed += test_energydataservice_dst_spring_forward(my_predbat)
     failed += test_energydataservice_dst_fall_back(my_predbat)
     failed += test_energydataservice_dst_fill_forward(my_predbat)
+    failed += test_energydataservice_fetch_edges(my_predbat)
     return failed

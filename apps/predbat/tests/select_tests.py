@@ -83,11 +83,9 @@ def choose_tests(registry, keyword=None, test_names=None):
 def order_longest_first(entries, timings=None):
     """Return entries longest-running first, for --jobs to hand out, so no long test starts near the end of the run.
 
-    Run times come from timings (registry name to seconds); a test it doesn't list counts as the median of those it
-    does, so a new or renamed test only costs some ordering. Ties keep the order entries came in, so with no
-    timings at all the order is unchanged.
+    Run times come from timings (registry name to seconds). A test it doesn't list (a new or renamed one) goes first:
+    it may be long, and a long test handed out last would hold up the end of the run, while a short one costs nothing
+    run early. Ties keep the order entries came in, so with no timings at all the order is unchanged.
     """
     timings = timings or {}
-    known = sorted(float(timings[entry[0]]) for entry in entries if entry[0] in timings)
-    default = known[len(known) // 2] if known else 0.0
-    return sorted(entries, key=lambda entry: -float(timings.get(entry[0], default)))
+    return sorted(entries, key=lambda entry: (0, 0.0) if entry[0] not in timings else (1, -float(timings[entry[0]])))

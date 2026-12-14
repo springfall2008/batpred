@@ -316,6 +316,13 @@ class Compare:
 
         if pb.rate_import:
             pb.rate_scan(pb.rate_import, print=False)
+            # The cheapest and dearest base import rates (the car cancel buy-back and the peak a cancelled dispatch reverts
+            # to), from this tariff's own rates as fetch_sensor_data() builds them, or the live cycle's put back
+            if import_replaced:
+                _, pb.rate_min_base, pb.rate_max_base = pb.rate_base_min_max(pb.rate_import)
+            else:
+                pb.rate_min_base = live_saving.get("import_min_base", pb.rate_min_base)
+                pb.rate_max_base = live_saving.get("import_max_base", pb.rate_max_base)
             pb.rate_import, pb.rate_import_replicated = pb.rate_replicate(pb.rate_import, pb.io_adjusted, is_import=True, use_future=import_future)
             # The replacement cost of a stored kWh, built before any session as fetch_sensor_data() does. This
             # tariff's own rates carry no session; live rates already do, so they keep the live cycle's value,
@@ -840,6 +847,8 @@ class Compare:
             "import_min_forward": dict(self.pb.rate_min_forward),
             "export_max_forward": dict(self.pb.rate_export_max_forward),
             "export_min_base": self.pb.rate_export_min_base,
+            "import_min_base": self.pb.rate_min_base,
+            "import_max_base": self.pb.rate_max_base,
         }
 
         # Midnight SOC fallback for tariffs with no prior result
