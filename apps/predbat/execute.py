@@ -47,7 +47,7 @@ from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_c
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
-from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from control_monitor import DEMAND_FULL_PERCENT, DEMAND_IDLE, DEMAND_RESERVE_MARGIN_PERCENT, GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 from inverter_restart import ACTION_GIVE_UP, ACTION_RESTART, RESTART_WINDOW_S
 
 """
@@ -609,7 +609,7 @@ class Execute:
         else:
             inverter.requested_discharge_w = int(inverter.battery_rate_max_discharge * MINUTE_WATT) if reset_rates else None
 
-    def record_control_expectations(self, status_per_inverter, monitor_slots, now=None):
+    def record_control_expectations(self, status_per_inverter, monitor_slots, now=None, demand=False):
         """
         Tell the control-failure monitor what each inverter should now be doing.
 
@@ -621,6 +621,8 @@ class Execute:
             status_per_inverter (dict): inverter id -> final core status from execute_plan()
             monitor_slots (dict): inverter id -> (mode, slot start minutes, slot end minutes, target percent)
             now (float): epoch seconds, defaults to time.time()
+            demand (bool): the whole site is in plain Demand under Predbat's control, so it is judged
+                site-wide over 15-minute windows; otherwise any Demand judgement stops
         """
         # getattr: partial Execute stubs in the tests never create a monitor
         monitor = getattr(self, "control_monitor", None)
@@ -639,12 +641,24 @@ class Execute:
             mode, start_minutes, end_minutes, target_percent = slot
             slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
             slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
-            # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
-            # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
-            grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
-            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
+            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=self.control_grace_s(inverter))
+        if demand:
+            # The site is judged as one, so it waits for the slowest inverter's reading
+            monitor.set_demand(now, grace_s=max(self.control_grace_s(inverter) for inverter in self.inverters) if self.inverters else GRACE_S)
+        else:
+            monitor.clear_demand()
 
-    def expected_battery_rates(self, inverter):
+    @staticmethod
+    def control_grace_s(inverter):
+        """
+        How long after a command before this inverter's readings are judged.
+
+        An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
+        reading taken after the command; at 5 minutes or less the usual grace already covers one poll.
+        """
+        return inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
+
+    def expected_battery_rates(self, inverter, export_headroom=True):
         """
         The charge and discharge power, in W, this inverter's battery can be expected to deliver now.
 
@@ -656,6 +670,10 @@ class Execute:
 
         Args:
             inverter: the Inverter, with requested_charge_w / requested_discharge_w as last written
+            export_headroom (bool): cap discharge by the export headroom left after load and PV. Only forced
+                export pushes the battery against the export limit; in Demand it serves the house, so it is skipped.
+                The AC headroom left after PV on a hybrid inverter caps discharge either way, as the battery and
+                the PV share the inverter's output
 
         Returns:
             (charge_w, discharge_w): each the written rate capped as above, or None where no rate was written
@@ -673,10 +691,32 @@ class Execute:
             # inverter_limit / export_limit are kW-per-minute like the rates; 0 means not set
             if self.inverter_hybrid and inverter.inverter_limit:
                 limit_w = min(limit_w, max(0, inverter.inverter_limit * MINUTE_WATT - inverter.pv_power))
-            if inverter.export_limit:
+            if export_headroom and inverter.export_limit:
                 limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
+
+    def demand_battery_capability(self):
+        """
+        The fleet's charge and discharge power, in W, that Demand can expect right now.
+
+        Each inverter contributes the rate written, capped by its charge/discharge curve and temperature and, for
+        discharge on a hybrid inverter, by the AC headroom left after PV (no export headroom: in Demand the battery
+        serves the house). An inverter at or above DEMAND_FULL_PERCENT is not expected to charge, and one within
+        DEMAND_RESERVE_MARGIN_PERCENT of its reserve is not expected to discharge.
+
+        Returns:
+            (charge_w, discharge_w): summed over the inverters; a rate never written counts as 0
+        """
+        charge_total = 0
+        discharge_total = 0
+        for inverter in self.inverters:
+            charge_w, discharge_w = self.expected_battery_rates(inverter, export_headroom=False)
+            if charge_w and inverter.soc_percent < DEMAND_FULL_PERCENT:
+                charge_total += charge_w
+            if discharge_w and inverter.soc_percent > inverter.reserve_percent + DEMAND_RESERVE_MARGIN_PERCENT:
+                discharge_total += discharge_w
+        return charge_total, discharge_total
 
     def observe_control_failures(self, now=None):
         """
@@ -692,7 +732,7 @@ class Execute:
             now (float): epoch seconds, defaults to time.time()
         """
         monitor = getattr(self, "control_monitor", None)
-        if monitor is None or not monitor.tracking or not self.inverters:
+        if monitor is None or (not monitor.tracking and monitor.demand is None) or not self.inverters:
             return
         if now is None:
             now = time.time()
@@ -709,6 +749,38 @@ class Execute:
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
                 self.check_inverter_restart(inverter, now)
+        # Demand is judged for the whole site, and only from a reading every inverter's battery power is in. Gross
+        # activity ignores direction, so one inverter cross-charging another is not mistaken for an idle fleet
+        if monitor.demand is not None and all(getattr(inverter, "battery_power_valid", True) for inverter in self.inverters):
+            charge_capability_w, discharge_capability_w = self.demand_battery_capability()
+            gross_w = sum(abs(inverter.battery_power) for inverter in self.inverters)
+            result = monitor.observe_demand(self.load_power, self.pv_power, self.battery_power, gross_w, charge_capability_w, discharge_capability_w, now)
+            if result is not None:
+
+                def clock(timestamp):
+                    """Format an epoch timestamp as local HH:MM."""
+                    return datetime.fromtimestamp(timestamp, self.local_tz).strftime("%H:%M")
+
+                self.log(
+                    "Control monitor: Demand window {}-{} expected {}W net {}W moved {}W over {} readings - {}{}".format(
+                        clock(result["window_start"]),
+                        clock(result["window_end"]),
+                        int(round(result["expected_w"])),
+                        int(round(result["measured_w"])),
+                        int(round(result["gross_w"])),
+                        result["readings"],
+                        result["verdict"],
+                        " ({})".format(result["reason"]) if result.get("reason") else "",
+                    )
+                )
+                if result["event"] is not None:
+                    self.log(format_failure(result["event"], self.local_tz))
+                # Every idle window counts towards a restart, not only the first of a failing run: a stuck inverter stays
+                # stuck, so one count per run would never reach the policy's threshold. The whole fleet sat idle, so it
+                # counts against each inverter; only those with a restart switch can be restarted
+                if result["verdict"] == DEMAND_IDLE:
+                    for inverter in self.inverters:
+                        self.check_inverter_restart(inverter, now)
 
     def check_inverter_restart(self, inverter, now):
         """
@@ -1695,7 +1767,20 @@ class Execute:
             call()
 
         # After the queued calls, so a slot's grace period starts once its start service has been called
-        self.record_control_expectations(status_per_inverter, monitor_slots)
+        # Plain Demand under Predbat's control is judged site-wide: anything holding or pausing the battery, or a
+        # Demand that only freezes export, is not what Eco does, so it is left unjudged. Holiday mode is judged too: the
+        # expectation comes from measured load, not the plan's. Without load and PV sensors load - PV is not known
+        demand = (
+            not status_per_inverter
+            and status in (RUN_STATE_DEMAND, RUN_STATE_DEMAND + " (Holiday)")
+            and self.args.get("load_power") not in (None, "", [])
+            and self.args.get("pv_power") not in (None, "", [])
+            and not soc_only_charging
+            and not (status_hold_car or status_hold_iboost or status_freeze_export)
+            and (self.set_charge_window or self.set_export_window)
+            and not any(entry.get("pause_charge") or entry.get("pause_discharge") for entry in intent.values())
+        )
+        self.record_control_expectations(status_per_inverter, monitor_slots, demand=demand)
 
         # Count register writes - after the apply pass so the rate writes land in this cycle's count
         for inverter in self.inverters:

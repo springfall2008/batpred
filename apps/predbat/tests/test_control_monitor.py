@@ -29,6 +29,22 @@ from control_monitor import (
     format_failure,
     DEFAULT_WINDOW_S,
 )
+import control_monitor
+from control_monitor import (
+    MODE_DEMAND,
+    SITE,
+    DEMAND_PASS,
+    DEMAND_UNJUDGED,
+    DEMAND_IDLE,
+    DEMAND_STALE_S,
+    DEMAND_MERGE_S,
+    DEMAND_WINDOW_S,
+    DEMAND_NO_LOAD_READINGS,
+    DEMAND_OVER_LIMIT_READINGS,
+    demand_expected_w,
+    judge_demand_window,
+    is_valid_event,
+)
 
 # 2023-11-14 00:00:00 UTC, so slot times format as 00:00-01:00 in UTC
 T0 = 1699920000.0
@@ -783,6 +799,398 @@ def test_restored_added_counts_only_the_restore():
     return False
 
 
+# ---------------------------------------------------------------------------
+# Demand (Eco) mode - site-wide, judged over 15-minute windows
+# ---------------------------------------------------------------------------
+
+
+def demand_monitor():
+    """A monitor whose site entered Demand at T0."""
+    monitor = ControlMonitor()
+    monitor.set_demand(T0)
+    return monitor
+
+
+def feed_demand(monitor, offsets, load, pv, battery, gross=None, charge_cap=3000, discharge_cap=3000, refresh=True, jitter=True):
+    """
+    Observe one site reading at T0+offset for each offset and return every window result that came back.
+
+    gross defaults to abs(battery), a single-direction fleet. refresh re-asserts Demand before each reading, as
+    the plan runs do, so a long feed does not expire. jitter moves the load 1W up and down on alternate minutes, as a
+    live sensor does, so the window is not taken for telemetry that stopped updating; alternating +1W and -1W
+    leaves every integrated average exactly what it would be without it.
+    """
+    if gross is None:
+        gross = abs(battery)
+    results = []
+    for offset in offsets:
+        if refresh and monitor.demand is not None:
+            monitor.set_demand(T0 + offset)
+        load_w = load + ((1 if int(offset // 60) % 2 == 0 else -1) if jitter else 0)
+        result = monitor.observe_demand(load_w, pv, battery, gross, charge_cap, discharge_cap, T0 + offset)
+        if result is not None:
+            results.append(result)
+    return results
+
+
+def minutes(start, count, step=60):
+    """count reading offsets step seconds apart starting at start."""
+    return [start + step * index for index in range(count)]
+
+
+def test_demand_expected_w():
+    """Expected battery power is load - PV clamped to what the batteries can charge or discharge."""
+    failed = False
+    cases = [
+        ((2000, 500, 3000, 3000), 1500),
+        ((500, 4000, 2500, 3000), -2500),
+        ((9000, 0, 3000, 2600), 2600),
+        ((2000, 0, 3000, 0), 0),
+    ]
+    for args, expected in cases:
+        got = demand_expected_w(*args)
+        if got != expected:
+            print("ERROR: demand_expected_w{} = {}, expected {}".format(args, got, expected))
+            failed = True
+    return failed
+
+
+def test_judge_demand_window():
+    """Only an idle fleet fails: gross activity well short of what load - PV needs. Moving in any direction passes."""
+    failed = False
+    cases = [
+        (1500, 1400, DEMAND_PASS),
+        (1500, 200, DEMAND_IDLE),
+        (-1500, 300, DEMAND_IDLE),
+        (1500, 400, DEMAND_PASS),  # over 25% of expected
+        (1500, 4000, DEMAND_PASS),  # moving a lot (cross-charging, or forced) is not idle
+        (200, 0, DEMAND_UNJUDGED),  # too little expected to judge
+        (0, 3000, DEMAND_UNJUDGED),
+    ]
+    for expected_w, gross_w, verdict in cases:
+        got = judge_demand_window(expected_w, gross_w)
+        if got != verdict:
+            print("ERROR: judge_demand_window({}, {}) = {}, expected {}".format(expected_w, gross_w, got, verdict))
+            failed = True
+    return failed
+
+
+def test_demand_nothing_during_grace():
+    """Readings inside the grace period after entering Demand are not integrated."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(0, 5), load=2000, pv=0, battery=0)
+    if results or monitor.events:
+        print("ERROR: Demand judged during grace: {} {}".format(results, monitor.events))
+        return True
+    return False
+
+
+def test_demand_window_passes():
+    """A battery covering the load passes its window with no event."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=1900)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_PASS or results[0]["event"] is not None or not close(results[0]["expected_w"], 2000) or monitor.total != 0:
+        print("ERROR: passing Demand window gave {} total {}".format(results, monitor.total))
+        return True
+    if results[0]["window_start"] != T0 + GRACE_S or results[0]["window_end"] != T0 + GRACE_S + DEMAND_WINDOW_S or results[0]["readings"] < 8 or not close(results[0]["gross_w"], 1900):
+        print("ERROR: Demand window bounds/readings wrong: {}".format(results[0]))
+        return True
+    return False
+
+
+def test_demand_window_fails_once_per_failing_run():
+    """An idle fleet against house load fails; the next failing window extends the same event."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 31), load=2000, pv=0, battery=0)
+    if len(results) != 2:
+        print("ERROR: expected two Demand windows, got {}".format(results))
+        return True
+    first, second = results
+    event = first["event"]
+    if first["verdict"] != DEMAND_IDLE or event is None or event["inverter"] != SITE or event["mode"] != MODE_DEMAND or event["slot_start"] != T0 or event["verdict"] != DEMAND_IDLE:
+        print("ERROR: first failing window gave {}".format(first))
+        return True
+    if second["verdict"] != DEMAND_IDLE or second["event"] is not None or len(monitor.events) != 1 or monitor.total != 1:
+        print("ERROR: second failing window recounted: {} events {} total {}".format(second, monitor.events, monitor.total))
+        return True
+    if abs(monitor.events[0]["failed_minutes"] - 30) > 0.01 or monitor.events[0]["slot_end"] != second["window_end"]:
+        print("ERROR: Demand event not extended: {}".format(monitor.events[0]))
+        return True
+    return False
+
+
+def test_demand_cross_charging_not_flagged():
+    """One inverter discharging into another nets to nothing but is not idle, so it passes."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0, gross=4000)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_PASS or monitor.events:
+        print("ERROR: cross-charging judged as a failure: {}".format(results))
+        return True
+    return False
+
+
+def test_demand_failure_counted_again_after_a_pass():
+    """After a passing window the next failure is a new, counted event - a long Demand period keeps counting."""
+    monitor = demand_monitor()
+    feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0)
+    feed_demand(monitor, minutes(GRACE_S + 960, 15), load=2000, pv=0, battery=2000)
+    results = feed_demand(monitor, minutes(GRACE_S + 1860, 15), load=2000, pv=0, battery=0)
+    if len(results) != 1 or results[0]["event"] is None or monitor.total != 2 or len(monitor.events) != 2:
+        print("ERROR: failure after a pass not counted: {} events {} total {}".format(results, monitor.events, monitor.total))
+        return True
+    return False
+
+
+def test_demand_long_failure_stays_in_24h_count():
+    """A Demand failure still failing after more than 24 hours stays in the 24-hour count and survives prune()."""
+    monitor = demand_monitor()
+    offsets = minutes(GRACE_S, int((DEFAULT_WINDOW_S + 2 * 3600) / 60))
+    feed_demand(monitor, offsets, load=2000, pv=0, battery=0)
+    now = T0 + offsets[-1]
+    monitor.prune(now)
+    recent = monitor.recent_events(now)
+    if monitor.total != 1 or len(recent) != 1 or recent[0]["at"] < now - DEMAND_WINDOW_S or recent[0]["slot_start"] != T0:
+        print("ERROR: a Demand failure running past 24 hours left the 24-hour count: total {} recent {}".format(monitor.total, recent))
+        return True
+    return False
+
+
+def test_demand_too_few_readings():
+    """A window with fewer readings than the minimum is not judged."""
+    saved = control_monitor.DEMAND_MIN_READINGS
+    control_monitor.DEMAND_MIN_READINGS = 20
+    try:
+        monitor = demand_monitor()
+        results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0)
+    finally:
+        control_monitor.DEMAND_MIN_READINGS = saved
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["event"] is not None or monitor.events:
+        print("ERROR: short Demand window gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_unchanged_readings_not_judged():
+    """A window in which no reading ever changed is telemetry that stopped updating, so it is not judged."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0, jitter=False)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] != "readings unchanged" or monitor.events:
+        print("ERROR: a Demand window with unchanged readings gave {}".format(results))
+        return True
+    # One reading that moves is enough for the window to be live and judged
+    monitor = demand_monitor()
+    results = []
+    for index, offset in enumerate(minutes(GRACE_S, 16)):
+        monitor.set_demand(T0 + offset)
+        result = monitor.observe_demand(2000 if index != 7 else 2050, 0, 0, 0, 3000, 3000, T0 + offset)
+        if result is not None:
+            results.append(result)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_IDLE or results[0]["reason"] is not None:
+        print("ERROR: a Demand window with one changed reading gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_load_over_limit_not_judged():
+    """
+    Load - PV above what the fleet can discharge in DEMAND_OVER_LIMIT_READINGS readings (an EV charger, typically) leaves
+    the window unjudged; fewer than that, and the over-limit readings are only clamped to the capability.
+    """
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=7000, pv=0, battery=0, discharge_cap=3000)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or "load above discharge limit" not in (results[0]["reason"] or "") or monitor.events:
+        print("ERROR: a Demand window with load over the discharge limit gave {}".format(results))
+        return True
+    for spikes, verdict in ((DEMAND_OVER_LIMIT_READINGS - 1, DEMAND_IDLE), (DEMAND_OVER_LIMIT_READINGS, DEMAND_UNJUDGED)):
+        monitor = demand_monitor()
+        results = []
+        for index, offset in enumerate(minutes(GRACE_S, 16)):
+            monitor.set_demand(T0 + offset)
+            load_w = 7000 if 3 <= index < 3 + spikes else 2000 + (1 if index % 2 == 0 else -1)
+            result = monitor.observe_demand(load_w, 0, 0, 0, 3000, 3000, T0 + offset)
+            if result is not None:
+                results.append(result)
+        if len(results) != 1 or results[0]["verdict"] != verdict:
+            print("ERROR: {} over-limit readings gave {}, expected {}".format(spikes, results, verdict))
+            return True
+    # No discharge capability (at the reserve) is not an over-limit reading: nothing is expected at all
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0, discharge_cap=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] is not None:
+        print("ERROR: a Demand window at the reserve gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_no_load_with_pv_not_judged():
+    """
+    Load reading under DEMAND_NO_LOAD_W while PV is generating (a load sensor that is not reporting) in
+    DEMAND_NO_LOAD_READINGS readings leaves the window unjudged; fewer than that, and the window is judged as usual.
+    """
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=0, pv=2000, battery=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or "no load with PV" not in (results[0]["reason"] or "") or monitor.events:
+        print("ERROR: a Demand window with no load while PV generated gave {}".format(results))
+        return True
+    for dropouts, verdict in ((DEMAND_NO_LOAD_READINGS - 1, DEMAND_IDLE), (DEMAND_NO_LOAD_READINGS, DEMAND_UNJUDGED)):
+        monitor = demand_monitor()
+        results = []
+        for index, offset in enumerate(minutes(GRACE_S, 16)):
+            monitor.set_demand(T0 + offset)
+            load_w = 0 if 3 <= index < 3 + dropouts else 500 + (1 if index % 2 == 0 else -1)
+            result = monitor.observe_demand(load_w, 2500, 0, 0, 3000, 3000, T0 + offset)
+            if result is not None:
+                results.append(result)
+        if len(results) != 1 or results[0]["verdict"] != verdict:
+            print("ERROR: {} no-load readings gave {}, expected {}".format(dropouts, results, verdict))
+            return True
+    # No load at night is not a dropout: with no PV nothing is expected of the batteries either way
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=0, pv=0, battery=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] is not None:
+        print("ERROR: a Demand window with no load and no PV gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_plan_run_gap_is_integrated():
+    """A gap the length of a slow plan run is integrated, so the window is still judged."""
+    monitor = demand_monitor()
+    offsets = minutes(GRACE_S, 5) + minutes(GRACE_S + 240 + 200, 12)
+    results = feed_demand(monitor, offsets, load=2000, pv=0, battery=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_IDLE:
+        print("ERROR: a 200s gap discarded the Demand window: {}".format(results))
+        return True
+    return False
+
+
+def test_demand_gap_discards_window():
+    """A gap longer than DEMAND_MAX_GAP_S throws the open window away; a new one opens at the next reading."""
+    monitor = demand_monitor()
+    before = feed_demand(monitor, minutes(GRACE_S, 10), load=2000, pv=0, battery=0)
+    restart = GRACE_S + 540 + 400
+    after = feed_demand(monitor, minutes(restart, 15), load=2000, pv=0, battery=0)
+    if before or after:
+        print("ERROR: Demand window judged across a gap: {} {}".format(before, after))
+        return True
+    closing = feed_demand(monitor, [restart + DEMAND_WINDOW_S], load=2000, pv=0, battery=0)
+    if len(closing) != 1 or closing[0]["window_start"] != T0 + restart:
+        print("ERROR: window after a gap did not restart at the next reading: {}".format(closing))
+        return True
+    return False
+
+
+def test_demand_expires_without_plan_runs():
+    """Demand not re-asserted by a plan run within DEMAND_STALE_S stops being judged."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, (DEMAND_STALE_S - GRACE_S) // 60 + 20), load=2000, pv=0, battery=0, refresh=False)
+    if monitor.demand is not None or len(results) > (DEMAND_STALE_S - GRACE_S) // DEMAND_WINDOW_S:
+        print("ERROR: stale Demand still judged: demand {} results {}".format(monitor.demand, len(results)))
+        return True
+    return False
+
+
+def test_demand_clear():
+    """clear_expectation() with no inverter clears Demand; for one inverter it does not."""
+    monitor = demand_monitor()
+    monitor.clear_expectation(0)
+    if monitor.demand is None:
+        print("ERROR: clear_expectation(0) cleared Demand")
+        return True
+    monitor.clear_expectation()
+    if monitor.demand is not None or feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0):
+        print("ERROR: clear_expectation() left Demand judging")
+        return True
+    monitor = demand_monitor()
+    monitor.clear_demand()
+    if monitor.demand is not None:
+        print("ERROR: clear_demand() left Demand active")
+        return True
+    return False
+
+
+def restored_demand_event(slot_end):
+    """A Demand event as read back after a restart, ending at slot_end."""
+    return {"inverter": SITE, "mode": MODE_DEMAND, "slot_start": slot_end - 3600, "slot_end": slot_end, "at": slot_end - 2700, "requested_w": 2000, "measured_w": 0, "verdict": DEMAND_IDLE, "failed_minutes": 15.0}
+
+
+def test_demand_restart_extends_restored_event():
+    """
+    A failure restored after a restart is extended, not counted again, when the restart lands mid-window: the last
+    failing window closed at T0, the restart's first plan run is at T0+16m, so its first window opens at T0+21m.
+    """
+    monitor = ControlMonitor()
+    monitor.restore([restored_demand_event(T0)], 1)
+    start = 16 * 60
+    monitor.set_demand(T0 + start)
+    results = feed_demand(monitor, minutes(start + GRACE_S, 16), load=2000, pv=0, battery=0)
+    if len(results) != 1 or results[0]["event"] is not None or monitor.total != 1 or len(monitor.events) != 1:
+        print("ERROR: restored Demand event recounted: {} events {} total {}".format(results, monitor.events, monitor.total))
+        return True
+    if monitor.events[0]["slot_end"] != results[0]["window_end"] or abs(monitor.events[0]["failed_minutes"] - 30) > 0.01:
+        print("ERROR: restored Demand event not extended: {}".format(monitor.events[0]))
+        return True
+    return False
+
+
+def test_demand_old_restored_event_not_extended():
+    """A restored failure that ended more than DEMAND_MERGE_S before the next one is a separate event."""
+    monitor = ControlMonitor()
+    monitor.restore([restored_demand_event(T0)], 1)
+    start = DEMAND_MERGE_S + 60
+    monitor.set_demand(T0 + start)
+    results = feed_demand(monitor, minutes(start + GRACE_S, 16), load=2000, pv=0, battery=0)
+    if len(results) != 1 or results[0]["event"] is None or monitor.total != 2:
+        print("ERROR: an old restored Demand event absorbed a new failure: {} total {}".format(results, monitor.total))
+        return True
+    return False
+
+
+def test_demand_failing():
+    """failing() is True after a failed Demand window, and clears on a passing window, with age, or on clear_demand()."""
+    monitor = demand_monitor()
+    feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0)
+    closed = T0 + GRACE_S + DEMAND_WINDOW_S
+    if not monitor.failing(closed):
+        print("ERROR: failing() False after a failed Demand window")
+        return True
+    if monitor.failing(closed + 2 * DEMAND_WINDOW_S + 1):
+        print("ERROR: failing() still True long after the last window closed")
+        return True
+    feed_demand(monitor, minutes(GRACE_S + 960, 15), load=2000, pv=0, battery=2000)
+    if monitor.failing(T0 + GRACE_S + 1800):
+        print("ERROR: failing() True after a passing Demand window")
+        return True
+    monitor = demand_monitor()
+    feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0)
+    monitor.clear_demand()
+    if monitor.failing(closed):
+        print("ERROR: failing() True after clear_demand()")
+        return True
+    return False
+
+
+def test_demand_event_valid_and_formatted():
+    """A site Demand event survives the restore check and formats with the idle wording."""
+    event = {"inverter": SITE, "mode": MODE_DEMAND, "slot_start": T0, "slot_end": T0 + 900, "at": T0 + 900, "requested_w": 1800, "measured_w": 40, "verdict": DEMAND_IDLE, "failed_minutes": 15.0}
+    if not is_valid_event(event):
+        print("ERROR: Demand site event rejected")
+        return True
+    if is_valid_event(dict(event, mode=MODE_CHARGING)) or is_valid_event(dict(event, inverter=0)):
+        print("ERROR: is_valid_event wrong for site/inverter mode combinations")
+        return True
+    cases = [
+        (event, "Warn: Control failure: site Demand 00:00-00:15 - batteries idle (40W moved) vs 1800W discharge expected (load - PV)"),
+        (dict(event, requested_w=-1500, measured_w=0), "Warn: Control failure: site Demand 00:00-00:15 - batteries idle (0W moved) vs 1500W charge expected (load - PV)"),
+    ]
+    for item, expected in cases:
+        got = format_failure(item, pytz.utc)
+        if got != expected:
+            print("ERROR: format_failure gave\n  {}\nexpected\n  {}".format(got, expected))
+            return True
+    return False
+
+
 def run_control_monitor_tests(my_predbat):
     """Run all control failure monitor tests."""
     failed = False
@@ -816,6 +1224,26 @@ def run_control_monitor_tests(my_predbat):
         ("format_failure", test_format_failure),
         ("failing_tracks_confirmed_failure", test_failing_tracks_a_confirmed_failure),
         ("restored_added_counts_restore", test_restored_added_counts_only_the_restore),
+        ("demand_expected_w", test_demand_expected_w),
+        ("judge_demand_window", test_judge_demand_window),
+        ("demand_nothing_during_grace", test_demand_nothing_during_grace),
+        ("demand_window_passes", test_demand_window_passes),
+        ("demand_window_fails_once", test_demand_window_fails_once_per_failing_run),
+        ("demand_cross_charging", test_demand_cross_charging_not_flagged),
+        ("demand_counted_again_after_pass", test_demand_failure_counted_again_after_a_pass),
+        ("demand_long_failure_in_24h", test_demand_long_failure_stays_in_24h_count),
+        ("demand_too_few_readings", test_demand_too_few_readings),
+        ("demand_unchanged_readings", test_demand_unchanged_readings_not_judged),
+        ("demand_load_over_limit", test_demand_load_over_limit_not_judged),
+        ("demand_no_load_with_pv", test_demand_no_load_with_pv_not_judged),
+        ("demand_plan_run_gap", test_demand_plan_run_gap_is_integrated),
+        ("demand_gap_discards_window", test_demand_gap_discards_window),
+        ("demand_expires", test_demand_expires_without_plan_runs),
+        ("demand_clear", test_demand_clear),
+        ("demand_restart_extends", test_demand_restart_extends_restored_event),
+        ("demand_old_restored_not_extended", test_demand_old_restored_event_not_extended),
+        ("demand_failing", test_demand_failing),
+        ("demand_event_valid_formatted", test_demand_event_valid_and_formatted),
     ]:
         print("**** control_monitor: {} ****".format(name))
         if fn():

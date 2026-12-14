@@ -10,7 +10,10 @@
 
 The control ledger (control_ledger.py) catches settings changed OUTSIDE Predbat. This catches the
 other half: Predbat asked for Charging, Exporting, Freeze charging or Freeze exporting, and the
-battery's measured power says it is not happening.
+battery's measured power says it is not happening. In Demand (Eco) mode it judges the whole site instead: over
+15-minute windows the batteries should cover load - PV, discharging for the house and charging from spare solar, and a
+window where the whole fleet sits idle instead is a failure. Only idleness is judged: a fleet moving in any direction,
+including one inverter cross-charging another, is not.
 
 The expensive failure here is a false alarm, so judgement is deliberately conservative: a grace
 period after entering a mode, a shortfall measured against the rate the battery can actually
@@ -53,6 +56,36 @@ DEFAULT_WINDOW_S = 86400
 # is roughly hourly, so a fresh install that never fails does not query 30 days of history forever.
 RESTORE_HISTORY_EVERY = 12
 
+# Demand (Eco) mode is judged for the whole site rather than per inverter.
+MODE_DEMAND = "Demand"
+SITE = "site"  # the inverter field of a Demand event
+# The thresholds below are provisional placeholders, to be tuned against fleet data.
+DEMAND_WINDOW_S = 900  # 15-minute integration window
+DEMAND_MIN_READINGS = 8  # a window with fewer readings is not judged
+DEMAND_FLOOR_W = 300  # an expected average below this is not judged
+DEMAND_IDLE_FRACTION = 0.25  # gross battery activity below this fraction of expected is idle
+DEMAND_MAX_GAP_S = 360  # a longer gap between readings discards the open window (a slow plan run is shorter)
+DEMAND_STALE_S = 1800  # Demand not re-asserted by a plan run for this long stops being judged
+DEMAND_MERGE_S = 3600  # a period's first failure extends a failure restored from before it that ended within this
+# Within this of the reserve an inverter is expected not to discharge. Batteries stop short of the reserve Predbat sets:
+# GivEnergy 2-3% above it, and some inverters (Sigenergy) hold a floor of their own above Predbat's reserve
+DEMAND_RESERVE_MARGIN_PERCENT = 6
+# At or above this SoC an inverter is expected not to charge: charging tapers well before full, so a battery at 90%+
+# taking little of the surplus PV is not a failure
+DEMAND_FULL_PERCENT = 90
+# A window with this many readings where load - PV exceeded what the fleet can discharge is not judged: a load that
+# size (typically an EV charger) is one the batteries cannot cover, and many are set up deliberately not to serve it
+DEMAND_OVER_LIMIT_READINGS = 3
+# A reading with load below DEMAND_NO_LOAD_W while PV is above DEMAND_FLOOR_W shows a load sensor that is not
+# reporting (a house always draws something), which would have the batteries expected to absorb all of the PV. A
+# window with DEMAND_NO_LOAD_READINGS or more of them is not judged
+DEMAND_NO_LOAD_W = 50
+DEMAND_NO_LOAD_READINGS = 3
+
+DEMAND_PASS = "pass"
+DEMAND_UNJUDGED = "unjudged"
+DEMAND_IDLE = "idle"
+
 
 def event_key(event):
     """Return the identity of a failure event: (inverter, mode, slot_start)."""
@@ -69,9 +102,12 @@ def is_valid_event(event):
     if not isinstance(event, dict):
         return False
     inverter_id = event.get("inverter")
-    if not isinstance(inverter_id, int) or isinstance(inverter_id, bool):
+    if inverter_id == SITE:
+        if event.get("mode") != MODE_DEMAND:
+            return False
+    elif not isinstance(inverter_id, int) or isinstance(inverter_id, bool):
         return False
-    if event.get("mode") not in JUDGED_MODES:
+    elif event.get("mode") not in JUDGED_MODES:
         return False
     return all(_is_number(event.get(field)) for field in ("slot_start", "slot_end", "at", "failed_minutes"))
 
@@ -101,6 +137,33 @@ def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percen
     return None
 
 
+def demand_expected_w(load_w, pv_w, charge_capability_w, discharge_capability_w):
+    """
+    The battery power one reading in Demand should show: load - PV, positive for discharge, clamped to what the
+    batteries can charge or discharge right now.
+    """
+    return max(-charge_capability_w, min(discharge_capability_w, load_w - pv_w))
+
+
+def judge_demand_window(expected_w, gross_w):
+    """
+    Judge one Demand window from its average expected battery power and the fleet's average gross activity.
+
+    Gross activity is the sum of every inverter's battery power ignoring direction, so a fleet cross-charging
+    itself (one inverter charging from another) is active even though its net flow is near zero. Only an idle fleet
+    fails: one moving in any direction, by any amount, is not judged a failure here.
+
+    Returns:
+        DEMAND_UNJUDGED when too little was expected to tell, DEMAND_IDLE when the fleet stayed idle, else DEMAND_PASS.
+    """
+    expected_size = abs(expected_w)
+    if expected_size < DEMAND_FLOOR_W:
+        return DEMAND_UNJUDGED
+    if gross_w < DEMAND_IDLE_FRACTION * expected_size:
+        return DEMAND_IDLE
+    return DEMAND_PASS
+
+
 def format_failure(event, tz=None):
     """Return the one-line Warn: log message for a newly confirmed failure."""
 
@@ -116,6 +179,11 @@ def format_failure(event, tz=None):
     else:
         power_text = "battery idle"
     mode = event["mode"]
+    if mode == MODE_DEMAND:
+        expected = int(round(event.get("requested_w") or 0))
+        direction = "discharge" if expected >= 0 else "charge"
+        detail = "batteries idle ({}W moved) vs {}W {} expected (load - PV)".format(abs(measured), abs(expected), direction)
+        return "Warn: Control failure: site {} {}-{} - {}".format(mode, clock(event["slot_start"]), clock(event["slot_end"]), detail)
     if mode == MODE_CHARGING:
         detail = "{} vs {}W charge requested".format(power_text, int(event["requested_w"]))
     elif mode == MODE_EXPORTING:
@@ -138,6 +206,7 @@ class ControlMonitor:
         self.restored = False  # True once the total has been read back from its entity, or first written
         self.restored_added = 0  # how much restore() added to total, so a reader can tell it from new failures
         self.restore_attempts = 0  # restore reads made while unresolved, for the history cadence
+        self.demand = None  # the site's active Demand period, or None
 
     def _find_event(self, inverter_id, mode, slot_start):
         """Return the newest event for this inverter and mode whose slot contains slot_start, or None."""
@@ -216,6 +285,7 @@ class ControlMonitor:
         """Stop judging one inverter, or every inverter when inverter_id is None. Recorded events are kept."""
         if inverter_id is None:
             self.tracking.clear()
+            self.clear_demand()
         else:
             self.tracking.pop(inverter_id, None)
 
@@ -288,6 +358,202 @@ class ControlMonitor:
         self.total += 1
         return event
 
+    def set_demand(self, now, grace_s=GRACE_S):
+        """
+        Record that the whole site is in Demand until the next plan run.
+
+        Starts a Demand period if none is active. While one is, this only refreshes it, so its grace, open window and
+        event carry on across plan runs; a period not refreshed within DEMAND_STALE_S expires.
+        """
+        if self.demand is not None:
+            self.demand["refreshed_at"] = now
+            return
+        self.demand = {
+            "period_start": now,
+            "entered_at": now,
+            "refreshed_at": now,
+            "grace_s": grace_s,
+            "window_start": None,
+            "last_at": None,
+            "last_expected": 0.0,
+            "last_measured": 0.0,
+            "last_gross": 0.0,
+            "expected_ws": 0.0,
+            "measured_ws": 0.0,
+            "gross_ws": 0.0,
+            "readings": 0,
+            "first_inputs": None,
+            "changed": False,
+            "over_limit": 0,
+            "no_load": 0,
+            "judged": False,
+            "last_verdict": None,
+            "last_judged_at": None,
+            "event": None,
+        }
+
+    def clear_demand(self):
+        """Stop judging Demand: drop the active period and its open window. Recorded events are kept."""
+        self.demand = None
+
+    @staticmethod
+    def _open_demand_window(demand, now, expected_w, measured_w, gross_w, inputs, over_limit, no_load):
+        """
+        Start a new integration window at this reading.
+
+        inputs is the reading's raw (load, PV, net battery, gross battery) tuple, which later readings are compared
+        with to tell a live window from one whose telemetry never changed; over_limit is 1 when this reading's
+        load - PV exceeded what the fleet can discharge, else 0; no_load is 1 when this reading showed no load
+        while PV was generating, else 0.
+        """
+        demand["window_start"] = now
+        demand["last_at"] = now
+        demand["last_expected"] = expected_w
+        demand["last_measured"] = measured_w
+        demand["last_gross"] = gross_w
+        demand["expected_ws"] = 0.0
+        demand["measured_ws"] = 0.0
+        demand["gross_ws"] = 0.0
+        demand["readings"] = 1
+        demand["first_inputs"] = inputs
+        demand["changed"] = False
+        demand["over_limit"] = over_limit
+        demand["no_load"] = no_load
+
+    def _demand_event(self, demand, window_start):
+        """
+        The Demand event a failing window starting at window_start extends, or None for a new one.
+
+        Within a period that is the event of the current failing run, released by a passing window. The period's
+        first judged window may also extend a failure from before it - restored across a restart, or from just
+        before a short charge or export - that ended within DEMAND_MERGE_S, so it is not counted twice.
+        """
+        if demand["event"] is not None:
+            return demand["event"]
+        if demand["judged"]:
+            return None
+        for event in reversed(self.events):
+            if event.get("inverter") == SITE and event.get("mode") == MODE_DEMAND and event["slot_end"] >= window_start - DEMAND_MERGE_S:
+                return event
+        return None
+
+    def observe_demand(self, load_w, pv_w, battery_w, gross_w, charge_capability_w, discharge_capability_w, now):
+        """
+        Integrate one site reading into the open Demand window, judging the window once it is DEMAND_WINDOW_S long.
+
+        battery_w is the fleet's net battery power (positive is discharging) and gross_w the sum of each inverter's
+        battery power ignoring direction. A reading inside the grace period, or closer than MIN_GAP_S to the last, is
+        ignored; a gap longer than DEMAND_MAX_GAP_S throws the open window away and starts a new one. The reading
+        that closes a window also opens the next. Demand not refreshed by set_demand() within DEMAND_STALE_S expires.
+
+        A window is left unjudged when it has fewer than DEMAND_MIN_READINGS readings, when no reading in it differed
+        from the first (telemetry that stopped updating, such as a cloud API repeating its last values), when load -
+        PV exceeded the fleet's discharge capability in DEMAND_OVER_LIMIT_READINGS or more readings, or when load read
+        below DEMAND_NO_LOAD_W while PV was above DEMAND_FLOOR_W in DEMAND_NO_LOAD_READINGS or more readings.
+
+        Returns:
+            None until a window closes, then a dict with window_start, window_end, expected_w, measured_w, gross_w
+            (averages in W), readings, verdict, reason (why an unjudged window was not judged, else None), and event -
+            the newly created event, or None when nothing new was counted.
+        """
+        demand = self.demand
+        if demand is None:
+            return None
+        if now - demand["refreshed_at"] > DEMAND_STALE_S:
+            self.demand = None
+            return None
+        last = demand["last_at"]
+        if last is not None and now - last < MIN_GAP_S:
+            return None
+        if now < demand["entered_at"] + demand["grace_s"]:
+            return None
+        expected_w = demand_expected_w(load_w, pv_w, charge_capability_w, discharge_capability_w)
+        inputs = (load_w, pv_w, battery_w, gross_w)
+        over_limit = 1 if discharge_capability_w > 0 and load_w - pv_w > discharge_capability_w else 0
+        no_load = 1 if load_w < DEMAND_NO_LOAD_W and pv_w > DEMAND_FLOOR_W else 0
+        if demand["window_start"] is None or last is None or now - last > DEMAND_MAX_GAP_S:
+            self._open_demand_window(demand, now, expected_w, battery_w, gross_w, inputs, over_limit, no_load)
+            return None
+
+        gap = now - last
+        demand["expected_ws"] += (demand["last_expected"] + expected_w) / 2.0 * gap
+        demand["measured_ws"] += (demand["last_measured"] + battery_w) / 2.0 * gap
+        demand["gross_ws"] += (demand["last_gross"] + gross_w) / 2.0 * gap
+        demand["readings"] += 1
+        demand["over_limit"] += over_limit
+        demand["no_load"] += no_load
+        if inputs != demand["first_inputs"]:
+            demand["changed"] = True
+        demand["last_at"] = now
+        demand["last_expected"] = expected_w
+        demand["last_measured"] = battery_w
+        demand["last_gross"] = gross_w
+        window_start = demand["window_start"]
+        elapsed = now - window_start
+        if elapsed < DEMAND_WINDOW_S:
+            return None
+
+        average_expected = demand["expected_ws"] / elapsed
+        average_measured = demand["measured_ws"] / elapsed
+        average_gross = demand["gross_ws"] / elapsed
+        readings = demand["readings"]
+        reason = None
+        if readings < DEMAND_MIN_READINGS:
+            reason = "too few readings"
+        elif not demand["changed"]:
+            reason = "readings unchanged"
+        elif demand["over_limit"] >= DEMAND_OVER_LIMIT_READINGS:
+            reason = "load above discharge limit in {} readings".format(demand["over_limit"])
+        elif demand["no_load"] >= DEMAND_NO_LOAD_READINGS:
+            reason = "no load with PV in {} readings".format(demand["no_load"])
+        verdict = DEMAND_UNJUDGED if reason else judge_demand_window(average_expected, average_gross)
+        new_event = None
+        if verdict == DEMAND_IDLE:
+            event = self._demand_event(demand, window_start)
+            if event is not None:
+                # Re-confirmed now: a Demand failure can run for days, and recent_events() and prune() go by "at",
+                # so leaving it at the first window would drop a still-failing event out of the 24-hour count
+                event["at"] = now
+                event["slot_end"] = max(event["slot_end"], now)
+                event["failed_minutes"] += elapsed / 60.0
+                event["requested_w"] = int(round(average_expected))
+                event["measured_w"] = int(round(average_gross))
+                event["verdict"] = verdict
+            else:
+                event = {
+                    "inverter": SITE,
+                    "mode": MODE_DEMAND,
+                    "slot_start": demand["period_start"],
+                    "slot_end": now,
+                    "at": now,
+                    "requested_w": int(round(average_expected)),
+                    "measured_w": int(round(average_gross)),
+                    "verdict": verdict,
+                    "failed_minutes": elapsed / 60.0,
+                }
+                self.events.append(event)
+                self.total += 1
+                new_event = event
+            demand["event"] = event
+        elif verdict == DEMAND_PASS:
+            demand["event"] = None
+        if verdict != DEMAND_UNJUDGED:
+            demand["judged"] = True
+        demand["last_verdict"] = verdict
+        demand["last_judged_at"] = now
+        self._open_demand_window(demand, now, expected_w, battery_w, gross_w, inputs, over_limit, no_load)
+        return {
+            "window_start": window_start,
+            "window_end": now,
+            "expected_w": average_expected,
+            "measured_w": average_measured,
+            "gross_w": average_gross,
+            "readings": readings,
+            "verdict": verdict,
+            "reason": reason,
+            "event": new_event,
+        }
+
     def failing(self, now):
         """
         Whether any inverter's slot is confirmed failed and its latest judged reading is still failing.
@@ -303,7 +569,8 @@ class ControlMonitor:
         for track in list(self.tracking.values()):
             if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
                 return True
-        return False
+        demand = self.demand
+        return demand is not None and demand["last_verdict"] == DEMAND_IDLE and now - demand["last_judged_at"] <= 2 * DEMAND_WINDOW_S
 
     def recent_events(self, now, window_s=DEFAULT_WINDOW_S):
         """Return the events confirmed within the last window_s seconds, oldest first."""
@@ -316,6 +583,8 @@ class ControlMonitor:
     def prune(self, now, window_s=DEFAULT_WINDOW_S):
         """Drop events older than the window, except one still attached to a live slot."""
         live = [track.get("event") for track in self.tracking.values() if track.get("event") is not None]
+        if self.demand is not None and self.demand["event"] is not None:
+            live.append(self.demand["event"])
         self.events = [event for event in self.events if event["at"] >= now - window_s or any(event is owned for owned in live)]
 
     @staticmethod
