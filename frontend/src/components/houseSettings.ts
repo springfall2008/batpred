@@ -12,8 +12,9 @@ export const DEFAULT_HOUSE_POSITIONS: HousePositions = {
 }
 
 export const HOUSE_VARIANTS = ['day-house', 'day-car', 'day-heat-pump', 'day-car-heat-pump', 'day-house-snow', 'day-car-snow', 'day-heat-pump-snow', 'day-car-heat-pump-snow', 'night-house', 'night-car', 'night-heat-pump', 'night-car-heat-pump', 'night-house-snow', 'night-car-snow', 'night-heat-pump-snow', 'night-car-heat-pump-snow'] as const
-// Saved positions apply to the built-in artwork too; with none saved, a custom image starts from the defaults (#6786)
-export const activeHousePositions = (positions: HousePositions | null, customImage: boolean) => positions ?? (customImage ? DEFAULT_HOUSE_POSITIONS : null)
+// Saved positions apply to the built-in artwork only while no image is uploaded, as they were fitted to the uploads otherwise (#6786)
+export const activeHousePositions = (positions: HousePositions | null, customImage: boolean, anyCustomImage: boolean) =>
+  customImage ? positions ?? DEFAULT_HOUSE_POSITIONS : anyCustomImage ? null : positions
 export const HOUSE_SETTINGS_EVENT = 'predbat-house-settings-changed'
 export const houseImageUrl = (variant: string) => `../api/house/image/${encodeURIComponent(variant)}`
 export function housePointFromPointer(x: number, y: number, bounds: { left: number; top: number; width: number; height: number }): HousePoint {

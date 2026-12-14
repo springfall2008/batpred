@@ -30,10 +30,11 @@ test('defaults cover all supported scenes and stay within the image', () => {
   }
 })
 
-test('saved positions apply with or without a custom image', () => {
+test('saved positions apply to the built-in artwork only while no image is uploaded', () => {
   const saved = { ...DEFAULT_HOUSE_POSITIONS, solarEnd: { x: 100, y: 200 } }
-  assert.equal(activeHousePositions(saved, false), saved)
-  assert.equal(activeHousePositions(saved, true), saved)
-  assert.equal(activeHousePositions(null, true), DEFAULT_HOUSE_POSITIONS)
-  assert.equal(activeHousePositions(null, false), null)
+  assert.equal(activeHousePositions(saved, false, false), saved)
+  assert.equal(activeHousePositions(saved, true, true), saved)
+  assert.equal(activeHousePositions(saved, false, true), null)
+  assert.equal(activeHousePositions(null, true, true), DEFAULT_HOUSE_POSITIONS)
+  assert.equal(activeHousePositions(null, false, false), null)
 })

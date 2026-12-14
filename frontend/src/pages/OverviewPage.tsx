@@ -331,7 +331,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
-  const customPositions = activeHousePositions(houseSettings.positions, customImage)
+  const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
 
   const now = useCurrentTime()
