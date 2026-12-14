@@ -1255,7 +1255,7 @@ def test_web_browse_download_handlers(my_predbat):
 
         # html_browse file viewing: syntax class per extension, missing file, traversal denial
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.yaml"}))))
-        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html or 'href="./download?path=.&file=task6.yaml" class="download-button"' not in html:
+        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html or 'href="./download?path=.&amp;file=task6.yaml" class="download-button"' not in html:
             print("  ERROR: viewing a yaml file should render it with the yaml syntax class")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.py"}))))
@@ -1274,26 +1274,33 @@ def test_web_browse_download_handlers(my_predbat):
         with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "w") as f:
             f.write("<x>" * (BROWSE_PREVIEW_MAX_BYTES // 3 + 1))
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_big.log"}))))
-        if "too large to preview" not in html or "download?path=.&file=task6_big.log" not in html or "&lt;x&gt;" in html:
+        if "too large to preview" not in html or "download?path=.&amp;file=task6_big.log" not in html or "&lt;x&gt;" in html:
             print("  ERROR: a file over the preview limit should offer a download instead of rendering")
             failed = True
         with open(os.path.join(SCRATCH_DIR, "task6_nul.dat"), "wb") as f:
             f.write(b"SQLite format 3\x00\x01")
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_nul.dat"}))))
-        if "Cannot display binary file" not in html or 'href="./download?path=.&file=task6_nul.dat"' not in html:
+        if "Cannot display binary file" not in html or 'href="./download?path=.&amp;file=task6_nul.dat"' not in html:
             print("  ERROR: a file containing NUL bytes should be reported as binary, with a download link")
             failed = True
         # The Download button URL-encodes the file name, so "&" can't split the query
         with open(os.path.join(SCRATCH_DIR, "task6 a&b.txt"), "w") as f:
             f.write("hello")
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6 a&b.txt"}))))
-        if 'href="./download?path=.&file=task6%20a%26b.txt" class="download-button"' not in html:
+        if 'href="./download?path=.&amp;file=task6%20a%26b.txt" class="download-button"' not in html:
             print("  ERROR: the Download button should URL-encode the file name")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "no_such_task6_file"}))))
         if "File not found" not in html:
             print("  ERROR: viewing a missing file should say so")
             failed = True
+        # The file and path query values are reflected, so markup in them must come back escaped (reflected XSS)
+        payload = "<script>alert(1)</script>"
+        for query in ({"path": ".", "file": payload}, {"path": "sub/" + payload}, {"path": ".", "file": '" onmouseover="x'}):
+            html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query=query))))
+            if "<script>alert" in html or '" onmouseover=' in html:
+                print(f"  ERROR: html_browse reflected {query} without escaping it")
+                failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "../../etc/passwd"}))))
         if "Permission denied" not in html:
             print("  ERROR: viewing a file outside the cwd should be denied")
@@ -1401,9 +1408,15 @@ def test_web_override_handlers(my_predbat):
     try:
         rate_actions = ["Set Import", "Clear Import", "Set Export", "Clear Export", "Set Load", "Clear Load", "Set SOC", "Clear SOC", "Set SOC Max", "Clear SOC Max"]
         for action in rate_actions:
+            my_predbat.update_pending = False
+            my_predbat.plan_valid = True
             response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": valid_time, "action": action, "rate": "12.5"})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: rate override {action!r} should succeed, got {response.status}")
+                failed = True
+            # Every rate action, Set and Clear alike, must request a re-plan (#6597)
+            if not my_predbat.update_pending or my_predbat.plan_valid:
+                print(f"  ERROR: rate override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
 
         # A non-numeric rate falls back to zero, and a missing rate too
@@ -1432,10 +1445,19 @@ def test_web_override_handlers(my_predbat):
 
         plan_actions = ["Clear", "Manual Demand", "Manual Charge", "Manual Export", "Manual Freeze Charge", "Manual Freeze Export"]
         for action in plan_actions:
+            my_predbat.update_pending = False
+            my_predbat.plan_valid = True
             response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": valid_time, "action": action})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: plan override {action!r} should succeed, got {response.status}")
                 failed = True
+            # The override must request a re-plan straight away, not wait for the next scheduled one (#6597)
+            if not my_predbat.update_pending or my_predbat.plan_valid:
+                print(f"  ERROR: plan override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
+                failed = True
+        # Rejected requests store nothing, so they must not request a re-plan
+        my_predbat.update_pending = False
+        my_predbat.plan_valid = True
         response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": valid_time, "action": "Bogus"})))
         if response.status != 400:
             print("  ERROR: an unknown plan override action should 400")
@@ -1452,6 +1474,9 @@ def test_web_override_handlers(my_predbat):
         response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": far_time, "action": "Clear"})))
         if response.status != 400:
             print(f"  ERROR: a plan override beyond the 48h cap should 400, got {response.status}")
+            failed = True
+        if my_predbat.update_pending or not my_predbat.plan_valid:
+            print(f"  ERROR: rejected plan overrides should not request a re-plan, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
             failed = True
     finally:
         my_predbat.update_pending = saved_pending

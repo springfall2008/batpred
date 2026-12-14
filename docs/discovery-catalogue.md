@@ -133,7 +133,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling) and **Growatt** (`growatt_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`) and **Sunsynk** (`sunsynk_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -256,7 +256,8 @@ site id) also takes over the manual slot whose entities name that account id, lo
 (casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
 another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
-account covering several devices never takes a slot over:
+account covering several devices never takes a slot over. Only the integrations whose entities are named this way use it
+(SolaX Cloud and Enphase today); another integration's account or station id never takes a slot over:
 
 ```text
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
@@ -347,7 +348,7 @@ the inverters they drive (records with an `inverter_type`; PV-only devices do no
 - otherwise, any inverter reported as hybrid (`hybrid: true`) turns it **on**;
 - otherwise, when no inverter says either way, the switch is left as it is.
 
-[`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) in `apps.yaml` comes first: a single value holds the switch
+[`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) in `apps.yaml` comes first: a single value holds the switch
 at that value and the records are not read, and a per-inverter list replaces the verdict of the inverter in each slot it gives
 `true` or `false` for (named `inverter_hybrid_override[<slot>]` in the log), including an inverter you configured by hand, before
 the rule above runs.
@@ -389,7 +390,7 @@ A component counts only while its automatic configuration is on, so with GE Clou
 Enphase, SolaX, Solis, Fox or Growatt in automatic mode, or the Predbat Gateway (unless `gateway_display_only` is set),
 the inverter now sets `inverter_hybrid` - from its model, or for Hanchu its AC-coupled field. GivTCP's automatic configuration (`givtcp_automatic`) is on by
 default, so a GivTCP install now has the switch set from its `Invertor_Type`. A value you set by hand is put
-back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch
+back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch
 yourself - a single value holds it, a per-inverter list stands in for what chosen inverters report.
 
 ### The invert settings
@@ -496,6 +497,27 @@ Growatt does the same, logging `Growatt: discovery configuration matches the pre
 `Warn: Growatt: discovery ...` line per difference. An `export_limit` you set in `apps.yaml` is yours and is an `Info`
 line, and the energy totals are compared by what they count. A hand-written slot whose entities name an inverter's
 serial is taken over; it warns about any other inverter you configured by hand as `GrowattCloud`.
+
+Teslemetry does the same, logging `Teslemetry: discovery configuration matches the previous automatic configuration`
+or a `Warn: Teslemetry: discovery ...` line per difference. A `soc_max`, `battery_rate_max`, `inverter_limit`,
+`export_limit` or `battery_min_soc` you set in `apps.yaml` is yours, as before, and so is `battery_export_permitted`
+now: each is an `Info` line. No Tesla entity names the Powerwall's serial or site id, so a slot you configured by hand
+as `TESLA` is never taken over, even one naming Teslemetry's own `predbat_teslemetry_*` entities. It warns about each:
+Teslemetry drives one site, so that slot is almost certainly the same Powerwall, counted and driven twice until you
+remove it from `apps.yaml`.
+
+Sigenergy does the same, logging `SigenergyAPI: discovery configuration matches the previous automatic configuration`
+or a `Warn: SigenergyAPI: discovery ...` line per difference. Each record counts its system's third-party PV lifetime
+in `pv_today` through `extra_entities`, so `pv_today` is compared by what it counts, in any order. An `export_limit` or
+`battery_min_soc` you set in `apps.yaml` is yours, as before, and is an `Info` line. Sigenergy's entities are named by
+the system id, not a serial, so a slot you configured by hand as `SIG` or `SIGCLOUD` is never taken over, even one
+naming Sigenergy's own entities; it warns about each.
+
+Sunsynk does the same, logging `Sunsynk: discovery configuration matches the previous automatic configuration` or a
+`Warn: Sunsynk: discovery ...` line per difference. As with Growatt, an energy total is bound only when every inverter
+reports it and a rating per inverter, and only what the previous configuration bound is compared. A
+`battery_size_power` you set in `apps.yaml` is yours and is an `Info` line. A hand-written slot whose entities name an
+inverter's serial is taken over; it warns about any other inverter you configured by hand as `SK` or `SunsynkCloud`.
 
 ## What is, and is not, redacted
 
