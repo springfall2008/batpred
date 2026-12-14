@@ -117,3 +117,12 @@ test('the history day reloads when Predbat rebuilds the days, not on every plan 
   assert.deepEqual([...refreshed.deps], [...first.deps])
   assert.notDeepEqual([...rebuilt.deps], [...first.deps])
 })
+
+test('the shown history day reloads on each new plan, so a billing revision of that day is picked up', () => {
+  const states = ['yesterday', '2026-12-05']
+  const first = render(states, () => {}, { plan: { rows: [], timestamp: '2026-12-12T10:00:00+00:00' } })
+  const same = render(states, () => {}, { plan: { rows: [], timestamp: '2026-12-12T10:00:00+00:00' } })
+  const next = render(states, () => {}, { plan: { rows: [], timestamp: '2026-12-12T10:05:00+00:00' } })
+  assert.deepEqual([...same.deps], [...first.deps])
+  assert.notDeepEqual([...next.deps], [...first.deps])
+})

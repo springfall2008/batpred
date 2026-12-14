@@ -59,6 +59,8 @@ export default function PlanPage({
   const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
   // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
   const historyDaysKey = historyDays.join()
+  // A billing revision rebuilds a day in place with the same keys, so also reload the shown day on each new plan, as the classic page does
+  const planTimestamp = plan.timestamp ?? null
 
   useEffect(() => {
     if (!historyDayAvailable) {
@@ -77,7 +79,7 @@ export default function PlanPage({
       .then((data) => { if (!controller.signal.aborted) { setOlderPlan({ day: historyDay, plan: data }); setHistoryStatus(null) } })
       .catch(() => { if (!controller.signal.aborted) setHistoryStatus('error') })
     return () => controller.abort()
-  }, [view, historyDay, retry, historyDayAvailable, historyDaysKey])
+  }, [view, historyDay, retry, historyDayAvailable, historyDaysKey, planTimestamp])
 
   const selectedPlan = view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday'
     ? olderPlan?.day === historyDay ? olderPlan.plan : null : selectPlanView(view, plan, yesterday, baseline)

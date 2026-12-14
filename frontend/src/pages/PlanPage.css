@@ -145,7 +145,7 @@
 }
 
 .plan-history-event {
-  color: #c08000;
+  color: var(--color-warning-text);
 }
 
 .plan-view-empty {
