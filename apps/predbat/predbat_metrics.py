@@ -76,6 +76,7 @@ class PredbatMetrics:
         self.last_update_timestamp = _gauge("predbat_last_update_timestamp", "Timestamp of last update")
         self.config_valid = _gauge("predbat_config_valid", "Configuration is valid (1) or has errors (0)")
         self.config_warnings = _gauge("predbat_config_warnings", "Number of configuration warnings")
+        self.config_errors = {}
 
         # -- Plan --------------------------------------------------------------
         self.plan_valid = _gauge("predbat_plan_valid", "Whether the current plan is valid")
@@ -140,6 +141,12 @@ class PredbatMetrics:
         # names, not just a count, and Prometheus gauges cannot carry that shape.
         self.control_conflicts_events = []
         self.control_conflicts_sustained_controls = []
+
+        # -- Inverter balancing -----------------------------------------------------
+        self.balance_held = _gauge("predbat_balance_held", "Inverters balancing is holding now")
+        self.balance_holds_24h = _gauge("predbat_balance_holds_24h", "Balancing holds taken in the last 24h")
+        self.balance_cross_charges_24h = _gauge("predbat_balance_cross_charges_24h", "Inverters caught cross-charging and held in the last 24h")
+        self.balance_ceilings_learned_24h = _gauge("predbat_balance_ceilings_learned_24h", "Rate ceilings balancing learned in the last 24h")
 
         # -- Control failure monitor ----------------------------------------------
         self.control_failures_24h = _gauge("predbat_control_failures_24h", "Slots where the battery did not follow Predbat's command in the last 24h")
@@ -208,6 +215,7 @@ class PredbatMetrics:
             "last_update_timestamp": _val(self.last_update_timestamp),
             "config_valid": _val(self.config_valid),
             "config_warnings": _val(self.config_warnings),
+            "config_errors": dict(self.config_errors),
             # Plan
             "plan_valid": _val(self.plan_valid),
             "plan_age_minutes": _val(self.plan_age_minutes),
@@ -249,6 +257,11 @@ class PredbatMetrics:
             "control_conflicts_sustained_total": _val(self.control_conflicts_sustained_total),
             "control_conflicts_events": self.control_conflicts_events,
             "control_conflicts_sustained_controls": self.control_conflicts_sustained_controls,
+            # Inverter balancing
+            "balance_held": _val(self.balance_held),
+            "balance_holds_24h": _val(self.balance_holds_24h),
+            "balance_cross_charges_24h": _val(self.balance_cross_charges_24h),
+            "balance_ceilings_learned_24h": _val(self.balance_ceilings_learned_24h),
             # Control failure monitor
             "control_failures_24h": _val(self.control_failures_24h),
             "control_failures_total": _val(self.control_failures_total),

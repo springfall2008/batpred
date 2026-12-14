@@ -23,7 +23,19 @@ from utils import dp2
 
 MARGINAL_EXTRA_KWH_LEVELS = [1, 2, 4, 8]
 MARGINAL_EXTRA_KWH_LEVEL_NAMES = ["low", "med", "high", "ev"]  # Example labels for the extra load levels
-MARGINAL_TIME_OFFSETS = [0, 2 * 60, 4 * 60, 6 * 60, 8 * 60, 10 * 60, 12 * 60]
+MARGINAL_TIME_STEP = 2 * 60  # Minutes between the start of one what-if window and the next
+MARGINAL_WINDOW_MINUTES = 60  # Length of each what-if window the extra load is injected into
+MARGINAL_FORECAST_HOURS_DEFAULT = 12
+# A window 24 hours ahead would share its HH:MM matrix key with the "now" window and overwrite it, so the horizon stops at 23 hours
+MARGINAL_FORECAST_HOURS_MAX = 23
+
+
+def marginal_time_offsets(forecast_hours):
+    """Return the what-if window offsets in minutes from now: every MARGINAL_TIME_STEP up to and including forecast_hours."""
+    return list(range(0, forecast_hours * 60 + 1, MARGINAL_TIME_STEP))
+
+
+MARGINAL_TIME_OFFSETS = marginal_time_offsets(MARGINAL_FORECAST_HOURS_DEFAULT)
 
 
 class Marginal:
@@ -34,6 +46,26 @@ class Marginal:
     best charge/discharge plan. Results are stored in a matrix and published
     to a Home Assistant sensor.
     """
+
+    def get_marginal_forecast_hours(self):
+        """Return marginal_forecast_hours from apps.yaml, clamped to 0..MARGINAL_FORECAST_HOURS_MAX."""
+        hours = self.get_arg("marginal_forecast_hours", MARGINAL_FORECAST_HOURS_DEFAULT)
+        clamped = min(max(hours, 0), MARGINAL_FORECAST_HOURS_MAX)
+        if clamped != hours:
+            self.log("Warn: marginal_forecast_hours {} is outside 0-{} - using {}".format(hours, MARGINAL_FORECAST_HOURS_MAX, clamped))
+        return clamped
+
+    def marginal_offsets_in_plan(self, offsets):
+        """Return the window offsets whose hour of extra load ends inside the recorded plan (end_record).
+
+        run_prediction stops adding up cost at end_record, so load injected after it costs nothing and a
+        window straddling it is only part counted - either would publish a falsely cheap cell. The "now"
+        window is always kept, as the binary sensors read it.
+        """
+        kept = [offset for offset in offsets if offset == 0 or offset + MARGINAL_WINDOW_MINUTES <= self.end_record]
+        if len(kept) < len(offsets):
+            self.log("Marginal costs: plan covers {} minutes (forecast_plan_hours), so only windows up to +{} hours are calculated, not +{} hours".format(self.end_record, kept[-1] // 60, offsets[-1] // 60))
+        return kept
 
     def calculate_marginal_costs(self):
         """Calculate the marginal energy cost matrix.
@@ -71,15 +103,17 @@ class Marginal:
         )
         self.marginal_baseline_metric = baseline_metric
         self.log("Marginal costs baseline metric (no standing charge): {}".format(baseline_metric))
-        # Compute actual wall-clock HH:MM labels for each time offset
-        time_labels = [(self.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in MARGINAL_TIME_OFFSETS]
+        # Window offsets from marginal_forecast_hours, cut to the recorded plan, and the actual wall-clock HH:MM label for each
+        time_offsets = self.marginal_offsets_in_plan(marginal_time_offsets(self.get_marginal_forecast_hours()))
+        time_labels = [(self.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in time_offsets]
+        self.marginal_time_offsets = time_offsets
         self.marginal_time_labels = time_labels
         matrix = {}
         all_costs = []
 
         # Every cell below builds a Prediction that differs from the others only in its load, so the
         # kernel context's load-independent arrays - rates, PV, temperature caps, carbon, car slots
-        # over the whole horizon - are built once here and reused instead of 28 times.
+        # over the whole horizon - are built once here and reused instead of once per cell.
         kernel_static_cache = {}
 
         for extra_kwh in MARGINAL_EXTRA_KWH_LEVELS:
@@ -87,7 +121,7 @@ class Marginal:
             # Convert kWh/hour extra load to kWh per 5-minute step
             extra_per_step = extra_kwh * PREDICT_STEP / 60.0
 
-            for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
+            for idx, offset in enumerate(time_offsets):
                 time_label = time_labels[idx]
 
                 # Copy the load forecast to avoid mutating shared data - it is a flat minute -> kWh
@@ -95,13 +129,24 @@ class Marginal:
                 modified_load = dict(self.load_minutes_step)
 
                 # Inject extra load into the 1-hour window starting at `offset` minutes from now
-                for minute in range(offset, offset + 60, PREDICT_STEP):
+                for minute in range(offset, offset + MARGINAL_WINDOW_MINUTES, PREDICT_STEP):
                     if minute in modified_load:
                         modified_load[minute] += extra_per_step
 
                 # Create a fresh Prediction with the modified load.
                 # No need to include 10% extra load as we only run normal simulations.
-                pred = Prediction(self, self.pv_forecast_minute_step, self.pv_forecast_minute_step, modified_load, modified_load, kernel_static_cache=kernel_static_cache, car_charging_slots=self.car_charging_slots_model())
+                # With the baseline's car slot cancel table, so a slot the plan cancels for an export stays cancelled in
+                # both and the difference is the extra load alone (None, so nothing, with the switch off)
+                pred = Prediction(
+                    self,
+                    self.pv_forecast_minute_step,
+                    self.pv_forecast_minute_step,
+                    modified_load,
+                    modified_load,
+                    kernel_static_cache=kernel_static_cache,
+                    car_charging_slots=self.car_charging_slots_model(),
+                    car_cancel=self.prediction.car_cancel,
+                )
 
                 # Run prediction against the current best charge/discharge plan, no save to HA
                 new_metric = self.marginal_plan_cost(
@@ -129,7 +174,7 @@ class Marginal:
         # Record actual grid import/export rate at each time window
         grid_import = {}
         grid_export = {}
-        for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
+        for idx, offset in enumerate(time_offsets):
             minute = self.minutes_now + offset
             grid_import[time_labels[idx]] = dp2(self.rate_import.get(minute, 0))
             grid_export[time_labels[idx]] = dp2(self.rate_export.get(minute, 0))
