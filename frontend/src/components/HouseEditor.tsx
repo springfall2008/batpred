@@ -88,6 +88,9 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
   const variant = variants.includes(chosenVariant) ? chosenVariant : 'day-house'
   const groups = GROUPS.filter(item => !item.feature || variants.some(name => name.includes(item.feature!)))
   const custom = settings?.images.includes(variant) ?? false
+  // Overview ignores saved positions here (activeHousePositions), so show what it draws instead of editable handles
+  const locked = !custom && (settings?.images.length ?? 0) > 0
+  const shown = locked ? DEFAULT_HOUSE_POSITIONS : draft
   const preview = custom ? `${houseImageUrl(variant)}?v=${imageVersion}` : SCENE_IMAGES[variant]
   const group = groups.find(item => item.name === groupName) ?? groups[0]
 
@@ -105,16 +108,16 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
       </div>
       <div className="house-editor-controls">
         <label>Line <select value={group.name} onChange={event => setGroupName(event.target.value)}>{groups.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}</select></label>
-        <small>Drag the points, or focus one and use the arrow keys (Shift moves further).</small>
+        {!locked && <small>Drag the points, or focus one and use the arrow keys (Shift moves further).</small>}
       </div>
       <div className="house-preview"><img src={preview} alt={`${describeVariant(variant)}, ${custom ? 'custom image' : 'original artwork'}`} /><svg ref={svgRef} viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-label="Line position editor" onPointerMove={movePoint} onPointerUp={() => { dragging.current = null }} onPointerCancel={() => { dragging.current = null }}>
-        {group.keys.length > 1 && <polyline points={group.keys.map(key => `${draft[key].x},${draft[key].y}`).join(' ')} />}
+        {group.keys.length > 1 && <polyline points={group.keys.map(key => `${shown[key].x},${shown[key].y}`).join(' ')} />}
         {group.keys.map((key, index) => <g key={key}>
-          <circle cx={draft[key].x} cy={draft[key].y} r="18" tabIndex={0} role="button" aria-label={`${group.name} ${group.keys.length === 1 ? 'endpoint' : ['start', 'bend', 'end'][index]}, position ${draft[key].x}, ${draft[key].y}`} onKeyDown={event => keyboardMove(event, key)} onPointerDown={event => { dragging.current = key; event.currentTarget.setPointerCapture(event.pointerId); event.preventDefault() }} />
-          <text x={draft[key].x} y={draft[key].y - 28} textAnchor="middle" aria-hidden="true">{group.keys.length === 1 ? 'Endpoint' : ['Start', 'Bend', 'End'][index]}</text>
+          {locked ? <circle className="is-locked" cx={shown[key].x} cy={shown[key].y} r="12" /> : <circle cx={draft[key].x} cy={draft[key].y} r="18" tabIndex={0} role="button" aria-label={`${group.name} ${group.keys.length === 1 ? 'endpoint' : ['start', 'bend', 'end'][index]}, position ${draft[key].x}, ${draft[key].y}`} onKeyDown={event => keyboardMove(event, key)} onPointerDown={event => { dragging.current = key; event.currentTarget.setPointerCapture(event.pointerId); event.preventDefault() }} />}
+          <text x={shown[key].x} y={shown[key].y - 28} textAnchor="middle" aria-hidden="true">{group.keys.length === 1 ? 'Endpoint' : ['Start', 'Bend', 'End'][index]}</text>
         </g>)}
       </svg></div>
-      {!custom && settings.images.length > 0 && <p className="house-preview-note">Overview uses the original line positions for this variation while any custom image is uploaded.</p>}
+      {locked && <p className="house-preview-note">Overview uses the original line positions for this variation while any custom image is uploaded. Upload an image for it, or choose a variation with one, to adjust the lines.</p>}
       <div className="theme-actions"><span role="status">{dirty ? 'Unsaved position changes' : 'Positions saved'}</span>
         <button type="button" disabled={busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: null }) }, true)}>Reset positions</button>
         <button type="button" disabled={!dirty || busy} onClick={() => setDraft(clonePositions(savedPositions))}>Cancel</button>
