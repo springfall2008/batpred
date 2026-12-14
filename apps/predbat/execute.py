@@ -614,8 +614,8 @@ class Execute:
         # limit of 0 (inverter_limit_charge/_discharge), and a balancer hold. A rate of 0 on its own still lets
         # the battery trickle charge or discharge at a few hundred W, only a pause stops it. Merging the three into
         # one write means they cannot undo each other. Nothing is written for an inverter with no timed pause, or
-        # where Predbat is not controlling the charge and export windows (Monitor, Control SoC only) and the plan
-        # did not ask for a pause.
+        # where Predbat is not controlling the charge and export windows (Monitor, Control SoC only) and nothing
+        # asked for a pause - except to release a pause Predbat itself wrote there, see below.
         # battery_rate_max_charge / _discharge are the inverter's hardware maximum, reduced by inverter_limit_charge /
         # inverter_limit_discharge (apps.yaml or the manual API, see Inverter.refresh_config()). An inverter's own
         # maximum is never 0, so a value of 0 here means the user has set a limit of 0 to stop that direction.
@@ -628,8 +628,21 @@ class Execute:
         balance_pause_discharge = reset_rates and balance_pause_discharge
         pause_charge = bool(intent.get("pause_charge", False)) or limit_pause_charge or balance_pause_charge
         pause_discharge = bool(intent.get("pause_discharge", False)) or limit_pause_discharge or balance_pause_discharge
-        if reset_rates or pause_charge or pause_discharge:
+        if reset_rates:
+            # Predbat controls the windows, so the pause is written every cycle and releases itself
             inverter.adjust_pause_mode(pause_charge=pause_charge, pause_discharge=pause_discharge)
+            inverter.pause_held_unmanaged = False
+        elif pause_charge or pause_discharge:
+            # Monitor or Control SoC only, and the plan asked for a pause (Freeze Export during Demand)
+            inverter.adjust_pause_mode(pause_charge=pause_charge, pause_discharge=pause_discharge)
+            inverter.pause_held_unmanaged = True
+        elif getattr(inverter, "pause_held_unmanaged", False):
+            # Monitor or Control SoC only, and nothing asks for the pause Predbat wrote last time: release it once.
+            # Only a pause Predbat wrote is released, so one the user set by hand is left alone. The flag is not kept
+            # across a restart, so a pause held then is left until something else writes the pause mode.
+            self.log("Inverter {} releasing the pause it set while not controlling the charge and export windows".format(inverter.id))
+            inverter.adjust_pause_mode()
+            inverter.pause_held_unmanaged = False
 
         # The rate this inverter was actually asked for, after balancing - what the control-failure
         # monitor judges measured power against. None when nothing was written (Monitor mode).
