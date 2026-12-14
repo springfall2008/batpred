@@ -3121,7 +3121,6 @@ class Output:
             if self.fatal_error_reported or (self.fatal_error and not fatal):
                 return
             if fatal:
-                self.fatal_error_reported = True
                 self.log(message)
             if not extra:
                 extra = ""
@@ -3150,7 +3149,8 @@ class Output:
                     pass
                 else:
                     notify_message = f"{self.prefix.capitalize()} status change to: {message}{extra}"
-                    self.previous_status = message
+                    if not fatal:
+                        self.previous_status = message
 
             error_count = self.get_state_wrapper(self.prefix + ".status", attribute="error_count", default=0)
             try:
@@ -3194,6 +3194,12 @@ class Output:
                     "run_state": self.status_run_state or "",
                 },
             )
+
+            if fatal:
+                # A raised state write must leave the shutdown fallback able to retry.
+                self.fatal_error_reported = True
+                if notify_message:
+                    self.previous_status = message
 
             if had_errors:
                 self.log("Warn: record_status {}".format(message + extra))
