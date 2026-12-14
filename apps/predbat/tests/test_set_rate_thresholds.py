@@ -1105,7 +1105,7 @@ def _check_car_plan_call_sites(my_predbat, averages):
     tariff, so car 0 must be handed the 7p windows only and car 1 the 7p and 20p bands (GH#6428).
     """
     failed = False
-    car_fields = ("car_charging_planned", "car_charging_now", "car_charging_slots", "car_charging_now_slots", "car_charging_soc", "car_charging_limit", "car_charging_battery_size", "car_charging_plan_smart", "car_charging_exclusive", "car_charging_limit_model", "car_charging_plan_time")
+    car_fields = ("car_charging_planned", "car_charging_now", "car_charging_slots", "car_charging_now_slots", "car_charging_soc", "car_charging_limit", "car_charging_battery_size", "car_charging_plan_smart", "car_charging_exclusive", "car_charging_limit_model", "car_charging_plan_time", "car_charging_plan_enable")
     saved = {field: copy.copy(getattr(my_predbat, field)) for field in car_fields}
     seen = {}
 
@@ -1128,6 +1128,7 @@ def _check_car_plan_call_sites(my_predbat, averages):
             my_predbat.car_charging_battery_size = [100.0, 100.0]
             my_predbat.car_charging_plan_smart = [True, True]
             my_predbat.car_charging_plan_time = ["07:00:00", "07:00:00"]
+            my_predbat.car_charging_plan_enable = [True, True]
             if site == "fetch_sensor_data_car_planning":
                 my_predbat.fetch_sensor_data_car_planning()
             else:

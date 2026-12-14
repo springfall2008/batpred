@@ -45,6 +45,8 @@ class _FakePredbat:
 
     # The real helper, so fetch_rates() trims a pre-saving snapshot exactly as the live path does
     pre_saving_for_session_minutes = Fetch.pre_saving_for_session_minutes
+    # The real helper, so recompute_car_charging() picks each car's windows exactly as the live path does (#6428)
+    car_low_rate_windows = Fetch.car_low_rate_windows
 
     def __init__(self):
         """Initialise stub with representative hardware defaults."""
@@ -67,6 +69,8 @@ class _FakePredbat:
         # As PredBat.__init__ sets them - fetch_rates() puts the live values back for a side left on the live rates
         self.rate_min_base = 0
         self.rate_max_base = 0
+        # As PredBat.reset() sets it - no per-car windows, so car_low_rate_windows() falls back to low_rates_tariff
+        self.low_rates_tariff_car = []
 
     def log(self, msg):
         """Discard log messages."""
