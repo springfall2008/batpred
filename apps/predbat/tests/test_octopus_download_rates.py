@@ -35,10 +35,14 @@ def test_octopus_download_rates(my_predbat):
     15. download_octopus_rates_func - ReadTimeout (#5743)
     16. download_octopus_rates - ReadTimeout on every retry falls back to stale cache (#5743)
     17. download_octopus_rates_func - empty standard-unit-rates on an IOG product uses day/night rates (#4921)
-    18. download_octopus_rates_func - empty standard-unit-rates on Economy 7 uses the UTC night window (#4921)
+    18. download_octopus_rates_func - Economy 7 standard-unit-rates answering HTTP 400 "day and night rates" uses the UTC night window (#4921)
+    18b. download_octopus_rates_func - Economy 7 standard-unit-rates answering 200 with no results also uses the UTC night window (#4921)
+    18c. download_octopus_rates_func - an unrelated HTTP 400 stays a failed download, with no day/night fetch (#4921)
     19. download_octopus_rates_func - empty standard-unit-rates and no day/night rates stays empty (#4921)
     20. download_octopus_rates_func - IOG day/night fallback keeps its window on local time during BST (#4921)
     21. download_octopus_rates_func - Economy 7 day/night fallback keeps its window on UTC during BST (#4921)
+    22. download_octopus_rates_func - an announced day/night price change applies from its valid_from date (#4921)
+    23. download_octopus_rates_func - an announced change dated 00:00 splits the IOG 23:30-05:30 night window (#4921)
     """
     print("\n=== Test Octopus download_octopus_rates ===")
     failed = False
