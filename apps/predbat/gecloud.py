@@ -1343,7 +1343,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             coordinator = self.restart_group_coordinator(self.devices_dict)
             if coordinator:
                 self.publish_group_restart()
-                if service == "turn_on" and entity_id == self.group_restart_entity(coordinator):
+                if service == "turn_on" and entity_id.lower() == self.group_restart_entity(coordinator):
                     await self.restart_inverter_group()
             return
         if await self.charger_control_guest_event(entity_id, service):
@@ -3119,7 +3119,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         if coordinator:
             entities.pop("inverter_restart", None)
             if index == 0:
-                control("inverter_restart", "switch", coordinator, GE_CLOUD_GROUP_RESTART)
+                # The lowercase id it is published under, as async_automatic_config binds it: a press is looped back to this
+                # component only when the bound id matches a published one exactly
+                entities["inverter_restart"] = {"entity_id": self.group_restart_entity(coordinator), "access": "rw"}
 
         for setting in GE_CLOUD_DUMMIED_SETTINGS[inverter_type]:
             entities.pop(setting, None)
@@ -4771,7 +4773,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         return None
 
     def group_restart_entity(self, coordinator):
-        """The switch that restarts every battery inverter behind this coordinator."""
+        """The switch that restarts every battery inverter behind this coordinator, lowercase as published and as bound in both async_automatic_config and the discovery record."""
         return "switch.{}_gecloud_{}_{}".format(self.prefix, coordinator, GE_CLOUD_GROUP_RESTART).lower()
 
     def publish_group_restart(self):

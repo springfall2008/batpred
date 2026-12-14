@@ -470,6 +470,7 @@ def test_ge_cloud(my_predbat=None):
         ("discovery_record_clock_format", _test_discovery_record_clock_format_is_true, "inverter_time format parses the published sensor"),
         ("inverter_restart_binding", _test_inverter_restart_binding, "inverter_restart is bound only where Restart Inverter is reported"),
         ("group_restart_binding_ems", _test_group_restart_binding_ems, "behind an EMS inverter 0 is bound to the restart-all switch"),
+        ("group_restart_binding_uppercase", _test_group_restart_binding_uppercase_serial, "an uppercase EMS serial binds, publishes and presses one lowercase restart-all switch"),
         ("group_restart_binding_gateway", _test_group_restart_binding_gateway, "behind a Gateway the logical inverter is bound to the restart-all switch"),
         ("group_restart_ems_writes", _test_group_restart_ems_writes_each_inverter, "the restart-all switch restarts every battery inverter behind the EMS"),
         ("group_restart_gateway_fetch", _test_group_restart_gateway_fetches_register, "behind a Gateway each battery's Restart Inverter setting is fetched"),
@@ -8627,6 +8628,26 @@ def _test_group_restart_binding_ems(my_predbat):
     assert records[0]["entities"]["inverter_restart"] == {"entity_id": group, "access": "rw"}, records[0]["entities"].get("inverter_restart")
     assert "inverter_restart" not in records[1]["entities"], records[1]["entities"].get("inverter_restart")
     print("PASS: an EMS site binds inverter 0 to the restart-all switch")
+    return 0
+
+
+def _test_group_restart_binding_uppercase_serial(my_predbat):
+    """With a real, uppercase EMS serial the discovery record, the legacy binding and the published switch all name the same lowercase entity, and a press on it in either case restarts the group."""
+    devices = {"ems": "EM2243G001", "gateway": None, "battery": ["SA2243G277", "SA2243G278"], "pv": [], "battery_meters": {}}
+    restart = dict(GEC_FULL_REGISTERS, reg99=RESTART_REGISTER)
+    ge = _record_component(devices, {"SA2243G277": restart, "SA2243G278": dict(restart)})
+    group = "switch.predbat_gecloud_em2243g001_restart_all_inverters"
+    assert ge._legacy_bindings(ge.devices_dict)["inverter_restart"] == [group, None], ge._legacy_bindings(ge.devices_dict)["inverter_restart"]
+    records = validated_inverters(ge.build_discovery())
+    assert records[0]["entities"]["inverter_restart"] == {"entity_id": group, "access": "rw"}, records[0]["entities"].get("inverter_restart")
+    settings = {"SA2243G277": {"reg99": dict(RESTART_REGISTER, value=False)}, "SA2243G278": {"reg99": dict(RESTART_REGISTER, value=False)}, "EM2243G001": {}}
+    ge = _group_restart_component(devices, settings)
+    run_async(ge.switch_event(group, "turn_on"))
+    assert group in ge.dashboard_items, "published under another id: {}".format(list(ge.dashboard_items))
+    assert ge.writes_sent == [("SA2243G277", "reg99", "100"), ("SA2243G278", "reg99", "100")], ge.writes_sent
+    run_async(ge.switch_event("switch.predbat_gecloud_EM2243G001_restart_all_inverters", "turn_on"))
+    assert len(ge.writes_sent) == 4, "a press under the serial's own case did not restart: {}".format(ge.writes_sent)
+    print("PASS: an uppercase EMS serial binds, publishes and presses one lowercase restart-all switch")
     return 0
 
 

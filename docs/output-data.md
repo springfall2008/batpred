@@ -792,6 +792,10 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
 The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
 
+When **switch.predbat_inverter_auto_restart** is On, repeated control failures can make Predbat restart the inverter itself, see [Restarting the inverter](apps-yaml-advanced.md#restarting-the-inverter). Its history is published as:
+
+- **predbat.inverter_restarts** - the lifetime count of inverter restarts Predbat has asked for (`state_class: total_increasing`). The `last_restart` attribute gives, per inverter, when it was last restarted and `gave_up` when Predbat stopped restarting it because the failures came back after a restart, both as Unix timestamps. Predbat reads this entity back when it starts, so restarting Predbat cannot restart an inverter twice in a day. It first appears after the first restart, and nothing is restarted in read-only mode.
+
 ## Inverter balancing data
 
 With two or more inverters, Predbat publishes what [inverter balancing](customisation.md#balance-inverters) is doing each time it runs. That is once a minute while it is switched on, and with each plan run otherwise. There is no sensor for a single inverter.
