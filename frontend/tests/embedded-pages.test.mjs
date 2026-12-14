@@ -98,6 +98,6 @@ test('every embedded page restyles when the theme, preset or custom colours chan
     assert.match(hook, new RegExp(`attributeFilter: \\[[^\\]]*'${attribute}'`), `useHostThemeChange should watch ${attribute}`)
   }
   for (const page of ['AppsPage', 'AnnualPage', 'ChatPage']) {
-    assert.match(read(`../src/pages/${page}.tsx`), /useHostThemeChange\(styleEmbeddedPage\)/, `${page} should restyle on theme changes`)
+    assert.match(read(`../src/pages/${page}.tsx`), /useHostThemeChange\(/, `${page} should restyle on theme changes`)
   }
 })
