@@ -168,7 +168,7 @@ on top of the import rate. It is for installations where grid charging costs mor
 In that case every kWh charged from the grid loses the subsidy on the energy that does not come back out, so the cost is roughly (1 - round trip efficiency) x the subsidy per kWh,
 e.g. (1 - 0.91) x 45p = 4.05p.
 
-Unlike **metric_battery_cycle** it only applies to grid import that ends up in the battery: charging from solar, discharging, and grid import that supplies the house are not affected.
+Unlike **metric_battery_cycle** it only applies to grid import that ends up in the battery while Predbat force charges it: charging from solar, discharging, and grid import that supplies the house are not affected.
 It is a real cost, so unlike the cycle cost it is included in Predbat's cost predictions. It also raises the value of energy left in the battery at the end of the plan,
 as refilling it from the grid would cost the same extra, but never above what that energy can save by avoiding imports (the existing cap on the battery value).
 The default is 0p per kWh, which leaves Predbat's behaviour unchanged.

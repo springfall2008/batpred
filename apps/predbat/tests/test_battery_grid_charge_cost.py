@@ -158,6 +158,26 @@ def check_grid_charge_dispatch_gone(my_predbat, common):
     return failed
 
 
+def check_grid_charge_eco_surplus(my_predbat, common):
+    """ECO charging from surplus PV carries no grid charge cost, on hybrid and AC-coupled. Returns True on failure.
+
+    1 kW of PV against a 0.5 kW house load, no charge window and a battery that never fills: the battery
+    takes the whole 0.5 kW surplus all day (below its 1 kW charge rate). That is where the AC-coupled ECO
+    model shows an import of the conversion loss while the battery charges (#6761). The cost only counts in
+    forced-charge steps, the only ones in which the battery charges from the grid, so that import carries none.
+    """
+    eco = dict(common, battery_size=100.0, charge=0)
+    failed = False
+    for name, hybrid in (("eco_surplus_hybrid", True), ("eco_surplus_ac_coupled", False)):
+        _, _, soc = run_grid_charge_scenario(my_predbat, 0.0, load_amount=0.5, pv_amount=1.0, hybrid=hybrid, **eco)
+        if soc <= 1.0:
+            # Guard: the battery must really charge from the surplus, or a zero cost proves nothing
+            print("ERROR: {}: the battery only reached {} kWh".format(name, round(soc, 4)))
+            failed = True
+        failed |= check_grid_charge_delta(my_predbat, name, 0.0, load_amount=0.5, pv_amount=1.0, hybrid=hybrid, **eco)
+    return failed
+
+
 def run_grid_charge_simulation_tests(my_predbat, prediction_kernel):
     """The simulation charges the cost on grid energy into the battery only. Returns True on failure."""
     print("**** Running battery grid charge cost simulation tests{} ****".format(" (C++ prediction kernel)" if prediction_kernel else ""))
@@ -198,6 +218,11 @@ def run_grid_charge_simulation_tests(my_predbat, prediction_kernel):
     # No charge window, battery discharging to the house: no grid charging, no cost
     discharge = dict(common, battery_soc=10.0, charge=0)
     failed |= check_grid_charge_delta(my_predbat, "discharge_only", 0.0, load_amount=0.5, pv_amount=0.0, hybrid=True, **discharge)
+
+    # No charge window, battery charging from surplus PV in ECO: the battery never charges from the grid outside
+    # a forced charge, so there is no cost - even where the ECO model shows an import while it charges (#6761,
+    # the AC-coupled conversion loss), which must not be read as grid energy into the battery
+    failed |= check_grid_charge_eco_surplus(my_predbat, common)
 
     my_predbat.metric_battery_grid_charge_cost = 0.0
     my_predbat.prediction_kernel_enable = False

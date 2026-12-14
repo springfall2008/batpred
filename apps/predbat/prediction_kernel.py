@@ -41,7 +41,7 @@ KERNEL_ABI_VERSION = 16
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-# Parity 26: main's parity 25 plus metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery.
+# Parity 26: main's parity 25 plus metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
 KERNEL_PARITY_REVISION = 26
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)

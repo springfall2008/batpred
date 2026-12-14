@@ -1537,10 +1537,12 @@ class Prediction(PredictionBatch):
                 if car_gone_kwh:
                     # The car's share of the import is paid at its own rate, not the worst-case rate
                     metric -= min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh)
-                if battery_grid_charge_cost:
+                if battery_grid_charge_cost and force_charging:
                     # Extra cost on grid energy that ends up in the battery, e.g. generation subsidy lost when a
                     # generation meter counts grid charging as negative generation. Only the import that covers
                     # the battery's AC charge demand counts: PV serves the house first, a gone car is met by the grid.
+                    # Only forced-charge steps count: in ECO the battery never charges from the grid, so an import
+                    # while it charges there is the AC-coupled conversion loss (#6761), not grid energy into it.
                     grid_to_battery = min(diff - car_gone_kwh, -(battery_draw + pv_dc) * inverter_loss_recp)
                     if grid_to_battery > 0:
                         metric += battery_grid_charge_cost * grid_to_battery

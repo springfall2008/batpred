@@ -95,7 +95,7 @@
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 // Parity 26: main's parity 25 plus metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
-// charge demand (lost generation subsidy and the like), after a gone car's share of the import.
+// charge demand (lost generation subsidy and the like), after a gone car's share of the import, in forced-charge steps only.
 #define PK_PARITY_REVISION 26
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
@@ -1767,8 +1767,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 // The car's share of the import is paid at its own rate, not the worst-case rate
                 metric -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
             }
-            if (battery_grid_charge_cost != 0.0) {
-                // Extra cost on grid energy that ends up in the battery - prediction.py battery_grid_charge_cost
+            if (battery_grid_charge_cost != 0.0 && force_charging) {
+                // Extra cost on grid energy that ends up in the battery - prediction.py battery_grid_charge_cost.
+                // Only forced-charge steps count: an ECO import while the battery charges is not grid energy into it (#6761).
                 const double grid_to_battery = std::min(diff - car_gone_kwh, -(battery_draw + pv_dc) * inverter_loss_recp);
                 if (grid_to_battery > 0) {
                     metric += battery_grid_charge_cost * grid_to_battery;
