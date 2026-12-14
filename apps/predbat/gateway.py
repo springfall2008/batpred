@@ -213,6 +213,11 @@ GIVENERGY_RATE_STEP_PERCENT_OF_CAPACITY = 1
 # What the hub's model name carries for a GivEnergy 3-phase unit, lower case
 GIVENERGY_3PH_MODEL_TOKEN = "3ph"
 GIVENERGY_INVERTER_TYPES = (pb.INVERTER_TYPE_GIVENERGY, pb.INVERTER_TYPE_GIVENERGY_EMS, pb.INVERTER_TYPE_GIVENERGY_GATEWAY)
+# GivEnergy holding register 163 ("Reset to factory / Restart Inverter"): 100 restarts the inverter, 1 is a FACTORY RESET.
+# Only ever written with GIVENERGY_RESTART_VALUE, by _send_inverter_restart(), and only to a single-phase battery inverter
+# (_supports_restart()): the 3-phase units use a different register map and a coordinator is not a battery inverter.
+GIVENERGY_RESTART_REGISTER = 163
+GIVENERGY_RESTART_VALUE = 100
 # Coordinators: a Plant EMS or a GivEnergy Gateway manages battery inverters and has no battery of its own
 GATEWAY_COORDINATOR_TYPES = (pb.INVERTER_TYPE_GIVENERGY_EMS, pb.INVERTER_TYPE_GIVENERGY_GATEWAY)
 # INVERTER_DEF["GWMQTT"]'s behaviour, stated in every discovery record so the record alone rebuilds the row
@@ -286,6 +291,7 @@ GATEWAY_ATTRIBUTE_TABLE = {
     "target_soc": {"friendly_name": "Target SOC", "icon": "mdi:battery-arrow-up", "unit_of_measurement": "%", "min": 0, "max": 100, "step": 1},
     # Schedule selects (HH:MM:SS options)
     "schedule_write": {"friendly_name": "Schedule Write", "icon": "mdi:calendar-sync"},
+    "restart_inverter": {"friendly_name": "Restart Inverter", "icon": "mdi:restart"},
     "charge_slot1_start": {"friendly_name": "Charge Slot 1 Start", "icon": "mdi:clock-start", "options": _GATEWAY_OPTIONS_TIME},
     "charge_slot1_end": {"friendly_name": "Charge Slot 1 End", "icon": "mdi:clock-end", "options": _GATEWAY_OPTIONS_TIME},
     "discharge_slot1_start": {"friendly_name": "Discharge Slot 1 Start", "icon": "mdi:clock-start", "options": _GATEWAY_OPTIONS_TIME},
@@ -1777,6 +1783,9 @@ class GatewayMQTT(ComponentBase):
             self.dashboard_item(f"select.{pfx}_{name}", self._hhmm_to_time_str(hhmm), attributes=self._slot_attributes(name, inv.type), app="gateway")
         # Pressed (turned on) by Predbat once it has written the slot selects: sends what is staged
         self.dashboard_item(f"switch.{pfx}_schedule_write", "off", attributes=GATEWAY_ATTRIBUTE_TABLE.get("schedule_write", {}), app="gateway")
+        # Turned on by Predbat (inverter_auto_restart) to restart the inverter: an action, so it always reads off
+        if self._supports_restart(inv):
+            self.dashboard_item(f"switch.{pfx}_restart_inverter", "off", attributes=GATEWAY_ATTRIBUTE_TABLE.get("restart_inverter", {}), app="gateway")
 
         # Inverter time (from GatewayStatus timestamp for clock drift detection)
         if self._last_status and self._last_status.timestamp:
@@ -2358,6 +2367,8 @@ class GatewayMQTT(ComponentBase):
         }
         if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh"):
             entities["soc_max"] = sensor("battery_capacity", "kWh")
+        if self._supports_restart(inv):
+            entities["inverter_restart"] = control("switch", "restart_inverter")
         if index == 0 or not (self.gateway_shared_ct or self.gateway_integrate_power):
             for setting in ("import_today", "export_today", "load_today"):
                 entities[setting] = sensor(setting, "kWh")
@@ -2764,6 +2775,8 @@ class GatewayMQTT(ComponentBase):
         bound["scheduled_charge_enable"] = per_inverter("switch", "charge_enabled")
         bound["scheduled_discharge_enable"] = per_inverter("switch", "discharge_enabled")
         bound["schedule_write_button"] = per_inverter("switch", "schedule_write")
+        restart = [f"switch.{base}_restart_inverter" if self._supports_restart(inv) else None for inv, base in zip(inverters, bases)]
+        bound["inverter_restart"] = restart if any(restart) else None
         bound["export_limit"] = per_inverter("sensor", "export_limit_w")
         bound["inverter_limit"] = per_inverter("sensor", "inverter_rate_max")
 
@@ -3627,6 +3640,56 @@ class GatewayMQTT(ComponentBase):
         """Return the cumulative error count (decode failures, MQTT disconnects, publish failures)."""
         return self._error_count
 
+    @staticmethod
+    def _supports_restart(inv):
+        """Whether the hub can restart this unit: a single-phase GivEnergy battery inverter, where holding register 163 = 100 is a restart."""
+        if inv is None or inv.type != pb.INVERTER_TYPE_GIVENERGY:
+            return False
+        return GIVENERGY_3PH_MODEL_TOKEN not in (inv.model or "").lower()
+
+    def _unit_by_serial(self, serial):
+        """The hub's latest status entry for the inverter *serial*, or one rebuilt from its discovery record; None when neither is known."""
+        units = {inv.serial: inv for inv in self._last_status.inverters} if self._last_status is not None else {}
+        return self._discovery_unit(serial, units)
+
+    @writes
+    async def _send_inverter_restart(self, serial):
+        """Restart one inverter through the hub by writing GIVENERGY_RESTART_VALUE to GIVENERGY_RESTART_REGISTER.
+
+        Sent once and straight to the command topic, never through the command journal: the journal resends a
+        command it has no acknowledgement for, and a restart never acknowledges cleanly - the inverter reboots
+        before it answers, so the hub reports the write as failed and the dongle drops off for a few minutes.
+        Whether the restart worked is judged afterwards from the battery, not from the ack.
+
+        Returns:
+            True when the command was published, False when it was not sent (not a restartable unit, read-only
+            mode, display mode, not connected, or the publish failed).
+        """
+        inv = self._unit_by_serial(serial)
+        if not self._supports_restart(inv):
+            self.log(f"Warn: GatewayMQTT: not restarting inverter {serial}: only a single-phase GivEnergy inverter can be restarted through the Hub")
+            return False
+        # The live read-only override (the same check the EV control uses), falling back to config during startup
+        if self._ev_control_read_only():
+            self.log(f"Warn: GatewayMQTT: not restarting inverter {serial}: Predbat is in read-only mode")
+            return False
+        if self.gateway_display_only or not (self._mqtt_client and self._mqtt_connected):
+            self.log(f"Warn: GatewayMQTT: Not connected — cannot restart inverter {serial}")
+            return False
+        payload = {
+            "command": "write_register",
+            "command_id": "PBAT" + str(self._next_command_id()),
+            "address": GIVENERGY_RESTART_REGISTER,
+            "value": GIVENERGY_RESTART_VALUE,
+            "serial": serial,
+        }
+        self.log(f"Warn: GatewayMQTT: restarting inverter {serial} (holding register {GIVENERGY_RESTART_REGISTER} = {GIVENERGY_RESTART_VALUE}); expect the Hub to report the write as failed and the inverter to drop off for a few minutes")
+        try:
+            return await self._publish_raw(self.topic_command, json.dumps(payload).encode())
+        except Exception as e:
+            self.log(f"Warn: GatewayMQTT: Failed to publish the restart for inverter {serial}: {e}")
+            return False
+
     def _serial_from_entity_id(self, entity_id):
         """Extract the full inverter serial from a gateway entity_id.
 
@@ -3843,6 +3906,12 @@ class GatewayMQTT(ComponentBase):
             self.dashboard_item(entity_id, "off", attributes=GATEWAY_ATTRIBUTE_TABLE.get("schedule_write", {}), app="gateway")
             if is_on:
                 await self._start_commit(serial)
+            return
+        if entity_id.endswith("_restart_inverter"):
+            # An action, not a state: it reads off again straight away and turning it off does nothing
+            self.dashboard_item(entity_id, "off", attributes=GATEWAY_ATTRIBUTE_TABLE.get("restart_inverter", {}), app="gateway")
+            if is_on:
+                await self._send_inverter_restart(serial)
             return
         side = "charge" if "_charge_enabled" in entity_id else "discharge" if "_discharge_enabled" in entity_id else None
         if side is None:
