@@ -54,7 +54,7 @@ If your house load is unusually low in the Predbat plan, then its often due to P
 - Are your **load_today**, **import_today**, **export_today** and **pv_today** entries in `apps.yaml` correctly configured and pointing to the right inverter/Home Assistant entities?
 - Check the history of these entities, are there gaps in them or do the entities go down during the day rather than continually increment - these need to be resolved if they do not increment continually over the day and reset at midnight.
 - Have you accidentally used a power sensor (W or kW) rather than a daily energy sensor (Wh or kWh)?
-- In the logfile do you see car/iBoost energy being excluded, e.g. "Today's predicted so far 19.0kWh with 3.2kWh car/iBoost excluded"?
+- In the logfile do you see car/iBoost energy being excluded, e.g. "Today's predicted so far 19.0kWh with 3.2kWh car/iBoost/excluded load removed"? That figure includes any **load_exclude_energy** loads.
 - If energy is being excluded and you have an EV/iBoost, have you configured the correct **car_charging_energy** energy sensor(s) to [filter car charging energy](car-charging.md#filtering-car-charging-energy-from-house-load) in `apps.yaml`?
 - Are the sensors in [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), if you have set it, the right ones? Everything they record is taken out of the house load.
 - Do these sensors increment over the day or are there gaps or resets back to zero during the day?  Use a daily utility meter to wrap around your EV charger sensor to provide Predbat with a sensor that doesn't do this.

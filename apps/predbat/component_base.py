@@ -367,50 +367,60 @@ class ComponentBase(ABC):
 
     def note_car_energy_dropped(self, raw_value, value):
         """
-        Warn when a charger integration replaces a car_charging_energy list longer than the chargers it found (#6769).
+        Warn when a charger integration replaces a car_charging_energy list that held more than chargers (#6769).
 
         Before load_exclude_energy, other loads (a heat pump, a hot water tank) were listed in car_charging_energy
         to take them out of the load history. A charger integration replaces the whole list with its own
         chargers, so those loads silently go back into the forecast, and the usual note - remove the apps.yaml
-        entry - is the wrong advice. More entries than chargers found means something besides a charger was
-        listed, so this names the entries no longer used and points at load_exclude_energy. An re: pattern
-        that matches one of the found chargers is counted as that charger. Returns whether it warned, so the
-        caller gives the usual note otherwise.
+        entry - is the wrong advice.
+
+        It counts: each apps.yaml entry that is one of the chargers found, literally or as an re: pattern matching
+        it (whole-name, as resolve_arg_re() matches), covers that charger. An entry that matches none might still
+        be a charger under an old name, standing in for one the list does not cover, but there can only be as many
+        of those as uncovered chargers. More unmatched entries than that means something besides a charger was
+        listed, so this names the unmatched entries and points at load_exclude_energy. Returns whether it warned,
+        so the caller gives the usual note otherwise. It warns even when Fetch has already given its num_cars
+        message, which said the entries were still removed: a charger found later has since made that untrue.
         """
         raw_list = raw_value if isinstance(raw_value, list) else [raw_value]
         value_list = value if isinstance(value, list) else [value]
         raw_list = [entry for entry in raw_list if entry]
-        if len(raw_list) <= len(value_list):
-            return False
+        found = [entity for entity in value_list if isinstance(entity, str)]
 
-        def replaced_by_charger(entry):
-            """Whether this apps.yaml entry is one of the chargers auto-discovery found, literally or as an re: pattern."""
-            if entry in value_list:
-                return True
-            if isinstance(entry, str) and entry.startswith("re:"):
+        def chargers_matched(entry):
+            """The chargers auto-discovery found that this apps.yaml entry names, literally or as an re: pattern."""
+            if not isinstance(entry, str):
+                return []
+            if entry.startswith("re:"):
                 try:
-                    return any(isinstance(found, str) and re.match(entry[3:], found) for found in value_list)
+                    return [entity for entity in found if re.fullmatch(entry[3:], entity)]
                 except re.error:
-                    return False
-            return False
+                    return []
+            return [entity for entity in found if entity == entry]
 
-        dropped = [entry for entry in raw_list if not replaced_by_charger(entry)]
-        if not dropped:
+        covered = set()
+        unmatched = []
+        for entry in raw_list:
+            matched = chargers_matched(entry)
+            if matched:
+                covered.update(matched)
+            else:
+                unmatched.append(entry)
+        if len(unmatched) <= len(found) - len(covered):
             return False
         self.log(
-            "Warn: apps.yaml lists {} car_charging_energy entries but auto-discovery found {} {} and is using {} instead, so {} {} no longer removed from the load history. "
+            "Warn: auto-discovery has replaced car_charging_energy with {} ({} {}), so {} from your apps.yaml {} no longer removed from the load history. "
             "If {} (a heat pump or hot water tank, say), move {} to load_exclude_energy".format(
-                len(raw_list),
-                len(value_list),
-                "charger" if len(value_list) == 1 else "chargers",
                 value,
-                dropped,
-                "is" if len(dropped) == 1 else "are",
-                "it is not an EV charger" if len(dropped) == 1 else "they are not EV chargers",
-                "it" if len(dropped) == 1 else "them",
+                len(found),
+                "charger" if len(found) == 1 else "chargers",
+                unmatched,
+                "is" if len(unmatched) == 1 else "are",
+                "it is not an EV charger" if len(unmatched) == 1 else "they are not EV chargers",
+                "it" if len(unmatched) == 1 else "them",
             )
         )
-        # The num_cars check in Fetch would otherwise say much the same about the user's list
+        # The num_cars message in Fetch would otherwise say much the same about the user's list
         self.base.car_charging_energy_extra_warned = True
         return True
 

@@ -19,13 +19,14 @@ from const import PREDICT_STEP
 from output import HISTORY_DAY_FAKED_STATE
 from tests.test_component_base import MockBase, TestComponent
 from tests.test_filtered_load_minute import build_cumulative, reset as reset_filtering
-from tests.test_infra import reset_inverter
 from utils import load_exclude_entity_ids
 
 ATTRS = (
     "load_exclude_energy",
     "load_exclude_subtract",
     "load_exclude_warned",
+    "load_exclude_twice_warned",
+    "load_last_period",
     "car_charging_energy_extra_warned",
     "car_charging_hold",
     "car_charging_energy",
@@ -81,7 +82,7 @@ def _fetch_entities(my_predbat, failed):
         warns = [line for line in logs if line.startswith("Warn: load_exclude_energy") and "kiln: oops" in line]
         failed = _check(failed, len(warns) == 1, "expected one warning naming the bad entry, got {}".format(logs))
         my_predbat.load_exclude_entities()
-        failed = _check(failed, len([line for line in logs if line.startswith("Warn:")]) == 1, "the warning should not repeat, got {}".format(logs))
+        failed = _check(failed, len([line for line in logs if line.startswith("Warn: load_exclude_energy")]) == 1, "the warning should not repeat, got {}".format(logs))
 
         logs.clear()
         my_predbat.args["load_exclude_energy"] = ["sensor.ashp_energy_today"]
@@ -89,6 +90,12 @@ def _fetch_entities(my_predbat, failed):
         entities = my_predbat.load_exclude_entities()
         failed = _check(failed, entities == [], "a list is not a mapping and should be ignored, got {}".format(entities))
         failed = _check(failed, any("must give each load a name and a sensor" in line for line in logs), "a list should be warned about, got {}".format(logs))
+        statuses = []
+        with patch.object(my_predbat, "record_status", side_effect=lambda message, **kwargs: statuses.append(message)):
+            my_predbat.load_exclude_entities()
+            my_predbat.load_exclude_entities()
+        failed = _check(failed, len(statuses) == 2, "a bad setting should stay on the status sensor every cycle, got {}".format(statuses))
+        failed = _check(failed, len([line for line in logs if line.startswith("Warn: load_exclude_energy")]) == 1, "but be logged only once, got {}".format(logs))
 
         logs.clear()
         del my_predbat.args["load_exclude_energy"]
@@ -109,6 +116,23 @@ def _fetch_history(my_predbat, failed):
         total = sum(my_predbat.get_from_incrementing(data, minute) for minute in range(60, 120))
         failed = _check(failed, abs(total - 1.8) < 0.05, "an hour of both loads should be 1.8 kWh (0.6 + 1.2), got {}".format(total))
     failed = _check(failed, my_predbat.load_excluded_energy(my_predbat.now_utc) == {}, "unset should give no history")
+
+    # A sensor in car_charging_energy as well would be subtracted twice
+    logs = []
+    my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today"}
+    my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session", "sensor.ashp_energy_today"]
+    my_predbat.load_exclude_twice_warned = False
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    twice = [line for line in logs if line.startswith("Warn: ['sensor.ashp_energy_today'] is in load_exclude_energy and also in car_charging_energy")]
+    failed = _check(failed, len(twice) == 1, "a sensor listed in both should be warned about once, got {}".format(logs))
+    my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session"]
+    my_predbat.load_exclude_twice_warned = False
+    logs.clear()
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    failed = _check(failed, not any("also in car_charging_energy" in line for line in logs), "separate sensors should not be warned about, got {}".format(logs))
     return failed
 
 
@@ -179,19 +203,27 @@ def _integration_replaces(failed):
     component = TestComponent(base)
     component.set_arg_auto("car_charging_energy", ["sensor.myenergi_zappi_123abc_charge_added_session"])
     failed = _check(failed, set_calls.get("car_charging_energy") == ["sensor.myenergi_zappi_123abc_charge_added_session"], "auto-discovery should still win")
-    warns = [line for line in base.log_messages if line.startswith("Warn: apps.yaml lists 3 car_charging_energy entries but auto-discovery found 1 charger")]
+    warns = [line for line in base.log_messages if line.startswith("Warn: auto-discovery has replaced car_charging_energy with ['sensor.myenergi_zappi_123abc_charge_added_session'] (1 charger)")]
     failed = _check(failed, len(warns) == 1, "expected one warning, got {}".format(base.log_messages))
     failed = _check(
         failed,
-        bool(warns) and "['sensor.mixergy_energy', 'sensor.ashp_energy_today'] are no longer removed" in warns[0] and "load_exclude_energy" in warns[0],
+        bool(warns) and "['sensor.mixergy_energy', 'sensor.ashp_energy_today'] from your apps.yaml are no longer removed" in warns[0] and "load_exclude_energy" in warns[0],
         "the warning should name only the entries that are not the charger, got {}".format(warns),
     )
     failed = _check(failed, not any(line.startswith("Note:") for line in base.log_messages), "the usual note should not be given as well, got {}".format(base.log_messages))
     failed = _check(failed, getattr(base, "car_charging_energy_extra_warned", False), "the num_cars message should be suppressed after this warning")
 
+    # One re: entry covering two Zappis plus a heat pump: as many entries as chargers, but the heat pump is still dropped
+    base = MockBase()
+    base.args_from_apps_yaml = {"car_charging_energy": ["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)", "sensor.ashp_energy_today"]}
+    base.apps_yaml_override_warned = set()
+    base.set_arg = lambda arg, value: None
+    TestComponent(base).set_arg_auto("car_charging_energy", ["sensor.myenergi_zappi_aaa_charge_added_session", "sensor.myenergi_zappi_bbb_charge_added_session"])
+    failed = _check(failed, any("['sensor.ashp_energy_today'] from your apps.yaml is no longer removed" in line for line in base.log_messages), "a pattern covering both chargers should leave the heat pump named, got {}".format(base.log_messages))
+
     for raw, why in (
-        (["sensor.old_zappi_energy"], "a list no longer than the chargers found"),
-        (["sensor.new_zappi_energy", "re:sensor\\.new_zappi"], "a longer list whose entries all match the chargers found"),
+        (["sensor.old_zappi_energy"], "a charger under an old name, standing in for the one found"),
+        (["sensor.new_zappi_energy", "re:sensor\\.new_zappi_energy"], "a longer list whose entries all match the chargers found"),
     ):
         base = MockBase()
         base.args_from_apps_yaml = {"car_charging_energy": raw}
@@ -203,30 +235,33 @@ def _integration_replaces(failed):
     return failed
 
 
-def _dynamic_load(my_predbat, failed):
-    """dynamic_load() takes the excluded loads out of the last period before raising the near-term load."""
-    reset_inverter(my_predbat)
-    my_predbat.num_cars = 1
-    my_predbat.minutes_now = 12 * 60
-    my_predbat.battery_rate_max_discharge = 5.0 / 60.0
-    my_predbat.car_charging_threshold = 3.0
-    my_predbat.metric_dynamic_load_adjust = True
-    my_predbat.load_last_status = "baseline"
-    my_predbat.load_last_period = 6.0  # 0.5 kWh per 5-minute step
-    my_predbat.car_charging_slots = [[], [], [], []]
-    my_predbat.car_energy_reported_load = False
-    my_predbat.load_exclude_subtract = True
-    my_predbat.load_exclude_energy = build_cumulative({minute: 0.04 for minute in range(PREDICT_STEP)}, 40)  # 0.2 kWh in the last period
-    my_predbat.dynamic_load()
-    values = set(my_predbat.dynamic_load_baseline.values())
-    failed = _check(failed, len(values) == 1 and abs(values.pop() - 0.3) < 0.001, "the baseline should be 0.5 - 0.2 kWh, got {}".format(my_predbat.dynamic_load_baseline))
+def _load_last_period(my_predbat, failed):
+    """load_last_period_exclude() takes the excluded loads out of the last period's load, which dynamic load classifies."""
+    logs = []
+    with patch.object(my_predbat, "log", side_effect=logs.append):
+        my_predbat.load_exclude_subtract = True
+        my_predbat.load_exclude_energy = build_cumulative({minute: 0.04 for minute in range(PREDICT_STEP)}, 40)  # 0.2 kWh in the last period
+        my_predbat.load_last_period = 6.0
+        my_predbat.load_last_period_exclude()
+        failed = _check(failed, abs(my_predbat.load_last_period - (6.0 - 0.2 * 60 / PREDICT_STEP)) < 1e-9, "6kW less 0.2kWh over {} minutes, got {}".format(PREDICT_STEP, my_predbat.load_last_period))
+
+        my_predbat.load_last_period = 1.0
+        my_predbat.load_last_period_exclude()
+        failed = _check(failed, my_predbat.load_last_period == 0, "the last period should not go below zero, got {}".format(my_predbat.load_last_period))
+
+        for subtract, energy, why in ((False, my_predbat.load_exclude_energy, "with load_exclude_subtract off"), (True, {}, "with no excluded loads")):
+            my_predbat.load_exclude_subtract = subtract
+            my_predbat.load_exclude_energy = energy
+            my_predbat.load_last_period = 6.0
+            my_predbat.load_last_period_exclude()
+            failed = _check(failed, my_predbat.load_last_period == 6.0, "the last period should be left alone {}, got {}".format(why, my_predbat.load_last_period))
     return failed
 
 
 def test_load_exclude_energy(my_predbat):
     """
     Test load_exclude_energy: reading the setting, summing its history, removing it from the load history and the
-    dynamic load, and the two messages about other loads listed in car_charging_energy.
+    last period's load, and the two messages about other loads listed in car_charging_energy.
     """
     print("**** Running load_exclude_energy tests ****")
     saved = {attr: getattr(my_predbat, attr, None) for attr in ATTRS}
@@ -239,7 +274,7 @@ def test_load_exclude_energy(my_predbat):
         failed = _filtered_window(my_predbat, failed)
         failed = _extra_entries(my_predbat, failed)
         failed = _integration_replaces(failed)
-        failed = _dynamic_load(my_predbat, failed)
+        failed = _load_last_period(my_predbat, failed)
     finally:
         for attr, value in saved.items():
             setattr(my_predbat, attr, value)

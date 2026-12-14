@@ -1739,6 +1739,7 @@ class Fetch:
 
         # Other loads the user takes out of the load history (load_exclude_energy)
         self.load_exclude_energy = self.load_excluded_energy(self.now_utc)
+        self.load_last_period_exclude()
 
         # Log current values
         self.log("Current data so far today: load {}kWh, import {}kWh, export {}kWh, PV {}kWh".format(dp2(self.load_minutes_now), dp2(self.import_today_now), dp2(self.export_today_now), dp2(self.pv_today_now)))
@@ -5483,8 +5484,9 @@ class Fetch:
         no car's, and is only taken out of the load history (and only while car_charging_hold is on). That is
         how other loads were excluded before load_exclude_energy existed, so it keeps working, with a pointer
         to the new setting. A second charger for one car lands here too, which is why it is information,
-        not a warning. Shares its once flag with the warning a charger integration gives when it replaces
-        the list (ComponentBase.note_car_energy_dropped()), so the user gets one or the other.
+        not a warning. A charger integration that replaces the list warns instead
+        (ComponentBase.note_car_energy_dropped()), and sets the same once flag so this stays quiet after it;
+        an integration that finds its chargers only after this has run still warns, as it should.
         """
         if self.car_charging_energy_extra_warned:
             return
@@ -5512,23 +5514,55 @@ class Fetch:
         value = self.get_arg("load_exclude_energy", None, indirect=False)
         if not value:
             return []
+        # Logged once, but kept on the status sensor every cycle while the setting is wrong, as a car_charging_energy with no data is
         if not isinstance(value, dict):
             if not self.load_exclude_warned:
                 self.log("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
-                self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
                 self.load_exclude_warned = True
+            self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
             return []
         entities, bad = load_exclude_entity_ids(value)
-        if bad and not self.load_exclude_warned:
-            self.log("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
-            self.load_exclude_warned = True
+        if bad:
+            if not self.load_exclude_warned:
+                self.log("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
+                self.load_exclude_warned = True
+            self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
         return entities
 
     def load_excluded_energy(self, now_utc):
         """
         The summed history of the load_exclude_energy sensors, as an incrementing series like car_charging_energy, or {} when none are set.
+
+        A sensor also in car_charging_energy or iboost_energy_today would be subtracted twice, so that is warned about once.
         """
         entities = self.load_exclude_entities()
         if not entities:
             return {}
+        if not self.load_exclude_twice_warned:
+            others = []
+            for arg in ("car_charging_energy", "iboost_energy_today"):
+                value = self.get_arg(arg, None, indirect=False)
+                others += value if isinstance(value, list) else [value]
+            twice = [entity for entity in entities if entity in others]
+            if twice:
+                self.log(
+                    "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy is removed from the load history twice - list each sensor once".format(
+                        twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
+                    )
+                )
+                self.load_exclude_twice_warned = True
         return self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
+
+    def load_last_period_exclude(self):
+        """
+        Take the load_exclude_energy loads out of load_last_period, the last PREDICT_STEP's load in kW.
+
+        Dynamic load compares load_last_period with the forecast, which leaves these loads out, and with the battery
+        and car thresholds: a heat pump starting up is neither a forecast running low nor a car charging.
+        """
+        if not (self.load_exclude_subtract and self.load_exclude_energy):
+            return
+        excluded = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP))
+        if excluded > 0:
+            self.load_last_period = max(self.load_last_period - excluded * 60 / PREDICT_STEP, 0)
+            self.log("Load last period excludes {:.2f}kWh of load_exclude_energy, leaving {:.2f}kW".format(excluded, self.load_last_period))
