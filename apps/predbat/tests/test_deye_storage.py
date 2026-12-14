@@ -12,7 +12,7 @@ import time
 from unittest.mock import patch
 from tests.test_infra import run_async
 from tests.test_deye_api import MockDeye, LIVE_DATA_LIST
-from deye_const import DEYE_TTL_STATIC, DEYE_TTL_CONFIG, DEYE_TTL_LIVE, DEYE_RESTORE_MAX_CONTROL, DEYE_CACHE_STATIC, DEYE_CACHE_CONFIG, DEYE_CACHE_RATINGS, DEYE_CACHE_CONTROL
+from deye_const import DEYE_TTL_STATIC, DEYE_TTL_CONFIG, DEYE_TTL_LIVE, DEYE_RESTORE_MAX_CONTROL, DEYE_RESTORE_MAX_CONTROL_ACTIVE, DEYE_CACHE_STATIC, DEYE_CACHE_CONFIG, DEYE_CACHE_RATINGS, DEYE_CACHE_CONTROL, DEYE_CACHE_TOU, DEYE_CACHE_APPLIED_PAYLOAD
 
 
 class FakeStorage:
@@ -842,6 +842,167 @@ def test_save_failure_is_survivable():
     assert not failed, "test_save_failure_is_survivable"
 
 
+def test_restore_tou_cache():
+    """A cached config/tou programme is restored alongside the battery config."""
+    failed = False
+    d = StorageDeye()
+    tou = {"INV1": [{"start": "00:00", "end": "05:00"}]}
+    d._mock_storage = FakeStorage(data={DEYE_CACHE_TOU: tou})
+    run_async(d.restore_state())
+    if d.device_tou_config != tou:
+        print(f"ERROR: tou config not restored: {d.device_tou_config}")
+        failed = True
+    assert not failed, "test_restore_tou_cache"
+
+
+def test_restore_payload_cache_path():
+    """The dedicated applied-payload cache is restored when the control cache carries none."""
+    failed = False
+    d = StorageDeye()
+    payload = {"applied_payload": {"INV1": {"touAction": "on"}}}
+    d._mock_storage = FakeStorage(data={DEYE_CACHE_CONTROL: {"pending_orders": {}, "order_poll_count": {}, "control_active": []}, DEYE_CACHE_APPLIED_PAYLOAD: payload})
+    run_async(d.restore_state())
+    if d.applied_payload != {"INV1": {"touAction": "on"}}:
+        print(f"ERROR: payload cache not restored: {d.applied_payload}")
+        failed = True
+    assert not failed, "test_restore_payload_cache_path"
+
+
+def test_restore_stale_ownership_clears_control_active():
+    """An ownership cache older than the restore window drops control_active, requiring a fresh write."""
+    failed = False
+    d = StorageDeye()
+    control = {"applied_payload": {"INV1": {"touAction": "on"}}, "pending_orders": {}, "order_poll_count": {}, "control_active": ["INV1"]}
+    d._mock_storage = FakeStorage(data={DEYE_CACHE_CONTROL: control}, ages={DEYE_CACHE_CONTROL: DEYE_RESTORE_MAX_CONTROL_ACTIVE + 1})
+    run_async(d.restore_state())
+    if d.control_active != set():
+        print(f"ERROR: stale ownership should clear control_active: {d.control_active}")
+        failed = True
+    if not any("ownership cache is stale" in m for m in d.log_messages):
+        print(f"ERROR: no stale-ownership log: {d.log_messages}")
+        failed = True
+    assert not failed, "test_restore_stale_ownership_clears_control_active"
+
+
+def test_refresh_static_keeps_known_devices():
+    """An empty discovery never takes a working device list down: the known inverters are kept."""
+    failed = False
+    d = StorageDeye()
+    d.device_list = ["INV1"]
+    d.station_ids = [10]
+
+    async def fake_dev_list():
+        """Simulate discovery coming back empty."""
+        d.device_list = []
+        d.station_ids = []
+        return []
+
+    with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+        ok = run_async(d.refresh_static())
+    if ok:
+        print("ERROR: refresh_static should report the failed discovery")
+        failed = True
+    if d.device_list != ["INV1"]:
+        print(f"ERROR: known devices dropped: {d.device_list}")
+        failed = True
+    if not any("keeping the 1 already known" in m for m in d.log_messages):
+        print(f"ERROR: no keep-known warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_refresh_static_keeps_known_devices"
+
+
+def test_refresh_static_survives_read_failures():
+    """Per-station and per-device read failures are logged and skipped, not raised."""
+    failed = False
+    d = StorageDeye()
+    d.device_list = ["INV1"]
+    d.station_ids = [10]
+
+    async def fake_dev_list():
+        """Keep the known discovery."""
+        return d.device_list
+
+    async def boom(*args, **kwargs):
+        """Always raises."""
+        raise RuntimeError("read exploded")
+
+    with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+        with patch.object(d, "fetch_station_latest", side_effect=boom):
+            with patch.object(d, "fetch_measure_points", side_effect=boom):
+                ok = run_async(d.refresh_static())
+    if not ok:
+        print("ERROR: refresh_static should succeed despite per-device read failures")
+        failed = True
+    if not any("station/latest failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/latest warning: {d.log_messages}")
+        failed = True
+    if not any("measurePoints failed" in m for m in d.log_messages):
+        print(f"ERROR: no measurePoints warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_refresh_static_survives_read_failures"
+
+
+def test_refresh_config_reports_failures():
+    """config/battery and config/tou failures are logged per device; a truthy read marks the tier worth caching."""
+    failed = False
+    d = StorageDeye()
+    d.device_list = ["INV1"]
+
+    async def boom(*args, **kwargs):
+        """Always raises."""
+        raise RuntimeError("config exploded")
+
+    with patch.object(d, "fetch_battery_config", side_effect=boom):
+        with patch.object(d, "fetch_tou_config", side_effect=boom):
+            ok = run_async(d.refresh_config())
+    if ok:
+        print("ERROR: refresh_config should report nothing gained when every read fails")
+        failed = True
+    if not any("config/battery failed" in m for m in d.log_messages):
+        print(f"ERROR: no battery-config warning: {d.log_messages}")
+        failed = True
+    if not any("config/tou failed" in m for m in d.log_messages):
+        print(f"ERROR: no tou-config warning: {d.log_messages}")
+        failed = True
+
+    # A truthy config/tou read counts as gained, so the tier is cached.
+    d2 = StorageDeye()
+    d2.device_list = ["INV1"]
+
+    async def fake_tou(sn):
+        """Return a programme worth caching."""
+        return [{"start": "00:00", "end": "05:00"}]
+
+    with patch.object(d2, "fetch_battery_config", side_effect=boom):
+        with patch.object(d2, "fetch_tou_config", side_effect=fake_tou):
+            ok = run_async(d2.refresh_config())
+    if not ok:
+        print("ERROR: a truthy tou read should mark the config tier gained")
+        failed = True
+    assert not failed, "test_refresh_config_reports_failures"
+
+
+def test_refresh_live_survives_failures():
+    """A telemetry fetch failure is logged per device and the live tier is not marked."""
+    failed = False
+    d = StorageDeye()
+    d.device_list = ["INV1"]
+
+    async def boom(sn):
+        """Always raises."""
+        raise RuntimeError("latest exploded")
+
+    with patch.object(d, "fetch_device_data", side_effect=boom):
+        ok = run_async(d.refresh_live())
+    if ok:
+        print("ERROR: refresh_live should report nothing gained when the fetch fails")
+        failed = True
+    if not any("device/latest failed" in m for m in d.log_messages):
+        print(f"ERROR: no live-failure warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_refresh_live_survives_failures"
+
+
 def run_deye_storage_tests(my_predbat):
     """Run all DEYE storage persistence tests."""
     failed = False
@@ -870,6 +1031,13 @@ def run_deye_storage_tests(my_predbat):
         ("refresh_saves_tiers", test_refresh_saves_each_tier),
         ("failed_refresh_safe", test_failed_live_refresh_does_not_save_or_clobber),
         ("save_failure_survivable", test_save_failure_is_survivable),
+        ("restore_tou_cache", test_restore_tou_cache),
+        ("restore_payload_cache_path", test_restore_payload_cache_path),
+        ("restore_stale_ownership", test_restore_stale_ownership_clears_control_active),
+        ("refresh_static_keeps_known", test_refresh_static_keeps_known_devices),
+        ("refresh_static_read_failures", test_refresh_static_survives_read_failures),
+        ("refresh_config_failures", test_refresh_config_reports_failures),
+        ("refresh_live_failures", test_refresh_live_survives_failures),
     ]:
         try:
             if fn():
