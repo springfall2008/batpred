@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import AppNavigation from './components/AppNavigation'
 import PlanSummary from './components/PlanSummary'
@@ -41,6 +41,19 @@ import './App.css'
 import { snapshotState } from './utils/dataFreshness'
 
 type ApiSource = 'plan' | 'status' | 'powerFlow'
+
+/** Show a message, not a blank app, when a lazy page still fails after reloadOnChunkError. */
+class PageLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? <div className="page-loading" role="alert">This page could not be loaded. Reload to try again.</div> : this.props.children
+  }
+}
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
@@ -639,9 +652,11 @@ function App() {
                 <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
               )
             ) : currentPage === 'charts' ? (
-              <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
-                <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
-              </Suspense>
+              <PageLoadBoundary>
+                <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
+                  <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+                </Suspense>
+              </PageLoadBoundary>
             ) : (
               <>
                 {apiWarning && (

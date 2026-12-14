@@ -59,6 +59,9 @@ test('app and navigation connect fast navigation and lazy chart loading', () => 
   assert.equal((app.match(/<main[^>]*onClick=\{navigatePlanPage\}/g) ?? []).length, 2)
   assert.match(menu, /<nav[^>]*onClick=\{navigatePlanPage\}/)
   assert.match(app, /ChartsPage = lazy\(reloadOnChunkError\(\(\) => import\('\.\/pages\/ChartsPage'\)\)\)/)
+  // A chunk that still fails after the reload must not unmount the whole app.
+  assert.match(app, /<PageLoadBoundary>\s*<Suspense fallback=\{[^}]*\}>\s*<ChartsPage /)
+  assert.match(app, /static getDerivedStateFromError\(\)/)
   for (const source of [app, menu]) assert.match(source, /resolvePage\(window\.location\.pathname, window\.location\.search\)/)
 })
 
