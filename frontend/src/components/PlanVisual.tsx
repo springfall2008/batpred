@@ -782,7 +782,9 @@ export function buildTimeTicks(startMs: number, endMs: number, timezone?: string
       continue
     }
     const hour = planHour(cursor, timezone)
-    if (hour % 3 !== 0) {
+    // A clock set back onto a 3-hour mark (e.g. America/Havana 01:00 -> 00:00) repeats that hour; keep only the first.
+    const previousTick = ticks[ticks.length - 1]
+    if (hour % 3 !== 0 || (previousTick.edge === 'middle' && cursorMs - previousTick.time < 2 * 60 * 60 * 1000)) {
       cursorMs += 60 * 60 * 1000
       continue
     }

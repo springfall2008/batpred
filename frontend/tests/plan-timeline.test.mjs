@@ -89,6 +89,12 @@ test('timeline stays on the hour across a 30-minute clock change', () => {
   assert.equal(ticks[1].time, Date.parse('2026-10-03T16:00:00Z'))
 })
 
+test('timeline shows a repeated midnight once when the clock goes back onto it', () => {
+  const start = Date.parse('2026-11-01T02:00:00Z')
+  const ticks = module.exports.buildTimeTicks(start, start + 9 * 60 * 60 * 1000, 'America/Havana')
+  assert.equal(ticks.slice(1, 4).map((tick) => tick.label).join(' '), '00:00 03:00 06:00')
+})
+
 test('SOC hover interpolates the plotted value at the pointer time', () => {
   const points = [{ time: 0, soc: 20 }, { time: 30, soc: 50 }, { time: 60, soc: 40 }]
 
