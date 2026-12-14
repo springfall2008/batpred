@@ -2586,6 +2586,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # copy of apps.yaml can never carry a real secret regardless of how it's later dumped.
         self.args_from_apps_yaml = mask_secret_args(self.args)
         self.apps_yaml_override_warned = set()  # {arg} already warned about via set_arg_auto()
+        self.apps_yaml_overridden = set()  # {arg} whose apps.yaml value auto-discovery has replaced
         self.update_time(print=False)
         self.started_time = self.now_utc_real
         self.reset()

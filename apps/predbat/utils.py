@@ -1316,14 +1316,15 @@ def is_entity_id(value):
 
 def load_exclude_entity_ids(value):
     """
-    The entity ids a load_exclude_energy value names, in order, and the (name, value) pairs that are not entities.
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
 
     load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
-    gives no entities; callers that warn about a bad setting do so themselves.
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice.
     """
     if not isinstance(value, dict):
         return [], []
-    entities = [entity for entity in value.values() if is_entity_id(entity)]
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
     bad = [(name, entity) for name, entity in value.items() if not is_entity_id(entity)]
     return entities, bad
 

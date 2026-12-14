@@ -979,6 +979,8 @@ which [increments through the day and resets to zero only at midnight](car-charg
 Use it for a load whose history does not predict when it will next run, or that something else already forecasts:
 a heat pump whose load [Predheat](predheat.md#exclude-heat-pump-load) or **load_forecast** adds, a hot water tank you sometimes heat on gas and sometimes on electricity, a kiln.
 Predbat removes these loads whatever **switch.predbat_car_charging_hold** is set to, and applies them to the [ML load forecast](load-ml.md) too.
+Dynamic load adjustment also leaves them out when it judges whether the last five minutes' load is higher than forecast.
+**predbat.load_energy_last_period** still shows the measured load, with the share these loads took in its **excluded** attribute.
 
 ```yaml
   load_exclude_energy:

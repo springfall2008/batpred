@@ -5483,10 +5483,12 @@ class Fetch:
         Before load_exclude_energy, other loads (a heat pump, a hot water tank) were listed in car_charging_energy to
         take them out of the load history. Run every cycle, so it sees the list as it is now, whoever wrote it:
 
-        - An apps.yaml entry that is no longer in the list in use - a charger integration replaced the list - is no
-          longer removed from the load history, and it is warned about by name, giving both remedies: delete an
-          old charger name, move another load. An re: entry counts as in use if it whole-name matches an entity
-          in the list, as resolve_arg_re() matches.
+        - When auto-discovery has replaced the list (apps_yaml_overridden, recorded by set_arg_auto()), an apps.yaml
+          entry not in the list in use is no longer removed from the load history, and it is warned about by name,
+          giving both remedies: delete an old charger name, move another load. An re: entry counts as in use if it
+          matches any entity in the list. Without a replacement nothing is judged dropped: an re: that matched
+          nothing, one resolve_arg_re() reduced to its capture group, or a template entry is not in the list as
+          written either, and was not dropped.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5503,12 +5505,13 @@ class Fetch:
             """Whether this apps.yaml entry is still in the car_charging_energy list in use."""
             if entry.startswith("re:"):
                 try:
-                    return any(re.fullmatch(entry[3:], entity) for entity in live)
+                    return any(re.search(entry[3:], entity) for entity in live)
                 except re.error:
                     return False
             return entry in live
 
-        dropped = [entry for entry in entries if not in_use(entry)]
+        replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
+        dropped = [entry for entry in entries if not in_use(entry)] if replaced else []
         message = None
         if dropped:
             one = len(dropped) == 1
@@ -5575,7 +5578,7 @@ class Fetch:
             twice = [entity for entity in entities if entity in others]
             if twice:
                 self.log(
-                    "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy is removed from the load history twice - list each sensor once".format(
+                    "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy can be removed from the load history twice - list each sensor once".format(
                         twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
                     )
                 )
@@ -5584,20 +5587,20 @@ class Fetch:
 
     def load_last_period_exclude(self):
         """
-        Take the load_exclude_energy loads out of load_last_period, the last PREDICT_STEP's load in kW.
+        The load_exclude_energy loads' share of load_last_period, the last PREDICT_STEP's load in kW, as load_last_period_excluded.
 
-        Dynamic load compares load_last_period with the forecast, which leaves these loads out, and with the battery
-        and car thresholds: a heat pump starting up is neither a forecast running low nor a car charging. The amount
-        taken out is kept in load_last_period_excluded, so the published last-period load stays the measured one.
-        Logged when the exclusion starts and stops; dynamic_load() shows the amount every cycle.
+        load_last_period itself stays the measured load: dynamic load takes this off only where it compares the load
+        with the forecast, which leaves these loads out (the "high" test and the load baseline), so a heat pump
+        starting up is not a forecast running low. The car "not charging" test keeps the measured load, as
+        load_power does: a counter that is polled late reports several periods at once, and must not make a
+        charging car look stopped. Worked out afresh each cycle, so a load_last_period left over from an earlier
+        cycle is never cut twice. Logged when the exclusion starts and stops; dynamic_load() shows it every cycle.
         """
         was_excluding = self.load_last_period_excluded > 0
         self.load_last_period_excluded = 0
         if self.load_exclude_subtract and self.load_exclude_energy:
             excluded = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
             if excluded > 0:
-                adjusted = max(self.load_last_period - excluded, 0)
-                self.load_last_period_excluded = self.load_last_period - adjusted
-                self.load_last_period = adjusted
+                self.load_last_period_excluded = min(excluded, max(self.load_last_period, 0))
         if (self.load_last_period_excluded > 0) != was_excluding:
             self.log("Load last period {} load_exclude_energy".format("now excludes {:.2f}kW of".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "no longer excludes any"))

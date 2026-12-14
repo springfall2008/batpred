@@ -247,8 +247,7 @@ class Plan:
         # Update entity for last load
         self.dashboard_item(
             self.prefix + ".load_energy_last_period",
-            # The measured load: load_last_period has the load_exclude_energy loads taken out (Fetch.load_last_period_exclude())
-            state=dp3(self.load_last_period + self.load_last_period_excluded),
+            state=dp3(self.load_last_period),
             attributes={
                 "friendly_name": "Last period load",
                 "state_class": "measurement",
@@ -261,7 +260,7 @@ class Plan:
         self.log(
             "Dynamic load last period {:.2f}kW{}, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(
                 self.load_last_period,
-                " (after excluding {:.2f}kW of load_exclude_energy)".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "",
+                " (of which {:.2f}kW is load_exclude_energy)".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "",
                 self.load_last_status,
                 threshold_battery,
                 dp1(threshold_car),
@@ -276,7 +275,8 @@ class Plan:
         # incrementing kWh series, so sum its per-minute increments over the same period as
         # load_last_period. If the sensor has no current increment, retain the planned-slot fallback
         # below for a charger whose energy sensor is lagging.
-        load_last_period_energy = self.load_last_period / 60 * PREDICT_STEP
+        # The forecast leaves the load_exclude_energy loads out, so the baseline does too
+        load_last_period_energy = (self.load_last_period - self.load_last_period_excluded) / 60 * PREDICT_STEP
         # Planned car energy is also an upper-bound estimate for a sensor that has not caught up
         # yet. Calculate it over the same trailing period as load_last_period, including partial
         # slot overlaps, then convert the per-minute kW values to kWh.
@@ -400,9 +400,12 @@ class Plan:
 
         previous is the last status, from dynamic_load(): an unconfirmed reading leaves a "low" or "baseline"
         status as it was, so a counter step is not a status change and does not force a re-plan.
+
+        The "high" test leaves out the load_exclude_energy loads, as the forecast does; the "low" test, which the car
+        check reads, keeps the measured load (see Fetch.load_last_period_exclude()).
         """
         threshold_battery = self.battery_rate_max_discharge * MINUTE_WATT / 1000
-        if self.load_last_period >= threshold_battery:
+        if self.load_last_period - self.load_last_period_excluded >= threshold_battery:
             _, live_load = self.dynamic_load_car_live_load()
             if live_load is not None and live_load < threshold_battery * 0.9:
                 self.log("Dynamic load last period {:.2f}kW is high but live load {:.2f}kW does not confirm it".format(self.load_last_period, live_load))
