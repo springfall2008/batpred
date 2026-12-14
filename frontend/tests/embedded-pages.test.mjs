@@ -61,6 +61,16 @@ test('the classic apps rows keep the attributes the Apps page groups by', () => 
   assert.match(webSource, /data-nested-path\s*=/)
 })
 
+test('the classic chat page still renders the links the Chat page opens in the shell', () => {
+  // ChatPage selects these exact hrefs; a rename would leave them opening inside the frame.
+  const chatSource = read('../../apps/predbat/web_chat.py')
+  const chatPage = read('../src/pages/ChatPage.tsx')
+  for (const href of ['./log', './components']) {
+    assert.ok(chatSource.includes(`href="${href}"`), `web_chat.py no longer renders href="${href}"`)
+    assert.ok(chatPage.includes(`a[href="${href}"]`), `ChatPage no longer selects a[href="${href}"]`)
+  }
+})
+
 test('the classic menu bar the embedded pages hide still uses its class name', () => {
   assert.match(helperSource, /class="menu-bar"/)
 })
