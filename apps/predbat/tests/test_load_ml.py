@@ -4302,8 +4302,12 @@ def _test_clone_is_independent():
     trainee = predictor.clone()
     assert trainee is not predictor, "clone() must return a new object"
     assert trainee.log == predictor.log, "the clone must log through the same function"
+    assert trainee.adam_buffers is not predictor.adam_buffers, "the clone must not share the optimiser's scratch-buffer dict"
     other_data = {minute: value * 3.0 for minute, value in load_data.items()}
     assert trainee.train(other_data, now_utc, is_initial=False, epochs=2, patience=3) is not None, "the clone must be trainable"
+    # train() frees its own scratch buffers when it ends; a shared dict would leave the clone's
+    # buffers behind on the live model, which an abandoned or failed run never releases
+    assert predictor.adam_buffers == {}, "training the clone left {} optimiser scratch buffers on the original".format(len(predictor.adam_buffers))
 
     for field, original in before.items():
         current = getattr(predictor, field)
@@ -4315,6 +4319,21 @@ def _test_clone_is_independent():
         else:
             assert current == original, f"training the clone changed the original's {field}: {original} -> {current}"
     assert not all(np.array_equal(a, b) for a, b in zip(trainee.weights, predictor.weights)), "the clone's weights should have moved during its own training"
+
+    # Between trainings the component releases the live model's training state (float16 weights,
+    # no moments). A clone of it must reload the full state from the model file to train, and
+    # leave the live model released and its prediction weights untouched.
+    with tempfile.TemporaryDirectory() as folder:
+        assert predictor.save(os.path.join(folder, "model.npz")), "the baseline model must save"
+        assert predictor.release_training_state(), "a saved model must release its training state"
+        released_weights = [w.copy() for w in predictor.weights]
+        trainee = predictor.clone()
+        assert trainee.train(other_data, now_utc, is_initial=False, epochs=2, patience=3) is not None, "a clone of a released model must be trainable"
+        assert not trainee.training_state_released, "training must have restored the clone's full state"
+        assert predictor.training_state_released, "training the clone must leave the live model released"
+        assert predictor.m_weights is None, "training the clone must not give the live model back its moments"
+        for n, (now_value, then_value) in enumerate(zip(predictor.weights, released_weights)):
+            assert now_value.dtype == then_value.dtype and np.array_equal(now_value, then_value), f"training the clone changed the live model's released weights[{n}]"
 
     return True
 

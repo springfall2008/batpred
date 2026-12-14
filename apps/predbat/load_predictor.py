@@ -493,11 +493,13 @@ class LoadPredictor:
         live model whole and usable throughout, with nothing to roll back. The training state is
         deep-copied because _adam_update changes the arrays in place; everything else - the
         hyperparameters and log_func - is shared, as copy.deepcopy would also copy whatever object
-        log_func is bound to.
+        log_func is bound to. The clone gets its own empty adam_buffers: the dict is filled in place
+        by _adam_buffer, so sharing it would leave the clone's scratch arrays on the live model.
         """
         twin = copy.copy(self)
         for field in self.TRAINING_STATE_FIELDS:
             setattr(twin, field, copy.deepcopy(getattr(self, field)))
+        twin.adam_buffers = {}
         return twin
 
     def _forward(self, X, training=False):
