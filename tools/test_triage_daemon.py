@@ -3,8 +3,10 @@
 
 Runs standalone, not through coverage/run_all: the daemon has no dependency on
 apps/predbat, so folding these into TEST_REGISTRY would be a layering violation.
-Run directly with `python3 tools/test_triage_daemon.py`. Every gh/git/claude call is
-mocked - nothing here touches a real repo, GitHub, or Claude Code session.
+Run directly with `python3 tools/test_triage_daemon.py`. Every gh/claude call is mocked, and
+so is every git call but one: test_a_closing_reference_in_an_earlier_commit_is_flagged builds a
+throwaway repository in the test's temporary clone directory and runs real git there, with the
+caller's GIT_* variables and git config kept out. Nothing touches GitHub or a Claude Code session.
 """
 
 import fnmatch
@@ -1546,6 +1548,39 @@ class JournalPrBodyTests(DaemonPathsTestCase):
         self.assertNotIn("Replace this line", body)
         self.assertTrue(body.startswith("Automated "))
 
+    def test_closing_keywords_cannot_close_anything(self):
+        """#6452's body said "#6301 (fix #4756)", and merging it closed the unrelated PR #4756."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n\n- #6301 (fix #4756) is not merged\n- Fixes: #12, closed owner/repo#3, Resolves https://github.com/springfall2008/batpred/issues/9\n")
+        body = triage_daemon.journal_pr_body()
+        self.assertIn("(fix `#4756`)", body)
+        self.assertIn("Fixes: `#12`", body)
+        self.assertIn("closed `owner/repo#3`", body)
+        self.assertIn("Resolves `https://github.com/springfall2008/batpred/issues/9`", body)
+        self.assertIsNone(triage_daemon.CLOSING_KEYWORD_REF.search(body))
+
+    def test_other_references_are_left_alone(self):
+        """Only a reference straight after a closing keyword changes; words that merely contain one, or a
+        reference already in a code span, do not."""
+        text = "- folded #1, the fix in #2, prefix #3, suffix #4, fixing #5, already fix `#6`, code `fix #7`\n```\nfix #8\n```\n"
+        self.assertEqual(triage_daemon.defuse_closing_keywords(text), text)
+
+    def test_marked_up_and_tight_forms_are_defused(self):
+        """Markdown emphasis round the keyword, a colon with no space, and a URL with an anchor."""
+        text = "_Fixes #3_, **Closes** #4, fix:#5, fix https://github.com/a/b/issues/9#issuecomment-1 now"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "_Fixes `#3`_, **Closes** `#4`, fix:`#5`, fix `https://github.com/a/b/issues/9#issuecomment-1` now",
+        )
+
+    def test_punctuation_after_a_url_stays_outside_the_code_span(self):
+        """A sentence's full stop or an autolink's closing bracket is not part of the URL."""
+        text = "Resolves https://github.com/a/b/issues/9. Also fixes <https://github.com/a/b/pull/10>; done"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "Resolves `https://github.com/a/b/issues/9`. Also fixes <`https://github.com/a/b/pull/10`>; done",
+        )
+
     def test_a_missing_body_file_falls_back(self):
         """The scratch directory is wiped between runs; a missing file must not crash."""
         if triage_daemon.JOURNAL_BODY_FILE.exists():
@@ -1597,8 +1632,94 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             ]
             triage_daemon.open_journal_pr("2026-09-09")
             title_cmd = mock_run.call_args_list[2].args[0]
-        self.assertIn("bot/debug-journal-2026-09-09", title_cmd)
-        self.assertNotIn("origin/bot/debug-journal-2026-09-09", title_cmd)
+        self.assertIn("origin/main..bot/debug-journal-2026-09-09", title_cmd)
+        self.assertFalse(any("origin/bot/debug-journal-2026-09-09" in arg for arg in title_cmd))
+
+    def _open_with_message(self, message):
+        """Open the journal PR with the flush commit carrying this message; return (title, body)."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout=message, stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        return create[create.index("--title") + 1], Path(create[create.index("--body-file") + 1]).read_text()
+
+    def test_a_closing_reference_in_the_commit_body_is_flagged(self):
+        """A merge commit or rebase merge lands the commit message on main verbatim, and the daemon can't
+        rewrite a pushed commit, so the PR body has to tell whoever merges to squash."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertTrue(body.startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
+        self.assertIn("Automated update.", body)
+
+    def test_a_clean_commit_message_adds_no_warning(self):
+        """References without a closing keyword, or inside code, are not a problem."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nSee #6301 and `fix #4756`.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertNotIn("WARNING", body)
+
+    def test_a_closing_reference_in_an_earlier_commit_is_flagged(self):
+        """A flush that commits twice: a merge commit or rebase merge lands both messages on main, so a
+        closing reference in the first must be caught even though the tip's message is clean. Uses a
+        real repository, because only real git shows which commits the daemon's log command reads."""
+        clone = triage_daemon.CLONE_DIR
+        branch = "bot/debug-journal-2026-09-09"
+        real_run = subprocess.run
+        # Hermetic git: none of the caller's GIT_* variables (git exports GIT_DIR and GIT_INDEX_FILE to hooks, which
+        # would point -C at their repository), and no global or system config (commit.gpgsign would sign, or block)
+        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*args):
+            """Run git in the test clone with a fixed identity and no signing."""
+            real_run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, env=git_env)
+
+        clone.mkdir(parents=True)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "on main: fixes #1 long ago")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("checkout", "-q", "-b", branch)
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.")
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): re-sort the dictionary")
+
+        def fake_run(cmd, *args, **kwargs):
+            """Real git log; canned answers for ls-remote, the PR lookup and the create."""
+            if cmd[:4] == ["git", "-C", str(clone), "log"]:
+                return real_run(cmd, *args, **dict(kwargs, env=git_env))
+            if "ls-remote" in cmd:
+                return MagicMock(returncode=0, stdout="", stderr="")
+            if "list" in cmd:
+                return MagicMock(returncode=0, stdout="[]", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run", side_effect=fake_run) as mock_run:
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertIn("create", create)
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): re-sort the dictionary")
+        self.assertTrue(Path(create[create.index("--body-file") + 1]).read_text().startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
+
+    def test_a_closing_keyword_in_the_title_is_defused(self):
+        """The title is the flush commit's subject, which can carry a closing keyword too."""
+        triage_daemon.prepare_journal_body()
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout="docs(debug-journal): note the fix #4756", stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): note the fix `#4756`")
 
     def test_a_missing_scratch_directory_does_not_kill_the_daemon(self):
         """An OSError here is not a CalledProcessError, so it would escape the poll loop and take
@@ -1628,6 +1749,213 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             triage_daemon.open_journal_pr("2026-09-09")
             commands = [call.args[0] for call in mock_run.call_args_list]
         self.assertFalse(any("create" in c for c in commands))
+
+
+def journal_pr_list(*branches, fork=()):
+    """Return `gh pr list --json headRefName,isCrossRepository` output naming these head branches."""
+    prs = [{"headRefName": branch, "isCrossRepository": False} for branch in branches]
+    prs += [{"headRefName": branch, "isCrossRepository": True} for branch in fork]
+    return json.dumps(prs)
+
+
+class FakeGit:
+    """A subprocess.run stand-in for the journal stacking calls, answering by command rather than order.
+
+    `remote` is the set of branches origin has; a fetch or ls-remote of anything else fails.
+    `pr_list` is what `gh pr list` prints, or None for an API failure. Every command is kept
+    in `commands` so a test can assert what was checked out and what the PR was opened against.
+    """
+
+    def __init__(self, remote=(), pr_list="[]"):
+        """Record which branches origin holds and what the PR listing returns."""
+        self.remote = set(remote)
+        self.pr_list = pr_list
+        self.commands = []
+
+    def __call__(self, cmd, *args, **kwargs):
+        """Answer one command the way git or gh would."""
+        self.commands.append(cmd)
+        if cmd[:3] == ["gh", "pr", "list"]:
+            if "--head" in cmd:  # journal_pr_opened(): no PR yet for today's branch
+                return MagicMock(returncode=0, stdout="[]", stderr="")
+            if self.pr_list is None:
+                return MagicMock(returncode=1, stdout="", stderr="api down")
+            return MagicMock(returncode=0, stdout=self.pr_list, stderr="")
+        if "fetch" in cmd:
+            branch = cmd[-1].split(":")[0].removeprefix("+refs/heads/")
+            return MagicMock(returncode=0 if branch in self.remote else 128, stdout="", stderr="")
+        if "ls-remote" in cmd:
+            return MagicMock(returncode=0 if cmd[-1] in self.remote else 2, stdout="", stderr="")
+        if "log" in cmd:
+            return MagicMock(returncode=0, stdout="docs(debug-journal): x", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    def checkout(self):
+        """Return the `git checkout -B` command that was run."""
+        return next(c for c in self.commands if "checkout" in c)
+
+    def create(self):
+        """Return the `gh pr create` command that was run."""
+        return next(c for c in self.commands if c[:3] == ["gh", "pr", "create"])
+
+
+class JournalStackBaseTests(unittest.TestCase):
+    """Each day's journal branch builds on the newest journal PR still waiting for review.
+
+    On 2026-12-05 four daily PRs were pending, each cut from main, and once the oldest merged
+    every later one conflicted with it - they rewrite the same entries. Stacking makes each a
+    fast-forward of the last."""
+
+    def _base(self, pr_list):
+        with patch("triage_daemon.subprocess.run", FakeGit(pr_list=pr_list)):
+            return triage_daemon.journal_stack_base("2026-12-05")
+
+    def test_main_when_no_journal_pr_is_open(self):
+        """The ordinary case: the last PR merged, so today starts from main."""
+        self.assertEqual(self._base(journal_pr_list("fix/thing-1")), "main")
+
+    def test_the_newest_pending_journal_pr(self):
+        """Stacking on an older one would leave today's PR conflicting with the newer one."""
+        self.assertEqual(self._base(journal_pr_list("bot/debug-journal-2026-12-01", "bot/debug-journal-2026-12-04", "bot/debug-journal-2026-12-03")), "bot/debug-journal-2026-12-04")
+
+    def test_never_todays_own_branch(self):
+        """A restart can re-run the flush on a day whose PR is already open."""
+        self.assertEqual(self._base(journal_pr_list("bot/debug-journal-2026-12-05", "bot/debug-journal-2026-12-04")), "bot/debug-journal-2026-12-04")
+
+    def test_a_fork_with_a_matching_branch_name_is_ignored(self):
+        """Its branch is not on origin, and building the bot's PR on a stranger's work is never wanted."""
+        self.assertEqual(self._base(journal_pr_list(fork=["bot/debug-journal-2026-12-04"])), "main")
+
+    def test_an_api_failure_falls_back_to_main(self):
+        """Main costs at worst the old conflict; a wrong base would carry the wrong commits."""
+        self.assertEqual(self._base(None), "main")
+
+    def test_unreadable_output_falls_back_to_main(self):
+        """A garbled reply is no reason to stop the flush."""
+        self.assertEqual(self._base("not json"), "main")
+
+
+class PrepareJournalBranchTests(DaemonPathsTestCase):
+    """prepare_journal_branch() checks today's branch out in the clone before the skill runs."""
+
+    TODAY = "bot/debug-journal-2026-12-05"
+    PENDING = "bot/debug-journal-2026-12-04"
+
+    def _prepare(self, fake):
+        with patch("triage_daemon.subprocess.run", fake):
+            return triage_daemon.prepare_journal_branch("2026-12-05")
+
+    def test_stacks_on_the_pending_pr(self):
+        fake = FakeGit(remote={self.PENDING}, pr_list=journal_pr_list(self.PENDING))
+        self.assertEqual(self._prepare(fake), self.PENDING)
+        self.assertEqual(fake.checkout()[-3:], ["-B", self.TODAY, f"origin/{self.PENDING}"])
+
+    def test_starts_from_main_when_nothing_is_pending(self):
+        fake = FakeGit()
+        self.assertEqual(self._prepare(fake), "main")
+        self.assertEqual(fake.checkout()[-3:], ["-B", self.TODAY, "origin/main"])
+
+    def test_a_base_that_cannot_be_fetched_falls_back_to_main(self):
+        """Its PR merged moments ago and the branch was deleted - main now holds that work."""
+        fake = FakeGit(remote=set(), pr_list=journal_pr_list(self.PENDING))
+        self.assertEqual(self._prepare(fake), "main")
+        self.assertEqual(fake.checkout()[-1], "origin/main")
+
+    def test_a_rerun_continues_todays_pushed_branch(self):
+        """Starting again from the base would make the push a non-fast-forward, and force pushes
+        are denied to this flow, so the second run's work could never land."""
+        fake = FakeGit(remote={self.TODAY, self.PENDING}, pr_list=journal_pr_list(self.PENDING, self.TODAY))
+        self._prepare(fake)
+        self.assertEqual(fake.checkout()[-1], f"origin/{self.TODAY}")
+
+    def test_fetches_name_their_destination_ref(self):
+        """origin/<branch> must exist for the checkout, however the clone's fetch mapping was configured."""
+        fake = FakeGit(remote={self.PENDING}, pr_list=journal_pr_list(self.PENDING))
+        self._prepare(fake)
+        fetches = [c for c in fake.commands if "fetch" in c]
+        self.assertIn(f"+refs/heads/{self.PENDING}:refs/remotes/origin/{self.PENDING}", [c[-1] for c in fetches])
+
+
+class StackedJournalPrTests(DaemonPathsTestCase):
+    """A stacked PR is opened against the PR it builds on, and says so."""
+
+    TODAY = "bot/debug-journal-2026-12-05"
+    PENDING = "bot/debug-journal-2026-12-04"
+
+    def _open(self, fake, base):
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated debug-journal update.\n\n- folded #1\n")
+        with patch("triage_daemon.subprocess.run", fake):
+            triage_daemon.open_journal_pr("2026-12-05", base)
+        create = fake.create()
+        return create, Path(create[create.index("--body-file") + 1]).read_text()
+
+    def test_opened_against_its_base_with_the_merge_order_first(self):
+        """So the diff is only today's work and the reviewer knows which to merge first."""
+        create, body = self._open(FakeGit(remote={self.TODAY, self.PENDING}), self.PENDING)
+        self.assertEqual(create[create.index("--base") + 1], self.PENDING)
+        lines = body.splitlines()
+        self.assertEqual(lines[0], "Automated debug-journal update.")
+        self.assertIn(f"Stacked on `{self.PENDING}`", body.split("- folded #1")[0])
+        self.assertIn("- folded #1", body)
+
+    def test_the_note_warns_the_diff_regrows_after_the_base_merges(self):
+        """Journal PRs are squash-merged, so once the base merges and this PR is retargeted the base's
+        edits reappear in its diff as additions. Without the warning a reviewer reads them as
+        re-adding entries the base just added (PR #6534 review)."""
+        note = triage_daemon.journal_stack_note(self.PENDING)
+        self.assertIn("squash-merged", note)
+        self.assertIn("review only the entries this PR's body lists", note)
+
+    def test_a_base_gone_by_open_time_targets_main(self):
+        """Its PR merged during the flush; `gh pr create --base` a deleted branch would fail and
+        leave the findings queued for a branch nobody opens."""
+        create, body = self._open(FakeGit(remote={self.TODAY}), self.PENDING)
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertNotIn("Stacked on", body)
+
+    def test_main_gets_no_stack_note(self):
+        create, body = self._open(FakeGit(remote={self.TODAY}), "main")
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertNotIn("Stacked on", body)
+
+    def test_flush_passes_the_branch_and_base_on(self):
+        """The skill must commit on the stacked branch, and the PR must target its base."""
+        with patch("triage_daemon.subprocess.run") as mock_run, patch.object(triage_daemon, "open_journal_pr") as mock_open:
+            mock_run.return_value = MagicMock(returncode=0, stdout=OPENED_PR_JSON)
+            triage_daemon.flush_journal("2026-12-05", self.PENDING)
+            prompt = mock_run.call_args_list[0][0][0][2]
+        self.assertIn(f"branch={self.TODAY}", prompt)
+        self.assertIn(f"base={self.PENDING}", prompt)
+        mock_open.assert_called_once_with("2026-12-05", self.PENDING)
+
+    def test_closing_check_reads_only_commits_past_the_stack_base(self):
+        """A stacked branch holds the pending PR's commits too; those are that PR's to report (#6460)."""
+        fake = FakeGit(remote={self.TODAY, self.PENDING})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/{self.PENDING}..{self.TODAY}")
+
+    def test_closing_check_falls_back_to_main_when_the_base_is_gone(self):
+        """A base that can't be fetched (merged and deleted) widens the check to origin/main rather than hiding commits."""
+        fake = FakeGit(remote={self.TODAY})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/main..{self.TODAY}")
+
+
+class JournalSkillStackingTests(unittest.TestCase):
+    """The skill's side: it must stay on the branch the daemon stacked, or the stack is lost."""
+
+    SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "journal-update" / "SKILL.md"
+
+    def test_the_skill_no_longer_creates_its_own_branch(self):
+        """`git checkout -b` from main is exactly what made every daily PR conflict."""
+        self.assertNotIn("git checkout -b", self.SKILL.read_text())
+
+    def test_the_skill_verifies_against_origin_main_when_stacked(self):
+        """A stacked tree's code is as old as the pending PR, so the files on disk are not main."""
+        self.assertIn("git grep <symbol> origin/main", self.SKILL.read_text())
 
 
 class JournalCreateGrantTests(unittest.TestCase):
@@ -2836,6 +3164,24 @@ class PrReviewSkillTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    def test_runs_the_security_scan_on_every_pr(self):
+        """Every review checks that the PR sends no user data off the network without consent, gives
+        no third party control or a route to the data (a fake 'fallback' URL harvesting credentials),
+        and opens no incoming connection without the user's say-so. Any such finding makes it Red,
+        and the body always shows the scan ran."""
+        text = self.SKILL.read_text()
+        self.assertIn("## 3a. Security scan", text)
+        self.assertIn("Do this on every PR, whoever wrote it", text)
+        for rule in ("**No user data leaves their network without their consent.**", "**No third party can take control of the system or extract its data.**", "**No incoming connections without the user's permission.**"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+        self.assertIn("do not fetch or visit the URL", text)
+        self.assertIn("git log --no-merges -1 --format=%an origin/main..HEAD -- <path>", text)
+        self.assertIn("is not a candidate", text)
+        self.assertIn("any security finding from step 3a, confirmed or not", text)
+        self.assertIn("most severe first: security findings from step 3a", text)
+        self.assertIn("<security scan line>", text)
+
     def test_never_runs_the_prs_code(self):
         """A BOT_REVIEW label can land on a fork's PR, and this session holds a credential that can
         post to the repo, so the review must stay a reading exercise."""
@@ -3718,7 +4064,7 @@ class JournalPrGateTests(DaemonPathsTestCase):
         with patch("triage_daemon.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=1, stdout="")
             triage_daemon.flush_journal("2026-09-14")
-        self.open_pr.assert_called_once_with("2026-09-14")
+        self.open_pr.assert_called_once_with("2026-09-14", "main")
 
     def test_findings_are_archived_when_the_pr_exists_despite_a_nonzero_exit(self):
         """The other half of the same run: once the PR is open the findings have landed, so
@@ -3973,15 +4319,19 @@ class FlowFailedRaisedTests(DaemonPathsTestCase):
             self.assertEqual(raised.exception.returncode, 2)
 
 
-def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z"):
+BOT_REVIEW_COMMENT = "_Automated comment from the triage bot._\n\nOff by one."
+
+
+def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z", first_body=BOT_REVIEW_COMMENT, first_author_type="User"):
     """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY.
 
-    By default the thread holds a review comment plus one reply, posted after RUN_START.
+    By default the thread holds the triage bot's own review comment plus one reply, posted after
+    RUN_START. The bot posts with a user account's credential, so its author type is "User".
     """
     return {
         "id": thread_id,
         "isResolved": resolved,
-        "first": {"nodes": [{"databaseId": first_comment_id}]},
+        "first": {"nodes": [{"databaseId": first_comment_id, "body": first_body, "author": {"__typename": first_author_type, "login": "springfall2008"}}]},
         "last": {"totalCount": count, "nodes": [{"body": last_body, "createdAt": created}]},
     }
 
@@ -4078,6 +4428,40 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
             self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
         self.assertEqual(self.resolved_ids(), ["PRRT_listed"])
 
+    def test_a_thread_a_person_raised_stays_open_for_them(self):
+        """A thread whose first comment a person wrote is theirs to resolve, even when the bot fixed it
+        and its reply is the newest comment. Only the bot's own findings are closed by the bot."""
+        self.write_list(json.dumps({"comment_ids": [11, 12]}))
+        self.pages = [
+            graphql_threads_page(
+                [
+                    graphql_thread("PRRT_human", 11, self.BOT_REPLY, first_body="This misses the midnight case."),
+                    graphql_thread("PRRT_bot", 12, self.BOT_REPLY),
+                ]
+            )
+        ]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_bot"])
+
+    def test_a_thread_another_bot_raised_is_resolved(self):
+        """A review app such as Copilot has no disclosure line, but GitHub reports its author as a Bot."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_app", 11, self.BOT_REPLY, first_body="Possible off-by-one here.", first_author_type="Bot")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_app"])
+
+    def test_a_thread_with_no_readable_first_comment_stays_open(self):
+        """Without the first comment there is no evidence a bot raised the thread."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        node = graphql_thread("PRRT_a", 11, self.BOT_REPLY)
+        node["first"]["nodes"][0]["author"] = None
+        node["first"]["nodes"][0]["body"] = None
+        self.pages = [graphql_threads_page([node])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+
     def test_a_reply_from_before_this_run_does_not_count(self):
         """GitHub lets a reviewer reopen a resolved thread without commenting. If an earlier run's reply
         were enough, the daemon would resolve that deliberately reopened thread again (PR #6419 review)."""
@@ -4155,6 +4539,11 @@ class PrCleanupSkillTests(unittest.TestCase):
         text = self.SKILL.read_text()
         self.assertIn(f"<scratch>/{triage_daemon.RESOLVED_THREADS_FILENAME}", text)
         self.assertIn('{"comment_ids": [', text)
+
+    def test_lists_only_threads_a_bot_raised(self):
+        """A thread a person opened is left for them to resolve, so the skill must say so."""
+        text = self.SKILL.read_text()
+        self.assertIn("List a thread only if a bot raised it", text)
 
     def test_the_appended_prompt_names_the_reply_marker_for_replies(self):
         """cleanup_pr() appends GH_API_ENDPOINT_FIRST_PROMPT, so its disclosure example must not
