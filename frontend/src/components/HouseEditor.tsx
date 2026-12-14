@@ -104,7 +104,7 @@ export default function HouseEditor() {
           <text x={draft[key].x} y={draft[key].y - 28} textAnchor="middle" aria-hidden="true">{group.keys.length === 1 ? 'Endpoint' : ['Start', 'Bend', 'End'][index]}</text>
         </g>)}
       </svg></div>
-      <p className="house-preview-caption">{variant.startsWith('day-') ? 'Day' : 'Night'} — {describeVariant(variant)} ({custom ? 'Custom' : 'Default'})</p>
+      <p className="house-preview-caption">{variant.startsWith('day-') ? 'Day' : 'Night'} — {describeVariant(variant)} ({custom ? 'Custom' : 'Default'}){!custom && settings.images.length > 0 && ' — uses the original line positions while any custom image is uploaded'}</p>
       <div className="house-editor-controls"><span role="status">{dirty ? 'Unsaved position changes' : 'Positions saved'}</span>
         <button type="button" disabled={!dirty || busy} onClick={() => setDraft(clonePositions(savedPositions))}>Cancel</button>
         <button type="button" disabled={!dirty || busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: draft }) }, true)}>Save positions</button>
