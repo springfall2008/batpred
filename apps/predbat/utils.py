@@ -2405,6 +2405,37 @@ def time_string_to_stamp(time_string):
         return None
 
 
+# Inverter definition keys giving the minute step an inverter accepts charge and export window times on (GH#4947)
+TIME_SNAP_KEYS = ("charge_time_snap", "discharge_time_snap")
+
+
+def time_snap_error(value):
+    """Return why a charge_time_snap / discharge_time_snap value is invalid, or None when it is valid."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "expected a whole number of minutes, got {}".format(value)
+    if value < 1 or 60 % value != 0:
+        return "expected a number of minutes that divides an hour evenly (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60), got {}".format(value)
+    return None
+
+
+def snap_window_time(when, step, direction):
+    """
+    Snap a window start or end datetime onto a grid of step minutes past the hour (GH#4947).
+
+    Start times round up and end times round down, so the snapped window never runs outside the
+    planned one. A step of 1 or less returns the time untouched, seconds included.
+    """
+    if when is None or step <= 1:
+        return when
+    whole_minute = when.replace(second=0, microsecond=0)
+    offset = whole_minute.minute % step
+    if direction == "start":
+        if offset == 0 and whole_minute == when:
+            return when
+        return whole_minute + timedelta(minutes=step - offset)
+    return whole_minute - timedelta(minutes=offset)
+
+
 def compute_window_minutes(start_time, end_time, minutes_now):
     """
     Convert start/end times to minutes and adjust for midnight-spanning windows and past windows.
