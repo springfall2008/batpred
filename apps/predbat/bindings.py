@@ -287,6 +287,23 @@ def _record_own_entities(record):
     return sorted(entities)
 
 
+def _candidate_ids(fresh, retained, record_ids, entry_key, option):
+    """The ids (account ids or own entities) a manual slot may be matched on, sorted: each names exactly one device and is offered.
+
+    An id names one device only when one record (or retained entry) carries it: an id shared by several devices names none
+    of them. Every record counts towards that, but only a source that opted in to option offers its ids, so another
+    component's ids cannot cause a false takeover. A retained entry offers its ids (entry_key) unconditionally: it was
+    placed by a source that offered them.
+    """
+    owners = {}
+    for device_id, ids in [(record["device_id"], record_ids(record)) for _, record in fresh] + [(entry["device_id"], entry.get(entry_key) or []) for entry in retained]:
+        for value in ids:
+            owners.setdefault(value, set()).add(device_id)
+    offered = {value for source, record in fresh if source.get(option) for value in record_ids(record)}
+    offered |= {value for entry in retained for value in entry.get(entry_key) or []}
+    return sorted(value for value, device_ids in owners.items() if len(device_ids) == 1 and value in offered)
+
+
 def _record_serials(record):
     """A record's serials, sorted and casefolded: hardware_ids.serial plus its structural serials."""
     hardware = record.get("hardware_ids") if isinstance(record.get("hardware_ids"), dict) else {}
@@ -544,7 +561,7 @@ def _place(slots, target, entry, matched, warnings):
 def _matched_slots(slots, entry):
     """The manual slots that name entry's device (_matches()), lowest first: the lowest is taken over and any other is cleared.
 
-    However a slot names the device (serial, URL or account id), the lowest one is kept: taking over a higher one would
+    However a slot names the device (serial, URL, account id or own entity), the lowest one is kept: taking over a higher one would
     leave the cleared lower slot as a hole below a pinned slot.
     """
     return [slot for slot in slots if slot["origin"] == "manual" and _matches(slot, entry)]
@@ -553,8 +570,8 @@ def _matched_slots(slots, entry):
 def _allocate(slots, placements, warnings):
     """Step 3: place each (entry, sticky slot) in order - a sticky slot first, then the lowest matching manual slot, then the lowest free slot.
 
-    A sticky slot is honoured only when it is free, or manual and matching the entry by serial, URL or account id (_matches()): a manual inverter
-    that shares no serial with a discovered one is never changed. Otherwise the entry - fresh or retained - takes
+    A sticky slot is honoured only when it is free, or manual and matching the entry by serial, URL, account id or own entity (_matches()): a manual
+    inverter that names a discovered one by none of these is never changed. Otherwise the entry - fresh or retained - takes
     the normal path, and with no slot left it is dropped with the no-room warning.
 
     Two passes: every sticky entry that can keep its slot is placed first, so a displaced one cannot take a free
@@ -749,25 +766,10 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
             previous_serial_slots.setdefault(serial, entry["slot"])
 
     candidate_serials = sorted({serial for _, record in fresh for serial in _record_serials(record)} | {serial for entry in retained for serial in entry.get("serials", [])})
-    # An account id names one device only when one record carries it: an account shared by several devices names none of them.
-    # Every record counts towards that, but only a source that opted in to match_account_ids (its entities are named by the
-    # account, not a serial) offers its ids for matching: another component's station id would only risk a false takeover
-    account_owners = {}
-    for device_id, accounts in [(record["device_id"], _record_account_ids(record)) for _, record in fresh] + [(entry["device_id"], entry.get("account_ids") or []) for entry in retained]:
-        for account in accounts:
-            account_owners.setdefault(account, set()).add(device_id)
-    offered = {account for source, record in fresh if source.get("match_account_ids") for account in _record_account_ids(record)}
-    offered |= {account for entry in retained for account in entry.get("account_ids") or []}
-    candidate_accounts = sorted(account for account, owners in account_owners.items() if len(owners) == 1 and account in offered)
-    # The same for own entities: only a source that opted in to match_own_entities (its entities carry no serial or account id)
-    # offers them, and an entity id names a device only when one record binds it
-    entity_owners = {}
-    for device_id, entities in [(record["device_id"], _record_own_entities(record)) for _, record in fresh] + [(entry["device_id"], entry.get("own_entities") or []) for entry in retained]:
-        for entity in entities:
-            entity_owners.setdefault(entity, set()).add(device_id)
-    offered_entities = {entity for source, record in fresh if source.get("match_own_entities") for entity in _record_own_entities(record)}
-    offered_entities |= {entity for entry in retained for entity in entry.get("own_entities") or []}
-    candidate_entities = sorted(entity for entity, owners in entity_owners.items() if len(owners) == 1 and entity in offered_entities)
+    # match_account_ids: a source whose entities are named by the account, not a serial. match_own_entities: one whose
+    # entities carry neither, so a hand-written slot naming one of its entity ids is the same device
+    candidate_accounts = _candidate_ids(fresh, retained, _record_account_ids, "account_ids", "match_account_ids")
+    candidate_entities = _candidate_ids(fresh, retained, _record_own_entities, "own_entities", "match_own_entities")
     slots = _manual_entries(apps_yaml, args, args if scan_args is None else scan_args, candidate_serials, candidate_accounts, candidate_entities)
     slots.extend(_free_entry(index) for index in range(len(slots), MAX_INVERTERS))
 
