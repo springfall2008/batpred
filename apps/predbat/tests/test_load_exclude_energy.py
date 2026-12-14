@@ -219,6 +219,10 @@ def _car_energy_check(my_predbat, failed):
             my_predbat.car_charging_energy_check()
             failed = _check(failed, len(logs) == 2 and "['sensor.other_charger']" in logs[1], "a changed list should be warned about again, got {}".format(logs))
 
+            # Replaced with nothing dropped: the usual note, from here as ComponentBase leaves it to this check
+            lines = check(["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"], [zappi])
+            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note: apps.yaml sets 'car_charging_energy"), "a replacement with nothing dropped should give the usual note, got {}".format(lines))
+
             # Not replaced: an re: that matched nothing, or a template, is not in the list either but was not dropped
             for raw in (["re:sensor.no_such_charger"], ["sensor.{prefix}_energy"], ["re:sensor.(myenergi_zappi_[0-9a-z]+)_charge_added_session"]):
                 lines = check(raw + [zappi], [zappi], replaced=False)
@@ -228,9 +232,9 @@ def _car_energy_check(my_predbat, failed):
                 ([zappi], [zappi], "a list no longer than num_cars"),
                 (zappi, zappi, "a single sensor"),
                 (None, [zappi], "no car_charging_energy in apps.yaml"),
-                (["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"], [zappi], "a pattern resolved to the charger"),
+                (["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"], [zappi], "a pattern resolved to the charger, not replaced"),
             ):
-                lines = check(raw, live)
+                lines = check(raw, live, replaced=False)
                 failed = _check(failed, not lines, "{} should say nothing, got {}".format(why, lines))
     finally:
         if saved_snapshot is None:
@@ -306,6 +310,15 @@ def _load_last_period(my_predbat, failed):
             my_predbat.load_last_period_excluded = excluded
             status = my_predbat.dynamic_load_classify()
             failed = _check(failed, status == expected, "{} should be {}, got {}".format(why, expected, status))
+
+    # A live reading confirms "high" only without the excluded loads too
+    with patch.object(my_predbat, "log"):
+        my_predbat.load_last_period = 6.0
+        my_predbat.load_last_period_excluded = 1.0
+        for live, expected in ((5.5, "high"), (5.0, "baseline")):
+            with patch.object(my_predbat, "dynamic_load_car_live_load", return_value=(True, live)):
+                status = my_predbat.dynamic_load_classify()
+            failed = _check(failed, status == expected, "live {}kW less 1kW excluded should give {}, got {}".format(live, expected, status))
 
     # The published last-period load is the measured one, with the excluded share as an attribute
     published = {}

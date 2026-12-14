@@ -5489,6 +5489,7 @@ class Fetch:
           matches any entity in the list. Without a replacement nothing is judged dropped: an re: that matched
           nothing, one resolve_arg_re() reduced to its capture group, or a template entry is not in the list as
           written either, and was not dropped.
+        - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5521,6 +5522,9 @@ class Fetch:
                     dropped, live, "it is" if one else "they are", "it is" if one else "they are", "it" if one else "them", "it is" if one else "any is", "it" if one else "those"
                 )
             )
+        elif replaced:
+            # Nothing judged dropped, so the usual note ComponentBase leaves to this check
+            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
         elif len(entries) > self.num_cars:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "

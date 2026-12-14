@@ -979,7 +979,7 @@ which [increments through the day and resets to zero only at midnight](car-charg
 Use it for a load whose history does not predict when it will next run, or that something else already forecasts:
 a heat pump whose load [Predheat](predheat.md#exclude-heat-pump-load) or **load_forecast** adds, a hot water tank you sometimes heat on gas and sometimes on electricity, a kiln.
 Predbat removes these loads whatever **switch.predbat_car_charging_hold** is set to, and applies them to the [ML load forecast](load-ml.md) too.
-Dynamic load adjustment also leaves them out when it judges whether the last five minutes' load is higher than forecast.
+Dynamic load adjustment also leaves them out when it checks whether the last five minutes' load was high enough to raise the forecast.
 **predbat.load_energy_last_period** still shows the measured load, with the share these loads took in its **excluded** attribute.
 
 ```yaml
@@ -995,7 +995,7 @@ Do not list a sensor that is also in **car_charging_energy** or **iboost_energy_
 - **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.
     - If one of Predbat's charger integrations sets **car_charging_energy** for you (myenergi, Wallbox, Hypervolt, GivEnergy EV chargers, AlphaESS or a GivEnergy Gateway OCPP charger), it replaces your whole list
       with its own chargers, so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
-      (Ohme leaves a list that already names a charger alone.)
+      (Ohme leaves a list you set alone.)
     - Otherwise they are still removed for now, but only while **switch.predbat_car_charging_hold** is On, and Predbat logs a message when the list is longer than **num_cars**.
       With more than one car, an entry in a car's place in the list is also read as that car's charger when Predbat [tracks the car's charge itself](car-charging.md#predbat-led-charging),
       so a heat pump there would be counted as charging the car.
