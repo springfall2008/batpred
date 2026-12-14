@@ -148,6 +148,11 @@
   color: var(--color-warning-text);
 }
 
+/* The warning colour is unreadable on the active button's primary background */
+.plan-history-picker button.is-active .plan-history-event {
+  color: inherit;
+}
+
 .plan-view-empty {
   padding: 2rem;
   border: 1px solid var(--color-border);
