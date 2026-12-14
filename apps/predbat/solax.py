@@ -648,7 +648,8 @@ class SolaxAPI(ComponentBase):
                 self.no_plant_warned = True
                 self.log("Warn: SolaX API: No plants with inverters and batteries found, cannot configure")
             return False
-        if self.allow_automatic_config():
+        # SolaX's entities are named by the plant id (predbat_solax_<plant>_...): a hand-written slot naming it is that plant
+        if self.allow_automatic_config(match_account_ids=True):
             self.log("SolaX API: discovery configures the plants from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
@@ -744,7 +745,7 @@ class SolaxAPI(ComponentBase):
         """Warn about each slot configured by hand as a SolaX inverter beside the SolaX Cloud plants discovery configures.
 
         A hand-written slot whose entities name the plant's inverter serial, or its plant id as a whole word (a SolaxCloud
-        slot written as docs/apps-yaml.md describes), is taken over by discovery (bindings._matches()), so a slot still here
+        slot written as docs/apps-yaml-inverter.md describes), is taken over by discovery (bindings._matches()), so a slot still here
         names neither: typically one left over from the SolaX Modbus template (templates/solax_sx4.yaml), whose entities
         name neither. It may still be the same inverter, and if it is, it is counted twice and driven twice and needs
         removing from apps.yaml; the previous automatic configuration overwrote it. Keep this warning when the rest of the

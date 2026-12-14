@@ -33,3 +33,14 @@ test('in-day helpers preserve the daily span and cumulative summary values', () 
   assert.deepEqual({ ...getInDayWindow([actual, predicted], now) }, { start: morning, end: evening })
   assert.equal(finalValue(predicted), 8.7)
 })
+
+test('in-day adjustment is shown as an unsigned factor, where 100% means no change (#6583)', () => {
+  const { formatAdjustmentFactor } = loadInDayChartUtilities()
+
+  // predbat.load_inday_adjustment is a multiplier in percent: 57% is a reduction, not "+57%"
+  assert.equal(formatAdjustmentFactor(57), '57%')
+  assert.equal(formatAdjustmentFactor(100), '100%')
+  assert.equal(formatAdjustmentFactor(150), '150%')
+  assert.equal(formatAdjustmentFactor(87.6), '88%')
+  assert.equal(formatAdjustmentFactor(null), '—')
+})
