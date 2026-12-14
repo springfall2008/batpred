@@ -5473,35 +5473,61 @@ class Fetch:
                 self.car_charging_energy_warned = False
         else:
             self.log("Car charging hold {}, threshold {}kWh".format(self.car_charging_hold, self.car_charging_threshold * 60.0))
-        self.car_charging_energy_extra_check()
+        self.car_charging_energy_check()
         return self.car_charging_energy
 
-    def car_charging_energy_extra_check(self):
+    def car_charging_energy_check(self):
         """
-        Log once when apps.yaml lists more car_charging_energy entries than there are cars (#6769).
+        Point a car_charging_energy list that also names other loads at load_exclude_energy (#6769).
 
-        car_charging_energy is read one entry per car for manual SoC tracking, so an entry beyond num_cars is
-        no car's, and is only taken out of the load history (and only while car_charging_hold is on). That is
-        how other loads were excluded before load_exclude_energy existed, so it keeps working, with a pointer
-        to the new setting. A second charger for one car lands here too, which is why it is information,
-        not a warning. A charger integration that replaces the list warns instead
-        (ComponentBase.note_car_energy_dropped()), and sets the same once flag so this stays quiet after it;
-        an integration that finds its chargers only after this has run still warns, as it should.
+        Before load_exclude_energy, other loads (a heat pump, a hot water tank) were listed in car_charging_energy to
+        take them out of the load history. Run every cycle, so it sees the list as it is now, whoever wrote it:
+
+        - An apps.yaml entry that is no longer in the list in use - a charger integration replaced the list - is no
+          longer removed from the load history, and it is warned about by name, giving both remedies: delete an
+          old charger name, move another load. An re: entry counts as in use if it whole-name matches an entity
+          in the list, as resolve_arg_re() matches.
+        - Otherwise, more entries than num_cars means some are no car's and are only removed while
+          car_charging_hold is on. A second charger for one car lands here too, so that is information.
+
+        Each message is logged once, and again only if it changes.
         """
-        if self.car_charging_energy_extra_warned:
-            return
         raw = (getattr(self, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
-        if not isinstance(raw, list):
+        if not raw:
             return
-        entries = [entry for entry in raw if entry]
-        if len(entries) > self.num_cars:
-            self.car_charging_energy_extra_warned = True
-            self.log(
+        entries = [entry for entry in (raw if isinstance(raw, list) else [raw]) if isinstance(entry, str) and entry]
+        live = self.get_arg("car_charging_energy", None, indirect=False)
+        live = [entity for entity in (live if isinstance(live, list) else [live]) if isinstance(entity, str)]
+
+        def in_use(entry):
+            """Whether this apps.yaml entry is still in the car_charging_energy list in use."""
+            if entry.startswith("re:"):
+                try:
+                    return any(re.fullmatch(entry[3:], entity) for entity in live)
+                except re.error:
+                    return False
+            return entry in live
+
+        dropped = [entry for entry in entries if not in_use(entry)]
+        message = None
+        if dropped:
+            one = len(dropped) == 1
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history. "
+                "If {} an EV charger under an old name, delete {} from apps.yaml; if {} another load (a heat pump or hot water tank, say), move {} to load_exclude_energy".format(
+                    dropped, live, "it is" if one else "they are", "it is" if one else "they are", "it" if one else "them", "it is" if one else "any is", "it" if one else "those"
+                )
+            )
+        elif len(entries) > self.num_cars:
+            message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "
                 "If any of them is not an EV charger (a heat pump or hot water tank, say), move it to load_exclude_energy, which removes it whatever car_charging_hold is set to".format(
                     len(entries), self.num_cars, entries[self.num_cars :], "is" if len(entries) - self.num_cars == 1 else "are"
                 )
             )
+        if message and message != self.car_charging_energy_check_logged:
+            self.log(message)
+        self.car_charging_energy_check_logged = message
 
     def load_exclude_entities(self):
         """
@@ -5514,20 +5540,23 @@ class Fetch:
         value = self.get_arg("load_exclude_energy", None, indirect=False)
         if not value:
             return []
-        # Logged once, but kept on the status sensor every cycle while the setting is wrong, as a car_charging_energy with no data is
+        # Each problem is logged once (a different one is logged too), but kept on the status sensor every cycle
+        # while the setting is wrong, as a car_charging_energy with no data is
         if not isinstance(value, dict):
-            if not self.load_exclude_warned:
-                self.log("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
-                self.load_exclude_warned = True
+            self.load_exclude_warn("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
             self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
             return []
         entities, bad = load_exclude_entity_ids(value)
         if bad:
-            if not self.load_exclude_warned:
-                self.log("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
-                self.load_exclude_warned = True
+            self.load_exclude_warn("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
             self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
         return entities
+
+    def load_exclude_warn(self, message):
+        """Log a load_exclude_energy warning once, so that a different one is still logged."""
+        if message not in self.load_exclude_warned:
+            self.load_exclude_warned.add(message)
+            self.log(message)
 
     def load_excluded_energy(self, now_utc):
         """
@@ -5558,11 +5587,17 @@ class Fetch:
         Take the load_exclude_energy loads out of load_last_period, the last PREDICT_STEP's load in kW.
 
         Dynamic load compares load_last_period with the forecast, which leaves these loads out, and with the battery
-        and car thresholds: a heat pump starting up is neither a forecast running low nor a car charging.
+        and car thresholds: a heat pump starting up is neither a forecast running low nor a car charging. The amount
+        taken out is kept in load_last_period_excluded, so the published last-period load stays the measured one.
+        Logged when the exclusion starts and stops; dynamic_load() shows the amount every cycle.
         """
-        if not (self.load_exclude_subtract and self.load_exclude_energy):
-            return
-        excluded = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP))
-        if excluded > 0:
-            self.load_last_period = max(self.load_last_period - excluded * 60 / PREDICT_STEP, 0)
-            self.log("Load last period excludes {:.2f}kWh of load_exclude_energy, leaving {:.2f}kW".format(excluded, self.load_last_period))
+        was_excluding = self.load_last_period_excluded > 0
+        self.load_last_period_excluded = 0
+        if self.load_exclude_subtract and self.load_exclude_energy:
+            excluded = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+            if excluded > 0:
+                adjusted = max(self.load_last_period - excluded, 0)
+                self.load_last_period_excluded = self.load_last_period - adjusted
+                self.load_last_period = adjusted
+        if (self.load_last_period_excluded > 0) != was_excluding:
+            self.log("Load last period {} load_exclude_energy".format("now excludes {:.2f}kW of".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "no longer excludes any"))

@@ -2855,6 +2855,7 @@ def _test_component_fetch_load_data():
         if configured:
             assert len(exclude_calls) == 1, f"Expected the load_exclude_energy sensors to be fetched once, got {exclude_calls}"
             assert exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"Expected both sensors in one fetch, got {exclude_calls[0].args[2]}"
+            assert exclude_calls[0].kwargs.get("pad", True), "The summed sensors should be padded, so a shorter history leaves no step"
             for minute in (5, 100, 1435):
                 assert abs(result_data[minute] - 0.7) < 0.001, f"At minute {minute} expected 0.7 kWh (1.0 load - 0.3 excluded), got {result_data[minute]}"
             print("    ✓ load_exclude_energy subtracted from ML training load with car_charging_hold off")

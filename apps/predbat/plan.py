@@ -247,10 +247,26 @@ class Plan:
         # Update entity for last load
         self.dashboard_item(
             self.prefix + ".load_energy_last_period",
-            state=dp3(self.load_last_period),
-            attributes={"friendly_name": "Last period load", "state_class": "measurement", "unit_of_measurement": "kW", "icon": "mdi:home-lightning-bolt", "status": self.load_last_status},
+            # The measured load: load_last_period has the load_exclude_energy loads taken out (Fetch.load_last_period_exclude())
+            state=dp3(self.load_last_period + self.load_last_period_excluded),
+            attributes={
+                "friendly_name": "Last period load",
+                "state_class": "measurement",
+                "unit_of_measurement": "kW",
+                "icon": "mdi:home-lightning-bolt",
+                "status": self.load_last_status,
+                "excluded": dp3(self.load_last_period_excluded),
+            },
         )
-        self.log("Dynamic load last period {:.2f}kW, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(self.load_last_period, self.load_last_status, threshold_battery, dp1(threshold_car)))
+        self.log(
+            "Dynamic load last period {:.2f}kW{}, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(
+                self.load_last_period,
+                " (after excluding {:.2f}kW of load_exclude_energy)".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "",
+                self.load_last_status,
+                threshold_battery,
+                dp1(threshold_car),
+            )
+        )
 
         self.dynamic_load_baseline = {}
 

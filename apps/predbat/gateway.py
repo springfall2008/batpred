@@ -2934,8 +2934,7 @@ class GatewayMQTT(ComponentBase):
         # No car_charging_soc: a charger rarely knows the car's SoC, and when it does only during a session, so
         # sensor.{pfx}_soc is mostly an estimate from the session energy that starts from 0% every session. With the
         # energy and plugged-in sensors the car is tracked as a manual SoC car instead, which the user can set to its real level
-        # set_arg_auto() so a user's own list that also held other loads is warned about rather than dropped silently (#6769)
-        self.set_arg_auto("car_charging_energy", f"sensor.{pfx}_session_energy")
+        self.set_arg("car_charging_energy", f"sensor.{pfx}_session_energy")
         # Live charge power - display only, for the web power flow diagram
         self.set_arg("car_charging_power", f"sensor.{pfx}_power")
         # car_charging_rate is a UI config item (input_number), so update it via

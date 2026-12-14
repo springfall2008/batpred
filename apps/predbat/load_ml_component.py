@@ -109,6 +109,8 @@ class LoadMLComponent(ComponentBase):
         self.last_data_fetch = None
         # Days the first fetch after loading the saved history needs, None for a full fetch
         self.startup_fetch_days = None
+        # The load_exclude_energy sensors last logged as removed, so the line is logged again only when they change
+        self.load_exclude_logged = None
         self.load_ml_calculating = False
         # Cumulative load since local midnight, captured at fetch time along with the timestamp
         # it refers to so a stale snapshot can be detected if publishing is delayed across midnight
@@ -371,9 +373,13 @@ class LoadMLComponent(ComponentBase):
             # Fetch warns about a badly formed setting, so it is read quietly here
             exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
             if exclude_entities:
-                exclude_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, exclude_entities, required_unit="kWh", pad=False)
+                # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
+                # in the summed series that would read as one interval's worth of excluded energy
+                exclude_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, exclude_entities, required_unit="kWh")
                 if exclude_energy:
-                    self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
+                    if exclude_entities != self.load_exclude_logged:
+                        self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
+                        self.load_exclude_logged = exclude_entities
                     load_minutes = self.iboost_subtraction(load_minutes, exclude_energy, step=PREDICT_STEP)
 
             # Re-read car charging settings dynamically so switch changes are picked up without a restart.

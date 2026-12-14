@@ -640,12 +640,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_threshold = 99
         self.car_charging_energy = {}
         self.car_charging_energy_warned = False
-        self.car_charging_energy_extra_warned = False
+        # The last car_charging_energy_check() message logged, so it is logged again only when it changes
+        self.car_charging_energy_check_logged = None
         # Other loads (load_exclude_energy) taken out of the load history, summed; load_exclude_subtract is
         # turned off where the real load is wanted, as car_charging_hold and iboost_energy_subtract are
         self.load_exclude_energy = {}
         self.load_exclude_subtract = True
-        self.load_exclude_warned = False
+        self.load_exclude_warned = set()
+        self.load_last_period_excluded = 0
         self.load_exclude_twice_warned = False
         # The record of the time no car charged in (octopus_cap_record()), as last saved, and its latest reading
         self.octopus_cap_runs = []
