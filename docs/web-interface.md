@@ -541,7 +541,7 @@ Images are displayed without stretching or cropping. The original artwork uses a
 
 In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
 
-You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation. Removing images keeps the saved line positions, so if you remove every custom image, those positions apply to the original artwork again. Use **Reset positions** if they no longer line up.
 
 ### Chart controls
 
