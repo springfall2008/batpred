@@ -35,9 +35,9 @@ def test_octopus_download_rates(my_predbat):
     15. download_octopus_rates_func - ReadTimeout (#5743)
     16. download_octopus_rates - ReadTimeout on every retry falls back to stale cache (#5743)
     17. download_octopus_rates_func - empty standard-unit-rates on an IOG product uses day/night rates (#4921)
-    18. download_octopus_rates_func - Economy 7 standard-unit-rates answering HTTP 400 "day and night rates" uses the UTC night window (#4921)
+    18. download_octopus_rates_func - Economy 7 standard-unit-rates answering HTTP 404 (live) or 400 "day and night rates" uses the UTC night window (#4921)
     18b. download_octopus_rates_func - Economy 7 standard-unit-rates answering 200 with no results also uses the UTC night window (#4921)
-    18c. download_octopus_rates_func - an unrelated HTTP 400 stays a failed download, with no day/night fetch (#4921)
+    18c. download_octopus_rates_func - an unrelated HTTP 400/404, or the day/night detail on a 500, stays a failed download, with no day/night fetch (#4921)
     19. download_octopus_rates_func - empty standard-unit-rates and no day/night rates stays empty (#4921)
     20. download_octopus_rates_func - IOG day/night fallback keeps its window on local time during BST (#4921)
     21. download_octopus_rates_func - Economy 7 day/night fallback keeps its window on UTC during BST (#4921)
@@ -493,21 +493,22 @@ def test_octopus_download_rates(my_predbat):
     else:
         print("✓ Test 17 passed - IOG day/night rates used when standard-unit-rates is empty")
 
-    # Test 18: Economy 7 (E-2R-) - a dual-register tariff answers standard-unit-rates with HTTP 400
-    # "This tariff has day and night rates, not standard." (the answer #2724 and the Kraken fix for
-    # GH#5166 were written for); night rate on the fixed 00:30-07:30 UTC window
-    print("\nTest 18: download_octopus_rates_func - Economy 7 whose standard-unit-rates answers HTTP 400")
+    # Test 18: Economy 7 (E-2R-) - a dual-register tariff answers standard-unit-rates with
+    # "This tariff has day and night rates, not standard.". The live API gave HTTP 404 in December 2026;
+    # #2724 and the Kraken fix for GH#5166 saw HTTP 400, so both are accepted. Night rate on the fixed
+    # 00:30-07:30 UTC window
     test_url = "https://api.octopus.energy/v1/products/VAR-22-11-01/electricity-tariffs/E-2R-VAR-22-11-01-G/standard-unit-rates/"
-    requested = []
-    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested, standard_status=400)):
-        result = my_predbat.download_octopus_rates_func(test_url)
     expected = {0: day_rate, 29: day_rate, 30: night_rate, 7 * 60 + 29: night_rate, 7 * 60 + 30: day_rate, 23 * 60 + 59: day_rate}
-    got = {minute: result.get(minute) for minute in expected}
-    if got != expected:
-        print(f"✗ Test 18 failed - Expected {expected}, got {got}")
-        failed = True
-    else:
-        print("✓ Test 18 passed - Economy 7 day/night rates used when standard-unit-rates answers 400 day and night rates")
+    for standard_status in [404, 400]:
+        print(f"\nTest 18: download_octopus_rates_func - Economy 7 whose standard-unit-rates answers HTTP {standard_status}")
+        with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, [], standard_status=standard_status)):
+            result = my_predbat.download_octopus_rates_func(test_url)
+        got = {minute: result.get(minute) for minute in expected}
+        if got != expected:
+            print(f"✗ Test 18 failed - HTTP {standard_status}: Expected {expected}, got {got}")
+            failed = True
+        else:
+            print(f"✓ Test 18 passed - Economy 7 day/night rates used when standard-unit-rates answers {standard_status} day and night rates")
 
     # Test 18b: the same Economy 7 URL answering 200 with no results also falls back
     print("\nTest 18b: download_octopus_rates_func - Economy 7 with empty standard-unit-rates")
@@ -520,16 +521,18 @@ def test_octopus_download_rates(my_predbat):
     else:
         print("✓ Test 18b passed - Economy 7 day/night rates used when standard-unit-rates is empty")
 
-    # Test 18c: any other HTTP 400 is still a failed download - no day/night fetch, empty result
-    print("\nTest 18c: download_octopus_rates_func - unrelated HTTP 400 is not a day/night fallback")
-    requested = []
-    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested, standard_status=400, standard_detail="Invalid tariff code")):
-        result = my_predbat.download_octopus_rates_func(test_url)
-    if result != {} or any("day-unit-rates" in url or "night-unit-rates" in url for url in requested):
-        print(f"✗ Test 18c failed - Expected empty dict and no day/night fetch, got {len(result)} minutes, requested {requested}")
-        failed = True
-    else:
-        print("✓ Test 18c passed - Unrelated HTTP 400 stays a failed download")
+    # Test 18c: any other HTTP 400/404, or the day/night detail on another error status, is still a
+    # failed download - no day/night fetch, empty result
+    for standard_status, standard_detail in [(400, "Invalid tariff code"), (404, "Not found."), (500, "This tariff has day and night rates, not standard.")]:
+        print(f"\nTest 18c: download_octopus_rates_func - HTTP {standard_status} '{standard_detail}' is not a day/night fallback")
+        requested = []
+        with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested, standard_status=standard_status, standard_detail=standard_detail)):
+            result = my_predbat.download_octopus_rates_func(test_url)
+        if result != {} or any("day-unit-rates" in url or "night-unit-rates" in url for url in requested):
+            print(f"✗ Test 18c failed - HTTP {standard_status}: Expected empty dict and no day/night fetch, got {len(result)} minutes, requested {requested}")
+            failed = True
+        else:
+            print(f"✓ Test 18c passed - HTTP {standard_status} '{standard_detail}' stays a failed download")
 
     # Test 19: no rates on the day/night endpoints either - still empty, so download_octopus_rates retries and warns as before
     print("\nTest 19: download_octopus_rates_func - empty standard-unit-rates and no day/night rates")

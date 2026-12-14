@@ -4057,7 +4057,7 @@ class Octopus:
 
         A day/night product publishes its prices only on day-unit-rates and night-unit-rates. Current
         Intelligent Octopus Go products answer their standard-unit-rates URL with an empty result, and
-        a dual-register tariff such as Economy 7 with HTTP 400 "This tariff has day and night rates",
+        a dual-register tariff such as Economy 7 with HTTP 404 (or 400) "This tariff has day and night rates",
         so either answer falls back to the day and night endpoints (GH#4921).
         """
         mdata = self.download_octopus_results(url, day_night_ok="standard-unit-rates" in url)
@@ -4098,9 +4098,9 @@ class Octopus:
         Download every page of results from an Octopus REST URL.
 
         Returns the list of result rows, or None when the download failed. With day_night_ok set, the
-        HTTP 400 "This tariff has day and night rates" answer a dual-register tariff gives on its
-        standard-unit-rates URL returns an empty list instead, so the caller can fall back to the
-        day-unit-rates and night-unit-rates endpoints.
+        "This tariff has day and night rates" answer a dual-register tariff gives on its
+        standard-unit-rates URL (HTTP 404 live in December 2026, HTTP 400 in earlier reports) returns
+        an empty list instead, so the caller can fall back to the day-unit-rates and night-unit-rates endpoints.
         """
         mdata = []
 
@@ -4116,7 +4116,7 @@ class Octopus:
                 self.log("Warn: Octopus: Unable to download Octopus data from URL {} ({})".format(url, type(e).__name__))
                 self.record_status("Warn: Unable to download Octopus data from cloud", debug=url, had_errors=True)
                 return None
-            if day_night_ok and r.status_code == 400 and _is_day_night_only_response(r):
+            if day_night_ok and r.status_code in [400, 404] and _is_day_night_only_response(r):
                 self.log("Octopus: URL {} has no standard unit rates (tariff has day and night rates)".format(url))
                 return []
             if r.status_code not in [200, 201]:
