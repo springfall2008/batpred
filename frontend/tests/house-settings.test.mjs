@@ -8,7 +8,7 @@ const source = fs.readFileSync(new URL('../src/components/houseSettings.ts', imp
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 const module = { exports: {} }
 vm.runInNewContext(compiled, { module, exports: module.exports })
-const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS } = module.exports
+const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS, activeHousePositions } = module.exports
 
 test('pointer coordinates map to the same image-relative point for wide and tall previews', () => {
   for (const bounds of [{ left: 10, top: 20, width: 800, height: 400 }, { left: 30, top: 40, width: 300, height: 700 }]) {
@@ -28,4 +28,12 @@ test('defaults cover all supported scenes and stay within the image', () => {
   for (const point of Object.values(DEFAULT_HOUSE_POSITIONS)) {
     assert.ok(point.x >= 0 && point.x <= 1500 && point.y >= 0 && point.y <= 1200)
   }
+})
+
+test('saved positions apply with or without a custom image', () => {
+  const saved = { ...DEFAULT_HOUSE_POSITIONS, solarEnd: { x: 100, y: 200 } }
+  assert.equal(activeHousePositions(saved, false), saved)
+  assert.equal(activeHousePositions(saved, true), saved)
+  assert.equal(activeHousePositions(null, true), DEFAULT_HOUSE_POSITIONS)
+  assert.equal(activeHousePositions(null, false), null)
 })
