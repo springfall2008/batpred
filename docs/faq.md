@@ -58,10 +58,10 @@ If your house load is unusually low in the Predbat plan, then its often due to P
 - If energy is being excluded and you have an EV/iBoost, have you configured the correct **car_charging_energy** energy sensor(s) to [filter car charging energy](car-charging.md#filtering-car-charging-energy-from-house-load) in `apps.yaml`?
 - Do these sensors increment over the day or are there gaps or resets back to zero during the day?  Use a daily utility meter to wrap around your EV charger sensor to provide Predbat with a sensor that doesn't do this.
 - Depending on the wiring of your EV charger and inverter, the inverter may not 'see' the EV charging energy.
-If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.car_charging_hold** off to stop this.
+If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.predbat_car_charging_hold** off to stop this.
 - If you don't have a sensor that provides car charging energy then Predbat will use **input_number.predbat_car_charging_threshold** as the
-[threshold to detect car charging](car-charging.md/#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
-- If you don't have an EV charger then turn **switch.car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
+[threshold to detect car charging](car-charging.md#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
+- If you don't have an EV charger then turn **switch.predbat_car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
 
 ## Why is my predicted charge % higher or lower than I might expect?
 
@@ -103,13 +103,13 @@ especially if you have a small battery. If you set it to zero then Predbat may n
 - Make sure your inverter max AC rate has been set correctly
 - If you have an EV that you charge then you will want some sort of car charging sensor or use the basic car charging hold feature or your load predictions may be unreliable - see
 [Car charging](car-charging.md)
-- Do you have a solar diverter? If so maybe you want to try using the [iBoost model settings](customisation.md#iboost-model-solar-diverter-options).
+- Do you have a solar diverter? If so maybe you want to try using the [iBoost model settings](customisation.md#iboost).
 - Perhaps set up the calibration chart and let it run for 24 hours to see how things line up
 - If your export slots are too small compared to expected check your inverter_limit is set correctly (see below)
 
 ## In the power flow diagram my grid power is flowing in the wrong direction
 
-To reverse the direction of your [grid power entity](apps-yaml.md#power-data) in the Predbat web console, you may need to set '**grid_power_invert** to true if your **grid_power** is positive when importing.
+To reverse the direction of your [grid power entity](apps-yaml-inverter.md#power-data) in the Predbat web console, you may need to set '**grid_power_invert** to true if your **grid_power** is positive when importing.
 
 ## In the power flow diagram the grid always shows 0W even though I'm clearly exporting (or importing)
 
@@ -117,9 +117,35 @@ To reverse the direction of your [grid power entity](apps-yaml.md#power-data) in
 
 If this is your situation, create a template sensor in Home Assistant that combines the two into one signed value (e.g. `export - import`, or `-import` when only importing) and point **grid_power** at that combined template instead of either sensor directly.
 
+## I see repeated log messages "Warn: Found 1 periods of zero load with power data, filling using power integration"
+
+This is often normal behaviour for coarse or infrequently changing house energy load sensors!
+
+With the Predbat configuration **load_power_fill_enable** set to the default value of 'true', on every 5 minute Predbat cycle it scans your historic house load sensor for stretches of at least **load_filter_threshold** duration (default = plan_interval_minutes = 30 minutes) where the house load didn't move while load_power recorded consumption.
+Predbat works out the size of your counter's steps (for example 0.1 kWh) from its history, and treats a flat stretch in one of two ways:
+
+- If the power sensor shows no more than about two steps' worth of energy over it, the counter is just waiting for its next step, which holds that energy. Predbat spreads that step back over the stretch in the shape of the power sensor, so the history shows the load when it happened rather than in one jump. The counter decides how much energy was used, the power sensor only when, as power sensors are often off calibration or miss a constant load the counter includes.
+- If the power sensor shows much more than that, readings were lost (or the power sensor reads more than about twice the real load). Whatever the counter made up afterwards is spread back over the stretch, and only what it never made up is filled from the power sensor.
+
+Predbat logs the above warning, with the step size it found, every time it fills one.
+
+The log line immediately after the warning names the exact window: "Zero load period starting at *timestamp* (N minutes) for M minutes with base value V" and you can check your load_today helper's history at that time to confirm this behaviour.
+
+There are two scenarios where these warnings are often logged:
+
+- A long region with base value 0.0 — the part of the history window before/around when you first setup Predbat or your house load helper started counting. This is normal for a fresh counter and is left as it is; it ages out as days_previous history accumulates in Home Assistant.
+- ~30-40 minute flat plateaus (e.g. "for 34 minutes with base value 1.9"): a daily load energy counter that steps in 0.1 kWh increments only moves that often at low load — at 200 W base load overnight for example, one 0.1kWh step takes 30 minutes, so the counter reads constant for half an hour while the power sensor shows the real draw.
+
+What you can do
+
+Doing nothing is fine: the fill reshapes your counter's own readings and only adds energy where readings were genuinely lost, so it is self-healing rather than an error.
+If you want the log file to be quiet: set load_power_fill_enable: false in apps.yaml or increase load_filter_threshold.  See [load filtering in apps.yaml](apps-yaml.md#load-filtering) for more details. The trade-off is a more step-shaped load history from a coarse counter, and genuine gaps in your load_today sensor no longer being filled from the power sensor.
+
+Before the #5855 fix, this fill also added the power sensor's energy on top of the counter's step, so each stretch was counted twice and a coarse counter's history could read up to about twice the real load.
+
 ## I have a second solar array that Predbat doesn't manage as an inverter - how do I include its generation?
 
-The [Power Data](apps-yaml.md#power-data) **pv_power**/**pv_today** lists take one entry per inverter Predbat is actually configured to manage (`num_inverters`) - you can't just add an extra line for a second array that has no corresponding managed inverter (e.g. a separate FIT-metered string, or a second hybrid system Predbat isn't controlling), Predbat will still only look for as many sensors as it has inverters defined.
+The [Power Data](apps-yaml-inverter.md#power-data) **pv_power**/**pv_today** lists take one entry per inverter Predbat is actually configured to manage (`num_inverters`) - you can't just add an extra line for a second array that has no corresponding managed inverter (e.g. a separate FIT-metered string, or a second hybrid system Predbat isn't controlling), Predbat will still only look for as many sensors as it has inverters defined.
 
 Instead, create a template sensor in Home Assistant that adds the extra array's generation into the same total, and point your managed inverter's **pv_power**/**pv_today** entry at that combined sensor instead of the raw inverter sensor. For example, combining a managed inverter's PV power with a separate FIT array's:
 
@@ -162,6 +188,17 @@ Therefore a 5p metric self-sufficiency will effectively add another 1p to this d
 If you set **metric_battery_cycle** to say 2p then that would add another 4p to using the battery so now charging at 20p would equate to using the grid at 30p!
 
 *Bottom line, be careful how you configure things.*
+
+## My solar was clipped - why didn't Predbat make room in the battery?
+
+If your array can produce more than your inverter can pass, or more than you may export, some solar is lost on bright days.
+First check that Predbat knows your `inverter_limit` and `export_limit` (from `apps.yaml` or your integration), that Predbat has the unclipped Solcast forecast, and, if your export limit curtails your solar, that PV calibration is off.
+
+Some clipping cannot be avoided by any plan. The rest is a trade-off: room made in the battery is only refilled by the clipped solar if the clipping is as large as forecast, and on a short winter day, or a day that
+turns out duller than forecast, the shortfall is bought back from the grid. Raising `pv_metric90_weight` (*expert mode*) to make more room also changes the rest of the plan, including evening exports.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat estimates clipping, what helps (including using extra load such as car charging when it is the export limit that clips),
+and the settings involved.
 
 ## When my battery is charging to 100% it fluctuates between 98% and 100%, and/or gives an error setting reserve
 
@@ -217,12 +254,12 @@ If you turn [debug mode on for the Predbat plan](predbat-plan-card.md#debug-mode
 effective import and export rates after losses that Predbat calculates in the Predbat plan.
 
 Predbat also uses **input_number.predbat_metric_battery_cycle** (*expert mode* setting) to apply a 'virtual cost' in pence per kWh for charging and discharging the battery.
-The default value is 1p but this this can be changed to a different value to recognise the 'cost of using the battery', or set to zero to disable this feature.
+The default value is 0 (feature disabled), but it can be set to a value such as 1p to recognise the 'cost of using the battery'.
 
 So if the metric battery cycle is set to 1p, and continuing the example above, each kWh of battery charge will be costed at 22.7p (21.7p + 1p battery metric to charge),
 and the battery will not be discharged to support the home unless the current import rate is more than 25.6p (23.6p + 1p cost of charging + 1p cost to discharge).
 
-**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_discharge** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
+**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_export** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
 as to [whether it is cost beneficial to charge or discharge the battery](customisation.md#battery-margins-and-metrics-options)
 so could be tweaked if you feel Predbat is charging or discharging with marginal benefits. The defaults (0p and 0.1p respectively) should however give good results for most users.
 
@@ -252,6 +289,8 @@ recorder:
       - sensor.predbat_pv_d3
       - sensor.predbat_temperature
   include:
+    entity_globs: #The history of these entities is used by Predbat's Compare tab
+      - predbat.compare_tariff_*
     entities: #The history of these entities is used by Predbat
       - predbat.car_charging_power
       - predbat.carbon_today
@@ -289,7 +328,8 @@ Two things to be careful of if you adapt the example above:
 
 - Don't drop entries from the `include` list without checking what reads them. Predbat needs the recorded history of
 every entity listed there and quietly loses a feature for each one it can no longer read - `predbat.cost_today`, for
-instance, is what the Plan tab's *History* and *Yesterday Without Predbat* views are built from.
+instance, is what the Plan tab's *History* and *Yesterday Without Predbat* views are built from. Likewise the `predbat.compare_tariff_*`
+sensors are what the [Compare tab](compare.md) builds its day-by-day history from; without them it only ever shows the latest run.
 - Don't add further Predbat sensors to the `exclude` list for the same reason. `sensor.predbat_pv_forecast_h0`,
 `sensor.predbat_pv_forecast_h0_uncalibrated` and `sensor.predbat_pv_today` are deliberately left out of it because PV
 calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
@@ -319,12 +359,12 @@ If you are using the Octopus integration to provide your rates to Predbat then t
 
 - Check that the Octopus integration is working and that **event.octopus_energy_electricity_METER_NUMBER_current_day_rates**
 and **sensor.octopus_electricity_energy_METER_NUMBER_current_rate** are both populated by the integration.
-- Ensure that you have followed the [Octopus Integration Installation instructions](install.md#octopus-energy), including enabling the Octopus Integration events.
+- Ensure that you have followed the [Octopus Integration Installation instructions](energy-rates.md#octopus-energy-home-assistant-integration), including enabling the Octopus Integration events.
 - If you have been using an older version of the Octopus integration and have upgraded to version 9 or above, then you may find that your energy sensors are named **sensor.electricity_METER_NUMBER_current_rate**
 (i.e. no 'octopus_energy_' prefix) but the 'event' entities have the 'octopus_energy' prefix.<BR>
 If the 'event' and 'sensor' entities are not consistently named then Predbat will not be able to find the event entities if the sensor names don't match what's expected.<BR>
 To fix this, uninstall the Octopus integration, reboot Home Assistant,
-delete all the old Octopus sensors, and [re-install the Octopus Integration](install.md#octopus-energy).
+delete all the old Octopus sensors, and [re-install the Octopus Integration](energy-rates.md#octopus-energy-home-assistant-integration).
 
 ## Warn: No solar data has been configured
 
@@ -348,28 +388,35 @@ If you've run out of API calls you will have to wait until midnight GMT for the 
 It's recommended that you don't include the Solcast forecast within your GivEnergy portal to avoid running out of API calls.
 - Check the [Solcast server API status](https://status.solcast.com/) is OK
 
-## Info: Cannot find battery charge curve
+## Warn: Cannot find battery charge rate grid
 
-If you get the message "Info: Cannot find battery charge curve, one of the required settings for soc_kw, battery_power and charge_rate are missing from apps.yaml" in the logfile
-then Predbat is trying to create a battery charge curve but does not have access to the required history information in Home Assistant.
+If you get one of these messages in the logfile then Predbat is trying to learn the battery charge (or discharge) [rate grid](apps-yaml-advanced.md#battery-rate-grids) but does not have access to the required history information in Home Assistant:
 
-[Creating the battery charge curve](apps-yaml.md#battery-chargedischarge-curves) is described in the `apps.yaml` document.
+- "Warn: Inverter 0 Cannot find battery charge rate grid (settings missing), soc_kw, charge_rate not set in apps.yaml" - the settings listed are not configured in `apps.yaml`
+- "Warn: Inverter 0 Cannot find battery charge rate grid (missing history), no history found for battery_power (sensor.givtcp_xxxx_battery_power) - check the entity name in apps.yaml and that Home Assistant is recording its history" - the settings are configured,
+but the entities listed in brackets returned no history. It is followed by a "Sensor history record counts" line giving the number of history records found for each setting
 
-One cause of the above message appearing in the logfile is that you are controlling a GivEnergy inverter in REST mode
-but have not uncommented the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve:
+**Note:** In Read Only mode Predbat does not charge or export, so no new evidence for the rate grids is gathered; the `apps.yaml` curves (or what was learned earlier) are used meanwhile.
+
+[The battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are described in the `apps.yaml` document.
+
+One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter through GivTCP's REST API
+with `givtcp_automatic: false` but have not set the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve
+(with `givtcp_automatic` on, the default, Predbat sets them itself):
 
 ```yaml
   charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
+    - number.predbat_givtcp_0_charge_rate
   discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
+    - number.predbat_givtcp_0_discharge_rate
   battery_power:
-    - sensor.givtcp_{geserial}_battery_power
+    - sensor.predbat_givtcp_0_battery_power
   soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
+    - sensor.predbat_givtcp_0_soc_kw
 ```
 
-The other main cause of the above message appearing is that one or more of the entities that Predbat is trying to use to create the charge curve does not have suitable history.  You should check the history on the entities Predbat highlights that it is using, and that the charging/discharging goes to full/empty as described in the battery curve documentation.
+The "missing history" message means one or more of the entities that Predbat is trying to use to create the charge curve does not have any history - check the entity named in the message exists in Home Assistant and is not excluded from the recorder.
+Even with history present, you should check the history on the entities Predbat highlights that it is using, and that the charging/discharging goes to full/empty as described in the battery curve documentation.
 If the charging/discharging is not at near full rate, or doesn't go to near full/empty then Predbat will be unable to create the curves.
 
 ## WARN: Inverter is in calibration mode
@@ -396,9 +443,8 @@ There are several potential causes of this problem:
 
 - Check that the inverter time is correctly set, especially that it is set to GMT (even if it's summertime).
 In the GivEnergy portal, go to My Inverters / Remote Control (cog symbol) / click SEND next to 'Set Date and Time'
-- Check that the [time_zone in appdaemon.yaml](install.md#appdaemon-install) is correctly set for your location (e.g. Europe/London)
-- The time zone for [Predbat in apps.yaml](apps-yaml.md#basics) needs to be set to the same value
-- Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml.md#rest-interface-inverter-control)
+- Check that the [timezone in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
+- Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml-inverter.md#rest-interface-inverter-control)
 is recommended to be set to a value of between 20 and 60 seconds.
 
 If you have checked the above and keep getting “time is skewed” warnings then it means Home Assistant/Predbat isn’t getting the same time from the inverter as it is expecting.

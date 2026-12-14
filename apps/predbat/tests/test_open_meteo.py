@@ -17,7 +17,6 @@ from solcast import pvwatts_cell_temperature
 from tests.test_solcast import create_test_solar_api
 from tests.test_infra import run_async
 
-
 # ============================================================================
 # Helper: build a minimal Open-Meteo hourly forecast response
 # ============================================================================
@@ -56,37 +55,55 @@ def _make_ensemble_response(times=None, members=None):
 # ============================================================================
 
 
-def test_ensemble_returns_p10_values(my_predbat):
+def test_ensemble_returns_band_ratios(my_predbat):
     """
-    download_open_meteo_ensemble_data should return a dict of ts→kW10
-    where each value is the 10th-percentile GTI across members, converted to kW.
+    download_open_meteo_ensemble_data should return a dict of ts -> (p10_ratio, p90_ratio),
+    the 10th and 90th percentile GTI across members relative to the ensemble's own median.
+    Hours with a zero median have no ratio and are left out, and the P90 ratio is capped.
     """
-    print("  - test_ensemble_returns_p10_values")
+    print("  - test_ensemble_returns_band_ratios")
     failed = False
 
     test_api = create_test_solar_api()
     try:
         test_api.solar.open_meteo_forecast_max_age = 1.0
-        ensemble_data = _make_ensemble_response()
+        ensemble_data = _make_ensemble_response(
+            times=["2025-06-15T04:00", "2025-06-15T05:00", "2025-06-15T12:00", "2025-06-15T13:00"],
+            members={
+                "global_tilted_irradiance_member01": [0.0, 1.0, 400.0, 300.0],
+                "global_tilted_irradiance_member02": [0.0, 2.0, 450.0, None],
+                "global_tilted_irradiance_member03": [5.0, 40.0, 480.0, 500.0],
+            },
+        )
         test_api.set_mock_response("ensemble-api.open-meteo.com", ensemble_data)
 
         def create_mock_session(*args, **kwargs):
             return test_api.mock_aiohttp_session()
 
-        kwp = 3.0
-        system_loss = 0.0  # simplify: 0% loss so kW = GTI_kWm2 * kwp
         with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
-            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0, kwp, system_loss))
+            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0))
 
-        # For 3 members at 2025-06-15T12:00: [400, 450, 480] sorted
-        # p10_idx = max(0, int(3 * 0.1) - 1) = 0  -> gti_p10 = 400
-        # kW = (400 / 1000) * 3.0 * (1 - 0.0) = 1.2
-        expected_12 = round((400.0 / 1000.0) * kwp * (1.0 - system_loss), 4)
+        # Three members sorted: P10 is the lowest, the median the middle and P90 the highest.
+        # 12:00 -> [400, 450, 480]: 400/450 and 480/450
+        expected_12 = (round(400.0 / 450.0, 4), round(480.0 / 450.0, 4))
         if "2025-06-15T12:00" not in result:
             print("ERROR: Expected key '2025-06-15T12:00' in ensemble result")
             failed = True
-        elif abs(result["2025-06-15T12:00"] - expected_12) > 0.001:
-            print(f"ERROR: ensemble p10 at 12:00: expected {expected_12}, got {result['2025-06-15T12:00']}")
+        elif abs(result["2025-06-15T12:00"][0] - expected_12[0]) > 0.001 or abs(result["2025-06-15T12:00"][1] - expected_12[1]) > 0.001:
+            print(f"ERROR: ensemble ratios at 12:00: expected {expected_12}, got {result['2025-06-15T12:00']}")
+            failed = True
+        # 04:00 -> [0, 0, 5]: the median is zero, so there is no ratio to take
+        if "2025-06-15T04:00" in result:
+            print(f"ERROR: an hour with a zero ensemble median should be left out, got {result['2025-06-15T04:00']}")
+            failed = True
+        # 05:00 -> [1, 2, 40]: 40/2 = 20x is capped at 2.0
+        if result.get("2025-06-15T05:00") != (0.5, 2.0):
+            print(f"ERROR: ensemble ratios at 05:00: expected (0.5, 2.0) with the P90 ratio capped, got {result.get('2025-06-15T05:00')}")
+            failed = True
+        # 13:00 -> [300, 500] with one member missing: an even count has no middle member, so the
+        # median is the mean of the two middle values (400), not the lower of them
+        if result.get("2025-06-15T13:00") != (0.75, 1.25):
+            print(f"ERROR: ensemble ratios at 13:00: expected (0.75, 1.25) against a true median of 400, got {result.get('2025-06-15T13:00')}")
             failed = True
     finally:
         test_api.cleanup()
@@ -112,7 +129,7 @@ def test_ensemble_empty_on_no_members(my_predbat):
             return test_api.mock_aiohttp_session()
 
         with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
-            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0, 3.0, 0.14))
+            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0))
 
         if result != {}:
             print(f"ERROR: Expected empty dict, got {result}")
@@ -139,7 +156,7 @@ def test_ensemble_empty_on_http_failure(my_predbat):
             return test_api.mock_aiohttp_session()
 
         with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
-            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0, 3.0, 0.14))
+            result = run_async(test_api.solar.download_open_meteo_ensemble_data(51.5, -0.1, 35, 0))
 
         if result != {}:
             print(f"ERROR: Expected empty dict on HTTP failure, got {result}")
@@ -189,25 +206,28 @@ def test_download_open_meteo_data_basic(my_predbat):
         with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
             sorted_data, max_kwh = run_async(test_api.solar.download_open_meteo_data())
 
-        if len(sorted_data) != 2:
-            print(f"ERROR: Expected 2 data points (12:00 and 13:00), got {len(sorted_data)}")
+        # Open-Meteo radiation is the mean over the preceding hour, so the samples at 12:00, 13:00
+        # and 14:00 are the hours starting 11:00, 12:00 and 13:00.
+        if len(sorted_data) != 3:
+            print(f"ERROR: Expected 3 data points (the hours starting 11:00, 12:00 and 13:00), got {len(sorted_data)}")
             failed = True
 
         if abs(max_kwh - 3.0) > 0.001:
             print(f"ERROR: max_kwh expected 3.0, got {max_kwh}")
             failed = True
 
-        # With trapezoidal integration, the 12:00 slot = 0.5*(pv50_at_12 + pv50_at_13).
-        # pv50 = (GTI/1000) * kwp * eta_temp where eta_temp uses cell temperature from SAPM model
+        # The hour starting 11:00 is the 12:00 sample alone: pv50 = (GTI/1000) * kwp * eta_temp,
+        # with eta_temp from the SAPM cell temperature model
         if sorted_data:
+            if not sorted_data[0].get("period_start", "").startswith("2025-06-15T11:00"):
+                print(f"ERROR: first period should start at 11:00, got {sorted_data[0].get('period_start')}")
+                failed = True
             pv50 = sorted_data[0].get("pv_estimate", 0)
             t_cell_12 = pvwatts_cell_temperature(500.0, 25.0, 1.0)
             eta_temp_12 = max(0.5, min(1.1, 1.0 - 0.004 * (t_cell_12 - 25.0)))
-            t_cell_13 = pvwatts_cell_temperature(600.0, 25.0, 1.0)
-            eta_temp_13 = max(0.5, min(1.1, 1.0 - 0.004 * (t_cell_13 - 25.0)))
-            expected_pv50 = round(0.5 * ((500.0 / 1000.0) * 3.0 * eta_temp_12 + (600.0 / 1000.0) * 3.0 * eta_temp_13), 4)
+            expected_pv50 = round((500.0 / 1000.0) * 3.0 * eta_temp_12, 4)
             if abs(pv50 - expected_pv50) > 0.001:
-                print(f"ERROR: pv_estimate at 12:00 expected {expected_pv50}, got {pv50}")
+                print(f"ERROR: pv_estimate for 11:00-12:00 expected {expected_pv50}, got {pv50}")
                 failed = True
 
             # pv_estimate10 should be from ensemble P10
@@ -235,7 +255,7 @@ def test_download_open_meteo_data_temperature_derating(my_predbat):
         test_api.solar.open_meteo_forecast_max_age = 1.0
 
         # GTI=1000, T=45°C, wind=1.0 m/s: T_cell via SAPM model, eta = 1 - 0.004*(T_cell-25)
-        # pv50 = (1000/1000) * 4.0 * eta_temp  (same at both ends → trapz average equals point value)
+        # pv50 = (1000/1000) * 4.0 * eta_temp  (each sample is the mean of the hour before it)
         forecast_response = _make_forecast_response(times=["2025-06-15T12:00", "2025-06-15T13:00"], gti=[1000.0, 1000.0], temp=[45.0, 45.0], wind=[1.0, 1.0])
         ensemble_response = _make_ensemble_response(times=["2025-06-15T12:00", "2025-06-15T13:00"], members={"global_tilted_irradiance_member01": [900.0, 900.0]})
         test_api.set_mock_response("api.open-meteo.com", forecast_response)
@@ -296,7 +316,7 @@ def test_download_open_meteo_data_multi_config(my_predbat):
             failed = True
 
         # Each array: GTI=1000, T=25°C, wind=1.0 m/s → cell temp via SAPM, pv50 = (1000/1000)*2.0*eta
-        # Same at both ends → trapz average equals point value
+        # Each sample is the mean of the hour before it
         if sorted_data:
             pv50 = sorted_data[0].get("pv_estimate", 0)
             t_cell = pvwatts_cell_temperature(1000.0, 25.0, 1.0)
@@ -369,7 +389,7 @@ def test_download_open_meteo_data_cool_temp_efficiency(my_predbat):
         test_api.solar.open_meteo_forecast_max_age = 1.0
 
         # 10 degC ambient, 200 W/m2, 1 m/s wind: SAPM T_cell < 25 degC -> eta > 1.0
-        # Same at both ends → trapz average equals point value
+        # Each sample is the mean of the hour before it
         forecast_response = _make_forecast_response(times=["2025-04-15T12:00", "2025-04-15T13:00"], gti=[200.0, 200.0], temp=[10.0, 10.0], wind=[1.0, 1.0])
         ensemble_response = _make_ensemble_response(times=["2025-04-15T12:00", "2025-04-15T13:00"], members={"global_tilted_irradiance_member01": [150.0, 150.0]})
         test_api.set_mock_response("api.open-meteo.com", forecast_response)
@@ -419,7 +439,7 @@ def test_download_open_meteo_data_no_gti_returns_zero(my_predbat):
         test_api.solar.open_meteo_forecast = [{"latitude": 51.5, "longitude": -0.1, "declination": 35, "azimuth": 180, "kwp": 3.0, "efficiency": 1.0}]
         test_api.solar.open_meteo_forecast_max_age = 1.0
 
-        # GTI=None at night — same at both ends so trapz average is also zero
+        # GTI=None at night counts as zero, so the hour before it is dark
         forecast_response = _make_forecast_response(times=["2025-06-15T02:00", "2025-06-15T03:00"], gti=[None, None], temp=[15.0, 15.0])
         ensemble_response = _make_ensemble_response(times=["2025-06-15T02:00", "2025-06-15T03:00"], members={"global_tilted_irradiance_member01": [None, None]})
         test_api.set_mock_response("api.open-meteo.com", forecast_response)
@@ -432,7 +452,7 @@ def test_download_open_meteo_data_no_gti_returns_zero(my_predbat):
             sorted_data, _ = run_async(test_api.solar.download_open_meteo_data())
 
         if not sorted_data:
-            print("ERROR: Expected one data point, got none")
+            print("ERROR: Expected at least one data point, got none")
             failed = True
         else:
             pv50 = sorted_data[0].get("pv_estimate", -1)
@@ -465,7 +485,7 @@ def test_download_open_meteo_data_two_aspect_configs(my_predbat):
         test_api.solar.open_meteo_forecast_max_age = 1.0
 
         times = ["2025-06-15T12:00", "2025-06-15T13:00"]
-        # Array 1 (WSW): 400 W/m²   Array 2 (NW): 200 W/m²  (same at both ends → trapz average = point value)
+        # Array 1 (WSW): 400 W/m²   Array 2 (NW): 200 W/m²  (each sample is the mean of the hour before it)
         forecast_wsw = {"hourly": {"time": times, "global_tilted_irradiance": [400.0, 400.0], "temperature_2m": [25.0, 25.0], "wind_speed_10m": [1.0, 1.0]}}
         forecast_nw = {"hourly": {"time": times, "global_tilted_irradiance": [200.0, 200.0], "temperature_2m": [25.0, 25.0], "wind_speed_10m": [1.0, 1.0]}}
         ensemble_wsw = {"hourly": {"time": times, "global_tilted_irradiance_member01": [320.0, 320.0]}}
@@ -746,7 +766,7 @@ def run_open_meteo_tests(my_predbat):
     print("Running Open-Meteo solar forecast tests...")
     failed = False
 
-    failed |= test_ensemble_returns_p10_values(my_predbat)
+    failed |= test_ensemble_returns_band_ratios(my_predbat)
     failed |= test_ensemble_empty_on_no_members(my_predbat)
     failed |= test_ensemble_empty_on_http_failure(my_predbat)
     failed |= test_download_open_meteo_data_basic(my_predbat)

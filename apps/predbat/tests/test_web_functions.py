@@ -10,6 +10,9 @@
 
 import asyncio
 import os
+from aiohttp.web import FileResponse, Application
+from tests.test_web_modern_ui import run_web_modern_ui_tests
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from web import WebInterface, is_data_numerical
 from web_helper import get_plan_renderer_js
@@ -35,6 +38,38 @@ def run_web_functions_tests(my_predbat):
 
     web = make_web(my_predbat)
     prefix = my_predbat.prefix
+    failed += run_web_modern_ui_tests()
+
+    modern_response = asyncio.run(web.html_modern_ui(None))
+    if modern_response.status != 200 or not isinstance(modern_response, FileResponse):
+        print("  ERROR: modern interface is unavailable")
+        failed += 1
+
+    print("Test: both interfaces register together without a configuration selector")
+    app = Application()
+    runner = MagicMock(setup=AsyncMock(), cleanup=AsyncMock())
+    site = MagicMock(start=AsyncMock())
+    old_stop = web.api_stop
+    web.api_stop = True
+    try:
+        with patch("web.web.Application", return_value=app), patch("web.web.AppRunner", return_value=runner), patch("web.web.TCPSite", return_value=site):
+            asyncio.run(web.start())
+        routes = {(route.method, route.resource.canonical): route.handler for route in app.router.routes()}
+        for path, handler in (
+            ("/", web.html_default),
+            ("/plan", web.html_plan_legacy),
+            ("/apps", web.html_apps),
+            ("/ui/plan", web.html_modern_ui),
+            ("/ui/apps", web.html_modern_ui),
+            ("/ui/kraken_key", web.html_modern_ui),
+        ):
+            assert routes[("GET", path)] == handler, path
+        assert routes[("GET", "/annual")].__name__ == "html_annual"
+        assert routes[("GET", "/chat")].__name__ == "html_chat"
+        assert routes[("POST", "/apps")] == web.html_apps_post
+        assert not any(path.startswith("/legacy_") for _, path in routes)
+    finally:
+        web.api_stop = old_stop
 
     charging_entity = "binary_sensor." + prefix + "_charging"
     exporting_entity = "binary_sensor." + prefix + "_exporting"
@@ -326,6 +361,10 @@ def run_compare_empty_state_tests(my_predbat, web):
     if "7 day rolling average chart loading (please wait)" in text:
         print(f"  ERROR: should not show the stuck '7 day rolling average' message when nothing is configured")
         failed += 1
+    data = web.get_compare_data()
+    if data["configured"] or data["ready"] or data["tariffs"]:
+        print(f"  ERROR: modern Compare API should return a clean unconfigured state")
+        failed += 1
 
     # -------------------------------------------------------------------------
     print("Test: a configured but not-yet-computed compare_list keeps the genuine loading message")
@@ -337,6 +376,41 @@ def run_compare_empty_state_tests(my_predbat, web):
         failed += 1
     if "Loading chart (please wait)" not in text:
         print(f"  ERROR: expected the genuine loading message when compare_list is set but not yet computed")
+        failed += 1
+    data = web.get_compare_data()
+    if not data["configured"] or data["ready"] or data["tariffs"][0]["name"] != "Test tariff":
+        print(f"  ERROR: modern Compare API should expose configured tariffs before results exist")
+        failed += 1
+
+    # -------------------------------------------------------------------------
+    print("Test: a numeric compare id finds its string-keyed result, and a malformed entry doesn't break the page (#5472)")
+    my_predbat.args["compare_list"] = ["not_a_dict", {"name": "No Id"}, {"id": 2024, "name": "Numeric Id Tariff"}]
+    fake_comparison = MagicMock()
+    fake_comparison.get_comparison.side_effect = lambda tariff_id: {"entity_id": "predbat.compare_tariff_2024", "html": "NUMERIC_ID_PLAN"} if tariff_id == "2024" else {}
+    try:
+        with patch.object(my_predbat, "comparison", fake_comparison):
+            text = asyncio.run(web.html_compare(None)).text
+    except Exception as exc:
+        text = None
+        print(f"  ERROR: html_compare() raised {exc!r} on a compare_list with malformed entries")
+        failed += 1
+    if text is not None:
+        if "NUMERIC_ID_PLAN" not in text:
+            print(f"  ERROR: expected the plan stored under '2024' to be shown for the numeric id")
+            failed += 1
+        if "compare_list entry 1 must be a dictionary" not in text or "compare_list entry 2 requires a non-empty &#x27;id&#x27;" not in text:
+            print(f"  ERROR: expected the page to say why entries 1 and 2 were skipped")
+            failed += 1
+
+    # -------------------------------------------------------------------------
+    print("Test: a compare_list with only malformed entries explains them instead of 'not configured' or a stuck loading message (#5472)")
+    my_predbat.args["compare_list"] = [{"name": "No Id"}]
+    text = asyncio.run(web.html_compare(None)).text
+    if "No tariffs configured yet" in text or "Loading chart (please wait)" in text:
+        print(f"  ERROR: should not say 'not configured' or 'loading' when the configured entries are all malformed")
+        failed += 1
+    if "compare_list entry 1 requires a non-empty" not in text:
+        print(f"  ERROR: expected the page to say why the only entry was skipped")
         failed += 1
 
     # -------------------------------------------------------------------------
@@ -625,4 +699,56 @@ def run_web_dark_mode_preference_tests(my_predbat):
         failed += 1
 
     print("**** Web dark mode preference tests completed ****")
+    return failed
+
+
+def get_css_rule(css, selector):
+    """Return the declarations of the first CSS rule whose selector is exactly selector, as a property -> value dict."""
+    start = css.find("\n" + selector + " {")
+    if start < 0:
+        return None
+    body_start = css.find("{", start) + 1
+    body_end = css.find("}", body_start)
+    declarations = {}
+    for declaration in css[body_start:body_end].split(";"):
+        if ":" in declaration:
+            name, value = declaration.split(":", 1)
+            declarations[name.strip()] = value.strip()
+    return declarations
+
+
+def run_web_internals_css_tests(my_predbat):
+    """Unit tests that the Internals Browser thread rows stay inside their box on narrow windows (issue #5967)."""
+    failed = 0
+    print("**** Running web internals CSS tests ****")
+
+    from web_helper import get_internals_css
+
+    css = get_internals_css()
+
+    print("Test: the thread header row wraps rather than overflowing its border")
+    header = get_css_rule(css, ".thread-header")
+    if header is None or header.get("display") != "flex" or header.get("flex-wrap") != "wrap":
+        print("  ERROR: expected .thread-header to be a wrapping flex row, got {}".format(header))
+        failed += 1
+
+    for selector in (".thread-name", ".thread-id", ".thread-status"):
+        print("Test: {} can shrink below its content width on a narrow window".format(selector))
+        rule = get_css_rule(css, selector)
+        if rule is None:
+            print("  ERROR: no {} rule found".format(selector))
+            failed += 1
+            continue
+        flex = rule.get("flex", "").split()
+        if len(flex) >= 2 and flex[1] == "0":
+            print("  ERROR: {} has flex-shrink 0 ('flex: {}'), so it cannot compress and pushes the row past its border".format(selector, rule.get("flex")))
+            failed += 1
+        if rule.get("min-width") != "0":
+            print("  ERROR: {} needs min-width: 0 so a flex item can shrink below its text width, got {}".format(selector, rule.get("min-width")))
+            failed += 1
+        if rule.get("overflow-wrap") != "anywhere":
+            print("  ERROR: {} needs overflow-wrap: anywhere so long names/IDs break instead of spilling out, got {}".format(selector, rule.get("overflow-wrap")))
+            failed += 1
+
+    print("**** Web internals CSS tests completed ****")
     return failed

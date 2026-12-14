@@ -50,6 +50,32 @@ def run_async(coro):
     return loop.run_until_complete(coro)
 
 
+class MockStorageComponents:
+    """
+    Minimal components mock returning a pre-configured storage component, for tests of code that saves
+    and loads through Storage.
+    """
+
+    def __init__(self, storage):
+        """Initialise with a storage instance (may be None to simulate unavailable)."""
+        self._storage = storage
+
+    def get_component(self, name):
+        """Return the mocked storage for 'storage', None for everything else."""
+        if name == "storage":
+            return self._storage
+        return None
+
+
+def make_test_storage(predbat, tmpdir):
+    """Create a StorageComponent backed by a real local-file backend in tmpdir."""
+    from storage import StorageComponent, StorageLocalFiles
+
+    storage = StorageComponent(predbat)
+    storage.backend = StorageLocalFiles(tmpdir, predbat.log)
+    return storage
+
+
 def create_aiohttp_mock_response(status=200, json_data=None, json_exception=None):
     """Create a mock aiohttp response object"""
     mock_response = MagicMock()
@@ -178,20 +204,25 @@ class FakeInverterComponent:
 
 
 class DummyInverter:
+    # A minimal stand-in for Inverter. adjust_battery_target_multi() reads soc_kw, soc_max, reserve, battery_rate_max_charge,
+    # battery_rate_max_discharge and, for a forced export, battery_rate_max_export from every inverter in my_predbat.inverters.
+    # A test that exercises another path through it may need this extended.
     def __init__(self, log, inverter_id=0):
         self.soc_kw = 0
         self.soc_max = 100
         self.soc_percent = 0
         self.battery_rate_max_charge = 1.0
         self.battery_rate_max_discharge = 1.0
+        self.battery_rate_max_export = 1.0
         self.battery_rate_max = 1.0 * 60 * 1000
         self.log = log
         self.id = inverter_id
         self.count_register_writes = 0
         self.reserve = 0
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.isCharging = isCharging
         self.isExporting = isExporting
 
@@ -206,11 +237,13 @@ class TestHAInterface:
         self.service_store = []
         self.service_store_fail = set()
         self.db_primary = False
+        self.states_refresh_pending = False
         # Set by create_predbat() so set_state_external() can route a CONFIG_ITEMS entity's
         # change through the real switch/input_number/select service simulation, the same way
         # HAInterface.set_state_external() does. None for the handful of narrower component
         # tests that build a TestHAInterface() directly without a base to wire it to.
         self.base = None
+        self.delete_state_calls = []
 
     def get_service_store(self):
         stored_service = self.service_store
@@ -303,6 +336,12 @@ class TestHAInterface:
                 print("Warn: Service for entity {} not a switch".format(entity_id))
             elif entity_id in self.dummy_items:
                 self.dummy_items[entity_id] = "off"
+        elif service in ["input_boolean/turn_on", "input_boolean/turn_off"]:
+            entity_id = kwargs.get("entity_id", None)
+            if not entity_id.startswith("input_boolean."):
+                print("Warn: Service for entity {} not an input_boolean".format(entity_id))
+            elif entity_id in self.dummy_items:
+                self.dummy_items[entity_id] = "on" if service.endswith("turn_on") else "off"
         elif service == "select/select_option":
             entity_id = kwargs.get("entity_id", None)
             if not entity_id.startswith("select."):
@@ -372,6 +411,13 @@ class TestHAInterface:
                 return
         self.set_state(entity_id, state, attributes)
 
+    def delete_state(self, entity_id):
+        """Delete a state from the test HA state store."""
+        entity_id = entity_id.lower()
+        self.delete_state_calls.append(entity_id)
+        self.dummy_items.pop(entity_id, None)
+        return True
+
     def get_history(self, entity_id, now=None, days=30):
         # print("Getting history for {}".format(entity_id))
         if entity_id == "predbat.status":
@@ -385,6 +431,9 @@ class TestHAInterface:
 class TestInverter:
     def __init__(self):
         self.id = 0
+        self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
 
     def refresh_config(self, quiet=False):
         """
@@ -394,6 +443,10 @@ class TestInverter:
         this double carries no config, so there is nothing to re-read.
         """
         pass
+
+    def find_rate_grid_samples(self, discharge=False, days=None):
+        """No rate grid history (the grids gather evidence every cycle, auto mode or not)."""
+        return None
 
 
 class MockConfigProvider:
@@ -479,7 +532,7 @@ class MockConfigProvider:
             "car_charging_exclusive": False,
             "car_charging_from_battery": False,
             "car_charging_planned_response": ["yes", "on", "enable", "true"],
-            "car_charging_now_response": ["yes", "on", "enable", "true"],
+            "car_charging_now_response": ["yes", "on", "enable", "true", "charging"],
             "combine_rate_threshold": 1.0,
             "combine_export_slots": True,
             "combine_charge_slots": True,
@@ -577,6 +630,18 @@ class MockConfigProvider:
         return self.config.get(key, default)
 
 
+def prime_flat_prediction(my_predbat):
+    """Give my_predbat zero PV and zero load for the whole forecast, and a Prediction built from them."""
+    step = 5
+    pv_step = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, step)}
+    load_step = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, step)}
+    my_predbat.load_minutes_step = load_step
+    my_predbat.load_minutes_step10 = load_step
+    my_predbat.pv_forecast_minute_step = pv_step
+    my_predbat.pv_forecast_minute10_step = pv_step
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+
+
 def reset_rates(my_predbat, ir, xr):
     my_predbat.combine_charge_slots = True
     for minute in range(my_predbat.forecast_minutes + my_predbat.minutes_now):
@@ -626,6 +691,15 @@ def update_rates_export(my_predbat, export_window_best):
 FIXTURE_MINUTES_NOW = 12 * 60
 
 
+def clear_manual_times(my_predbat):
+    """Clear every per-type manual override list, so manual_all_times, which is derived from them, is empty."""
+    my_predbat.manual_charge_times = []
+    my_predbat.manual_export_times = []
+    my_predbat.manual_demand_times = []
+    my_predbat.manual_freeze_charge_times = []
+    my_predbat.manual_freeze_export_times = []
+
+
 def reset_inverter(my_predbat):
     my_predbat.inverter_limit = 1 / 60.0
     my_predbat.num_inverters = 1
@@ -655,6 +729,8 @@ def reset_inverter(my_predbat):
     my_predbat.battery_loss_discharge = 1.0
     my_predbat.inverter_hybrid = False
     my_predbat.inverter_support_feedin_first = False
+    my_predbat.inverter_reserve_full_only_above_80 = False
+    my_predbat.min_export_minutes = 5
     my_predbat.battery_charge_power_curve = {}
     my_predbat.battery_discharge_power_curve = {}
     my_predbat.battery_rate_max_scaling = 1.0
@@ -682,11 +758,7 @@ def reset_inverter(my_predbat):
     my_predbat.charge_window_best = []
     my_predbat.export_limits_best = []
     my_predbat.export_window_best = []
-    my_predbat.manual_charge_times = []
-    my_predbat.manual_demand_times = []
-    my_predbat.manual_export_times = []
-    my_predbat.manual_freeze_charge_times = []
-    my_predbat.manual_freeze_export_times = []
+    clear_manual_times(my_predbat)
     my_predbat.set_charge_window = True
     my_predbat.set_export_window = True
     my_predbat.set_charge_freeze = True
