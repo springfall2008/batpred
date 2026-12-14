@@ -787,11 +787,12 @@ Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.
 
 In Demand (Eco) mode the whole site is checked instead of each inverter: the batteries should discharge to cover the house load and charge from spare solar.
-After the same grace period as above, Predbat adds up load minus solar (capped at what the batteries can charge or discharge, and counted as zero near the reserve or when full) and how much the batteries actually moved across all inverters, over 15-minute windows.
+After the same grace period as above, Predbat adds up load minus solar (capped at what the batteries can charge or discharge, including a hybrid inverter's AC limit, and counted as zero within 6% of the reserve, and for charging from 90% up, where charging tapers off) and how much the batteries actually moved across all inverters, over 15-minute windows.
 A window fails only when the whole fleet sat idle - moving less than 25% of what load minus solar needed - for example because another app, schedule or virtual power plant is holding the batteries.
 Batteries moving in any direction are not judged here, so one inverter cross-charging another is never reported as a Demand failure.
 A failure is counted once for as long as it lasts, and counted again if it returns after a window that passed; it is shown with inverter `site` and mode `Demand`.
-Every judged window is logged as a `Control monitor: Demand window` line with its expected, net and total battery power.
+A window is not judged when none of its readings changed (telemetry that stopped updating, such as a cloud service repeating its last values), when load minus solar was more than the batteries can discharge for three or more readings (typically an EV charger, which many installations are set up not to serve from the battery), or when load read zero while solar was generating for three or more readings (a load sensor that is not reporting).
+Every window is logged as a `Control monitor: Demand window` line with its expected, net and total battery power, and the reason when it was not judged.
 Each idle window also counts towards [restarting the inverter](apps-yaml.md#restarting-the-inverter) when automatic restart is turned on.
 Demand (including holiday mode) is only checked when both `load_power` and `pv_power` are configured, and not during Hold for car, Hold for iBoost, a Demand freeze export, a timed pause, Monitor mode, read-only mode or calibration, or when any inverter's battery power cannot be read.
 These thresholds are provisional and may change.

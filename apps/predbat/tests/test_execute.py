@@ -2185,22 +2185,30 @@ def demand_rate_setup(my_predbat):
 
 
 def test_expected_battery_rates_no_export_headroom(my_predbat):
-    """Without export headroom the discharge rate is not capped by the AC or export limits, which only bind forced export."""
+    """
+    Without export headroom the discharge rate is not capped by the export limit, which only binds forced export, but a
+    hybrid inverter's AC headroom left after PV still caps it: the battery and the PV share the inverter's output.
+    """
     failed = False
     saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
     try:
         demand_rate_setup(my_predbat)
         inverter = expected_rate_inverter(my_predbat)
         inverter.inverter_limit = 3600 / MINUTE_WATT
-        inverter.export_limit = 2000 / MINUTE_WATT
-        inverter.pv_power = 3500
+        inverter.export_limit = 500 / MINUTE_WATT
+        inverter.pv_power = 3000
         inverter.load_power = 2000
-        if my_predbat.expected_battery_rates(inverter) != (1000, 100):
-            print("ERROR: setup - default expected_battery_rates should be headroom capped, got {}".format(my_predbat.expected_battery_rates(inverter)))
+        if my_predbat.expected_battery_rates(inverter) != (1000, 0):
+            print("ERROR: setup - default expected_battery_rates should be export headroom capped, got {}".format(my_predbat.expected_battery_rates(inverter)))
             failed = True
         got = my_predbat.expected_battery_rates(inverter, export_headroom=False)
+        if got != (1000, 600):
+            print("ERROR: expected_battery_rates without export headroom gave {}, expected the AC headroom (1000, 600)".format(got))
+            failed = True
+        inverter.pv_power = 0
+        got = my_predbat.expected_battery_rates(inverter, export_headroom=False)
         if got != (1000, 1000):
-            print("ERROR: expected_battery_rates without export headroom gave {}, expected (1000, 1000)".format(got))
+            print("ERROR: expected_battery_rates without export headroom or PV gave {}, expected (1000, 1000)".format(got))
             failed = True
     finally:
         for name, value in saved.items():
@@ -2223,7 +2231,11 @@ def test_demand_capability_full_and_reserve(my_predbat):
         cases = [
             ("both mid SoC", 5.0, 5.0, (2000, 2000)),
             ("first full", 9.9, 5.0, (1000, 2000)),
+            ("first tapering near full", 9.0, 5.0, (1000, 2000)),
+            ("first below the taper", 8.9, 5.0, (2000, 2000)),
             ("second near reserve", 5.0, 1.1, (2000, 1000)),
+            ("second inside the reserve margin", 5.0, 1.6, (2000, 1000)),
+            ("second clear of the reserve margin", 5.0, 1.7, (2000, 2000)),
         ]
         for name, first_soc, second_soc, expected in cases:
             for inverter, soc_kw in ((first, first_soc), (second, second_soc)):
@@ -2272,6 +2284,15 @@ def demand_site(my_predbat, load, pv, battery):
     my_predbat.load_power = load
     my_predbat.pv_power = pv
     my_predbat.battery_power = battery
+
+
+def demand_tick(my_predbat, load, index):
+    """
+    Set the house load for reading index, moving it 1W up and down on alternate readings as a live sensor does, so the
+    Demand window is not taken for telemetry that stopped updating. Alternating +1W and -1W leaves the window's averages
+    exactly what a steady load gives.
+    """
+    my_predbat.load_power = load + (1 if index % 2 == 0 else -1)
 
 
 DEMAND_SITE_SETTINGS = ("control_monitor", "inverters", "set_read_only", "load_power", "pv_power", "battery_power", "log")
@@ -2323,7 +2344,7 @@ def test_demand_observe_skips_invalid_battery(my_predbat):
 
 
 def test_demand_observe_logs_window(my_predbat):
-    """An idle battery against 2kW of house load fails one window: one window line and one Warn line, counted once."""
+    """An idle battery against 1.5kW of house load fails one window: one window line and one Warn line, counted once."""
     saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
     failed = False
     lines = []
@@ -2336,17 +2357,44 @@ def test_demand_observe_logs_window(my_predbat):
         my_predbat.set_read_only = False
         my_predbat.control_monitor = ControlMonitor()
         my_predbat.control_monitor.set_demand(0)
-        demand_site(my_predbat, 2000, 0, 0)
+        demand_site(my_predbat, 1500, 0, 0)
         my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
         for index in range(DEMAND_WINDOW_S // 60 + 1):
+            demand_tick(my_predbat, 1500, index)
             my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
         windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
         warns = [line for line in lines if line.startswith("Warn: Control failure: site Demand")]
         if len(windows) != 1 or len(warns) != 1 or my_predbat.control_monitor.total != 1:
             print("ERROR: Demand window logging: windows {} warns {} total {}".format(windows, warns, my_predbat.control_monitor.total))
             failed = True
-        elif "expected 2000W net 0W moved 0W" not in windows[0] or "idle" not in windows[0]:
+        elif "expected 1500W net 0W moved 0W" not in windows[0] or "idle" not in windows[0]:
             print("ERROR: Demand window line missing its averages or verdict: {}".format(windows[0]))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_observe_logs_unjudged_reason(my_predbat):
+    """A window that is not judged says why in its log line: here every reading was the same, so telemetry had stopped."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    failed = False
+    lines = []
+    try:
+        demand_rate_setup(my_predbat)
+        inverter = expected_rate_inverter(my_predbat)
+        my_predbat.inverters = [inverter]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        demand_site(my_predbat, 800, 0, 0)
+        my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+        for index in range(DEMAND_WINDOW_S // 60 + 1):
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
+        if len(windows) != 1 or not windows[0].endswith("- unjudged (readings unchanged)") or my_predbat.control_monitor.total != 0:
+            print("ERROR: unchanged Demand readings not logged as unjudged with a reason: {} total {}".format(windows, my_predbat.control_monitor.total))
             failed = True
     finally:
         for name, value in saved.items():
@@ -2370,9 +2418,10 @@ def test_demand_observe_cross_charging_not_flagged(my_predbat):
         my_predbat.set_read_only = False
         my_predbat.control_monitor = ControlMonitor()
         my_predbat.control_monitor.set_demand(0)
-        demand_site(my_predbat, 2000, 0, 0)
+        demand_site(my_predbat, 1500, 0, 0)
         my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
         for index in range(DEMAND_WINDOW_S // 60 + 1):
+            demand_tick(my_predbat, 1500, index)
             my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
         windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
         if my_predbat.control_monitor.total != 0 or len(windows) != 1 or "moved 2000W" not in windows[0] or "pass" not in windows[0]:
@@ -2396,10 +2445,11 @@ def test_demand_observe_mid_window_invalid_reading(my_predbat):
         my_predbat.set_read_only = False
         my_predbat.control_monitor = ControlMonitor()
         my_predbat.control_monitor.set_demand(0)
-        demand_site(my_predbat, 2000, 0, 0)
+        demand_site(my_predbat, 800, 0, 0)
         my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
         for index in range(DEMAND_WINDOW_S // 60 + 1):
             inverter.battery_power_valid = index not in (5, 6)
+            demand_tick(my_predbat, 800, index)
             my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
         windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
         if len(windows) != 1 or "over 14 readings" not in windows[0]:
@@ -2431,9 +2481,10 @@ def test_demand_idle_windows_count_towards_restart(my_predbat):
         my_predbat.control_monitor.set_demand(0)
         my_predbat.check_inverter_restart = lambda inverter, now: calls.append((inverter.id, now))
         my_predbat.log = lambda message, *args, **kwargs: None
-        demand_site(my_predbat, 2000, 0, 0)
+        demand_site(my_predbat, 1500, 0, 0)
         for index in range(3 * (DEMAND_WINDOW_S // 60) + 1):
             my_predbat.control_monitor.set_demand(GRACE_S + 60 * index)
+            demand_tick(my_predbat, 1500, index)
             my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
         window_ends = [GRACE_S + DEMAND_WINDOW_S * n for n in (1, 2, 3)]
         expected = [(inverter_id, end) for end in window_ends for inverter_id in (0, 1)]
@@ -2450,6 +2501,7 @@ def test_demand_idle_windows_count_towards_restart(my_predbat):
         start = window_ends[-1] + 60
         for index in range(DEMAND_WINDOW_S // 60 + 1):
             my_predbat.control_monitor.set_demand(start + 60 * index)
+            demand_tick(my_predbat, 1500, index)
             my_predbat.observe_control_failures(now=start + 60 * index)
         if calls:
             print("ERROR: a passing Demand window counted towards restart: {}".format(calls))
@@ -2479,12 +2531,13 @@ def test_demand_stuck_inverter_is_restarted(my_predbat):
         my_predbat.control_monitor = ControlMonitor()
         my_predbat.control_monitor.set_demand(0)
         my_predbat.log = lambda message, *args, **kwargs: None
-        demand_site(my_predbat, 2000, 0, 0)
+        demand_site(my_predbat, 800, 0, 0)
         readings = (RESTART_FAILURES + 1) * (DEMAND_WINDOW_S // 60) + 1
         restarted_at = []
         for index in range(readings):
             now = GRACE_S + 60 * index
             my_predbat.control_monitor.set_demand(now)
+            demand_tick(my_predbat, 800, index)
             before = len(reasons)
             my_predbat.observe_control_failures(now=now)
             if len(reasons) > before:
@@ -6876,6 +6929,7 @@ def run_execute_tests(my_predbat):
         test_demand_cleared_by_read_only,
         test_demand_observe_skips_invalid_battery,
         test_demand_observe_logs_window,
+        test_demand_observe_logs_unjudged_reason,
         test_demand_observe_cross_charging_not_flagged,
         test_demand_observe_mid_window_invalid_reading,
         test_demand_idle_windows_count_towards_restart,

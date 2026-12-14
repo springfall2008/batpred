@@ -670,8 +670,10 @@ class Execute:
 
         Args:
             inverter: the Inverter, with requested_charge_w / requested_discharge_w as last written
-            export_headroom (bool): cap discharge by the AC and export headroom left after PV. Only forced
-                export pushes the battery against those; in Demand it serves the house, so they are skipped
+            export_headroom (bool): cap discharge by the export headroom left after load and PV. Only forced
+                export pushes the battery against the export limit; in Demand it serves the house, so it is skipped.
+                The AC headroom left after PV on a hybrid inverter caps discharge either way, as the battery and
+                the PV share the inverter's output
 
         Returns:
             (charge_w, discharge_w): each the written rate capped as above, or None where no rate was written
@@ -687,7 +689,7 @@ class Execute:
             curve_w = MINUTE_WATT * get_discharge_rate_curve(inverter.soc_kw, discharge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_discharge, discharge_curve, 0)
             limit_w = min(discharge_w, curve_w)
             # inverter_limit / export_limit are kW-per-minute like the rates; 0 means not set
-            if export_headroom and self.inverter_hybrid and inverter.inverter_limit:
+            if self.inverter_hybrid and inverter.inverter_limit:
                 limit_w = min(limit_w, max(0, inverter.inverter_limit * MINUTE_WATT - inverter.pv_power))
             if export_headroom and inverter.export_limit:
                 limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
@@ -698,9 +700,10 @@ class Execute:
         """
         The fleet's charge and discharge power, in W, that Demand can expect right now.
 
-        Each inverter contributes the rate written, capped by its charge/discharge curve and temperature (no export
-        headroom: in Demand the battery serves the house). An inverter at or above DEMAND_FULL_PERCENT is not expected
-        to charge, and one within DEMAND_RESERVE_MARGIN_PERCENT of its reserve is not expected to discharge.
+        Each inverter contributes the rate written, capped by its charge/discharge curve and temperature and, for
+        discharge on a hybrid inverter, by the AC headroom left after PV (no export headroom: in Demand the battery
+        serves the house). An inverter at or above DEMAND_FULL_PERCENT is not expected to charge, and one within
+        DEMAND_RESERVE_MARGIN_PERCENT of its reserve is not expected to discharge.
 
         Returns:
             (charge_w, discharge_w): summed over the inverters; a rate never written counts as 0
@@ -759,7 +762,7 @@ class Execute:
                     return datetime.fromtimestamp(timestamp, self.local_tz).strftime("%H:%M")
 
                 self.log(
-                    "Control monitor: Demand window {}-{} expected {}W net {}W moved {}W over {} readings - {}".format(
+                    "Control monitor: Demand window {}-{} expected {}W net {}W moved {}W over {} readings - {}{}".format(
                         clock(result["window_start"]),
                         clock(result["window_end"]),
                         int(round(result["expected_w"])),
@@ -767,6 +770,7 @@ class Execute:
                         int(round(result["gross_w"])),
                         result["readings"],
                         result["verdict"],
+                        " ({})".format(result["reason"]) if result.get("reason") else "",
                     )
                 )
                 if result["event"] is not None:

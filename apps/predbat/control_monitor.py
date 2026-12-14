@@ -67,8 +67,20 @@ DEMAND_IDLE_FRACTION = 0.25  # gross battery activity below this fraction of exp
 DEMAND_MAX_GAP_S = 360  # a longer gap between readings discards the open window (a slow plan run is shorter)
 DEMAND_STALE_S = 1800  # Demand not re-asserted by a plan run for this long stops being judged
 DEMAND_MERGE_S = 3600  # a period's first failure extends a failure restored from before it that ended within this
-DEMAND_RESERVE_MARGIN_PERCENT = 2  # within this of the reserve an inverter is expected not to discharge
-DEMAND_FULL_PERCENT = 98  # at or above this SoC an inverter is expected not to charge
+# Within this of the reserve an inverter is expected not to discharge. Batteries stop short of the reserve Predbat sets:
+# GivEnergy 2-3% above it, and some inverters (Sigenergy) hold a floor of their own above Predbat's reserve
+DEMAND_RESERVE_MARGIN_PERCENT = 6
+# At or above this SoC an inverter is expected not to charge: charging tapers well before full, so a battery at 90%+
+# taking little of the surplus PV is not a failure
+DEMAND_FULL_PERCENT = 90
+# A window with this many readings where load - PV exceeded what the fleet can discharge is not judged: a load that
+# size (typically an EV charger) is one the batteries cannot cover, and many are set up deliberately not to serve it
+DEMAND_OVER_LIMIT_READINGS = 3
+# A reading with load below DEMAND_NO_LOAD_W while PV is above DEMAND_FLOOR_W shows a load sensor that is not
+# reporting (a house always draws something), which would have the batteries expected to absorb all of the PV. A
+# window with DEMAND_NO_LOAD_READINGS or more of them is not judged
+DEMAND_NO_LOAD_W = 50
+DEMAND_NO_LOAD_READINGS = 3
 
 DEMAND_PASS = "pass"
 DEMAND_UNJUDGED = "unjudged"
@@ -370,6 +382,10 @@ class ControlMonitor:
             "measured_ws": 0.0,
             "gross_ws": 0.0,
             "readings": 0,
+            "first_inputs": None,
+            "changed": False,
+            "over_limit": 0,
+            "no_load": 0,
             "judged": False,
             "last_verdict": None,
             "last_judged_at": None,
@@ -381,8 +397,15 @@ class ControlMonitor:
         self.demand = None
 
     @staticmethod
-    def _open_demand_window(demand, now, expected_w, measured_w, gross_w):
-        """Start a new integration window at this reading."""
+    def _open_demand_window(demand, now, expected_w, measured_w, gross_w, inputs, over_limit, no_load):
+        """
+        Start a new integration window at this reading.
+
+        inputs is the reading's raw (load, PV, net battery, gross battery) tuple, which later readings are compared
+        with to tell a live window from one whose telemetry never changed; over_limit is 1 when this reading's
+        load - PV exceeded what the fleet can discharge, else 0; no_load is 1 when this reading showed no load
+        while PV was generating, else 0.
+        """
         demand["window_start"] = now
         demand["last_at"] = now
         demand["last_expected"] = expected_w
@@ -392,6 +415,10 @@ class ControlMonitor:
         demand["measured_ws"] = 0.0
         demand["gross_ws"] = 0.0
         demand["readings"] = 1
+        demand["first_inputs"] = inputs
+        demand["changed"] = False
+        demand["over_limit"] = over_limit
+        demand["no_load"] = no_load
 
     def _demand_event(self, demand, window_start):
         """
@@ -419,9 +446,15 @@ class ControlMonitor:
         ignored; a gap longer than DEMAND_MAX_GAP_S throws the open window away and starts a new one. The reading
         that closes a window also opens the next. Demand not refreshed by set_demand() within DEMAND_STALE_S expires.
 
+        A window is left unjudged when it has fewer than DEMAND_MIN_READINGS readings, when no reading in it differed
+        from the first (telemetry that stopped updating, such as a cloud API repeating its last values), when load -
+        PV exceeded the fleet's discharge capability in DEMAND_OVER_LIMIT_READINGS or more readings, or when load read
+        below DEMAND_NO_LOAD_W while PV was above DEMAND_FLOOR_W in DEMAND_NO_LOAD_READINGS or more readings.
+
         Returns:
             None until a window closes, then a dict with window_start, window_end, expected_w, measured_w, gross_w
-            (averages in W), readings, verdict, and event - the newly created event, or None when nothing new was counted.
+            (averages in W), readings, verdict, reason (why an unjudged window was not judged, else None), and event -
+            the newly created event, or None when nothing new was counted.
         """
         demand = self.demand
         if demand is None:
@@ -435,8 +468,11 @@ class ControlMonitor:
         if now < demand["entered_at"] + demand["grace_s"]:
             return None
         expected_w = demand_expected_w(load_w, pv_w, charge_capability_w, discharge_capability_w)
+        inputs = (load_w, pv_w, battery_w, gross_w)
+        over_limit = 1 if discharge_capability_w > 0 and load_w - pv_w > discharge_capability_w else 0
+        no_load = 1 if load_w < DEMAND_NO_LOAD_W and pv_w > DEMAND_FLOOR_W else 0
         if demand["window_start"] is None or last is None or now - last > DEMAND_MAX_GAP_S:
-            self._open_demand_window(demand, now, expected_w, battery_w, gross_w)
+            self._open_demand_window(demand, now, expected_w, battery_w, gross_w, inputs, over_limit, no_load)
             return None
 
         gap = now - last
@@ -444,6 +480,10 @@ class ControlMonitor:
         demand["measured_ws"] += (demand["last_measured"] + battery_w) / 2.0 * gap
         demand["gross_ws"] += (demand["last_gross"] + gross_w) / 2.0 * gap
         demand["readings"] += 1
+        demand["over_limit"] += over_limit
+        demand["no_load"] += no_load
+        if inputs != demand["first_inputs"]:
+            demand["changed"] = True
         demand["last_at"] = now
         demand["last_expected"] = expected_w
         demand["last_measured"] = battery_w
@@ -457,7 +497,16 @@ class ControlMonitor:
         average_measured = demand["measured_ws"] / elapsed
         average_gross = demand["gross_ws"] / elapsed
         readings = demand["readings"]
-        verdict = DEMAND_UNJUDGED if readings < DEMAND_MIN_READINGS else judge_demand_window(average_expected, average_gross)
+        reason = None
+        if readings < DEMAND_MIN_READINGS:
+            reason = "too few readings"
+        elif not demand["changed"]:
+            reason = "readings unchanged"
+        elif demand["over_limit"] >= DEMAND_OVER_LIMIT_READINGS:
+            reason = "load above discharge limit in {} readings".format(demand["over_limit"])
+        elif demand["no_load"] >= DEMAND_NO_LOAD_READINGS:
+            reason = "no load with PV in {} readings".format(demand["no_load"])
+        verdict = DEMAND_UNJUDGED if reason else judge_demand_window(average_expected, average_gross)
         new_event = None
         if verdict == DEMAND_IDLE:
             event = self._demand_event(demand, window_start)
@@ -489,7 +538,7 @@ class ControlMonitor:
             demand["judged"] = True
         demand["last_verdict"] = verdict
         demand["last_judged_at"] = now
-        self._open_demand_window(demand, now, expected_w, battery_w, gross_w)
+        self._open_demand_window(demand, now, expected_w, battery_w, gross_w, inputs, over_limit, no_load)
         return {
             "window_start": window_start,
             "window_end": now,
@@ -498,6 +547,7 @@ class ControlMonitor:
             "gross_w": average_gross,
             "readings": readings,
             "verdict": verdict,
+            "reason": reason,
             "event": new_event,
         }
 

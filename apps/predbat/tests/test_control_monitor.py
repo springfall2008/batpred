@@ -39,6 +39,8 @@ from control_monitor import (
     DEMAND_STALE_S,
     DEMAND_MERGE_S,
     DEMAND_WINDOW_S,
+    DEMAND_NO_LOAD_READINGS,
+    DEMAND_OVER_LIMIT_READINGS,
     demand_expected_w,
     judge_demand_window,
     is_valid_event,
@@ -809,12 +811,14 @@ def demand_monitor():
     return monitor
 
 
-def feed_demand(monitor, offsets, load, pv, battery, gross=None, charge_cap=3000, discharge_cap=3000, refresh=True):
+def feed_demand(monitor, offsets, load, pv, battery, gross=None, charge_cap=3000, discharge_cap=3000, refresh=True, jitter=True):
     """
     Observe one site reading at T0+offset for each offset and return every window result that came back.
 
     gross defaults to abs(battery), a single-direction fleet. refresh re-asserts Demand before each reading, as
-    the plan runs do, so a long feed does not expire.
+    the plan runs do, so a long feed does not expire. jitter moves the load 1W up and down on alternate minutes, as a
+    live sensor does, so the window is not taken for telemetry that stopped updating; alternating +1W and -1W
+    leaves every integrated average exactly what it would be without it.
     """
     if gross is None:
         gross = abs(battery)
@@ -822,7 +826,8 @@ def feed_demand(monitor, offsets, load, pv, battery, gross=None, charge_cap=3000
     for offset in offsets:
         if refresh and monitor.demand is not None:
             monitor.set_demand(T0 + offset)
-        result = monitor.observe_demand(load, pv, battery, gross, charge_cap, discharge_cap, T0 + offset)
+        load_w = load + ((1 if int(offset // 60) % 2 == 0 else -1) if jitter else 0)
+        result = monitor.observe_demand(load_w, pv, battery, gross, charge_cap, discharge_cap, T0 + offset)
         if result is not None:
             results.append(result)
     return results
@@ -947,6 +952,89 @@ def test_demand_too_few_readings():
         control_monitor.DEMAND_MIN_READINGS = saved
     if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["event"] is not None or monitor.events:
         print("ERROR: short Demand window gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_unchanged_readings_not_judged():
+    """A window in which no reading ever changed is telemetry that stopped updating, so it is not judged."""
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0, jitter=False)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] != "readings unchanged" or monitor.events:
+        print("ERROR: a Demand window with unchanged readings gave {}".format(results))
+        return True
+    # One reading that moves is enough for the window to be live and judged
+    monitor = demand_monitor()
+    results = []
+    for index, offset in enumerate(minutes(GRACE_S, 16)):
+        monitor.set_demand(T0 + offset)
+        result = monitor.observe_demand(2000 if index != 7 else 2050, 0, 0, 0, 3000, 3000, T0 + offset)
+        if result is not None:
+            results.append(result)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_IDLE or results[0]["reason"] is not None:
+        print("ERROR: a Demand window with one changed reading gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_load_over_limit_not_judged():
+    """
+    Load - PV above what the fleet can discharge in DEMAND_OVER_LIMIT_READINGS readings (an EV charger, typically) leaves
+    the window unjudged; fewer than that, and the over-limit readings are only clamped to the capability.
+    """
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=7000, pv=0, battery=0, discharge_cap=3000)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or "load above discharge limit" not in (results[0]["reason"] or "") or monitor.events:
+        print("ERROR: a Demand window with load over the discharge limit gave {}".format(results))
+        return True
+    for spikes, verdict in ((DEMAND_OVER_LIMIT_READINGS - 1, DEMAND_IDLE), (DEMAND_OVER_LIMIT_READINGS, DEMAND_UNJUDGED)):
+        monitor = demand_monitor()
+        results = []
+        for index, offset in enumerate(minutes(GRACE_S, 16)):
+            monitor.set_demand(T0 + offset)
+            load_w = 7000 if 3 <= index < 3 + spikes else 2000 + (1 if index % 2 == 0 else -1)
+            result = monitor.observe_demand(load_w, 0, 0, 0, 3000, 3000, T0 + offset)
+            if result is not None:
+                results.append(result)
+        if len(results) != 1 or results[0]["verdict"] != verdict:
+            print("ERROR: {} over-limit readings gave {}, expected {}".format(spikes, results, verdict))
+            return True
+    # No discharge capability (at the reserve) is not an over-limit reading: nothing is expected at all
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=2000, pv=0, battery=0, discharge_cap=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] is not None:
+        print("ERROR: a Demand window at the reserve gave {}".format(results))
+        return True
+    return False
+
+
+def test_demand_no_load_with_pv_not_judged():
+    """
+    Load reading under DEMAND_NO_LOAD_W while PV is generating (a load sensor that is not reporting) in
+    DEMAND_NO_LOAD_READINGS readings leaves the window unjudged; fewer than that, and the window is judged as usual.
+    """
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=0, pv=2000, battery=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or "no load with PV" not in (results[0]["reason"] or "") or monitor.events:
+        print("ERROR: a Demand window with no load while PV generated gave {}".format(results))
+        return True
+    for dropouts, verdict in ((DEMAND_NO_LOAD_READINGS - 1, DEMAND_IDLE), (DEMAND_NO_LOAD_READINGS, DEMAND_UNJUDGED)):
+        monitor = demand_monitor()
+        results = []
+        for index, offset in enumerate(minutes(GRACE_S, 16)):
+            monitor.set_demand(T0 + offset)
+            load_w = 0 if 3 <= index < 3 + dropouts else 500 + (1 if index % 2 == 0 else -1)
+            result = monitor.observe_demand(load_w, 2500, 0, 0, 3000, 3000, T0 + offset)
+            if result is not None:
+                results.append(result)
+        if len(results) != 1 or results[0]["verdict"] != verdict:
+            print("ERROR: {} no-load readings gave {}, expected {}".format(dropouts, results, verdict))
+            return True
+    # No load at night is not a dropout: with no PV nothing is expected of the batteries either way
+    monitor = demand_monitor()
+    results = feed_demand(monitor, minutes(GRACE_S, 16), load=0, pv=0, battery=0)
+    if len(results) != 1 or results[0]["verdict"] != DEMAND_UNJUDGED or results[0]["reason"] is not None:
+        print("ERROR: a Demand window with no load and no PV gave {}".format(results))
         return True
     return False
 
@@ -1130,6 +1218,9 @@ def run_control_monitor_tests(my_predbat):
         ("demand_cross_charging", test_demand_cross_charging_not_flagged),
         ("demand_counted_again_after_pass", test_demand_failure_counted_again_after_a_pass),
         ("demand_too_few_readings", test_demand_too_few_readings),
+        ("demand_unchanged_readings", test_demand_unchanged_readings_not_judged),
+        ("demand_load_over_limit", test_demand_load_over_limit_not_judged),
+        ("demand_no_load_with_pv", test_demand_no_load_with_pv_not_judged),
         ("demand_plan_run_gap", test_demand_plan_run_gap_is_integrated),
         ("demand_gap_discards_window", test_demand_gap_discards_window),
         ("demand_expires", test_demand_expires_without_plan_runs),
