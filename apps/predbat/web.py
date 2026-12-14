@@ -110,6 +110,8 @@ from const import (
 
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+RATES_CHART_IMPORT_COLOR = "#008FFB"  # Rates chart: the Import line and its forecast range (ApexCharts' first default colour)
+RATES_CHART_EXPORT_COLOR = "#00E396"  # Rates chart: the Export line and its forecast range (ApexCharts' second default colour)
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION_DISPLAY
@@ -4749,15 +4751,16 @@ chart.render();
             rates_data = self.get_rates_chart_data()
             rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": RATES_CHART_IMPORT_COLOR},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area", "color": RATES_CHART_EXPORT_COLOR},
                 {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
                 {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
                 {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
-            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to.
-            # Coloured as ApexCharts' first two default colours, which the Import and Export lines take
-            for name, key, color in (("Import forecast range", "import_range", "#008FFB"), ("Export forecast range", "export_range", "#00E396")):
+            # The low/high range a rate source forecast around its prices, shaded behind the rate it belongs to, in
+            # its line's colour. The lines set theirs explicitly: render_chart skips an empty series, so palette
+            # positions would shift when there are no import rates
+            for name, key, color in (("Import forecast range", "import_range", RATES_CHART_IMPORT_COLOR), ("Export forecast range", "export_range", RATES_CHART_EXPORT_COLOR)):
                 if rates_series[key]:
                     series_data.append({"name": name, "data": rates_series[key], "opacity": "0.15", "stroke_width": "0", "stroke_curve": "stepline", "chart_type": "rangeArea", "color": color})
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)

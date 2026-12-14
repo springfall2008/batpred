@@ -523,6 +523,8 @@ raw_tomorrow:
 
 The sensor itself must be available and have a `raw_today` attribute. A sensor with no `raw_today` data is reported in the Predbat log and its rates are not used.
 
+Template sensors that carry up to ~200 slots can [exceed Home Assistant's recorder attribute size limit (16 KB), in which case HA warns that the attributes are not stored](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log). Predbat reads the live state, so you can exclude these sensors from the recorder.
+
 #### Forecast range (optional)
 
 A slot can also carry `low` and `high` keys next to its price, in the same unit as the price (so they are multiplied by 100 too when the price is).
@@ -539,7 +541,6 @@ raw_today:
     low: 0.26
     high: 0.47
 ```
-Template sensors that carry up to ~200 slots can [exceed Home Assistant's recorder attribute size limit (16 KB), in which case HA warns that the attributes are not stored](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log). Predbat reads the live state, so you can exclude these sensors from the recorder.
 
 ### Czech Republic example
 

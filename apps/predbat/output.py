@@ -2323,7 +2323,8 @@ class Output:
 
         Where a rate source gave a low/high range with its prices (rate_import_band / rate_export_band), the
         import and export sensors also carry it as results_range: time -> [low, high], on the same times as
-        results, for the minutes that have one.
+        results. A time with no range has low and high both at its rate, so a chart shading the range shows
+        nothing there rather than bridging the gap between two ranges.
         """
         rates_time = {}
         range_time = {}
@@ -2332,8 +2333,8 @@ class Output:
             minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
             stamp = minute_timestamp.strftime(TIME_FORMAT)
             rates_time[stamp] = dp2(rates.get(minute, 0))
-            if minute in band:
-                price_low, price_high = band[minute]
+            if band:
+                price_low, price_high = band.get(minute, (rates.get(minute, 0), rates.get(minute, 0)))
                 range_time[stamp] = [dp2(price_low), dp2(price_high)]
 
         if export:

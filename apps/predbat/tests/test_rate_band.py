@@ -86,6 +86,11 @@ def _test_reconcile():
     failed |= _check("replaced minute", 1 in ranges, False)
     failed |= _check("minute with no rate", 2 in ranges, False)
     failed |= _check("empty band", RateBand().reconcile({0: 10.0}), {})
+    # Provenance: a minute fetch replaced keeps no range even at the same price; the forecast fill keeps it
+    tagged = band.reconcile({0: 10.0, 1: 10.0, 2: 10.0}, {0: "user", 1: "future"})
+    failed |= _check("replaced at the same price", 0 in tagged, False)
+    failed |= _check("forecast-filled minute", tagged.get(1), (9.0, 11.0))
+    failed |= _check("untagged minute", tagged.get(2), (9.0, 11.0))
     return failed
 
 
@@ -156,18 +161,31 @@ def _test_fetch_slot_band(my_predbat):
 
 
 def _test_publish_range(my_predbat):
-    """publish_rates() puts the range on the import sensor as results_range, and nothing on a side without one."""
+    """
+    publish_rates() puts the range on the import sensor as results_range, and nothing on a side without one. A
+    time with no range is published at zero width on its rate, so a gap between two ranges (an overridden slot)
+    is not shaded across, and the last slot of a range is closed by the time after it.
+    """
     saved = (my_predbat.rate_import_band, my_predbat.rate_export_band)
     try:
-        minute = (my_predbat.minutes_now // my_predbat.plan_interval_minutes) * my_predbat.plan_interval_minutes
-        my_predbat.rate_import_band = {minute: (18.004, 24.5)}
+        step = my_predbat.plan_interval_minutes
+        minute = (my_predbat.minutes_now // step) * step
+        # Ranges at minute and minute + 2 steps, with a gap at minute + 1 step
+        my_predbat.rate_import_band = {minute: (18.004, 24.5), minute + 2 * step: (18.004, 24.5)}
         my_predbat.rate_export_band = {}
         rates = {m: 20.0 for m in range(-24 * 60, my_predbat.minutes_now + my_predbat.forecast_minutes + 24 * 60)}
         my_predbat.publish_rates(rates, False)
         my_predbat.publish_rates(rates, True)
-        stamp = (my_predbat.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
-        attributes = my_predbat.dashboard_values[my_predbat.prefix + ".rates"]["attributes"]
-        failed = _check("import results_range", attributes.get("results_range"), {stamp: [18.0, 24.5]})
+
+        def stamp_at(at):
+            """The published stamp of a minute."""
+            return (my_predbat.midnight_utc + timedelta(minutes=at)).strftime(TIME_FORMAT)
+
+        published = my_predbat.dashboard_values[my_predbat.prefix + ".rates"]["attributes"].get("results_range", {})
+        failed = _check("range at minute", published.get(stamp_at(minute)), [18.0, 24.5])
+        failed |= _check("gap is zero width", published.get(stamp_at(minute + step)), [20.0, 20.0])
+        failed |= _check("second range", published.get(stamp_at(minute + 2 * step)), [18.0, 24.5])
+        failed |= _check("range closed after its last slot", published.get(stamp_at(minute + 3 * step)), [20.0, 20.0])
         failed |= _check("export has no results_range", "results_range" in my_predbat.dashboard_values[my_predbat.prefix + ".rates_export"]["attributes"], False)
     finally:
         my_predbat.rate_import_band, my_predbat.rate_export_band = saved

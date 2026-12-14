@@ -1639,7 +1639,7 @@ class Fetch:
         if data_all:
             rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, _ = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, scale=scale)
-            if rate_data and band_out is not None:
+            if band_out is not None:
                 band_out.merge(RateBand.from_slots(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, to_key, scale))
             if not rate_data:
                 self.spot_rates_warn_once(
@@ -2095,8 +2095,8 @@ class Fetch:
             self.record_status(message="Error: No export rate data provided", had_errors=True)
         self.rate_export = export_rates
         # Each range stays only on the minutes whose final rate is still the price it came with
-        self.rate_import_band = band_import.reconcile(self.rate_import)
-        self.rate_export_band = band_export.reconcile(self.rate_export)
+        self.rate_import_band = band_import.reconcile(self.rate_import, self.rate_import_replicated)
+        self.rate_export_band = band_export.reconcile(self.rate_export, self.rate_export_replicated)
         # Not for the tariff comparison, which fetches with save off and would log every tariff it tries
         if save:
             self.log_replay_rates()

@@ -29,6 +29,9 @@ RATE_BAND_HIGH_KEY = "high"
 # A final rate this close to the price a range came with is taken as that price
 RATE_BAND_MATCH_TOLERANCE = 1e-6
 
+# The replicated tag rate_replicate gives a minute filled from the forecast, which is where a forecast's range applies
+RATE_BAND_FORECAST_TAG = "future"
+
 
 def _band_slots(slots, band_key, rate_key):
     """
@@ -127,18 +130,26 @@ class RateBand:
         """
         return RateBand({minute: point for minute, point in self.points.items() if minute not in minutes})
 
-    def reconcile(self, rates):
+    def reconcile(self, rates, replicated=None):
         """
         Return the range of each minute whose final rate is still the price its range came with
 
         A minute whose rate was replaced (copied from another day, a dispatch slot, a saving session, an
-        override) no longer has the price the range was forecast around, so it has no range.
+        override) no longer has the price the range was forecast around, so it has no range. A minute that
+        fetch tagged as replaced by anything but the forecast fill has no range either, even when the new
+        price happens to equal the old one.
 
         :param rates: the final minute -> rate
+        :param replicated: minute -> how fetch filled or replaced that minute's rate (rate_import_replicated /
+            rate_export_replicated); a minute the source priced itself has no entry
         :return: minute -> (low, high)
         """
+        if replicated is None:
+            replicated = {}
         result = {}
         for minute, (price, price_low, price_high) in self.points.items():
+            if replicated.get(minute, RATE_BAND_FORECAST_TAG) != RATE_BAND_FORECAST_TAG:
+                continue
             rate = rates.get(minute, None)
             if rate is not None and abs(rate - price) < RATE_BAND_MATCH_TOLERANCE:
                 result[minute] = (price_low, price_high)
