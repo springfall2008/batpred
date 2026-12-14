@@ -28,7 +28,7 @@ from hanchu_const import (
     HANCHU_SLOT_DISABLED,
     HANCHU_WORK_MODE_FOR_SCHEDULE,
 )
-from tests.test_hanchu_api import MockHanchu, envelope, logged, patched_session
+from tests.test_hanchu_api import MENU_SAMPLE, MockHanchu, STATISTICS_SAMPLE, STATUS_SAMPLE, envelope, logged, patched_session
 from tests.test_infra import run_async as run_async_local
 
 SN = "HC240100001"
@@ -1545,6 +1545,206 @@ def test_hanchu_debounce_is_skipped_without_a_running_component_loop():
     assert not failed, "test_hanchu_debounce_is_skipped_without_a_running_component_loop"
 
 
+def full_cycle_responses(iot_settings=None):
+    """The scripted responses a first run() cycle consumes for one DTU, in exact call order.
+
+    login, device_list, menu, iot_get, device_status, device_statistics - the order run() walks
+    them in: ensure_token, the static tier, the config tier (one menu + one iotGet per device),
+    the power tier and the energy tier. Every tier is due on a fresh client, so none is skipped.
+    """
+    return [
+        (200, envelope(data="tok-scripted")),
+        (200, envelope(data=[{"sn": SN, "devType": "2"}])),
+        (200, envelope(data=MENU_SAMPLE["data"])),
+        (200, envelope(data=iot_settings if iot_settings is not None else {"WORK_MODE_CMB": "3", "CHG_PWR_LMT": "2500"})),
+        (200, envelope(data=STATUS_SAMPLE)),
+        (200, envelope(data=STATISTICS_SAMPLE)),
+    ]
+
+
+def test_hanchu_run_completes_a_full_cycle_with_a_device():
+    """A first cycle with credentials, one DTU and every tier due completes, returning True.
+
+    This is the whole of run()'s success path - restore, login, the four tiers, the per-device
+    schedule read/reconcile/publish loop, publish_data, refresh_discovery and the health timestamp.
+    Before these tests the only run() test walked was the no-credentials refusal, so every line
+    after it was unexercised.
+    """
+    failed = False
+    client = MockHanchu()
+    with patched_session(full_cycle_responses()) as session_cls:
+        ok = run_async_local(client.run(0, True))
+    if not ok:
+        print("ERROR: a fully scripted first cycle should complete")
+        failed = True
+    if session_cls.return_value.post.call_count != 6:
+        print(f"ERROR: expected the six cycle calls (login, device_list, menu, iot_get, device_status, device_statistics), got {session_cls.return_value.post.call_count}")
+        failed = True
+    if client.device_list != [SN]:
+        print(f"ERROR: discovery should have found the scripted DTU: {client.device_list}")
+        failed = True
+    if client._token != "tok-scripted":
+        print(f"ERROR: the login token was not held: {client._token!r}")
+        failed = True
+    if client.device_values.get(SN, {}).get("soc") != 62.0:
+        print(f"ERROR: the status poll should have mapped the SoC fraction to a percent: {client.device_values}")
+        failed = True
+    if "load_today" not in client.device_energy.get(SN, {}):
+        print(f"ERROR: the statistics poll should have mapped the energy leaves: {client.device_energy}")
+        failed = True
+    if SN not in client.local_schedule:
+        print("ERROR: the cycle should have read the control entities into the local schedule")
+        failed = True
+    reserve_entity = client._control_name("number", SN, "battery_schedule_reserve")
+    if reserve_entity not in client.published:
+        print(f"ERROR: the control surface was not published: {sorted(client.published)}")
+        failed = True
+    soc_sensor = client._sensor_name(SN, "soc")
+    if soc_sensor not in client.published:
+        print(f"ERROR: publish_data did not publish the monitoring sensors: {sorted(client.published)}")
+        failed = True
+    assert not failed, "test_hanchu_run_completes_a_full_cycle_with_a_device"
+
+
+def test_hanchu_run_defers_startup_when_telemetry_fails():
+    """A first cycle whose power poll returns nothing defers startup instead of claiming success.
+
+    automatic_config() runs on the first cycle ALONE, so a first cycle without telemetry would map
+    only the args backed by cached values and permanently skip soc_max and the energy args; run()
+    returns False to leave ComponentBase's first flag set so the startup path is retried. automatic is
+    on so the inverter_type check below can fail: with it off run() would never call automatic_config().
+    """
+    failed = False
+    client = MockHanchu(automatic=True)
+    responses = full_cycle_responses()
+    responses[4] = (200, envelope(data=None, success=False, code=500, msg="device offline"))
+    with patched_session(responses):
+        ok = run_async_local(client.run(0, True))
+    if ok:
+        print("ERROR: a first cycle with no telemetry should defer startup")
+        failed = True
+    if not logged(client, "deferring startup"):
+        print("ERROR: the deferred startup was not logged")
+        failed = True
+    if client.device_values.get(SN):
+        print("ERROR: no SoC should have been mapped without a status poll")
+        failed = True
+    if client.base.args.get("inverter_type"):
+        print("ERROR: automatic_config must not run on a deferred startup")
+        failed = True
+    assert not failed, "test_hanchu_run_defers_startup_when_telemetry_fails"
+
+
+def test_hanchu_run_refuses_an_account_with_no_devices():
+    """An account with no DTU on it refuses startup with a named log line, not an empty success.
+
+    The empty-device-list guard sits between discovery and the tier refreshes: returning False here
+    keeps the component in startup backoff so a device added later is found on a retry, and the
+    device endpoints are never called for an account that has nothing to poll.
+    """
+    failed = False
+    client = MockHanchu()
+    responses = [
+        (200, envelope(data="tok-scripted")),
+        (200, envelope(data=[])),
+    ]
+    with patched_session(responses) as session_cls:
+        ok = run_async_local(client.run(0, True))
+    if ok:
+        print("ERROR: an empty account should refuse startup")
+        failed = True
+    if not logged(client, "Hanchu found no devices on this account"):
+        print("ERROR: the empty account was not logged")
+        failed = True
+    if session_cls.return_value.post.call_count != 2:
+        print(f"ERROR: expected login + device_list only, got {session_cls.return_value.post.call_count} calls")
+        failed = True
+    if client.device_list:
+        print("ERROR: no devices should have been discovered after an empty account")
+        failed = True
+    assert not failed, "test_hanchu_run_refuses_an_account_with_no_devices"
+
+
+def test_hanchu_run_reports_login_failure():
+    """A rejected login refuses startup at the ensure_token guard, without touching the device endpoints.
+
+    run() returns False before discovery, so a bad hanchu_account/hanchu_password pair costs one
+    call per cycle and names the credentials in the log rather than reporting a healthy empty run.
+    """
+    failed = False
+    client = MockHanchu()
+    with patched_session([(200, envelope(data=None, success=False, code=500, msg="bad credentials"))]) as session_cls:
+        ok = run_async_local(client.run(0, True))
+    if ok:
+        print("ERROR: a rejected login should refuse startup")
+        failed = True
+    if not logged(client, "Hanchu login failed"):
+        print("ERROR: the login failure was not logged")
+        failed = True
+    if session_cls.return_value.post.call_count != 1:
+        print(f"ERROR: only the login call should have been made, got {session_cls.return_value.post.call_count}")
+        failed = True
+    if client.device_list:
+        print("ERROR: no devices should have been discovered after a failed login")
+        failed = True
+    assert not failed, "test_hanchu_run_reports_login_failure"
+
+
+def test_hanchu_run_survives_a_schedule_read_failure():
+    """A schedule-entity read that raises is logged per device and the cycle completes anyway.
+
+    The read sits in a try/except inside the device loop precisely so one unavailable entity does
+    not take the whole component down: the reconcile and publish steps still run for the device and
+    the API path is unaffected, so run() still returns True.
+    """
+    failed = False
+    client = MockHanchu()
+    patcher = patch.object(client, "get_schedule_settings_ha", side_effect=RuntimeError("entities unavailable"))
+    patcher.start()
+    try:
+        with patched_session(full_cycle_responses()) as session_cls:
+            ok = run_async_local(client.run(0, True))
+    finally:
+        patcher.stop()
+    if not ok:
+        print("ERROR: a schedule read failure should not fail the cycle")
+        failed = True
+    if not logged(client, "Hanchu schedule read failed for"):
+        print("ERROR: the schedule read failure was not logged")
+        failed = True
+    if session_cls.return_value.post.call_count != 6:
+        print(f"ERROR: the API path should be unaffected by the entity read failure, got {session_cls.return_value.post.call_count} calls")
+        failed = True
+    assert not failed, "test_hanchu_run_survives_a_schedule_read_failure"
+
+
+def test_hanchu_run_automatic_config_maps_the_args():
+    """With automatic on, a successful first cycle maps the discovered devices into the Predbat args.
+
+    automatic_config() runs on the first cycle alone (run()'s first-and-automatic gate), binding
+    inverter_type, num_inverters and the sensor/control entities for every discovered device - the
+    mapping a fresh install gets without any apps.yaml editing.
+    """
+    failed = False
+    client = MockHanchu(automatic=True)
+    with patched_session(full_cycle_responses()):
+        ok = run_async_local(client.run(0, True))
+    if not ok:
+        print("ERROR: the automatic first cycle should complete")
+        failed = True
+    if client.base.args.get("inverter_type") != ["HanchuCloud"]:
+        print(f"ERROR: inverter_type was not mapped: {client.base.args.get('inverter_type')}")
+        failed = True
+    if client.base.args.get("num_inverters") != 1:
+        print(f"ERROR: num_inverters was not mapped: {client.base.args.get('num_inverters')}")
+        failed = True
+    load_today = client.base.args.get("load_today")
+    if not isinstance(load_today, list) or SN.lower() not in str(load_today[0]):
+        print(f"ERROR: the energy args were not mapped: {load_today}")
+        failed = True
+    assert not failed, "test_hanchu_run_automatic_config_maps_the_args"
+
+
 def run_hanchu_control_tests(my_predbat):
     """Run all Hanchu control-logic tests."""
     failed = False
@@ -1585,6 +1785,12 @@ def run_hanchu_control_tests(my_predbat):
         ("event_loop_handover", test_hanchu_write_button_from_another_loop_writes_on_the_component_loop),
         ("event_loop_handover_timeout", test_hanchu_handed_over_write_gives_up_waiting_after_the_timeout),
         ("run_records_loop", test_hanchu_run_records_the_component_loop),
+        ("run_full_cycle", test_hanchu_run_completes_a_full_cycle_with_a_device),
+        ("run_deferred_startup", test_hanchu_run_defers_startup_when_telemetry_fails),
+        ("run_no_devices", test_hanchu_run_refuses_an_account_with_no_devices),
+        ("run_login_failure", test_hanchu_run_reports_login_failure),
+        ("run_schedule_read_failure", test_hanchu_run_survives_a_schedule_read_failure),
+        ("run_automatic", test_hanchu_run_automatic_config_maps_the_args),
         ("shared_hand_over", test_hanchu_uses_the_shared_component_loop_hand_over),
         ("event_loop_handover_cancelled", test_hanchu_handed_over_write_cancelled_by_a_stopping_component_is_logged),
         ("event_loop_handover_stopped", test_hanchu_handed_over_write_stops_waiting_when_the_component_loop_stops),
