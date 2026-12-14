@@ -943,6 +943,7 @@ Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus i
 
 The integration's **RC Force Charge/Discharge** select has no hold option, and with it on `None` the inverter runs in self-use and ignores the RC force powers.
 So Predbat holds the battery (Hold for car, Hold for iBoost, and holding at a charge target) by selecting `Solis RC Force Battery Discharge` with the RC force discharge power at 0W.
+This is expected to stop the battery charging from solar for the length of the hold, the same trade-off as on Sigenergy, though it has not yet been confirmed on Solis hardware.
 If your `apps.yaml` came from an earlier copy of the template, add its `charge_freeze_service` and set `charge_discharge_with_rate: true` in the `inverter:` block,
 or the battery will keep discharging while Predbat reports a hold.
 

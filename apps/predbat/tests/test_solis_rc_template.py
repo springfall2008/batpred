@@ -121,10 +121,11 @@ def _setup_execute(my_predbat, inv):
     my_predbat.last_service_hash.clear()
 
 
-def _run_cycle(my_predbat, inv, charge_limit_kwh=None):
+def _run_cycle(my_predbat, inv, charge_limit_kwh=None, writes=None):
     """
     Run one execute_plan() cycle, with a charge window open now to charge_limit_kwh if given.
 
+    If writes is a list, each RC select option and RC force discharge power written is appended to it, in order.
     Returns (status, the RC select option afterwards, the RC force discharge power afterwards).
     """
     now = my_predbat.minutes_now
@@ -141,8 +142,12 @@ def _run_cycle(my_predbat, inv, charge_limit_kwh=None):
     def select_option(service, **kwargs):
         """Apply an RC select option and accept the call, as Home Assistant does, so a repeated stop is de-duplicated as it is live."""
         if service == "select/select_option" and kwargs.get("entity_id") == RC_SELECT:
+            if writes is not None:
+                writes.append((RC_SELECT, kwargs.get("option")))
             ha.dummy_items[RC_SELECT] = kwargs.get("option")
             return True
+        if writes is not None and service == "number/set_value" and kwargs.get("entity_id") == RC_DISCHARGE_POWER:
+            writes.append((RC_DISCHARGE_POWER, float(kwargs.get("value"))))
         return base_call_service(service, **kwargs)
 
     my_predbat.call_service_wrapper = select_option
@@ -199,13 +204,51 @@ def test_solis_rc_holds(test_name, my_predbat):
     # Just above it (target 49%, SoC 50%): the overshoot hold. Nothing else zeroes the discharge power in
     # this band, so without charge_discharge_with_rate the force discharge would run at the full rate and export
     failed |= _check_cycle(test_name, "just above the charge target", _run_cycle(my_predbat, inv, charge_limit_kwh=4.9), "Hold charging", OPTION_DISCHARGE, 0)
+
+    # iBoost running with iboost_prevent_discharge: the same freeze path as the car hold
+    _run_cycle(my_predbat, inv)
+    my_predbat.iboost_enable = True
+    my_predbat.iboost_prevent_discharge = True
+    my_predbat.iboost_running_full = True
+    failed |= _check_cycle(test_name, "hold for iBoost", _run_cycle(my_predbat, inv), "Hold for iBoost", OPTION_DISCHARGE, 0)
+    my_predbat.iboost_running_full = False
+    failed |= _check_cycle(test_name, "after the iBoost hold", _run_cycle(my_predbat, inv), "Demand", OPTION_NONE, RATE_MAX)
+    return failed
+
+
+def test_solis_rc_hold_edges(test_name, my_predbat):
+    """
+    The order of the RC writes on the cycles a hold starts and ends.
+
+    No service in the template sends {power}, so execute_plan() makes the select change inside its
+    per-inverter loop, before apply_rate_intent() writes the discharge power. Entering a hold therefore
+    selects force discharge while the power is still at its Demand maximum and writes 0W after it; releasing
+    one selects None before the power is restored, so there is no full-rate force discharge on release.
+    """
+    print("**** Running Test: {} ****".format(test_name))
+    inv = _build_rc_inverter(my_predbat)
+    _setup_execute(my_predbat, inv)
+    failed = False
+    _run_cycle(my_predbat, inv)
+
+    writes = []
+    my_predbat.car_charging_now = [True]
+    _run_cycle(my_predbat, inv, writes=writes)
+    failed |= _check(test_name, "hold entry writes", writes, [(RC_SELECT, OPTION_DISCHARGE), (RC_DISCHARGE_POWER, 0.0)])
+
+    writes = []
+    my_predbat.car_charging_now = [False]
+    _run_cycle(my_predbat, inv, writes=writes)
+    failed |= _check(test_name, "hold release writes", writes, [(RC_SELECT, OPTION_NONE), (RC_DISCHARGE_POWER, float(RATE_MAX))])
     return failed
 
 
 def run_solis_rc_template_tests(my_predbat):
     """Run the solis_rc template hold tests."""
     try:
-        return test_solis_rc_holds("solis_rc_template_holds", my_predbat)
+        failed = test_solis_rc_holds("solis_rc_template_holds", my_predbat)
+        failed |= test_solis_rc_hold_edges("solis_rc_template_hold_edges", my_predbat)
+        return failed
     finally:
         # The custom type is registered in the global INVERTER_DEF, which outlives this test's PredBat
         INVERTER_DEF.pop(RC_TYPE, None)
