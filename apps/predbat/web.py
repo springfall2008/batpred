@@ -833,6 +833,13 @@ class WebInterface(ComponentBase):
         return username_ok and password_ok
 
     @web.middleware
+    async def cross_site_middleware(self, request, handler):
+        """Refuse changes a browser sends on behalf of another site (cross-site request forgery), with or without a login."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return web.Response(status=403, text="Cross-site request refused")
+        return await handler(request)
+
+    @web.middleware
     async def auth_middleware(self, request, handler):
         """Ask for the web login on protected requests, and pass everything else straight through."""
         if self.web_auth_enabled() and self.web_auth_required(request) and not self.web_auth_valid(request):
@@ -1084,11 +1091,11 @@ class WebInterface(ComponentBase):
     async def start(self):
         # Start the web server
         if self.web_auth_enabled():
-            app = web.Application(middlewares=[self.auth_middleware])
+            app = web.Application(middlewares=[self.cross_site_middleware, self.auth_middleware])
             if not (self.web_username and self.web_password):
                 self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
         else:
-            app = web.Application()
+            app = web.Application(middlewares=[self.cross_site_middleware])
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
@@ -1187,7 +1194,7 @@ class WebInterface(ComponentBase):
 
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", self.web_port)
+        site = web.TCPSite(runner, self.get_arg("web_bind", default="0.0.0.0", indirect=False), self.web_port)
         await site.start()
 
         print("Web interface started")
@@ -3208,14 +3215,69 @@ chart.render();
 
             pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
-            car_status_values = self.get_arg("car_charging_status", default=[])
-            if not car_status_values:
-                car_status_values = self.get_arg("car_charging_planned", default=[])
-            if not isinstance(car_status_values, list):
-                car_status_values = [car_status_values] if car_status_values else []
-            car_status = next((str(value) for value in car_status_values if value not in (None, "unknown", "unavailable")), None)
+            missing_values = (None, "unknown", "unavailable", "")
 
-            car_soc = _optional_float(self.get_arg("car_charging_soc", default=None, index=0))
+            def _readings(values):
+                """Readings as a list, without missing entities or unavailable states."""
+                return [value for value in (values if isinstance(values, list) else [values]) if value not in missing_values]
+
+            def _planned_label(value):
+                """
+                A yes/no car_charging_planned reading (a binary sensor or True/False) is labelled by car_charging_planned_response;
+                a descriptive charger state such as "EV Connected" says more as it reads, so it is kept.
+                """
+                if isinstance(value, bool) or str(value).strip().lower() in ("on", "off", "true", "false", "yes", "no", "enable", "disable"):
+                    return "Planned" if str(value).strip().lower() in self.base.car_charging_planned_response else "Not planned"
+                return value
+
+            # A configured but missing status entity must still fall back to car_charging_planned
+            car_status_values = _readings(self.get_arg("car_charging_status", default=None)) or [_planned_label(value) for value in _readings(self.get_arg("car_charging_planned", default=None))]
+            car_status = str(car_status_values[0]) if car_status_values else None
+
+            # Status and SOC are indexed by car; charger power and energy may be
+            # shared by several cars, so keep those as combined readings.
+            car_socs = self.get_arg("car_charging_soc", default=None)
+            status_values = self.get_arg("car_charging_status", default=None)
+            planned_values = self.get_arg("car_charging_planned", default=None)
+            # Raw list: resolving would format {..} in a name and drop that entry, shifting later names
+            car_names = self.base.args.get("car_names", [])
+            if not isinstance(car_socs, list):
+                car_socs = [car_socs]
+            if not isinstance(status_values, list):
+                status_values = [status_values]
+            if not isinstance(planned_values, list):
+                planned_values = [planned_values]
+            if not isinstance(car_names, list):
+                car_names = [car_names]
+            # Read overrides once here: get_arg logs a note for every overridden read, and this endpoint is polled
+            soc_overrides = {}
+            for entry in self.base.get_manual_api("car_charging_soc"):
+                soc_overrides.setdefault(entry.get("index") if entry.get("index") is not None else 0, entry.get("value"))
+            # Empty until the fetch cycle fills them
+            manual_soc = self.base.car_charging_manual_soc
+            tracked_kwh = self.base.car_charging_soc
+            battery_sizes = self.base.car_charging_battery_size
+            charging_states = self.base.car_charging_now_state
+            cars = []
+            for index in range(self.num_cars):
+                # A status sensor is shown as it reads; car_charging_planned means what its response list says
+                status = status_values[index] if index < len(status_values) else None
+                if status in missing_values:
+                    planned = planned_values[index] if index < len(planned_values) else None
+                    status = None if planned in missing_values else _planned_label(planned)
+                name = car_names[index].strip() if index < len(car_names) and isinstance(car_names[index], str) else ""
+                if index < len(manual_soc) and manual_soc[index] and index < len(tracked_kwh) and index < len(battery_sizes) and battery_sizes[index]:
+                    # Predbat tracks this car's SOC itself, so show the level the plan uses
+                    soc = tracked_kwh[index] / battery_sizes[index] * 100
+                elif index in soc_overrides:
+                    soc = soc_overrides[index]
+                else:
+                    soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
+                # The fetch cycle's reading, so each row agrees with the rest of the card
+                charging = charging_states[index] if index < len(charging_states) else None
+                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
+            # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
+            car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 
             car_energy_values = self.get_arg("car_charging_energy", default=[])
             if not isinstance(car_energy_values, list):
@@ -3301,6 +3363,7 @@ chart.render();
                         "status": car_status,
                         "soc": car_soc,
                         "energy_today": car_energy_today,
+                        "cars": cars,
                     },
                     "ashp": ashp,
                 }
@@ -5102,7 +5165,8 @@ chart.render();
         """Render the legacy charts interface."""
         args = request.query
         chart = args.get("chart", "Battery")
-        self.default_page = "./charts?chart={}".format(chart)
+        # default_page is later written into a JS string and an href, so the reflected chart name is percent-encoded (reflected XSS)
+        self.default_page = "./charts?chart={}".format(urllib.parse.quote(str(chart), safe=""))
         text = self.get_header("Predbat Charts", refresh=60 * 5)
         text += "<body>\n"
         text += web_helper.get_charts_css()
@@ -6790,21 +6854,6 @@ location.replace(modern ? './ui/' : DESTINATION);
                 self.log("ERROR: Unknown action for rate override")
                 return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
-            # Refresh plan
-            # Setting a rate updates the manual rate input number,
-            # whose event already triggers a re-plan.
-            #
-            # Clearing a rate only updates the manual selector directly,
-            # so it needs to explicitly request a new plan here.
-            if action in [
-                "Clear Import",
-                "Clear Export",
-                "Clear Load",
-                "Clear SOC",
-            ]:
-                self.base.update_pending = True
-                self.base.plan_valid = False
-
             # Return html plan again
             self.log("Rate override processed successfully")
             return web.json_response({"success": True}, status=200)
@@ -6866,10 +6915,6 @@ location.replace(modern ? './ui/' : DESTINATION);
                     await self.base.async_manual_select("manual_demand", clear_option)
                 else:
                     await self.base.async_manual_select(action_selects[action], selection_option)
-
-            # Refresh plan
-            # self.base.update_pending = True
-            # self.base.plan_valid = False
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)
@@ -7988,6 +8033,15 @@ document.addEventListener('DOMContentLoaded', function() {
         current_path = args.get("path", ".")
         view_file = args.get("file", None)
 
+        # The query and file names are reflected into this page, so every one is escaped (reflected XSS)
+        def esc(value):
+            """Escape a value for HTML text."""
+            return html_module.escape(str(value))
+
+        def url(value):
+            """Encode a value for a query string inside an HTML attribute."""
+            return html_module.escape(urllib.parse.quote(str(value), safe="/."))
+
         # Security check - prevent directory traversal attacks
         # Normalize the path and ensure it's within the current working directory
         base_dir = os.path.realpath(os.getcwd())
@@ -8020,7 +8074,7 @@ document.addEventListener('DOMContentLoaded', function() {
         accumulated_path = "."
         for part in path_parts:
             accumulated_path = os.path.join(accumulated_path, part).replace("\\", "/")
-            text += f' / <a href="./browse?path={accumulated_path}" class="breadcrumb-item">{part}</a>'
+            text += f' / <a href="./browse?path={url(accumulated_path)}" class="breadcrumb-item">{esc(part)}</a>'
 
         text += "</div>\n"
         text += "</div>\n"
@@ -8047,10 +8101,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     text += f'<div class="file-viewer">\n'
                     text += f'<div class="file-header">\n'
-                    text += f"<h3>Viewing: {view_file}</h3>\n"
+                    text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={current_path}&file={view_file}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
-                    text += f'<a href="./browse?path={current_path}" class="back-button">← Back to Directory</a>\n'
+                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
 
@@ -8068,13 +8122,13 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<pre class="{syntax_class}">{content}</pre>\n'
                     text += f"</div>\n"
                 else:
-                    text += f'<div class="error">File not found: {view_file}</div>\n'
+                    text += f'<div class="error">File not found: {esc(view_file)}</div>\n'
             except PermissionError:
-                text += f'<div class="error">Permission denied: {view_file}</div>\n'
+                text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {view_file}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error reading file: {str(e)}</div>\n'
+                text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
             # Directory listing mode
             try:
@@ -8136,11 +8190,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if item["type"] == "parent":
                         icon = '<span class="mdi mdi-arrow-up-bold"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "parent-dir"
                     elif item["type"] == "directory":
                         icon = '<span class="mdi mdi-folder"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "directory"
                     else:
                         # File icons based on extension
@@ -8158,11 +8212,11 @@ document.addEventListener('DOMContentLoaded', function() {
                         else:
                             icon = '<span class="mdi mdi-file-outline"></span>'
 
-                        link_target = f"./browse?path={current_path}&file={item['name']}"
+                        link_target = f"./browse?path={url(current_path)}&amp;file={url(item['name'])}"
                         css_class = "file"
 
                     text += f'<tr class="{css_class}">\n'
-                    text += f'<td><a href="{link_target}">{icon} {item["name"]}</a></td>\n'
+                    text += f'<td><a href="{link_target}">{icon} {esc(item["name"])}</a></td>\n'
                     text += f'<td>{item["size"]}</td>\n'
                     text += f'<td>{item["modified"]}</td>\n'
                     text += f"</tr>\n"
@@ -8174,7 +8228,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += '<div class="error">Permission denied accessing directory</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error listing directory: {str(e)}</div>\n'
+                text += f'<div class="error">Error listing directory: {esc(e)}</div>\n'
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)

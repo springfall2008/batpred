@@ -88,8 +88,9 @@ from tests.test_find_battery_size import run_find_battery_size_tests
 from tests.test_optimise_all_windows import run_optimise_all_windows_kernel_tests
 from tests.test_optimise_solar import run_optimise_solar_tests
 from tests.test_optimise_swap_charge import run_optimise_swap_charge_tests
+from tests.test_optimise_export_with_charge import run_optimise_export_with_charge_tests
 from tests.test_metric_series import run_metric_series_tests
-from tests.test_optimise_swap_export import run_optimise_swap_export_tests
+from tests.test_optimise_swap_export import run_optimise_detailed_pass_tests, run_optimise_swap_export_tests
 from tests.test_nordpool import run_nordpool_test
 from tests.test_futurerate_auto import test_futurerate_auto
 from tests.test_futurerate_agilepredict import test_futurerate_agilepredict
@@ -149,6 +150,7 @@ from tests.test_saving_session import (
     test_octopus_free_session_null_code,
     test_kraken_flextras_free_electricity,
     test_saving_session_notify_config,
+    test_saving_session_malformed_first_joined_event,
     test_saving_session_default_rate,
     test_saving_session_axle_conflict,
     test_saving_session_join_service_fallback,
@@ -162,6 +164,10 @@ from tests.test_saving_session import (
     test_templates_do_not_watch_octopus_saving_session,
     test_saving_session_select_entity_join_defers_notify,
     test_saving_session_zero_octopoints_joined_is_free_slot,
+    test_saving_session_legacy_html_fallback,
+    test_saving_session_flexibility_api_payload,
+    test_saving_session_fetch_fallback_and_malformed,
+    test_saving_session_load_slot_injection,
 )
 from tests.test_secrets import run_secrets_tests
 from tests.test_env_config import run_env_config_tests
@@ -209,6 +215,7 @@ from tests.test_web_functions import run_web_functions_tests, run_web_logo_image
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
+from tests.test_web_security import run_web_security_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
@@ -221,6 +228,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -251,7 +259,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter, test_minute_data_rebased_counter_step
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -367,6 +375,7 @@ from tests.test_battery_curve_keys import run_battery_curve_keys_tests
 from tests.test_balance_inverters import run_balance_inverters_tests
 from tests.test_balance_pure import run_balance_pure_tests
 from tests.test_utils_allocate import run_allocate_export_tests
+from tests.test_utils_nested_yaml import run_update_nested_yaml_tests
 from tests.test_octopus_download_rates import test_octopus_download_rates_wrapper
 from tests.test_integer_config import (
     test_integer_config_entities,
@@ -394,8 +403,10 @@ from tests.test_plan_scenario_summary import run_test_plan_scenario_summary
 from tests.test_rate_replicate_missing_slots import test_rate_replicate
 from tests.test_find_charge_window import test_find_charge_window
 from tests.test_fetch_pv_mid_cycle import test_fetch_pv_mid_cycle
-from tests.test_fetch_no_load_source import test_fetch_no_load_source
-from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source
+from tests.test_fetch_no_load_source import test_fetch_no_load_source, test_fetch_extra_load_forecast
+from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source, test_fetch_ge_cloud_download_tail
+from tests.test_fetch_historical_paths import test_fetch_historical_paths
+from tests.test_fetch_sensor_data import test_fetch_sensor_data
 from tests.test_set_rate_thresholds import run_set_rate_thresholds_tests
 from tests.test_random_scenarios import (
     generate_scenarios,
@@ -540,6 +551,9 @@ def run_debug_cases(my_predbat):
     ordering, and made the plan produced here differ from the one `--debug <case>` produces standalone.
     Neither is a property a golden regression test can afford. Building the instance the same way the
     standalone path does makes the two agree and makes the result independent of what ran before.
+
+    Every case replays with --redo, the supported route: a dump written since #4853 ships its PV and load
+    step arrays empty, and the older cases, which carry them, give the same plans either way.
     """
     failed = False
     print("**** Running debug case files ****")
@@ -554,7 +568,7 @@ def run_debug_cases(my_predbat):
         if basename == "random_scenarios.yaml":
             continue  # Skip the random scenarios template file
         case_predbat = create_predbat()
-        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", write_debug_dump=False)
+        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", redo=True, write_debug_dump=False)
         total_calculate_plan_time += getattr(case_predbat, "last_calculate_plan_time", 0.0)
         case_count += 1
         if test_failed:
@@ -785,6 +799,8 @@ def main():
         ("minute_array", test_minute_array, "MinuteArray class tests", False),
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
+        ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
+        ("minute_data_rebased_counter_step", test_minute_data_rebased_counter_step, "Minute data drops a re-based lifetime counter's one-off step", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -837,6 +853,10 @@ def main():
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
+        ("fetch_sensor_data", test_fetch_sensor_data, "fetch_sensor_data behaviour tests (alerts, iBoost, change detection, rate sources, gas/carbon, load bands)", False),
+        ("fetch_historical_paths", test_fetch_historical_paths, "get_historical weighted-history tests (weighted days_previous, negative-index wrap, empty and zero-weight guards, age clamp)", False),
+        ("fetch_ge_cloud_download_tail", test_fetch_ge_cloud_download_tail, "download_ge_data tail tests (minute_data conversions, derived now-values, immediate-sensor branches)", False),
+        ("fetch_extra_load_forecast", test_fetch_extra_load_forecast, "fetch_extra_load_forecast tests (string/dict/$attribute sources, empty-entity and exception guards, additive merge, ml pass-through)", False),
         ("save_restore_options_per_engine", test_save_restore_options_are_per_engine, "Save/restore options are per engine tests", False),
         ("load_free_slot", test_load_free_slot, "Load free slot tests", False),
         ("octopus_slots_change", test_octopus_slots_change, "Octopus slots change-detection signature tests (in-progress re-clock vs genuine change)", False),
@@ -907,6 +927,7 @@ def main():
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
+        ("web_security", run_web_security_tests, "Web listener and file security regressions", False),
         ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
         ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
@@ -929,6 +950,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),
@@ -975,6 +997,7 @@ def main():
         ("octopus_free_session_null_code", test_octopus_free_session_null_code, "Octopus free-session code: null acceptance test (issue #4835)", False),
         ("kraken_flextras_free_electricity", test_kraken_flextras_free_electricity, "EDF Flextras booked hours priced at 0p via octopus_free_electricity", False),
         ("saving_session_notify", test_saving_session_notify_config, "Saving session notification config tests", False),
+        ("saving_session_malformed_first_joined_event", test_saving_session_malformed_first_joined_event, "Malformed first joined event is logged and skipped, not fatal (except handler formats raw values)", False),
         ("saving_session_default_rate", test_saving_session_default_rate, "Saving session default rate injection test", False),
         ("saving_session_axle_conflict", test_saving_session_axle_conflict, "Saving session Axle conflict avoidance test (issue #4120)", False),
         ("saving_session_join_service_fallback", test_saving_session_join_service_fallback, "Saving session join service fallback test (issue #4548 point 3)", False),
@@ -988,6 +1011,10 @@ def main():
         ("templates_no_saving_session_watch", test_templates_do_not_watch_octopus_saving_session, "apps.yaml templates and docs do not watch octopus_saving_session or car_charging_soc (issue #6106)", False),
         ("saving_session_select_entity_join_defers_notify", test_saving_session_select_entity_join_defers_notify, "Select-entity join defers the joined notification test (issue #4593)", False),
         ("saving_session_zero_octopoints_free_slot", test_saving_session_zero_octopoints_joined_is_free_slot, "Joined zero octopoints session becomes a free import slot test (issue #4851)", False),
+        ("saving_session_legacy_html_fallback", test_saving_session_legacy_html_fallback, "Legacy HTML fallback for free sessions (download_octopus_free_legacy/create_free_session_simple)", False),
+        ("saving_session_flexibility_api_payload", test_saving_session_flexibility_api_payload, "Flexibility API payload branches in get_saving_session_data (null reward, unparseable dates, free events)", False),
+        ("saving_session_fetch_fallback_and_malformed", test_saving_session_fetch_fallback_and_malformed, "fetch_octopus_sessions legacy entity fallback and malformed joined times", False),
+        ("saving_session_load_slot_injection", test_saving_session_load_slot_injection, "load_saving_slot rate-injection defensive branches", False),
         ("alert_feed", test_alert_feed, "Alert feed tests", False),
         ("fox_api", run_fox_api_tests, "Fox API tests", False),
         ("tou_schedule", run_tou_schedule_tests, "Shared TOU slot programme tests", False),
@@ -1064,6 +1091,7 @@ def main():
         ("balance_sim", run_balance_sim_tests, "Closed-loop balancing harness: misbehaving, derated and CT-driven inverters", False),
         ("balance_sim_matrix", run_balance_sim_matrix, "Full CT balancing matrix report: every mode, loop type, fleet size and cloud profile", True),
         ("allocate_export", run_allocate_export_tests, "Export rate allocator tests", False),
+        ("utils_nested_yaml", run_update_nested_yaml_tests, "update_nested_yaml_value dot-path writer tests (#4768)", False),
         # GE Cloud unit tests
         ("ge_cloud", test_ge_cloud, "GE Cloud comprehensive tests (API, devices, EVC, inverter ops, events, publishing, config, downloads, cache)", False),
         ("teslemetry", test_teslemetry, "Teslemetry Tesla Powerwall component tests (data path, control, tariff)", False),
@@ -1216,8 +1244,10 @@ def main():
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),
         ("optimise_swap_charge", run_optimise_swap_charge_tests, "Optimise pairwise charge-window swap tests", False),
+        ("optimise_export_with_charge", run_optimise_export_with_charge_tests, "Joint charge/export move on combined export windows", False),
         ("metric_series", run_metric_series_tests, "run_prediction_metric skips the SoC series of its pv10 and pv90 runs", False),
         ("optimise_swap_export", run_optimise_swap_export_tests, "Optimise pairwise export-window swap tests", False),
+        ("optimise_detailed_pass", run_optimise_detailed_pass_tests, "Detailed charge/export window pass mainline bands", False),
         ("network_guard", test_network_guard, "Unit tests may not reach the network: non-local lookups and connects fail the test", False),
         ("debug_yaml_cache", test_debug_yaml_cache, "Debug dump parse cache used by the test runner", False),
         ("debug_yaml_safe_load", run_debug_yaml_safe_load_tests, "Replaying a debug dump never runs code the dump names", False),
