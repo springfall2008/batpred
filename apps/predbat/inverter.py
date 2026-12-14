@@ -49,7 +49,7 @@ from const import (
 )
 from battery_curve import BatteryCurve
 from control_ledger import generation_from_state, OWNED, UNOWNED
-from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware, snap_window_time, time_snap_error
+from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware, snap_window_times, time_snap_error
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
@@ -106,6 +106,8 @@ class Inverter(BatteryCurve):
     # Window time steps, set per type by refresh_config() (GH#4947). Declared here for the same reason: 1 is no snapping
     inv_charge_time_snap = 1
     inv_discharge_time_snap = 1
+    # The (kind, start, end) of the last window the step collapsed, so its Warn is logged once per window
+    time_snap_collapsed_warned = None
 
     def self_test(self, minutes_now):
         self.base.log("======= INVERTER CONTROL SELF TEST START ========")
@@ -537,10 +539,23 @@ class Inverter(BatteryCurve):
         step = self.inv_charge_time_snap if kind == "charge" else self.inv_discharge_time_snap
         if step <= 1:
             return start_time, end_time
-        new_start = snap_window_time(start_time, step, "start")
-        new_end = snap_window_time(end_time, step, "end")
-        if new_start is not None and new_end is not None and new_end < new_start:
-            new_end = new_start
+        new_start, new_end = snap_window_times(start_time, end_time, step)
+        if new_start is not None and new_start == new_end and start_time != end_time:
+            # The plan still shows this window but nothing will run in it, so say so once per window rather than every cycle
+            collapsed = (kind, start_time, end_time)
+            if self.time_snap_collapsed_warned != collapsed:
+                self.time_snap_collapsed_warned = collapsed
+                self.log(
+                    "Warn: Inverter {} {} window {} - {} holds no whole {} minute step the inverter accepts, so it is written as {} - {} and will not run".format(
+                        self.id,
+                        kind,
+                        start_time.strftime(TIME_FORMAT_HMS),
+                        end_time.strftime(TIME_FORMAT_HMS),
+                        step,
+                        new_start.strftime(TIME_FORMAT_HMS),
+                        new_end.strftime(TIME_FORMAT_HMS),
+                    )
+                )
         if new_start != start_time or new_end != end_time:
             self.log(
                 "Inverter {} {} window {} - {} snapped to the inverter's {} minute step: {} - {}".format(

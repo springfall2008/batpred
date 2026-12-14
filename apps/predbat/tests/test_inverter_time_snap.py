@@ -16,13 +16,16 @@ can now give the minute step window times are written on; it defaults to 1, no s
 """
 
 import copy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from config import INVERTER_DEF
+from control_monitor import ControlMonitor, GRACE_S, MODE_CHARGING, MODE_EXPORTING
+from execute import Execute
 from inverter import Inverter
 from predbat import PredBat
 from tests.test_infra import TestHAInterface
-from utils import snap_window_time, time_snap_error
+from utils import snap_window_time, snap_window_times, time_snap_error
 
 SNAP_TYPE = "TEST_TIME_SNAP"
 
@@ -202,6 +205,119 @@ def test_snap_writes(my_predbat):
     return failed
 
 
+def test_snap_window_times():
+    """A whole window snaps inward; one holding no whole grid step collapses to an equal start and end, never inverts."""
+    failed = False
+    print("Test: snap_window_times")
+    day = datetime(2026, 12, 14)
+    cases = [
+        # (start, end, step, expected start, expected end)
+        (day.replace(hour=20, minute=55), day.replace(hour=21, minute=31), 15, day.replace(hour=21), day.replace(hour=21, minute=30)),
+        (day.replace(hour=2, minute=5), day.replace(hour=2, minute=50), 30, day.replace(hour=2, minute=30), day.replace(hour=2, minute=30)),
+        (day.replace(hour=21, minute=5), day.replace(hour=21, minute=10), 15, day.replace(hour=21, minute=15), day.replace(hour=21, minute=15)),
+        (day.replace(hour=20, minute=55), day.replace(hour=21, minute=31), 1, day.replace(hour=20, minute=55), day.replace(hour=21, minute=31)),
+        (None, day.replace(hour=21, minute=31), 15, None, day.replace(hour=21, minute=30)),
+    ]
+    for start, end, step, expected_start, expected_end in cases:
+        got = snap_window_times(start, end, step)
+        if got != (expected_start, expected_end):
+            print("ERROR: snap_window_times({}, {}, {}) should be {}, got {}".format(start, end, step, (expected_start, expected_end), got))
+            failed = True
+    return failed
+
+
+def test_snap_collapse_warns_once(my_predbat):
+    """A window the step collapses is warned about once, not on every cycle that rewrites it, and again for a different window."""
+    failed = False
+    print("Test: inverter_time_snap collapse warning")
+    midnight = my_predbat.midnight_utc
+    my_predbat.inverter_clock_skew_discharge_start = 0
+    my_predbat.inverter_clock_skew_discharge_end = 0
+    inv = make_snap_inverter(my_predbat, {"discharge_time_snap": 15})
+    lines = []
+    inv.log = lambda message, *args, **kwargs: lines.append(message)
+
+    def collapse_warns():
+        """The collapse warnings logged so far."""
+        return [line for line in lines if line.startswith("Warn:") and "will not run" in line]
+
+    for _ in range(3):
+        inv.adjust_force_export(True, midnight + timedelta(minutes=21 * 60), midnight + timedelta(minutes=21 * 60 + 10))
+    if len(collapse_warns()) != 1:
+        print("ERROR: inverter_time_snap: a collapsed window rewritten 3 times should warn once, got {}".format(collapse_warns()))
+        failed = True
+    inv.adjust_force_export(True, midnight + timedelta(minutes=22 * 60 + 5), midnight + timedelta(minutes=22 * 60 + 10))
+    if len(collapse_warns()) != 2:
+        print("ERROR: inverter_time_snap: a second collapsed window should warn again, got {}".format(collapse_warns()))
+        failed = True
+    # A window the step only trims is not a collapse
+    inv.adjust_force_export(True, midnight + timedelta(minutes=20 * 60 + 55), midnight + timedelta(minutes=21 * 60 + 31))
+    if len(collapse_warns()) != 2:
+        print("ERROR: inverter_time_snap: a trimmed window should not warn, got {}".format(collapse_warns()))
+        failed = True
+    return failed
+
+
+def test_snap_control_monitor():
+    """
+    The control-failure monitor judges the window as written, not as planned: with a 15-minute step a charge planned
+    from 20:50 is written 21:00, so the idle battery before 21:00 (and after the snapped end) is not a failure.
+    """
+    failed = False
+    print("Test: inverter_time_snap control monitor")
+    midnight = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    planned_start = 20 * 60 + 50
+    planned_end = 22 * 60 + 10
+
+    def record(step, mode=MODE_CHARGING, start=planned_start, end=planned_end, now_minutes=planned_start):
+        """Record one expectation for a stub inverter with the given step and return the monitor and the stub."""
+        inverter = SimpleNamespace(id=0, in_calibration=False, inv_reading_interval_s=None, inv_charge_time_snap=step, inv_discharge_time_snap=step)
+        execute = SimpleNamespace(control_monitor=ControlMonitor(), set_read_only=False, inverters=[inverter], midnight_utc=midnight)
+        now = (midnight + timedelta(minutes=now_minutes)).timestamp()
+        Execute.record_control_expectations(execute, {0: mode}, {0: (mode, start, end, 100)}, now=now)
+        return execute.control_monitor, now
+
+    def stamp(minutes):
+        """Epoch seconds of a minute of the test day."""
+        return (midnight + timedelta(minutes=minutes)).timestamp()
+
+    monitor, now = record(15)
+    track = monitor.tracking[0]
+    if (track["slot_start"], track["deadline"]) != (stamp(21 * 60), stamp(22 * 60)):
+        print("ERROR: inverter_time_snap monitor: slot should be the written 21:00 - 22:00, got {} - {}".format(track["slot_start"], track["deadline"]))
+        failed = True
+    # Idle every minute from the planned start until the written start plus the usual grace: nothing is judged
+    for minute in range(planned_start, 21 * 60 + 5):
+        if monitor.observe(0, 0, 50, 3000, None, stamp(minute)) is not None:
+            print("ERROR: inverter_time_snap monitor: idle at {} before the written start's grace was confirmed as a failure".format(minute))
+            failed = True
+    if monitor.total:
+        print("ERROR: inverter_time_snap monitor: no failure expected before 21:05, total {}".format(monitor.total))
+        failed = True
+    # Once the written window is under way an idle battery is still a failure
+    for minute in range(21 * 60 + 5, 21 * 60 + 10):
+        monitor.observe(0, 0, 50, 3000, None, stamp(minute))
+    if monitor.total != 1:
+        print("ERROR: inverter_time_snap monitor: an idle battery inside the written window should fail once, total {}".format(monitor.total))
+        failed = True
+
+    # No step: the planned window and the usual grace, as before
+    monitor, now = record(1)
+    track = monitor.tracking[0]
+    if (track["slot_start"], track["deadline"], track["grace_s"]) != (stamp(planned_start), stamp(planned_end), GRACE_S):
+        print("ERROR: inverter_time_snap monitor: with no step the planned slot and GRACE_S should be kept, got {}".format(track))
+        failed = True
+
+    # A collapsed export window is never judged
+    monitor, now = record(15, mode=MODE_EXPORTING, start=21 * 60, end=21 * 60 + 10, now_minutes=21 * 60)
+    for minute in range(21 * 60, 21 * 60 + 10):
+        monitor.observe(0, 0, 50, None, 3000, stamp(minute))
+    if monitor.total:
+        print("ERROR: inverter_time_snap monitor: a collapsed export window should not be judged, total {}".format(monitor.total))
+        failed = True
+    return failed
+
+
 def test_snap_validation(my_predbat):
     """An invalid step in apps.yaml's inverter definition is a validation error; a valid one is not."""
     failed = False
@@ -242,10 +358,13 @@ def run_inverter_time_snap_tests(my_predbat_dummy):
     failed = False
     failed |= test_snap_window_time()
     failed |= test_time_snap_error()
+    failed |= test_snap_window_times()
+    failed |= test_snap_control_monitor()
     saved_def = copy.deepcopy(INVERTER_DEF.get(SNAP_TYPE))
     try:
         my_predbat = make_predbat()
         failed |= test_snap_writes(my_predbat)
+        failed |= test_snap_collapse_warns_once(my_predbat)
         failed |= test_snap_validation(my_predbat)
     finally:
         # The custom type is written into the module-level INVERTER_DEF, so take it out again

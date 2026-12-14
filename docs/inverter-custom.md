@@ -386,7 +386,10 @@ For example, a Solar Assistant time select that offers only `:00`, `:15`, `:30` 
 The value must be a number of minutes that divides an hour evenly: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60. Anything else is reported as an apps.yaml validation error and ignored, so the times are written unsnapped.
 
 Predbat rounds the start of a window up and its end down onto that step, so the inverter never charges or exports outside the planned window: an export planned for 20:55 - 21:31 is written as 21:00 - 21:30. The planned target SoC is not changed.
-A window too short to contain a whole step is written with the same start and end time, which inverters read as no window. An end time of 23:59, which Predbat uses for midnight on an inverter that cannot span midnight, is also rounded down, to 23:45 with a 15-minute step.
+A window that does not contain a whole step starting on that grid is written with the same start and end time, which inverters read as no window, so it does not run although the plan still shows it.
+Length alone does not decide this: with a 30-minute step a 45-minute charge planned for 02:05 - 02:50 holds no whole 30-minute step from :00 or :30, so it is written as 02:30 - 02:30. With a 15-minute step every export window shorter than 15 minutes does not run, including the 5 and 10 minute ones Predbat often plans.
+Predbat logs a warning, once per window, when this happens. The step is applied only when the times are written, so the plan itself does not know about it.
+An end time of 23:59, which Predbat uses for midnight on an inverter that cannot span midnight, is also rounded down, to 23:45 with a 15-minute step.
 
 You can set these for a built-in inverter type without redefining it, by giving just these keys in an `inverter` block:
 

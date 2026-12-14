@@ -43,7 +43,23 @@ from const import (
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
 from battery_rate_grid import rate_grid_curve
-from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from utils import (
+    services_send_power,
+    dp0,
+    dp2,
+    dp3,
+    calc_percent_limit,
+    find_charge_rate,
+    balance_inverters,
+    learn_rate_ceilings,
+    allocate_export_rates,
+    export_mode_of,
+    export_power_of,
+    export_target_of,
+    get_charge_rate_curve,
+    get_discharge_rate_curve,
+    snap_window_times,
+)
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
@@ -636,11 +652,24 @@ class Execute:
                 monitor.clear_expectation(inverter.id)
                 continue
             mode, start_minutes, end_minutes, target_percent = slot
-            slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
-            slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
+            planned_start = self.midnight_utc + timedelta(minutes=start_minutes)
+            planned_end = self.midnight_utc + timedelta(minutes=end_minutes)
+            # Judge the window the inverter was actually written, which charge_time_snap / discharge_time_snap can start later and
+            # end earlier than planned (GH#4947). Freeze exporting writes no window. getattr: the test fleet's inverter stubs lack the steps
+            step = 1
+            if mode in (MODE_CHARGING, MODE_FREEZE_CHARGING):
+                step = getattr(inverter, "inv_charge_time_snap", 1)
+            elif mode == MODE_EXPORTING:
+                step = getattr(inverter, "inv_discharge_time_snap", 1)
+            written_start, written_end = snap_window_times(planned_start, planned_end, step)
+            slot_start = written_start.timestamp()
+            slot_end = written_end.timestamp()
             # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
             # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
             grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
+            if written_start != planned_start and slot_start > now:
+                # The inverter idles until the written start, so the grace runs from there, not from this plan run
+                grace_s = max(grace_s, slot_start - now + GRACE_S)
             monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
 
     def expected_battery_rates(self, inverter):
