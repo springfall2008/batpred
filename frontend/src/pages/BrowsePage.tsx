@@ -27,8 +27,8 @@ export function FilePreview({ file }: { file: FileManagerFile }) {
 
   useEffect(() => {
     if (blocked) return
-    let cancelled = false
-    fetch(fileUrl(file))
+    const controller = new AbortController()
+    fetch(fileUrl(file), { signal: controller.signal })
       .then(async (response): Promise<Preview> => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         // The listing's size goes stale while a log grows, so check what the server is sending too.
@@ -41,9 +41,9 @@ export function FilePreview({ file }: { file: FileManagerFile }) {
         const notice = previewBlockedByContent(text)
         return notice ? { notice } : { text }
       })
-      .then((next) => { if (!cancelled) setPreview(next) })
-      .catch((reason) => { if (!cancelled) setPreview({ text: `Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}` }) })
-    return () => { cancelled = true }
+      .then((next) => { if (!controller.signal.aborted) setPreview(next) })
+      .catch((reason) => { if (!controller.signal.aborted) setPreview({ text: `Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}` }) })
+    return () => controller.abort()
   }, [file, blocked])
 
   const notice = blocked ?? ('notice' in preview ? preview.notice : null)

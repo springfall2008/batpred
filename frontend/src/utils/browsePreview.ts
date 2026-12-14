@@ -10,5 +10,5 @@ export function previewBlockedBySize(size: number | undefined): string | null {
 
 /** Why fetched content can't be shown, or null when it can: it may have grown since the listing, or be binary. */
 export function previewBlockedByContent(text: string): string | null {
-  return previewBlockedBySize(text.length) ?? (text.includes('\u0000') ? 'This looks like a binary file, so it can’t be previewed.' : null)
+  return previewBlockedBySize(new Blob([text]).size) ?? (text.includes('\u0000') ? 'This looks like a binary file, so it can’t be previewed.' : null)
 }
