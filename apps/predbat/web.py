@@ -8019,10 +8019,10 @@ document.addEventListener('DOMContentLoaded', function() {
                 if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                     raise PermissionError("Access denied")
 
+                download_url = "./download?path={}&file={}".format(urllib.parse.quote(current_path), urllib.parse.quote(view_file))
                 if os.path.isfile(file_abs_path) and os.path.getsize(file_abs_path) > BROWSE_PREVIEW_MAX_BYTES:
                     # Rendering a multi-MB log into the page ties up the handler and freezes the browser
                     size_mb = os.path.getsize(file_abs_path) / (1024 * 1024)
-                    download_url = "./download?path={}&file={}".format(urllib.parse.quote(current_path), urllib.parse.quote(view_file))
                     text += f'<div class="error">{html_module.escape(view_file)} is {size_mb:.1f} MB, too large to preview. <a href="{download_url}" download>Download it</a> instead.</div>\n'
                 elif os.path.isfile(file_abs_path):
                     # Read file content
@@ -8042,7 +8042,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<div class="file-header">\n'
                     text += f"<h3>Viewing: {view_file}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={current_path}&file={view_file}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="{download_url}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
                     text += f'<a href="./browse?path={current_path}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
@@ -8065,7 +8065,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += f'<div class="error">Permission denied: {view_file}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {view_file}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {html_module.escape(view_file)}. <a href="{download_url}" download>Download it</a> instead.</div>\n'
             except Exception as e:
                 text += f'<div class="error">Error reading file: {str(e)}</div>\n'
         else:

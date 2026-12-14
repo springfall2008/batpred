@@ -1255,7 +1255,7 @@ def test_web_browse_download_handlers(my_predbat):
 
         # html_browse file viewing: syntax class per extension, missing file, traversal denial
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.yaml"}))))
-        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html:
+        if "Viewing: task6.yaml" not in html or "code-content yaml" not in html or 'href="./download?path=.&file=task6.yaml" class="download-button"' not in html:
             print("  ERROR: viewing a yaml file should render it with the yaml syntax class")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.py"}))))
@@ -1280,8 +1280,15 @@ def test_web_browse_download_handlers(my_predbat):
         with open(os.path.join(SCRATCH_DIR, "task6_nul.dat"), "wb") as f:
             f.write(b"SQLite format 3\x00\x01")
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_nul.dat"}))))
-        if "Cannot display binary file" not in html:
-            print("  ERROR: a file containing NUL bytes should be reported as binary")
+        if "Cannot display binary file" not in html or 'href="./download?path=.&file=task6_nul.dat"' not in html:
+            print("  ERROR: a file containing NUL bytes should be reported as binary, with a download link")
+            failed = True
+        # The Download button URL-encodes the file name, so "&" can't split the query
+        with open(os.path.join(SCRATCH_DIR, "task6 a&b.txt"), "w") as f:
+            f.write("hello")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6 a&b.txt"}))))
+        if 'href="./download?path=.&file=task6%20a%26b.txt" class="download-button"' not in html:
+            print("  ERROR: the Download button should URL-encode the file name")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "no_such_task6_file"}))))
         if "File not found" not in html:
