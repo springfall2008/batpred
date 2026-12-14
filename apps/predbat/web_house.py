@@ -164,10 +164,10 @@ class WebHouse:
                 headers = {"Cache-Control": "no-cache", "ETag": etag, "X-Content-Type-Options": "nosniff"}
                 if request.headers.get("If-None-Match") == etag:
                     return web.Response(status=304, headers=headers)
-                image = path.read_bytes()
+                image = await asyncio.to_thread(path.read_bytes)
             except OSError:
                 raise web.HTTPServiceUnavailable(text="Saved house image could not be read")
-            mime = image_type(image)
+            mime = await asyncio.to_thread(image_type, image)
             if not mime:
                 raise web.HTTPServiceUnavailable(text="Saved house image is invalid")
             return web.Response(body=image, content_type=mime, headers=headers)
@@ -182,7 +182,8 @@ class WebHouse:
             image.extend(chunk)
             if len(image) > MAX_IMAGE_SIZE:
                 raise web.HTTPRequestEntityTooLarge(max_size=MAX_IMAGE_SIZE, actual_size=len(image))
-        mime = image_type(image)
+        # Checking and writing up to 10 MB runs off the event loop so the rest of the web interface stays responsive
+        mime = await asyncio.to_thread(image_type, image)
         if not mime:
             raise web.HTTPBadRequest(text="Image must be a valid PNG or WebP")
         async with self.lock:
@@ -191,7 +192,7 @@ class WebHouse:
             slot = 1 if old and old.rsplit(".", 1)[0].endswith("-0") else 0
             filename = f"{variant}-{slot}.{mime.split('/')[1]}"
             try:
-                self.atomic_write(self.directory / filename, image)
+                await asyncio.to_thread(self.atomic_write, self.directory / filename, image)
             except OSError:
                 raise web.HTTPServiceUnavailable(text="Unable to save house image")
             data["images"][variant] = filename
