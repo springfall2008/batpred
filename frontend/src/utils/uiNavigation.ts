@@ -33,14 +33,28 @@ export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
 
 const chunkReloadKey = 'predbat-chunk-reload'
 
+/** Run a sessionStorage access; browsers may disable storage, and the window.sessionStorage getter itself can throw. */
+function withSessionStorage<T>(access: (storage: Storage) => T, fallback: T): T {
+  try {
+    return access(window.sessionStorage)
+  } catch {
+    return fallback
+  }
+}
+
 /** Reload once when a lazy page fails to load, such as a chunk from an older build after an update. */
 export function reloadOnChunkError<T>(load: () => Promise<T>): () => Promise<T> {
   return () => load().then(module => {
-    window.sessionStorage.removeItem(chunkReloadKey)
+    withSessionStorage(storage => storage.removeItem(chunkReloadKey), undefined)
     return module
   }, error => {
-    if (window.sessionStorage.getItem(chunkReloadKey)) throw error
-    window.sessionStorage.setItem(chunkReloadKey, '1')
+    // Without storage the reload can't be remembered and could loop, so report the error instead.
+    const reload = withSessionStorage(storage => {
+      if (storage.getItem(chunkReloadKey)) return false
+      storage.setItem(chunkReloadKey, '1')
+      return true
+    }, false)
+    if (!reload) throw error
     window.location.reload()
     return new Promise<T>(() => {})
   })

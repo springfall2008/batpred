@@ -68,11 +68,14 @@ test('fast navigation closes the top-layout dropdown it was chosen from', () => 
   assert.deepEqual(navigate(base + 'plan', base + 'theme', { dropdown: true }), { prevented: false, pushed: undefined, closed: false })
 })
 
+// stored = null models a browser that blocks storage: the sessionStorage getter throws.
 async function loadChunk(load, stored = {}) {
   let reloaded = false
   const storage = { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value }, removeItem: key => { delete stored[key] } }
+  const window = { location: { reload: () => { reloaded = true } } }
+  Object.defineProperty(window, 'sessionStorage', { get() { if (stored === null) throw new Error('SecurityError'); return storage } })
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, window: { sessionStorage: storage, location: { reload: () => { reloaded = true } } } })
+  vm.runInNewContext(code, { module, exports: module.exports, window })
   const outcome = await Promise.race([module.exports.reloadOnChunkError(load)().then(value => ({ value }), error => ({ error: error.message })), new Promise(resolve => setTimeout(() => resolve({ pending: true }), 20))])
   return { ...outcome, reloaded, stored }
 }
@@ -82,4 +85,9 @@ test('a failed lazy page reloads once, then reports the error', async () => {
   assert.deepEqual(await loadChunk(failing), { pending: true, reloaded: true, stored: { 'predbat-chunk-reload': '1' } })
   assert.deepEqual(await loadChunk(failing, { 'predbat-chunk-reload': '1' }), { error: 'chunk', reloaded: false, stored: { 'predbat-chunk-reload': '1' } })
   assert.deepEqual(await loadChunk(() => Promise.resolve('page'), { 'predbat-chunk-reload': '1' }), { value: 'page', reloaded: false, stored: {} })
+})
+
+test('a lazy page still loads, and a failure is reported without a reload, when storage is blocked', async () => {
+  assert.deepEqual(await loadChunk(() => Promise.resolve('page'), null), { value: 'page', reloaded: false, stored: null })
+  assert.deepEqual(await loadChunk(() => Promise.reject(new Error('chunk')), null), { error: 'chunk', reloaded: false, stored: null })
 })
