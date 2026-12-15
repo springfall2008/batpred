@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import const
 from const import PREDICT_STEP, EXPORT_MODE_FREEZE, CHARGE_STATE_PRECEDENCE, EXPORT_STATE_PRECEDENCE
-from utils import export_mode_of
+from utils import export_mode_of, dp2
 from output import yesterday_slot_is_exporting, split_status_warning, more_active_slot_status
 from tests.test_infra import reset_rates, reset_inverter
 
@@ -449,6 +449,40 @@ def _test_basic_no_car(my_predbat, failed):
     # --- run_prediction was called (once for baseline, once for no-pvbat) ---
     if len(captured_load) < 2:
         print("ERROR: run_prediction should have been called at least twice, got {} captures".format(len(captured_load)))
+        failed = True
+
+    _restore_methods(my_predbat, original_run_pred)
+    my_predbat.savings_last_updated = None
+    return failed
+
+
+def _test_adjusted_saving_kept_for_metrics(my_predbat, failed):
+    """The Metrics card's PredBat saving (savings_today_predbat_adjusted) is the adjusted saving savings_yesterday_predbat publishes (#6513)."""
+    print("calculate_yesterday: Test – adjusted saving kept for the Metrics card")
+    now_utc = _setup_base(my_predbat)
+
+    # The battery ends the day fuller (8 kWh) than the baseline prediction (5 kWh), so the adjusted saving differs from the real one
+    _, original_run_pred = _apply_mocks(my_predbat, now_utc, cost_value=100.0, soc_value=8.0)
+
+    # Sentinel so a value left by an earlier run cannot pass
+    my_predbat.savings_today_predbat_adjusted = None
+
+    my_predbat.calculate_yesterday()
+
+    prefix = my_predbat.prefix
+    published_state = my_predbat.get_state_wrapper(prefix + ".savings_yesterday_predbat")
+    published_adjusted = my_predbat.get_state_wrapper(prefix + ".savings_yesterday_predbat", attribute="saving_adjusted")
+    published_real = my_predbat.get_state_wrapper(prefix + ".savings_yesterday_predbat", attribute="saving_real")
+    kept = my_predbat.savings_today_predbat_adjusted
+
+    if kept is None or published_adjusted is None or dp2(kept) != published_adjusted or dp2(kept) != published_state:
+        print("ERROR: savings_today_predbat_adjusted should match savings_yesterday_predbat {} (saving_adjusted {}), got {}".format(published_state, published_adjusted, kept))
+        failed = True
+    if published_adjusted == published_real:
+        print("ERROR: fixture should make the adjusted saving ({}) differ from the real one ({})".format(published_adjusted, published_real))
+        failed = True
+    if my_predbat.savings_today_predbat is None or dp2(my_predbat.savings_today_predbat) != published_real:
+        print("ERROR: savings_today_predbat should stay the real saving {}, got {}".format(published_real, my_predbat.savings_today_predbat))
         failed = True
 
     _restore_methods(my_predbat, original_run_pred)
@@ -2714,6 +2748,7 @@ def test_calculate_yesterday(my_predbat):
     failed = _test_rebuild_after_slot_ends(my_predbat, failed)
     failed = _test_history_slot(my_predbat, failed)
     failed = _test_basic_no_car(my_predbat, failed)
+    failed = _test_adjusted_saving_kept_for_metrics(my_predbat, failed)
     failed = _test_forecast_minutes_widened_before_step_data(my_predbat, failed)
     failed = _test_car_slot_subtraction(my_predbat, failed)
     failed = _test_car_slot_from_energy_sensor(my_predbat, failed)

@@ -117,6 +117,7 @@ class PredbatMetrics:
         self.savings_today_pvbat = _gauge("predbat_savings_today_pvbat", "PV/Battery system savings yesterday")
         self.savings_today_actual = _gauge("predbat_savings_today_actual", "Actual cost yesterday")
         self.savings_today_predbat = _gauge("predbat_savings_today_predbat", "PredBat savings yesterday")
+        self.savings_today_predbat_adjusted = _gauge("predbat_savings_today_predbat_adjusted", "PredBat savings yesterday, adjusted for the change in battery charge")
 
         # -- IOG (Intelligent Octopus Go) --------------------------------------
         self.iog_action_latency_seconds = _histogram(
@@ -243,6 +244,7 @@ class PredbatMetrics:
             "savings_today_pvbat": _val(self.savings_today_pvbat),
             "savings_today_actual": _val(self.savings_today_actual),
             "savings_today_predbat": _val(self.savings_today_predbat),
+            "savings_today_predbat_adjusted": _val(self.savings_today_predbat_adjusted),
             # API (pre-aggregated per service - avoids JS key-parsing complexity)
             "api_services": _api_services(self),
             # Solar
