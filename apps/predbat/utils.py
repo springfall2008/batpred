@@ -28,6 +28,12 @@ from email.utils import parsedate_to_datetime
 from io import StringIO
 from functools import lru_cache
 from const import (
+    CURTAIL_EXPORT_BLOCK,
+    CURTAIL_EXPORT_FILLING,
+    CURTAIL_EXPORT_OFF,
+    CURTAIL_SOLAR_HEADROOM,
+    CURTAIL_SOLAR_OFF,
+    CURTAIL_SOLAR_OFF_FULL,
     BALANCE_CEILING_EXPIRY_SECONDS,
     BALANCE_CEILING_SHORTFALL_W,
     TEMPERATURE_SCALES,
@@ -44,6 +50,11 @@ from const import (
     EXPORT_MODE_FREEZE,
     EXPORT_MODE_IDLE,
     FULL_EXPORT_POWER,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_EXCESS,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_MODE_NAMES,
     POWER_SERVICES,
     OCTOPUS_API_URL,
     OCTOPUS_LEGACY_API_HOST,
@@ -4021,3 +4032,95 @@ def givenergy_model_is_hybrid(model):
     if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None
+
+
+def curtail_mode_of(value):
+    """
+    The curtailment mode (CURTAIL_MODE_*) for a curtail_on_negative_export_price setting, and whether the value was
+    recognised (issue #3986).
+
+    The setting is a select, but apps.yaml can give it too, where YAML reads a bare off as the boolean False and on as
+    True. So False, None, 0 and "off"/"false"/"no" are all off, True and "on"/"true"/"yes" mean curtail_excess, and
+    otherwise the value is one of the option names. Anything else is off, returned with recognised False so the caller
+    can warn.
+    """
+    if value is None or value is False:
+        return CURTAIL_MODE_OFF, True
+    if value is True:
+        return CURTAIL_MODE_EXCESS, True
+    if isinstance(value, (int, float)):
+        # Only 0 and 1 can stand for a boolean; any other number is unknown, so off
+        if value in (0, 1):
+            return (CURTAIL_MODE_EXCESS if value == 1 else CURTAIL_MODE_OFF), True
+        return CURTAIL_MODE_OFF, False
+    name = str(value).strip().lower()
+    if name in ("", "off", "false", "no", "0", "none"):
+        return CURTAIL_MODE_OFF, True
+    if name in ("on", "true", "yes", "1"):
+        return CURTAIL_MODE_EXCESS, True
+    if name in CURTAIL_MODE_NAMES:
+        return CURTAIL_MODE_NAMES.index(name), True
+    return CURTAIL_MODE_OFF, False
+
+
+def curtailed_pv_slot(curtail_mode, pv_kwh, rate_export, rate_import, in_charge_window, clipped_kwh):
+    """
+    Whether the plan expects solar to be held back in a slot under curtail_on_negative_export_price (issue #3986), for
+    the plan's PV colour. Only a slot with solar forecast counts, and only when the mode is on:
+    - a negative export rate: in solar_production_off the PV is off for the whole slot; in the other modes the export
+      is blocked, so solar is only held back when the plan clips some of it (the house and battery did not take it all)
+    - in curtail_excess_and_negative_buy, a negative import rate in a charge window (charging or holding), where the
+      PV is off so the house and battery import at a rate that pays
+    """
+    if curtail_mode == CURTAIL_MODE_OFF or pv_kwh <= 0:
+        return False
+    if rate_export < 0:
+        if curtail_mode == CURTAIL_MODE_SOLAR_OFF or clipped_kwh > 0:
+            return True
+    return curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and rate_import < 0 and in_charge_window
+
+
+def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_window, charging, soc_rising, inverter_hybrid, grid_fills, dc_headroom_w):
+    """
+    What the plan wants done with export and solar in one slot under curtail_on_negative_export_price (issue #3986), for
+    the curtail_export and curtail_solar sensors that site automations follow.
+
+    Export, only at a negative export rate:
+    - filling: an AC-coupled inverter whose battery the plan still has taking PV (its SoC rises outside a charge window
+      that is charging, so the rise is solar, not the grid). The plan books export as 0 here as in block, with the
+      battery taking its planned charge and the rest clipped; filling only tells an AC-coupled export trim to leave a
+      small margin over the house load and battery_charge_w, because trimmed to zero export the battery would see no
+      surplus to charge from. That margin is the only difference from the plan, and is not modelled
+    - block: otherwise (battery full for the slot, a charge window charging it, or a hybrid, which charges ahead of
+      its export limit)
+    Solar:
+    - off_full: solar_production_off at a negative export rate; or curtail_excess_and_negative_buy in a charge window
+      at a negative import rate, unless the headroom case applies
+    - headroom: that negative-buy case while a hybrid charges from the grid, its DC limit is above its AC one, and the
+      grid alone would not reach the charge limit before the window ends: PV is limited to the DC headroom
+
+    soc_rising is whether the plan's SoC rises over the slot, whatever fills it.
+    Returns (export_state, export_limit_w, solar_state, pv_limit_w), limits in W; a limit of None means no limit.
+    """
+    export_state = CURTAIL_EXPORT_OFF
+    if curtail_mode != CURTAIL_MODE_OFF and rate_export < 0:
+        grid_charging = in_charge_window and charging
+        # A rising SoC is PV only outside a charge window that is charging (there the grid can be filling it)
+        export_state = CURTAIL_EXPORT_FILLING if (not inverter_hybrid and soc_rising and not grid_charging) else CURTAIL_EXPORT_BLOCK
+
+    solar_state = CURTAIL_SOLAR_OFF
+    if curtail_mode == CURTAIL_MODE_SOLAR_OFF and rate_export < 0:
+        solar_state = CURTAIL_SOLAR_OFF_FULL
+    elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and rate_import < 0 and in_charge_window:
+        if charging and inverter_hybrid and dc_headroom_w > 0 and not grid_fills:
+            solar_state = CURTAIL_SOLAR_HEADROOM
+        else:
+            solar_state = CURTAIL_SOLAR_OFF_FULL
+
+    export_limit_w = 0 if export_state == CURTAIL_EXPORT_BLOCK else None
+    pv_limit_w = None
+    if solar_state == CURTAIL_SOLAR_HEADROOM:
+        pv_limit_w = int(round(dc_headroom_w))
+    elif solar_state == CURTAIL_SOLAR_OFF_FULL:
+        pv_limit_w = 0
+    return export_state, export_limit_w, solar_state, pv_limit_w

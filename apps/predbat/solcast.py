@@ -39,6 +39,8 @@ from const import (
     PV_CALIBRATION_RESAVE_MINUTES,
     PV_CALIBRATION_LOAD_ATTEMPTS,
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
 )
 from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
 from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
@@ -1310,6 +1312,34 @@ class SolarAPI(ComponentBase):
             )
         return settings
 
+    def minute_curtailed(self, export_rate, import_rate=None):
+        """
+        Whether a past minute, given its export and import rates then, was curtailed by curtail_on_negative_export_price
+        and so must be left out of PV calibration (issue #3986): generation held back on purpose would read as the panels
+        underperforming. A negative export rate is curtailed in any mode but off; in curtail_excess_and_negative_buy a
+        negative import rate is too (the PV may have been off for a charge window - which windows ran is not recorded, so
+        every negative-import minute is left out). An unknown rate (None) is kept, and with the feature off nothing is left out.
+        """
+        mode = self.curtail_mode
+        if mode == CURTAIL_MODE_OFF:
+            return False
+        if export_rate is not None and export_rate < 0:
+            return True
+        return mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate is not None and import_rate < 0
+
+    def rate_history(self, entity_id, days, tracked=True):
+        """
+        A Predbat rate entity's recorded state (the rate at each point in time) as minute data by minutes ago, for the
+        last `days` days, or {} when there is no history.
+
+        Every recorded change is kept. prune_today() thins a history to one point per 15 minutes for the charts, which
+        on five-minute rates loses most of the minutes each interval spends at its published price.
+        """
+        reader_kwargs = {} if tracked else {"tracked": False}
+        history = self.get_history_wrapper(entity_id, days, required=False, **reader_kwargs)
+        rates, _ = history_attribute_to_minute_data(self.now_utc_exact, history_attribute(history))
+        return rates or {}
+
     def pv_calibration_scan(self, days, tracked=True):
         """
         The last `days` complete days of history as calibration evidence, {local date: {"slots": {minute of day: [forecast kWh,
@@ -1357,6 +1387,18 @@ class SolarAPI(ComponentBase):
         pv_power_hist_calibrate = self.impute_clipped_pv_history(pv_power_hist, pv_forecast)
         oldest_forecast_minute = max(pv_forecast.keys()) if pv_forecast else -1
 
+        # Minutes curtailed under curtail_on_negative_export_price drop out of both the forecast and the actual, so each slot
+        # compares the two over the same minutes (issue #3986). The rate history is only read when the feature is on
+        curtailed_minutes = set()
+        if self.curtail_mode != CURTAIL_MODE_OFF:
+            export_rates = self.rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
+            import_rates = self.rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
+            for minute in set(pv_forecast) | set(pv_power_hist_calibrate):
+                if self.minute_curtailed(export_rates.get(minute), import_rates.get(minute)):
+                    curtailed_minutes.add(minute)
+            if curtailed_minutes:
+                self.log("SolarAPI: PV Calibration: leaving out {} curtailed minutes (negative rates, curtail_on_negative_export_price)".format(len(curtailed_minutes)))
+
         slot_minutes = self.plan_interval_minutes
         per_day = {}
         # minutes_now is local wall-clock time and the history is keyed by real minutes, so a minute's local time is shifted by
@@ -1397,7 +1439,11 @@ class SolarAPI(ComponentBase):
                 if days_prev > days:
                     continue
                 slot = (minute_absolute % (24 * 60)) // slot_minutes * slot_minutes
-                record = per_day.setdefault(days_prev, {"forecast": {}, "actual": {}, "clip_forecast": {}, "clip_measured": {}, "peak": 0.0, "clipped": 0})
+                record = per_day.setdefault(days_prev, {"forecast": {}, "actual": {}, "clip_forecast": {}, "clip_measured": {}, "peak": 0.0, "clipped": 0, "kept_slots": set(), "curtailed_slots": set()})
+                if minute in curtailed_minutes:
+                    record["curtailed_slots"].add(slot)
+                    continue
+                record["kept_slots"].add(slot)
                 if field == "forecast":
                     record["forecast"][slot] = record["forecast"].get(slot, 0.0) + value / 60.0
                     continue
@@ -1430,6 +1476,9 @@ class SolarAPI(ComponentBase):
             slots = {}
             for slot in range(0, 24 * 60, slot_minutes):
                 if day_start_minutes_ago - slot > oldest_forecast_minute:
+                    continue
+                # A slot curtailed throughout has nothing left to compare, so it is left out rather than stored as a zero
+                if slot in record["curtailed_slots"] and slot not in record["kept_slots"]:
                     continue
                 pair = [dp4(record["forecast"].get(slot, 0.0) / self.pv_scaling), dp4(record["actual"].get(slot, 0.0))]
                 if slot in record["clip_forecast"]:
@@ -1512,7 +1561,15 @@ class SolarAPI(ComponentBase):
         # A next scan more than a day ahead means the host clock moved back since it was set (NTP on a container with no RTC,
         # a VM restore - not daylight saving, which moves neither now_utc nor the schedule): don't wait for it
         clock_moved_back = self.pv_calibration_next_scan is not None and self.pv_calibration_next_scan - self.now_utc > timedelta(minutes=PV_CALIBRATION_SCAN_MINUTES)
-        if self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back:
+        due = self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back
+        # The scan leaves out curtailed minutes by curtail_mode, which Predbat reads with the rest of its settings after the
+        # Solar component has started. Scanned before then (the first cycle after a restart) it would store the recent days
+        # with their curtailed minutes in, so it waits for the settings; the stored evidence is used meanwhile (issue #3986)
+        if due and not self.curtail_mode_known:
+            due = False
+            self.pv_calibration_scan_status = "waiting for Predbat's settings"
+            self.log("SolarAPI: PV Calibration: history scan waits until Predbat has read its settings (curtailment mode)")
+        if due:
             self.pv_calibration_last_scan = self.now_utc
             days = pv_calibration_scan_length(self.pv_calibration_last_success, self.now_utc, history_days, settings["scan_days"])
             try:

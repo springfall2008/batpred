@@ -50,6 +50,7 @@ const groups = [
     title: 'Indicators',
     entries: [
       [<span key="warning" className="plan-warning-flag">{icon(faFlag)}</span>, 'Warning / error', 'A problem was recorded during this slot. Hover or focus the action for details.'],
+      [<span key="curtail" className="plan-saving-session-badge is-curtail">{icon(faSolarPanel)}</span>, 'Curtailment', 'At a negative price: solar off or limited, or export curtailed. The PV value is tinted lilac.'],
       [<NordPoolIcon key="nord-pool" />, 'Predicted rate', 'Nord Pool data is being used until the tariff publishes its rate.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],
       [icon(faCircleInfo), 'Help', 'Hover or focus for an explanation of the column.']

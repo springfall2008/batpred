@@ -36,7 +36,7 @@ from datetime import timedelta
 
 import prediction_kernel
 from car_cancel import CancelSlot, CarCancelTable, build_car_cancel_table
-from const import PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90, MINUTE_WATT
+from const import PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90, MINUTE_WATT, CURTAIL_MODE_OFF
 from prediction import Prediction
 from prediction_batch import export_end_soc_from_series, floor_export_limits
 from prediction_kernel import create_kernel_context, run_prediction_kernel, load_kernel
@@ -76,6 +76,7 @@ RESULT_NAMES = [
 # that module passing and only its own hand-back check failing, so it is documented here.
 SCENARIO_STATE_ATTRS = [
     "minutes_now",
+    "curtail_mode",
     "soc_max",
     "soc_kw",
     "reserve",
@@ -263,6 +264,9 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     my_predbat.inverter_support_feedin_first = (round(my_predbat.battery_loss * 1000) % 2) == 0
     # The Powerwall band-hold penalty (#6423), derived the same way so the seeded scenario stream is unchanged
     my_predbat.inverter_reserve_full_only_above_80 = (round(my_predbat.battery_loss_discharge * 1000) % 2) == 0
+    # Curtailment on a negative export price (#3986): all four modes, derived the same way so the seeded scenario
+    # stream is unchanged. inverter_loss's third decimal is independent of the draws above that it could correlate with.
+    my_predbat.curtail_mode = round(my_predbat.inverter_loss * 1000) % 4
 
     my_predbat.set_charge_freeze = rng.choice([True, False])
     my_predbat.set_reserve_enable = rng.choice([True, False])
@@ -295,6 +299,9 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     for minute in range(0, my_predbat.forecast_minutes + my_predbat.minutes_now, 30):
         import_rate = round(rng.uniform(-5, 45), 2)
         export_rate = round(rng.uniform(0, 30), 2)
+        if my_predbat.curtail_mode != CURTAIL_MODE_OFF:
+            # Shifted rather than redrawn, so about a third of the blocks are negative and curtail without a new draw
+            export_rate = round(export_rate - 10, 2)
         for offset in range(30):
             my_predbat.rate_import[minute + offset] = import_rate
             my_predbat.rate_export[minute + offset] = export_rate

@@ -312,6 +312,29 @@ def test_update_discarded_store_rebuilds_full_history():
     return failed
 
 
+def test_update_waits_for_curtail_mode():
+    """
+    After a restart the scan waits until Predbat has read curtail_on_negative_export_price, so the recent days are not
+    stored with their curtailed minutes in; the next cycle after the settings are read scans as a restart would.
+    """
+    storage = FakeStorage([None])
+    test_api, calls = setup(storage, [lambda t: {day(t, 1): record()}])
+    storage.loads = [{"slot_minutes": 5, "days": {}, "last_success": (test_api.mock_base.now_utc - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S%z")}]
+    failed = False
+    try:
+        test_api.mock_base.curtail_mode_known = False
+        update(test_api)
+        failed |= check("no scan before the settings", calls == [], calls)
+        failed |= check("waiting status", "waiting" in str(test_api.solar.pv_calibration_scan_status), test_api.solar.pv_calibration_scan_status)
+        test_api.mock_base.curtail_mode_known = True
+        advance(test_api, 5)
+        update(test_api)
+        failed |= check("scan once the settings are read", len(calls) == 1 and calls[0]["days"] == 2, calls)
+    finally:
+        test_api.cleanup()
+    return failed
+
+
 def run_pv_calibration_update_tests(my_predbat=None):
     """Run the PV calibration evidence store tests."""
     failed = False
@@ -329,6 +352,7 @@ def run_pv_calibration_update_tests(my_predbat=None):
         test_update_restart_reads_two_days,
         test_update_rescans_when_clock_moves_back,
         test_update_discarded_store_rebuilds_full_history,
+        test_update_waits_for_curtail_mode,
     ):
         print("**** {} ****".format(test.__name__))
         failed = test() or failed

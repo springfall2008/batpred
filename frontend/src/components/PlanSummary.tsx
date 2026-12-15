@@ -1,6 +1,6 @@
 import type { Plan } from '../types/plan'
 import { formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getCurtailLabel, getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
 import './PlanSummary.css'
 
 import {
@@ -19,7 +19,8 @@ import {
   faPause,
   faCar,
   faWater,
-  faBan
+  faBan,
+  faSolarPanel
 } from '@fortawesome/free-solid-svg-icons'
 
 /**
@@ -362,6 +363,15 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
     currency_unit: currencyMinor
   }
 
+  // Curtailment at a negative price (issue #3986), and when the current call changes
+  const currentCurtail = getCurtailLabel(current)
+  const curtailEndRow = currentCurtail
+    ? rows.slice(currentIndex + 1).find((row) => getCurtailLabel(row) !== currentCurtail)
+    : undefined
+  const curtailUntil = curtailEndRow
+    ? new Date(curtailEndRow.time).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    : ''
+
   // Full reason is shown in the information tooltip.
   const currentExplanation =
     currentReason && reasonTemplates[currentReason.code]
@@ -589,6 +599,14 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
               </details>
             )}
           </div>
+
+          {currentCurtail && (
+            <span className="plan-summary-curtail">
+              <FontAwesomeIcon icon={faSolarPanel} aria-hidden="true" />
+
+              <span>{currentCurtail}{curtailUntil ? ` until ${curtailUntil}` : ''}</span>
+            </span>
+          )}
         </div>
 
         {/* --------------------------------------------------------

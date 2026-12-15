@@ -616,6 +616,15 @@
   --event-colour: var(--color-warning);
 }
 
+/* Curtailment at a negative price, in the plan's lilac (PV_COLOR_CURTAILED) */
+.plan-saving-session-badge.is-curtail {
+  --event-colour: var(--color-curtail);
+}
+
+.plan-pv-value.is-curtailed {
+  background: color-mix(in srgb, var(--color-curtail) 30%, transparent);
+}
+
 @media (max-width: 720px) {
   .plan-saving-session-badge > span {
     display: none;

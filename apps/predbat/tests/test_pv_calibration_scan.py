@@ -550,6 +550,165 @@ def test_scan_slots_in_local_time_across_clock_change():
     return failed
 
 
+CURTAIL_START, CURTAIL_END = 11 * 60, 14 * 60  # the negative-rate window each day, minutes after midnight
+
+
+def curtailed_actual(minute):
+    """A flat 2 kW that was held back to 0.4 kW in the negative-rate window."""
+    return 0.4 if CURTAIL_START <= minute < CURTAIL_END else 2.0
+
+
+def add_rate_history(test_api, days, export_negative, import_negative):
+    """
+    Extend the mocked history reader with predbat.rates_export and predbat.rates, every 5 minutes on the pv_today history's
+    minute basis: -5 in the negative-rate window when that rate is negative there, 10 otherwise.
+    """
+    solar = test_api.solar
+    base = test_api.mock_base
+    previous = solar.get_history_wrapper
+
+    def rate_entries(negative):
+        """The rate entity's history, oldest first."""
+        entries = []
+        for day in range(days + 2, -1, -1):
+            for step in range(0, 24 * 60, 5):
+                minute_ago = day * 1440 + base.minutes_now - step
+                if minute_ago < 0:
+                    continue
+                state = -5.0 if negative and CURTAIL_START <= step < CURTAIL_END else 10.0
+                stamp = base.now_utc_exact - timedelta(minutes=minute_ago)
+                entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": str(state), "attributes": {}})
+        return entries
+
+    histories = {base.prefix + ".rates_export": rate_entries(export_negative), base.prefix + ".rates": rate_entries(import_negative)}
+
+    def mock_get_history(entity_id, days, required=False, **kwargs):
+        """The rate histories, else the forecast history."""
+        if entity_id in histories:
+            return [histories[entity_id]]
+        return previous(entity_id, days, required=required, **kwargs)
+
+    solar.get_history_wrapper = mock_get_history
+
+
+def scan_with_curtailment(mode, export_negative=True, import_negative=False, days=3):
+    """Scan `days` days of a flat 2 kW forecast against curtailed_actual with curtail mode `mode`; returns the evidence."""
+    test_api = create_test_solar_api()
+    try:
+        build_history(test_api, days, lambda minute: 2.0, curtailed_actual)
+        add_rate_history(test_api, days, export_negative, import_negative)
+        test_api.mock_base.curtail_mode = mode
+        with test_api.patch_now_utc_exact():
+            return test_api.solar.pv_calibration_scan(days)
+    finally:
+        test_api.cleanup()
+
+
+def test_scan_curtailed_minutes_left_out():
+    """
+    With curtailment modelled, minutes at a negative export rate drop out of both forecast and actual, so the held-back
+    generation does not read as underperformance and a slot curtailed throughout is not stored; with it off they count.
+    """
+    from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS
+
+    failed = False
+    on = scan_with_curtailment(CURTAIL_MODE_EXCESS)
+    off = scan_with_curtailment(CURTAIL_MODE_OFF)
+    failed |= check("curtail days", on is not None and len(on) == 3, on and sorted(on))
+    failed |= check("off days", off is not None and len(off) == 3, off and sorted(off))
+    for day, record in (on or {}).items():
+        forecast, actual = day_totals(record)
+        failed |= check("{} ratio with curtailment".format(day), forecast > 0 and abs(actual / forecast - 1.0) < 0.02, (actual, forecast))
+        failed |= check("{} curtailed slot left out".format(day), 12 * 60 not in record["slots"], sorted(record["slots"]))
+        failed |= check("{} other slots kept".format(day), 9 * 60 in record["slots"] and 16 * 60 in record["slots"], sorted(record["slots"]))
+    for day, record in (off or {}).items():
+        forecast, actual = day_totals(record)
+        failed |= check("{} ratio without curtailment".format(day), forecast > 0 and actual / forecast < 0.95, (actual, forecast))
+        failed |= check("{} all slots".format(day), 12 * 60 in record["slots"], sorted(record["slots"]))
+    return failed
+
+
+def test_scan_negative_import_left_out_only_for_negative_buy():
+    """A negative import rate alone is only curtailment in curtail_excess_and_negative_buy."""
+    from const import CURTAIL_MODE_EXCESS, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
+
+    failed = False
+    excess = scan_with_curtailment(CURTAIL_MODE_EXCESS, export_negative=False, import_negative=True)
+    negative_buy = scan_with_curtailment(CURTAIL_MODE_EXCESS_NEGATIVE_BUY, export_negative=False, import_negative=True)
+    for day, record in (excess or {}).items():
+        failed |= check("{} curtail_excess keeps negative import".format(day), 12 * 60 in record["slots"], sorted(record["slots"]))
+    for day, record in (negative_buy or {}).items():
+        forecast, actual = day_totals(record)
+        failed |= check("{} negative_buy leaves negative import out".format(day), 12 * 60 not in record["slots"], sorted(record["slots"]))
+        failed |= check("{} negative_buy ratio".format(day), forecast > 0 and abs(actual / forecast - 1.0) < 0.02, (actual, forecast))
+    failed |= check("both scanned", bool(excess) and bool(negative_buy), (excess and sorted(excess), negative_buy and sorted(negative_buy)))
+    return failed
+
+
+def test_minute_curtailed():
+    """The per-minute curtailment test for each mode, the strict negative comparison and unknown rates."""
+    from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS, CURTAIL_MODE_SOLAR_OFF, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
+
+    test_api = create_test_solar_api()
+    failed = False
+    try:
+        cases = [
+            (CURTAIL_MODE_OFF, -5, -5, False),
+            (CURTAIL_MODE_EXCESS, -5, 10, True),
+            (CURTAIL_MODE_EXCESS, 0, 10, False),
+            (CURTAIL_MODE_EXCESS, None, 10, False),
+            (CURTAIL_MODE_EXCESS, 5, -5, False),
+            (CURTAIL_MODE_SOLAR_OFF, -0.01, None, True),
+            (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True),
+            (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, 0, False),
+            (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, None, None, False),
+        ]
+        for mode, export_rate, import_rate, expect in cases:
+            test_api.mock_base.curtail_mode = mode
+            got = test_api.solar.minute_curtailed(export_rate, import_rate)
+            failed |= check("minute_curtailed({}, {}, {})".format(mode, export_rate, import_rate), got == expect, got)
+    finally:
+        test_api.cleanup()
+    return failed
+
+
+def test_rate_history_keeps_five_minute_changes():
+    """
+    Five-minute export rates that open positive and turn negative 96 s into each interval, as they do when a tariff
+    publishes the price after the interval starts: every change is kept, so about 4 minutes in 5 read negative. Thinned to one
+    point per 15 minutes, the history lost most of those minutes and calibration kept them.
+    """
+    test_api = create_test_solar_api()
+    failed = False
+    try:
+        solar = test_api.solar
+        base = test_api.mock_base
+        window_start_ago, intervals = 6 * 60, 36
+        entries = []
+        for interval in range(intervals):
+            opens = base.now_utc_exact - timedelta(minutes=window_start_ago - interval * 5)
+            for offset_seconds, state in ((4, 10.0), (96, -5.0)):
+                stamp = opens + timedelta(seconds=offset_seconds)
+                entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": str(state), "attributes": {}})
+        stamp = base.now_utc_exact - timedelta(minutes=window_start_ago - intervals * 5) + timedelta(seconds=4)
+        entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": "10.0", "attributes": {}})
+
+        def mock_get_history(entity_id, days, required=False, **kwargs):
+            """The rate history, for the export rate entity only."""
+            return [entries] if entity_id == base.prefix + ".rates_export" else []
+
+        solar.get_history_wrapper = mock_get_history
+        with test_api.patch_now_utc_exact():
+            rates = solar.rate_history(base.prefix + ".rates_export", 1)
+        window = range(window_start_ago - intervals * 5 + 1, window_start_ago + 1)
+        negative = sum(1 for minute in window if rates.get(minute, 0) < 0)
+        expected = intervals * 4
+        failed |= check("negative minutes of {}".format(len(window)), abs(negative - expected) <= 2, (negative, expected))
+    finally:
+        test_api.cleanup()
+    return failed
+
+
 def run_pv_calibration_scan_tests(my_predbat=None):
     """Run the PV calibration history scan and settings tests."""
     failed = False
@@ -577,6 +736,10 @@ def run_pv_calibration_scan_tests(my_predbat=None):
         test_scan_skips_day_forecast_starts_after_generation,
         test_scan_generation_on_its_own_minutes,
         test_settings_warn_once,
+        test_scan_curtailed_minutes_left_out,
+        test_scan_negative_import_left_out_only_for_negative_buy,
+        test_minute_curtailed,
+        test_rate_history_keeps_five_minute_changes,
         test_scan_no_forecast_history_skips_generation_read,
         test_scan_slots_in_local_time_across_clock_change,
     ):
