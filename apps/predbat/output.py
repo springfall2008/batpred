@@ -4669,7 +4669,9 @@ class Output:
 
         Read from the on/off history of the entities octopus_saving_session, octopus_free_electricity and axle_session
         point at, and of Predbat's own import/export rate override sensors. The sensors change a few minutes after an event does and events run on half-hours, so each change is
-        rounded down to its half-hour; an event still on is taken to run to now.
+        rounded down to its half-hour; an event still on is taken to run to now. An entity found with no history is not read again for
+        up to a run longer than history_refresh_minutes() (HAHistory.allow_empty_cache), so that the next rebuild is answered from the cache;
+        an event that starts in that time can be marked that much later (50 minutes with the default plan_interval_minutes and calculate_plan_every).
         """
         sources = []
         for arg, tag in HISTORY_EVENT_ENTITIES:
@@ -4678,10 +4680,18 @@ class Output:
                 sources.append((entity_id, tag))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_import", "manual"))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_export", "manual"))
+        ha_history = self.components.get_component("ha_history") if self.components else None
+        # Longer than the longest gap between History rebuilds (one a plan slot, see history_slot), with a run to spare, so the
+        # empty entry one rebuild stores still answers the next. HISTORY_EMPTY_RECHECK_SECONDS suits the 2-minute tracked refresh,
+        # but at 30 minutes it is no longer than the default slot, so it would expire just as the next rebuild reads
+        empty_recheck_seconds = (self.history_refresh_minutes() + RUN_EVERY) * 60
         spans = []
         for entity_id, default_tag in sources:
             # tracked=False: read only when the History view is rebuilt. Tracking would add these rarely-changing
-            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time
+            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time.
+            # They are usually empty, so an empty read is cached for a while rather than repeated on every rebuild
+            if ha_history:
+                ha_history.allow_empty_cache(entity_id, recheck_seconds=empty_recheck_seconds)
             history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
             if not history or not history[0]:
                 continue
