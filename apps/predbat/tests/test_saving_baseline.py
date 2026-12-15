@@ -694,6 +694,7 @@ def _test_saving_plan_end_to_end(my_predbat):
                     abs(shown * net[index] + reward) < 0.05, "baseline {} half hour {}: the published rate should add {}p for net {} (reward {}p), added {}p".format(baseline, index, -reward / net[index] if net[index] else 0, net[index], reward, shown)
                 )
             failed |= _check(predbat.rate_import[session_start] == full_import and predbat.prediction.rate_import[session_start] == full_import, "the planner's rates should be back in force after publishing")
+
             # A failure while publishing still puts the planner's rates back, so the next cycle neither publishes the full
             # event rate nor restores stale rates over fresh ones
             def failing_publish(*args, **kwargs):
@@ -999,7 +1000,17 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way, _test_saving_sessions_configured, _test_saving_review_fixes):
+    for test in (
+        _test_predbat_update,
+        _test_saving_plan_choice,
+        _test_saving_plan_true_cost,
+        _test_saving_plan_end_to_end,
+        _test_saving_display_rates,
+        _test_saving_plan_late_recompute,
+        _test_saving_session_under_way,
+        _test_saving_sessions_configured,
+        _test_saving_review_fixes,
+    ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
