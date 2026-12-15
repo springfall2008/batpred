@@ -1330,6 +1330,21 @@ def load_exclude_entity_ids(value):
     return entities, bad
 
 
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
+
+
 def is_data_numerical(history, attribute=None):
     """
     Check if history data is numerical (supports both state and attribute checking)

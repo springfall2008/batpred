@@ -19,7 +19,7 @@ from const import PREDICT_STEP
 from output import HISTORY_DAY_FAKED_STATE
 from tests.test_component_base import MockBase, TestComponent
 from tests.test_filtered_load_minute import build_cumulative, reset as reset_filtering
-from utils import load_exclude_entity_ids
+from utils import load_exclude_entity_ids, load_exclude_split
 
 ATTRS = (
     "load_exclude_energy",
@@ -71,6 +71,8 @@ def _entity_ids(failed):
     failed = _check(failed, entities == ["sensor.ashp_energy_today"] and bad == [("kiln", 3)], "a value that is not a sensor should be named, got {} {}".format(entities, bad))
     entities, bad = load_exclude_entity_ids({"heat_pump": "sensor.ashp_energy_today", "hot_water": None})
     failed = _check(failed, entities == ["sensor.ashp_energy_today"] and bad == [], "an unmatched re: (None) should be skipped, not called bad, got {} {}".format(entities, bad))
+    kept, twice = load_exclude_split(["sensor.a", "sensor.b", "sensor.c"], ["sensor.zappi", "sensor.b"], "sensor.c", None)
+    failed = _check(failed, kept == ["sensor.a"] and twice == ["sensor.b", "sensor.c"], "sensors in an active subtraction should be split off, got {} {}".format(kept, twice))
     for value in (["sensor.ashp_energy_today"], "sensor.ashp_energy_today", None):
         entities, bad = load_exclude_entity_ids(value)
         failed = _check(failed, entities == [] and bad == [], "{} is not a mapping and should give nothing, got {} {}".format(value, entities, bad))
@@ -137,27 +139,33 @@ def _fetch_history(my_predbat, failed):
     worst = max(my_predbat.get_from_incrementing(data, minute) for minute in range(0, 3 * 24 * 60 - 10))
     failed = _check(failed, worst < 0.1, "padding should leave no step in the summed series, largest minute {}kWh".format(worst))
 
-    # A sensor in car_charging_energy as well would be subtracted twice
+    # A sensor in car_charging_energy as well, while that is subtracted, is left to it so it is removed once
     logs = []
-    my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today"}
+    fetched = []
+    my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"}
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session", "sensor.ashp_energy_today"]
     my_predbat.load_exclude_warned = set()
-    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
+    my_predbat.car_charging_hold = True
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
         my_predbat.load_excluded_energy(my_predbat.now_utc)
-    twice = [line for line in logs if line.startswith("Warn: ['sensor.ashp_energy_today'] is in load_exclude_energy and also in car_charging_energy")]
-    failed = _check(failed, len(twice) == 1, "a sensor listed in both should be warned about once, got {}".format(logs))
-    statuses = []
-    with patch.object(my_predbat, "record_status", side_effect=lambda message, **kwargs: statuses.append(message)), patch.object(my_predbat, "get_history_wrapper", return_value=None), patch.object(my_predbat, "log"):
+    twice = [line for line in logs if line.startswith("Info: ['sensor.ashp_energy_today'] is in load_exclude_energy and also in car_charging_energy")]
+    failed = _check(failed, len(twice) == 1, "a sensor listed in both should be logged once, got {}".format(logs))
+    failed = _check(failed, "sensor.ashp_energy_today" not in fetched and "sensor.mixergy_energy" in fetched, "it should be left to car_charging_energy, got fetches {}".format(fetched))
+
+    # With car_charging_hold off the car list is not subtracted, so load_exclude_energy keeps it
+    fetched.clear()
+    my_predbat.car_charging_hold = False
+    with patch.object(my_predbat, "log"), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
-        my_predbat.load_excluded_energy(my_predbat.now_utc)
-    failed = _check(failed, len([status for status in statuses if "also in car_charging_energy" in status]) == 2, "but kept on the status sensor every cycle, got {}".format(statuses))
+    failed = _check(failed, "sensor.ashp_energy_today" in fetched, "with car_charging_hold off it should be removed through load_exclude_energy, got fetches {}".format(fetched))
+    my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today"}
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session"]
     my_predbat.load_exclude_warned = set()
     logs.clear()
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
-    failed = _check(failed, not any("also in car_charging_energy" in line for line in logs), "separate sensors should not be warned about, got {}".format(logs))
+    failed = _check(failed, not any("also in car_charging_energy" in line for line in logs), "separate sensors should not be logged, got {}".format(logs))
 
     # No history at all for the excluded sensors: warned once and kept on the status sensor, as for car_charging_energy
     logs.clear()
@@ -168,6 +176,12 @@ def _fetch_history(my_predbat, failed):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
     failed = _check(failed, len([line for line in logs if "no history could be loaded" in line]) == 1, "missing history should be warned about once, got {}".format(logs))
     failed = _check(failed, len([status for status in statuses if "has no history" in status]) == 2, "and kept on the status sensor every cycle, got {}".format(statuses))
+    history = {"sensor.ashp_energy_today": _cumulative_history(my_predbat, 0.01)}
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: [history[entity_id]] if entity_id in history else None):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None), patch.object(my_predbat, "record_status"):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    failed = _check(failed, len([line for line in logs if "no history could be loaded" in line]) == 2, "missing history coming back after recovering should be logged again, got {}".format(logs))
     return failed
 
 

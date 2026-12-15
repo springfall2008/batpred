@@ -2865,6 +2865,33 @@ def _test_component_fetch_load_data():
                 assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh without load_exclude_energy, got {result_data[minute]}"
             print("    ✓ ML training load left alone without load_exclude_energy")
 
+    # Test: a load_exclude_energy sensor also subtracted as iBoost energy is left to that, so it is removed once
+    async def test_load_exclude_energy_overlap():
+        """With hot_water in both load_exclude_energy and iboost_energy_today (subtracted), only heat_pump is fetched for the exclusion."""
+        mock_base = MockBase()
+        args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,
+            "car_charging_hold": False,
+            "iboost_energy_today": "sensor.mixergy_energy",
+            "iboost_energy_subtract": True,
+            "load_exclude_energy": {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"},
+        }
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return args.get(key, default)
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=({minute: 289.0 - minute / 5 for minute in range(0, 1446, 5)}, 1.0))
+        mock_base.minute_data_import_export = MagicMock(return_value={})
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today"], f"Expected only the heat pump fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ load_exclude_energy leaves a sensor already subtracted as iBoost to that")
+
     # Test: the car threshold heuristic judges diverter-free load, as get_filtered_load_window does
     async def test_iboost_before_car_threshold():
         """With no car sensor (threshold mode), a step whose load only crosses the car threshold because of the
@@ -2931,6 +2958,7 @@ def _test_component_fetch_load_data():
     run_async(test_iboost_energy_subtraction(iboost_energy_subtract=False))
     run_async(test_load_exclude_energy_subtraction())
     run_async(test_load_exclude_energy_subtraction(configured=False))
+    run_async(test_load_exclude_energy_overlap())
     run_async(test_iboost_before_car_threshold())
     print("  All _fetch_load_data tests passed!")
 

@@ -23,7 +23,7 @@ import asyncio
 import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
-from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids
+from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split
 from load_predictor import LoadPredictor, MODEL_VERSION
 from const import TIME_FORMAT, PREDICT_STEP
 import json
@@ -372,6 +372,12 @@ class LoadMLComponent(ComponentBase):
             # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
             # Fetch warns about a badly formed setting, so it is read quietly here
             exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+            # A sensor also subtracted below as car or iBoost energy is left to that, so it is removed once (Fetch logs it)
+            exclude_entities, _ = load_exclude_split(
+                exclude_entities,
+                self.get_arg("car_charging_energy", None, indirect=False) if self.get_arg("car_charging_hold", True) and self.get_arg("car_energy_reported_load", True) else None,
+                self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_subtract_active() else None,
+            )
             if exclude_entities:
                 # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
                 # in the summed series that would read as one interval's worth of excluded energy

@@ -38,6 +38,7 @@ from utils import (
     is_entity_id,
     intelligent_device_is_charger,
     load_exclude_entity_ids,
+    load_exclude_split,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
@@ -5567,28 +5568,33 @@ class Fetch:
         """
         The summed history of the load_exclude_energy sensors, as an incrementing series like car_charging_energy, or {} when none are set.
 
-        A sensor also in car_charging_energy or iboost_energy_today would be subtracted twice, so that is logged once
-        and kept on the status sensor every cycle, as a mistake easily made while moving a load across.
+        A sensor also in car_charging_energy or iboost_energy_today, while that is subtracted too, is left to it, so it is
+        removed once rather than twice - a mistake easily made while moving a load across - and that is logged once.
         """
         entities = self.load_exclude_entities()
         if not entities:
             return {}
-        others = []
-        for arg in ("car_charging_energy", "iboost_energy_today"):
-            value = self.get_arg(arg, None, indirect=False)
-            others += value if isinstance(value, list) else [value]
-        twice = [entity for entity in entities if entity in others]
+        entities, twice = load_exclude_split(
+            entities,
+            self.get_arg("car_charging_energy", None, indirect=False) if self.car_charging_hold else None,
+            self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_energy_subtract else None,
+        )
         if twice:
             self.load_exclude_warn(
-                "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy can be removed from the load history twice - list each sensor once".format(
-                    twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
+                "Info: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} removed once, through the other - list each sensor once".format(
+                    twice, "is" if len(twice) == 1 else "are", "it is" if len(twice) == 1 else "they are"
                 )
             )
-            self.record_status("Warn: load_exclude_energy lists a sensor also in car_charging_energy or iboost_energy_today", had_errors=True)
+        if not entities:
+            return {}
+        missing = "Warn: load_exclude_energy is set ({}) but no history could be loaded for it, so those loads stay in the load forecast. Check the sensors exist and are recorded.".format(entities)
         energy = self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
-        if not energy:
+        if energy:
+            # Logged again if it comes back
+            self.load_exclude_warned.discard(missing)
+        else:
             # As for car_charging_energy with no data: otherwise the loads silently stay in the forecast
-            self.load_exclude_warn("Warn: load_exclude_energy is set ({}) but no history could be loaded for it, so those loads stay in the load forecast. Check the sensors exist and are recorded.".format(entities))
+            self.load_exclude_warn(missing)
             self.record_status("Warn: load_exclude_energy has no history, so its loads are not removed", had_errors=True)
         return energy
 

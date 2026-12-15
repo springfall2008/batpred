@@ -988,7 +988,7 @@ Dynamic load adjustment also leaves them out when it checks whether the last fiv
     hot_water: sensor.mixergy_ID_energy
 ```
 
-Do not list a sensor that is also in **car_charging_energy** or **iboost_energy_today**, or its energy is removed twice. For a solar diverter, use **iboost_energy_today** instead.
+List each sensor in only one place. A sensor also in **car_charging_energy** or **iboost_energy_today** is removed once, through that setting while it is in use, and Predbat logs a note. For a solar diverter, use **iboost_energy_today** instead.
 
 ### Do I need to set load_exclude_energy?
 
