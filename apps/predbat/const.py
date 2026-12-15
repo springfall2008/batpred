@@ -207,6 +207,9 @@ PREDBAT_MAX_CARS = 8  # Matches PK_MAX_CARS in prediction_kernel.cpp and the car
 # on/off counts as charging from this power: above a charger's standby draw (a GivEnergy charger has read 270W while
 # suspended), below the smallest charge (about 1.4kW at 6A)
 CAR_CHARGING_NOW_POWER_W = 500
+# A car_charging_power reading at or below minus this many W is taken as a sensor using the wrong sign
+# (negative while charging) and warned about; the 10 W is the same noise floor the power flow diagrams use (#6587)
+CAR_CHARGING_POWER_NEGATIVE_W = 10
 # Default state words that mean a car is planned to charge / is charging (car_charging_planned_response / car_charging_now_response)
 CAR_CHARGING_PLANNED_RESPONSE = ["yes", "on", "enable", "true"]
 CAR_CHARGING_NOW_RESPONSE = ["yes", "on", "enable", "true", "charging"]
