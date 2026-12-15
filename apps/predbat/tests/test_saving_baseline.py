@@ -771,7 +771,11 @@ def _test_saving_review_round4(my_predbat):
         my_predbat.import_today, my_predbat.export_today = {}, {}
         my_predbat.rate_export_max = 15.0
         # The plan exports 3 kWh and imports 0.5 kWh in each half hour of a 17:00-18:00 event
-        in_event = lambda at: start_utc <= at < start_utc + timedelta(hours=1)
+
+        def in_event(at):
+            """True inside the 17:00-18:00 event."""
+            return start_utc <= at < start_utc + timedelta(hours=1)
+
         series_import = _plan_series(now_utc, lambda at: 0.5 / 6 if in_event(at) else 0.0, 4 * 60)
         series_export = _plan_series(now_utc, lambda at: 3.0 / 6 if in_event(at) else 0.0, 4 * 60)
 
@@ -935,6 +939,158 @@ def _test_saving_plan_end_to_end(my_predbat):
             failed |= _check(raised, "the publishing failure should reach the caller")
             failed |= _check(predbat.saving_display_saved is None, "a publishing failure should not leave the display rates swapped in")
             failed |= _check(predbat.rate_import[session_start] == full_import and predbat.prediction.rate_import[session_start] == full_import, "the planner's rates should be back in force after a publishing failure")
+    return failed
+
+
+def _test_saving_import_only_end_to_end(my_predbat):
+    """
+    An import-only tariff (no export tariff) end to end (#2090): the baseline is worked out from recorded history, the
+    event's rate goes on import only, the plan earns by cutting its import with the battery, the reward and the credit
+    the plan assumes come from import alone, the published import rate values the event at its real reward, and the
+    export rates are never touched. A 4 kWh battery at 60% faces a 4 kW evening load in a 17:00-18:00 event at 100p,
+    then an 18:00-21:00 peak at 40p. Against a baseline of 2 kWh imported per half hour, which the battery can beat, the
+    plan with the event priced in is kept. Against a baseline it can't beat, it earns nothing either way, so the plan
+    that keeps the battery for the peak is chosen. my_predbat is unused: a fresh instance is loaded.
+    """
+    import contextlib
+    import io
+
+    from tests.test_infra import reset_inverter
+    from tests.test_random_scenarios import RANDOM_TEMPLATE, apply_scenario_to_predbat
+    from unit_test import create_predbat
+
+    failed = False
+    session_start, minutes_now = 17 * 60, 15 * 60
+    event_rate = 100.0
+
+    def day(fn):
+        """A per-minute daily profile."""
+        return [fn(minute) for minute in range(1440)]
+
+    scenario = {
+        "id": 0,
+        "seed": 0,
+        "params": {
+            "battery": {"soc_max_kwh": 4.0, "initial_soc_percent": 60.0, "rate_max_charge_kw": 3.0, "rate_max_discharge_kw": 3.0},
+            "inverter": {"hybrid": True, "inverter_limit_kw": 5.0, "export_limit_kw": 5.0},
+            "clock": {"minutes_now": minutes_now},
+            "load_scaling": {"nominal": 1.0, "pv10": 1.0, "pv90": 1.0},
+        },
+        "data": {
+            "rate_import_day": day(lambda minute: 40.0 if 18 * 60 <= minute < 21 * 60 else 25.0),
+            "rate_export_day": day(lambda minute: 0.0),
+            "load_day_kwh": day(lambda minute: (4.0 if 17 * 60 <= minute < 18 * 60 else 1.0 if 18 * 60 <= minute < 21 * 60 else 0.3) / 60.0),
+            "pv_day_kw": day(lambda minute: 0.0),
+        },
+    }
+    for history_kwh, expect_unpriced in ((2.0, False), (0.2, True)):
+        label = "baseline {} kWh".format(history_kwh)
+        predbat = create_predbat()
+        with contextlib.redirect_stdout(io.StringIO()):
+            reset_inverter(predbat)
+            predbat.read_debug_yaml(RANDOM_TEMPLATE)
+            predbat.config_root = "./"
+            predbat.save_restore_dir = "./"
+            predbat.load_user_config()
+            apply_scenario_to_predbat(predbat, scenario)
+            predbat.args["threads"] = 0
+            predbat.plan_valid = False
+            predbat.debug_enable = False
+            predbat.rate_export_max = max(predbat.rate_export.values())
+        failed |= _check(predbat.rate_export_max <= 0, "{}: the scenario should have no export tariff, got {}".format(label, predbat.rate_export_max))
+        start = predbat.midnight_utc + timedelta(minutes=session_start)
+        start_local = start.astimezone(predbat.local_tz)
+
+        # The baseline, from recorded history: the household normally imports history_kwh in each half hour of the event.
+        # A day with an Octopus event on it, when it imported nothing, is left out
+        history = SavingBaseline()
+        event_day = start_local.date()
+        recorded = 0
+        back = 1
+        while recorded < 12:
+            past = event_day - timedelta(days=back)
+            back += 1
+            if is_non_working_day(past):
+                continue
+            values = [0.15] * SLOTS_PER_DAY
+            values[34] = values[35] = history_kwh
+            history.net[past.isoformat()] = values
+            recorded += 1
+        skipped = (event_day - timedelta(days=1)) if not is_non_working_day(event_day - timedelta(days=1)) else (event_day - timedelta(days=3))
+        history.net[skipped.isoformat()][34] = history.net[skipped.isoformat()][35] = 0.0
+        history.session_days[skipped.isoformat()] = {"joined": True}
+        baseline, info = history.baseline_for(start_local, 2)
+        failed |= _check(baseline == [history_kwh, history_kwh] and info.get("days_used") == 10, "{}: the baseline should be {} kWh from 10 working days, got {} {}".format(label, history_kwh, baseline, info))
+        failed |= _check(skipped.isoformat() not in info.get("days", []), "{}: the event day in the history should be left out, got {}".format(label, info))
+        if not baseline:
+            continue
+
+        slot = {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "rate": event_rate, "state": False}
+        with contextlib.redirect_stdout(io.StringIO()):
+            predbat.octopus_saving_slots = [slot]
+            # As fetch prices it in: the event rate on import, and on export only with an export tariff
+            rate_import, rate_export = dict(predbat.rate_import), dict(predbat.rate_export)
+            predbat.load_saving_slot([slot], rate_import, export=False, rate_replicate={})
+            if predbat.rate_export_max > 0:
+                predbat.load_saving_slot([slot], rate_export, export=True, rate_replicate={})
+            predbat.rate_import, predbat.rate_export = rate_import, rate_export
+            predbat.calculate_plan(recompute=True)
+            predbat.args["octopus_saving_session"] = "event.test_saving_session"
+            predbat.saving_baseline = history
+            predbat.import_today, predbat.export_today = {}, {}
+            predbat.saving_session_baselines = [{"start": slot["start"], "end": slot["end"], "joined": True, "event_type": "TURN_DOWN", "octopoints_per_kwh": event_rate * 8, "baseline": baseline}]
+            real_get_arg = predbat.get_arg
+            predbat.get_arg = lambda name, *args, real_get_arg=real_get_arg, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        export_tariff = dict(predbat.rate_export)
+
+        # The event's rate goes on import only: the compared plan adds or takes away nothing on export
+        delta_import, delta_export = predbat.saving_rate_deltas({start})
+        failed |= _check(delta_import.get(session_start) == event_rate and delta_import.get(session_start - 1) == 0.0, "{}: the event rate should go on import in the event only".format(label))
+        failed |= _check(not any(delta_export.values()), "{}: no event rate should go on export without an export tariff".format(label))
+
+        # The plan cuts its import with the battery; the reward is for import below the baseline, and the credit the plan
+        # assumes is the event rate on the import it still has, with nothing for export
+        values = predbat.value_saving_sessions(predbat.import_kwh_time_best, predbat.export_kwh_time_best)
+        value = values[0] if values else {}
+        net = value.get("predicted_net") or [None, None]
+        imported = [running_total_at(predbat.import_kwh_time_best, start + timedelta(minutes=30 * (index + 1))) - running_total_at(predbat.import_kwh_time_best, start + timedelta(minutes=30 * index)) for index in range(2)]
+        exported = running_total_at(predbat.export_kwh_time_best, start + timedelta(hours=1)) - running_total_at(predbat.export_kwh_time_best, start)
+        expected_reward = int(round(sum(max(0.0, history_kwh - kwh) for kwh in net if kwh is not None) * event_rate))
+        failed |= _check(value.get("expected_reward_pence") == expected_reward, "{}: expected reward {}p for net {}, got {}".format(label, expected_reward, net, value))
+        failed |= _check(value.get("plan_assumed_remaining_pence") == int(round(-event_rate * sum(imported))), "{}: the plan's credit should be the event rate on its import ({} kWh) alone, got {}".format(label, imported, value.get("plan_assumed_remaining_pence")))
+        if not expect_unpriced:
+            failed |= _check(all(kwh is not None and kwh < history_kwh for kwh in net), "{}: the priced plan should import less than the baseline in the event, got {}".format(label, net))
+            failed |= _check(expected_reward > 0, "{}: cutting import below the baseline should earn a reward".format(label))
+
+        # The comparison
+        with contextlib.redirect_stdout(io.StringIO()):
+            predbat.choose_saving_session_plan()
+        comparison = predbat.saving_plan_comparison or {}
+        failed |= _check(bool(predbat.saving_plan_unpriced) == expect_unpriced, "{}: expected unpriced {} from {}".format(label, expect_unpriced, comparison))
+        failed |= _check(not comparison.get("same_event_net"), "{}: the two plans should do different things in the event, got {}".format(label, comparison))
+        if expect_unpriced:
+            failed |= _check(comparison.get("priced_reward_pence") == 0 and comparison.get("unpriced_reward_pence") == 0, "{}: a baseline the battery can't beat should earn nothing either way, got {}".format(label, comparison))
+        else:
+            failed |= _check(comparison.get("priced_reward_pence", 0) > comparison.get("unpriced_reward_pence", 0), "{}: the priced plan should earn more reward, got {}".format(label, comparison))
+
+            # Publishing: the import rate values each half hour at its real reward - (published - tariff) x net import =
+            # -reward - and the export rates are left as the tariff
+            tariff_import = predbat.rate_import[session_start] - event_rate
+            predbat.saving_baseline.baseline_for = lambda start_local, slots, baseline=baseline: (list(baseline), {"days_used": 10})
+            with contextlib.redirect_stdout(io.StringIO()):
+                predbat.calculate_plan(recompute=False)
+            display_import, display_export = predbat.rate_import_display, predbat.rate_export_display
+            failed |= _check(display_import is not None and display_export is not None, "{}: the published rates should be adjusted".format(label))
+            if display_import is not None and display_export is not None:
+                net = predicted_session_net(predbat.import_kwh_time_best, predbat.export_kwh_time_best, start, 2, predbat.now_utc)
+                for index in range(2):
+                    minute = session_start + 30 * index
+                    reward = event_rate * max(0.0, history_kwh - net[index])
+                    shown = display_import[minute] - tariff_import
+                    failed |= _check(abs(shown * net[index] + reward) < 0.05, "{} half hour {}: published import rate should add {}p for net {} (reward {}p), added {}p".format(label, index, -reward / net[index] if net[index] else 0, net[index], reward, shown))
+                failed |= _check(all(display_export[minute] == export_tariff[minute] for minute in range(session_start, session_start + 60)), "{}: the published export rates should be the tariff in the event".format(label))
+            failed |= _check(all(predbat.rate_export[minute] == export_tariff[minute] for minute in range(session_start - 60, session_start + 120)), "{}: the export rates should never get the event rate".format(label))
+        failed |= _check(exported < 0.01, "{}: with no export tariff the plan should not export in the event, got {} kWh".format(label, exported))
     return failed
 
 
@@ -1231,6 +1387,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_plan_choice,
         _test_saving_plan_true_cost,
         _test_saving_plan_end_to_end,
+        _test_saving_import_only_end_to_end,
         _test_saving_display_rates,
         _test_saving_plan_late_recompute,
         _test_saving_session_under_way,
