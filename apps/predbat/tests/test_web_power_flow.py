@@ -344,7 +344,7 @@ def run_overview_api_tests(my_predbat, web_interface):
     original_num_cars = my_predbat.num_cars
     original_manual_api = my_predbat.manual_api[:]
     original_charging_state = my_predbat.car_charging_now_state
-    original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at", "car_charging_energy", "minutes_now")}
+    original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at", "car_charging_energy")}
     added_entities = [
         "weather.forecast_home",
         "weather.overview_test",
@@ -398,8 +398,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         )
         my_predbat.load_minutes_now = 10.1
         # The card shows kWh since midnight from the scaled history (backwards minutes, 0 = now), not the sensor's raw state
-        my_predbat.minutes_now = 2
-        my_predbat.car_charging_energy = {0: 10.5, 1: 6.25, 2: 6.25, 3: 6.25}
+        my_predbat.car_charging_energy = {minute: 10.5 if minute == 0 else 6.25 for minute in range(2 * 24 * 60)}
         my_predbat.pv_today_now = 6.2
         my_predbat.import_today_now = 3.3
         my_predbat.export_today_now = 1.4
