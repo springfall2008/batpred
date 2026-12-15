@@ -1099,6 +1099,19 @@ class Output:
         # below its limit and would otherwise read HoldChrg while the inverter is still charging (#4445).
         return calc_percent_limit(limit, self.soc_max) <= lowest_soc_percent
 
+    def charge_window_lowest_percent(self, charge_window_n):
+        """
+        Return the lowest predicted SoC percentage from now to the end of a charge window, or to the start of an export
+        that cuts it, the range over which the plan table labels the window's current span Chrg or HoldChrg.
+        """
+        span_end = self.charge_window_best[charge_window_n]["end"]
+        for try_minute in range(self.minutes_now, span_end, PREDICT_STEP):
+            export_window_n = self.in_charge_window(self.export_window_best, try_minute)
+            if export_window_n >= 0 and export_mode_of(self.export_limits_best[export_window_n]) != EXPORT_MODE_IDLE:
+                span_end = min(span_end, self.export_window_best[export_window_n]["start"])
+                break
+        return min(calc_percent_limit(self.predict_soc_best.get(minute, 0.0), self.soc_max) for minute in range(0, max(span_end - self.minutes_now, 0) + PREDICT_STEP, PREDICT_STEP))
+
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
         """
         Get the charge export text for the given minute
@@ -1124,8 +1137,11 @@ class Output:
                 text = "force exporting to {}% for the next {}".format(target_export, self.duration_string(self.export_window_best[export_window_n]["end"] - minutes_now))
         elif charge_window_n >= 0:
             target_charge = self.charge_window_target_percent(charge_window_n)
-            if self.charge_limit_best[charge_window_n] == self.reserve:
+            if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
                 text = "freeze charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
+            elif self.charge_window_held(charge_window_n, self.charge_window_lowest_percent(charge_window_n)):
+                # Quote the limit the plan's HoldChrg row shows rather than the predicted SoC, so the two agree (#4445)
+                text = "holding at {}% for the next {}".format(calc_percent_limit(self.charge_limit_best[charge_window_n], self.soc_max), self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
             else:
                 text = "charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
         else:

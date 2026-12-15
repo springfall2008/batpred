@@ -478,10 +478,25 @@ def run_test_plan_why_reason(my_predbat):
 
     # --- Test 2c: get_charge_export_text reports the predicted SoC too, falling back to the limit ---
     print("Test get_charge_export_text shows the predicted SoC, or the limit when there is no prediction")
+    my_predbat.predict_soc_best = _flat_soc(my_predbat, 7.0)  # 70%, still charging towards the 80% limit
     text = my_predbat.get_charge_export_text(minutes_now, 0, -1)
     if "charging to 60%" not in text:
         print("ERROR: get_charge_export_text with a predicted target unexpected: {}".format(text))
         failed = True
+
+    # A held window quotes the limit its HoldChrg row shows, not the prediction, so the sentence and the row agree
+    my_predbat.predict_soc_best = _flat_soc(my_predbat, 8.5)  # 85%, above the 80% limit and the 60% prediction
+    text = my_predbat.get_charge_export_text(minutes_now, 0, -1)
+    if "holding at 80%" not in text:
+        print("ERROR: get_charge_export_text for a held window should quote the 80% limit: {}".format(text))
+        failed = True
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "HoldChrg" or row["state_target"] != "80":
+        print("ERROR: the row for a held window should be HoldChrg at 80, matching the text: {}".format(row and (row["state"], row["state_target"])))
+        failed = True
+
+    my_predbat.predict_soc_best = _flat_soc(my_predbat, 7.0)
     del my_predbat.charge_window_best[0]["target"]
     text = my_predbat.get_charge_export_text(minutes_now, 0, -1)
     if "charging to 80%" not in text:
@@ -1030,6 +1045,11 @@ def run_test_plan_why_reason(my_predbat):
     row = _get_row(raw_plan, minutes_now)
     if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 3:
         print("ERROR: a window held until an export should be one HoldChrg span of 3, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+    # The status sentence judges the same range as the row, so it says holding too (#4445)
+    text = my_predbat.get_charge_export_text(minutes_now, 0, -1)
+    if "holding at" not in text:
+        print("ERROR: the status text for a window held until an export should say holding, got {}".format(text))
         failed = True
     my_predbat.export_window_best = []
     my_predbat.export_limits_best = []
