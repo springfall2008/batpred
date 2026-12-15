@@ -1901,7 +1901,7 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     )
     if failed:
         return failed
-    # #6310: PV 6 kW, house 1 kW, export limit 3 kW, 3 kW diverter. The diverter sits before the meter, so it takes 3 of the
+    # #6310 (simple_scenario sizes the diverter to the export limit): PV 6 kW, house 1 kW, export limit 3 kW, 3 kW diverter. The diverter sits before the meter, so it takes 3 of the
     # 5 kW surplus and 2 kW is exported under the limit; nothing is clipped. Before the fix the model clipped 2 kW and then
     # took the diversion out of export as well, exporting nothing
     failed |= simple_scenario(
@@ -1926,7 +1926,8 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     )
     if failed:
         return failed
-    # #6310: a diverter smaller than the clipped amount only gives back what it takes - export stays at the limit
+    # #6310: PV 8 kW, house 1 kW, export limit and diverter 2 kW. The diverter takes 2 of the 7 kW surplus, 2 kW is exported at
+    # the limit and the other 3 kW is still clipped
     failed |= simple_scenario(
         "iboost_pv_excess_export_limited_small_diverter",
         my_predbat,

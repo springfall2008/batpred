@@ -1665,26 +1665,28 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
         }
 
-        // iBoost solar excess diversion model - prediction.py. The diverter sits after the inverter but before the meter,
-        // so it takes its share of the surplus before the export limit clips what is left (GH#6310)
+        // iBoost solar excess diversion model - prediction.py run_prediction(). The diverter sits after the inverter but before
+        // the meter, so it takes its share of the surplus before the export limit clips what is left (GH#6310). The gate reads
+        // the SoC before this step's battery draw, which is applied below
+        double diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp);
         if (c->iboost_enable && c->iboost_solar && c->iboost_solar_excess) {
-            const double pre_diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp);
             double excess = 0;
-            if (pre_diff < 0) {
-                excess = -pre_diff;
+            if (diff < 0) {
+                excess = -diff;
             }
             if (iboost_export_okay && iboost_today_kwh < c->iboost_max_energy && (excess > (c->iboost_min_power * step) && ((soc * 100.0 / soc_max) >= c->iboost_min_soc)) && (c->iboost_on_export || (export_window_n < 0))) {
                 const double iboost_pv_amount = std::min({excess, std::max(c->iboost_max_power * step - iboost_amount, 0.0), std::max(c->iboost_max_energy - iboost_today_kwh - iboost_amount, 0.0)});
                 load_yesterday += iboost_pv_amount;
                 iboost_amount += iboost_pv_amount;
+                // get_diff is linear in the load, so the diverted energy adds straight onto the difference
+                diff += iboost_pv_amount;
                 if (iboost_pv_amount > 0 && minute == 0) {
                     iboost_running_solar = 1;
                 }
             }
         }
 
-        // Export limit, clip PV output - prediction.py:1051-1058
-        double diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp);
+        // Export limit, clip PV output - prediction.py run_prediction()
         if (diff < 0 && std::fabs(diff) > export_limit) {
             const double over_limit = std::fabs(diff) - export_limit;
             pv_ac = std::max(pv_ac - over_limit, 0.0);
@@ -1702,9 +1704,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             soc = std::min(soc - battery_draw * battery_loss, soc_max);
         }
 
-        // iBoost final count - prediction.py:1066-1092
+        // iBoost final count - prediction.py run_prediction()
         if (c->iboost_enable) {
-            // Cumulative iBoost energy - prediction.py:1080-1081
+            // Cumulative iBoost energy
             iboost_today_kwh += iboost_amount;
 
             // Model iboost reset - prediction.py:1083-1085
