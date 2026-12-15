@@ -200,15 +200,41 @@ class AnnualJob:
         counter has no such window - it is bumped synchronously as the very
         first thing `start()` does - so it is the only reliable guard.
         """
+        readers = [asyncio.create_task(process.stdout.read()), asyncio.create_task(self._read_progress(generation, process.stderr))]
         try:
-            stdout_data, _ = await asyncio.gather(process.stdout.read(), self._read_progress(generation, process.stderr))
+            stdout_data, _ = await asyncio.gather(*readers)
             await process.wait()
         except Exception as exception:  # noqa: BLE001 - a supervisor must never die silently, see _on_task_done
-            if self._generation == generation:
-                self.state = "failed"
-                self.finished_at = time.time()
-                self.error = "The annual run could not be read: {}".format(exception)
-                self.log("Warn: Annual: {}".format(self.error))
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+            try:
+                if process.returncode is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                    # wait(), not communicate(): a descendant holding the pipes open would stall communicate() past the child's exit
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=CANCEL_GRACE_SECONDS)
+                    except asyncio.TimeoutError:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        await asyncio.wait_for(process.wait(), timeout=CANCEL_GRACE_SECONDS)
+                else:
+                    # Already exited: reap it without reading pipes a descendant may still hold open
+                    await process.wait()
+            except Exception as cleanup_error:  # noqa: BLE001 - the state below must still be settled, or start() refuses every later run
+                self.log("Warn: Annual: could not reap the annual run: {}".format(cleanup_error))
+            finally:
+                # A cancel() during the cleanup above has already settled the state
+                if self._generation == generation and self.state != "cancelled":
+                    self.state = "failed"
+                    self.finished_at = time.time()
+                    self.error = "The annual run could not be read: {}".format(exception)
+                    self.log("Warn: Annual: {}".format(self.error))
             return
 
         if self._generation != generation:

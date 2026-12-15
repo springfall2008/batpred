@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
@@ -40,25 +40,15 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
 
   const [restartMessage, setRestartMessage] = useState<string | null>(null)
 
-  /*
-   * Download either the live in-memory apps.yaml or the
-   * apps.yaml file from disk.
-   *
-   * Predbat supports masked and unmasked versions of both.
-   */
-  function downloadApps(source: 'live' | 'file') {
-    const includeCredentials = window.confirm(
-      'Download apps.yaml with real credentials?\n\n' +
-        'OK = full unmasked file\n' +
-        'Cancel = masked file (credentials redacted)'
-    )
+  // Credentials are masked unless the user ticks the box, so a reflexive click never downloads secrets.
+  const [includeCredentials, setIncludeCredentials] = useState(false)
 
-    // Cancelling still downloads a file, but keeps credentials redacted.
-    const masked = includeCredentials ? '0' : '1'
+  function appsHref(source: 'live' | 'file') {
+    return `${source === 'live' ? '../debug_apps_live' : '../debug_apps'}?masked=${includeCredentials ? '0' : '1'}`
+  }
 
-    const endpoint = source === 'live' ? '../debug_apps_live' : '../debug_apps'
-
-    window.location.href = `${endpoint}?masked=${masked}`
+  function confirmUnmasked(event: MouseEvent<HTMLAnchorElement>) {
+    if (includeCredentials && !window.confirm('This apps.yaml will contain your real passwords and tokens. Keep it private and never attach it to an issue. Download it?')) event.preventDefault()
   }
 
   /*
@@ -125,19 +115,24 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           <div className="debug-action-description">
             <strong>apps.yaml</strong>
 
-            <span>Download Predbat configuration</span>
+            <span>Download Predbat configuration, with credentials masked</span>
+
+            <label className="debug-action-option">
+              <input type="checkbox" checked={includeCredentials} onChange={(event) => setIncludeCredentials(event.target.checked)} />
+              Include passwords and tokens
+            </label>
           </div>
 
           <div className="debug-action-buttons">
-            <button type="button" onClick={() => downloadApps('live')}>
+            <a className="debug-action-button" href={appsHref('live')} onClick={confirmUnmasked}>
               <FontAwesomeIcon icon={faDownload} />
               Live
-            </button>
+            </a>
 
-            <button type="button" onClick={() => downloadApps('file')}>
+            <a className="debug-action-button" href={appsHref('file')} onClick={confirmUnmasked}>
               <FontAwesomeIcon icon={faDownload} />
               File
-            </button>
+            </a>
           </div>
         </div>
 

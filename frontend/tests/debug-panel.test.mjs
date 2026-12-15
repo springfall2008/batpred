@@ -32,3 +32,13 @@ test('debug history downloads recent snapshots from the registered backend route
     assert.ok(backend.includes('app.router.add_get("/debug_history_download_recent", self.html_debug_history_download_recent)'))
   }
 })
+
+test('apps.yaml downloads are masked unless credentials are asked for and confirmed', () => {
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: {}, powerFlowData: null }))
+  assert.deepEqual(html.match(/href="[^"]*debug_apps[^"]*"/g), ['href="../debug_apps_live?masked=1"', 'href="../debug_apps?masked=1"'])
+  assert.match(html, /<input type="checkbox"\/>Include passwords and tokens/)
+  assert.doesNotMatch(source, /OK = full unmasked file/)
+  // Only the ticked box unmasks, and the confirm's Cancel stops the download instead of falling back to another file.
+  assert.match(source, /masked=\$\{includeCredentials \? '0' : '1'\}/)
+  assert.match(source, /if \(includeCredentials && !window\.confirm\([^)]*\)\) event\.preventDefault\(\)/)
+})

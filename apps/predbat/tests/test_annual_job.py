@@ -250,6 +250,31 @@ def test_annual_job(my_predbat):
         print("  ERROR: the second run should also complete, got {}".format(reused_job.state))
         failed = True
 
+    print("Test: an oversized progress line terminates and reaps the child")
+
+    async def oversized_progress():
+        """A broken child stream must not leave an unowned process running."""
+        job = AnnualJob(log=messages.append)
+        command = [sys.executable, "-c", "import sys,time,signal;signal.signal(signal.SIGTERM,signal.SIG_IGN);sys.stderr.write('x'*70000+'\\n');sys.stderr.flush();time.sleep(10)"]
+        assert await job.start(command)
+        process = job._process
+        try:
+            await asyncio.wait_for(job._task, timeout=8)
+            assert job.state == "failed"
+            assert process.returncode is not None
+            assert await job.start(stub_command("ok"))
+            await asyncio.wait_for(job._task, timeout=8)
+            assert job.state == "complete"
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            await job.cancel()
+
+    # A short grace still drives terminate -> timeout -> kill, without spending the real 5 s.
+    with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+        asyncio.run(oversized_progress())
+
     return failed
 
 
@@ -477,6 +502,18 @@ def test_annual_job_error_paths(my_predbat):
             self.stderr = FakeStream([])
             self.returncode = None
 
+        def terminate(self):
+            """Stop the child, as the supervisor now does when a read fails."""
+            self.returncode = -15
+
+        def kill(self):
+            """Kill the child."""
+            self.returncode = -9
+
+        async def wait(self):
+            """Reap the stopped child."""
+            return self.returncode
+
     async def supervise_exception():
         """Run _supervise against the exploding process, once current and once stale."""
         job = AnnualJob(log=messages.append)
@@ -498,6 +535,57 @@ def test_annual_job_error_paths(my_predbat):
         failed = True
     if stale_job.state != "idle":
         print("  ERROR: a superseded supervisor must not touch state, got {}".format(stale_job.state))
+        failed = True
+
+    print("Test: a child whose pipes never close still leaves the run failed, not stuck in running")
+
+    class StuckProcess(ExplodingProcess):
+        """A child that ignores terminate and kill, and whose pipes a descendant holds open."""
+
+        def terminate(self):
+            """Ignore the request, as a child stuck in the kernel would."""
+
+        def kill(self):
+            """Ignore the request too."""
+
+        async def wait(self):
+            """Never return."""
+            await asyncio.sleep(3600)
+
+    async def supervise_stuck():
+        """Run _supervise against the stuck child with a short grace period."""
+        job = AnnualJob(log=messages.append)
+        job.state = "running"
+        with patch("annual_job.CANCEL_GRACE_SECONDS", 0.05):
+            await asyncio.wait_for(job._supervise(job._generation, StuckProcess()), timeout=5)
+        return job
+
+    stuck_job = asyncio.run(supervise_stuck())
+    if stuck_job.state != "failed":
+        print("  ERROR: a cleanup timeout must still settle the run as failed, got {}".format(stuck_job.state))
+        failed = True
+
+    print("Test: a cancel() during the supervisor's cleanup is not overwritten with failed")
+
+    async def supervise_cancelled_in_cleanup():
+        """Run _supervise against a child that is cancelled while it is being reaped."""
+        job = AnnualJob(log=messages.append)
+        job.state = "running"
+
+        class CancelledProcess(ExplodingProcess):
+            """A child the user cancels while the supervisor waits for it."""
+
+            async def wait(self):
+                """Settle the run as cancel() does, then reap."""
+                job.state = "cancelled"
+                return self.returncode
+
+        await job._supervise(job._generation, CancelledProcess())
+        return job
+
+    cancelled_job = asyncio.run(supervise_cancelled_in_cleanup())
+    if cancelled_job.state != "cancelled":
+        print("  ERROR: a cancel during cleanup must stay cancelled, got {}".format(cancelled_job.state))
         failed = True
 
     return failed

@@ -87,6 +87,16 @@
   gap: 0.4rem;
 }
 
+.debug-action-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+  font-size: 0.65rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
 .debug-action-button,
 .debug-action-buttons button,
 .debug-restart-button {
