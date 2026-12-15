@@ -440,6 +440,8 @@ Kostal
 kostalplenticore
 kostalplenticoreg
 Krakenflex
+krona
+krone
 Kuzu
 kvar
 kvarh
