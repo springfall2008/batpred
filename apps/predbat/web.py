@@ -3284,7 +3284,7 @@ chart.render();
 
             # Energy charged since midnight from the scaled kWh history, so a session, daily or lifetime sensor all read the same
             # Real minutes since midnight, so a clock-change day reads back to the right start (GH#5760)
-            car_energy_today = get_now_from_cumulative(self.base.car_charging_energy, self.minutes_since_day_start(), backwards=True) if getattr(self.base, "car_charging_energy", None) else None
+            car_energy_today = get_now_from_cumulative(self.base.car_charging_energy, self.minutes_since_day_start(), backwards=True) if self.base.car_charging_energy else None
 
             ashp = None
             predheat_is_pump = bool(predheat_config) and str(predheat_config.get("mode", "pump")).lower() == "pump"
