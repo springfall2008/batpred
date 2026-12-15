@@ -474,7 +474,7 @@ pred_bat:
     - sensor.your_ev_charger_energy_today
 ```
 
-The EV card's **Energy today** is the energy charged since midnight, worked out from the `car_charging_energy` history Predbat already loads for planning, so its units and `car_charging_energy_scale` are applied and any kind of incrementing sensor gives the same figure. It updates with each 5-minute fetch cycle rather than live, and while a newly added sensor has less than a day of history it shows everything recorded so far.
+The EV card's **Energy today** is the energy charged since midnight, worked out from the `car_charging_energy` history Predbat already loads for planning, so its units and `car_charging_energy_scale` are applied and a session, daily or lifetime sensor all work. A per-session sensor that resets from below 1 kWh outside midnight is read as a small dip rather than a reset, so the start of that new session can be missed. It updates with each 5-minute fetch cycle rather than live, and while a newly added sensor has less than a day of history it shows everything recorded so far.
 
 With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
 
