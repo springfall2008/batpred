@@ -146,6 +146,11 @@ def _fetch_history(my_predbat, failed):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
     twice = [line for line in logs if line.startswith("Warn: ['sensor.ashp_energy_today'] is in load_exclude_energy and also in car_charging_energy")]
     failed = _check(failed, len(twice) == 1, "a sensor listed in both should be warned about once, got {}".format(logs))
+    statuses = []
+    with patch.object(my_predbat, "record_status", side_effect=lambda message, **kwargs: statuses.append(message)), patch.object(my_predbat, "get_history_wrapper", return_value=None), patch.object(my_predbat, "log"):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    failed = _check(failed, len([status for status in statuses if "also in car_charging_energy" in status]) == 2, "but kept on the status sensor every cycle, got {}".format(statuses))
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session"]
     my_predbat.load_exclude_twice_warned = False
     logs.clear()
@@ -222,6 +227,10 @@ def _car_energy_check(my_predbat, failed):
             # Replaced with nothing dropped: the usual note, from here as ComponentBase leaves it to this check
             lines = check(["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"], [zappi])
             failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note: apps.yaml sets 'car_charging_energy"), "a replacement with nothing dropped should give the usual note, got {}".format(lines))
+
+            # An re: that only matches part of a charger's name is not in use, as resolve_arg_re() anchors it
+            lines = check(["re:energy"], [zappi.replace("charge_added_session", "session_energy")])
+            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Warn:"), "a loose pattern should not count as the charger found, got {}".format(lines))
 
             # Not replaced: an re: that matched nothing, or a template, is not in the list either but was not dropped
             for raw in (["re:sensor.no_such_charger"], ["sensor.{prefix}_energy"], ["re:sensor.(myenergi_zappi_[0-9a-z]+)_charge_added_session"]):
@@ -311,14 +320,14 @@ def _load_last_period(my_predbat, failed):
             status = my_predbat.dynamic_load_classify()
             failed = _check(failed, status == expected, "{} should be {}, got {}".format(why, expected, status))
 
-    # A live reading confirms "high" only without the excluded loads too
+    # The live reading that confirms "high" is an instant, compared as measured, not less the 5-minute excluded share
     with patch.object(my_predbat, "log"):
-        my_predbat.load_last_period = 6.0
-        my_predbat.load_last_period_excluded = 1.0
-        for live, expected in ((5.5, "high"), (5.0, "baseline")):
+        my_predbat.load_last_period = 8.0
+        my_predbat.load_last_period_excluded = 3.0
+        for live, expected in ((6.0, "high"), (4.0, "baseline")):
             with patch.object(my_predbat, "dynamic_load_car_live_load", return_value=(True, live)):
                 status = my_predbat.dynamic_load_classify()
-            failed = _check(failed, status == expected, "live {}kW less 1kW excluded should give {}, got {}".format(live, expected, status))
+            failed = _check(failed, status == expected, "live {}kW should give {}, got {}".format(live, expected, status))
 
     # Only car load confirms a car charging: the car energy alone when set, else the house load less the excluded loads
     my_predbat.load_last_period = 4.0

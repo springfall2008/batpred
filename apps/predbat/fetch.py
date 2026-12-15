@@ -5486,7 +5486,7 @@ class Fetch:
         - When auto-discovery has replaced the list (apps_yaml_overridden, recorded by set_arg_auto()), an apps.yaml
           entry not in the list in use is no longer removed from the load history, and it is warned about by name,
           giving both remedies: delete an old charger name, move another load. An re: entry counts as in use if it
-          matches any entity in the list. Without a replacement nothing is judged dropped: an re: that matched
+          matches any entity in the list, anchored as resolve_arg_re() matches. Without a replacement nothing is judged dropped: an re: that matched
           nothing, one resolve_arg_re() reduced to its capture group, or a template entry is not in the list as
           written either, and was not dropped.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
@@ -5506,7 +5506,7 @@ class Fetch:
             """Whether this apps.yaml entry is still in the car_charging_energy list in use."""
             if entry.startswith("re:"):
                 try:
-                    return any(re.search(entry[3:], entity) for entity in live)
+                    return any(re.search("^" + entry[3:] + "$", entity) for entity in live)
                 except re.error:
                     return False
             return entry in live
@@ -5569,24 +5569,26 @@ class Fetch:
         """
         The summed history of the load_exclude_energy sensors, as an incrementing series like car_charging_energy, or {} when none are set.
 
-        A sensor also in car_charging_energy or iboost_energy_today would be subtracted twice, so that is warned about once.
+        A sensor also in car_charging_energy or iboost_energy_today would be subtracted twice, so that is logged once
+        and kept on the status sensor every cycle, as a mistake easily made while moving a load across.
         """
         entities = self.load_exclude_entities()
         if not entities:
             return {}
-        if not self.load_exclude_twice_warned:
-            others = []
-            for arg in ("car_charging_energy", "iboost_energy_today"):
-                value = self.get_arg(arg, None, indirect=False)
-                others += value if isinstance(value, list) else [value]
-            twice = [entity for entity in entities if entity in others]
-            if twice:
+        others = []
+        for arg in ("car_charging_energy", "iboost_energy_today"):
+            value = self.get_arg(arg, None, indirect=False)
+            others += value if isinstance(value, list) else [value]
+        twice = [entity for entity in entities if entity in others]
+        if twice:
+            if not self.load_exclude_twice_warned:
                 self.log(
                     "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy can be removed from the load history twice - list each sensor once".format(
                         twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
                     )
                 )
                 self.load_exclude_twice_warned = True
+            self.record_status("Warn: load_exclude_energy lists a sensor also in car_charging_energy or iboost_energy_today", had_errors=True)
         return self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
 
     def load_last_period_exclude(self):

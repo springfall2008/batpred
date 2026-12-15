@@ -401,18 +401,17 @@ class Plan:
         previous is the last status, from dynamic_load(): an unconfirmed reading leaves a "low" or "baseline"
         status as it was, so a counter step is not a status change and does not force a re-plan.
 
-        The "high" test, and the live reading that confirms it, leave out the load_exclude_energy loads: a high status
-        sets a floor on a forecast that leaves them out. The "low" test, which the car check reads, keeps the measured
-        load (see Fetch.load_last_period_exclude()).
+        The "high" test leaves out the load_exclude_energy loads: a high status sets a floor on a forecast that leaves
+        them out. The live reading that confirms it is only a check against a counter step, and is an instant, not
+        a 5-minute average like the excluded share, so it is compared as measured. The "low" test, which the car
+        check reads, keeps the measured load (see Fetch.load_last_period_exclude()).
         """
         threshold_battery = self.battery_rate_max_discharge * MINUTE_WATT / 1000
         load_for_forecast = self.load_last_period - self.load_last_period_excluded
         if load_for_forecast >= threshold_battery:
             _, live_load = self.dynamic_load_car_live_load()
-            if live_load is not None and live_load - self.load_last_period_excluded < threshold_battery * 0.9:
-                self.log(
-                    "Dynamic load last period {:.2f}kW{} is high but live load {:.2f}kW does not confirm it".format(load_for_forecast, " (less load_exclude_energy)" if self.load_last_period_excluded > 0 else "", live_load - self.load_last_period_excluded)
-                )
+            if live_load is not None and live_load < threshold_battery * 0.9:
+                self.log("Dynamic load last period {:.2f}kW{} is high but live load {:.2f}kW does not confirm it".format(load_for_forecast, " (less load_exclude_energy)" if self.load_last_period_excluded > 0 else "", live_load))
                 return previous if previous in ("low", "baseline") else "baseline"
             return "high"
         if (self.load_last_period < (threshold_battery * 0.9)) and (self.load_last_period < self.dynamic_load_car_low_kw()):
