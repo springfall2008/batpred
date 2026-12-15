@@ -602,6 +602,67 @@ def _test_saving_plan_true_cost(my_predbat):
     return failed
 
 
+def _test_saving_review_round2(my_predbat):
+    """
+    Second PR review (#2090): the credit added back to a priced plan's metric is blended across the PV scenarios as
+    compute_metric() blends the metric; and saving_display_begin() runs no prediction when there is no event.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    start = "2026-12-04T13:00:00+00:00"
+    candidates = {datetime(2026, 12, 4, 13, tzinfo=timezone.utc)}
+    credit_by_scenario = {False: 150.0, 1: 100.0, 2: 200.0}
+    ran = []
+
+    def fake_run_prediction(charge_limit, charge_window, export_window, export_limits, pv_scenario, *args, **kwargs):
+        """Record which scenario ran, so value_saving_sessions() can answer for it."""
+        ran.append(pv_scenario)
+
+    def fake_value_saving_sessions(import_kwh_time, export_kwh_time):
+        """The session's credit in the scenario last run."""
+        credit = credit_by_scenario[ran[-1]]
+        return [{"start": start, "expected_reward_pence": 60.0, "plan_assumed_pence": credit, "plan_assumed_remaining_pence": credit}]
+
+    patched = {
+        "run_prediction_metric": lambda *args, **kwargs: (1000.0, 0, 0, 0, 0, 0, 0, 0),
+        "run_prediction": fake_run_prediction,
+        "value_saving_sessions": fake_value_saving_sessions,
+    }
+    saved = (my_predbat.pv_metric10_weight, my_predbat.pv_metric90_weight, my_predbat.octopus_saving_slots, my_predbat.saving_baseline, my_predbat.saving_display_saved)
+    real_get_arg = my_predbat.get_arg
+    try:
+        for name, func in patched.items():
+            setattr(my_predbat, name, func)
+        my_predbat.pv_metric10_weight, my_predbat.pv_metric90_weight = 0.15, 0.1
+        cost, _ = my_predbat.saving_plan_true_cost(True, candidates)
+        expected = 1000.0 + 0.75 * 150 + 0.15 * 100 + 0.1 * 200 - 60
+        failed |= _check(abs(cost - expected) < 1e-6, "priced: the credit added back should be blended like the metric, expected {} got {}".format(expected, cost))
+        failed |= _check(ran == [1, 2, False], "the nominal scenario should run last, got {}".format(ran))
+        ran.clear()
+        cost, _ = my_predbat.saving_plan_true_cost(False, candidates)
+        failed |= _check(cost == 1000.0 - 60 and ran == [False], "unpriced: no credit to add back, so only the nominal run, got {} {}".format(cost, ran))
+        ran.clear()
+        my_predbat.pv_metric90_weight = 0.0
+        cost, _ = my_predbat.saving_plan_true_cost(True, candidates)
+        failed |= _check(abs(cost - (1000.0 + 0.85 * 150 + 0.15 * 100 - 60)) < 1e-6 and ran == [1, False], "PV90 off: only PV10 is blended in, got {} {}".format(cost, ran))
+
+        # No event: saving_display_begin() has nothing to adjust, so it runs no prediction
+        ran.clear()
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_display_saved = None
+        my_predbat.octopus_saving_slots = []
+        my_predbat.saving_display_begin()
+        failed |= _check(ran == [] and my_predbat.saving_display_saved is None, "with no event no prediction should run, got {}".format(ran))
+    finally:
+        for name in patched:
+            my_predbat.__dict__.pop(name, None)
+        my_predbat.__dict__.pop("get_arg", None)
+        my_predbat.pv_metric10_weight, my_predbat.pv_metric90_weight, my_predbat.octopus_saving_slots, my_predbat.saving_baseline, my_predbat.saving_display_saved = saved
+    return failed
+
+
 def _test_saving_plan_end_to_end(my_predbat):
     """
     choose_saving_session_plan() on a real plan (#2090): a 17:00-18:00 session priced at 100p on the committed template,
@@ -1010,6 +1071,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_session_under_way,
         _test_saving_sessions_configured,
         _test_saving_review_fixes,
+        _test_saving_review_round2,
     ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))

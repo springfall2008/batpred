@@ -35,6 +35,8 @@ from const import (
     OCTOPUS_STATES_NOT_DISPATCHING,
     OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES,
     PREDICT_STEP,
+    PV_SCENARIO_PV10,
+    PV_SCENARIO_PV90,
     DYNAMIC_LOAD_CAR_START_MINUTES,
     OCTOPUS_API_URL,
     OCTOPUS_BACKEND_API_URL,
@@ -6754,6 +6756,9 @@ class Octopus:
             return
         if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None:
             return
+        # Without an event saving_display_rates() has nothing to adjust, so skip the prediction it would be given
+        if not self.rate_import or not self.octopus_saving_slots:
+            return
         self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
         rate_import, rate_export = self.saving_display_rates(self.import_kwh_time_saving, self.export_kwh_time_saving)
         if rate_import is None:
@@ -6802,8 +6807,21 @@ class Octopus:
         The plan's metric, plus what the rates credited the candidate sessions with from now on when they were priced in
         (Octopus pays nothing for net import above the baseline), less the reward Octopus would pay on the plan's
         predicted net import. Returns (cost in pence, the session values), or (None, None) when a candidate has no reward.
+
+        The metric blends the nominal, PV10 and PV90 scenarios (compute_metric()), each with the session credit priced into
+        its own rates, so the credit added back is the same blend of each scenario's credit. The reward is the nominal one.
         """
         metric = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
+        weight_nominal, weight10, weight90 = self.saving_metric_weights()
+        scenario_credits = []
+        if priced:
+            # The other scenarios first, so the nominal run below is the last and leaves its state behind, as in run_prediction_metric()
+            for scenario, weight in ((PV_SCENARIO_PV10, weight10), (PV_SCENARIO_PV90, weight90)):
+                if weight <= 0:
+                    continue
+                self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, scenario, end_record=self.end_record, save="saving")
+                credits = {value["start"]: value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"]) for value in self.value_saving_sessions(self.import_kwh_time_saving, self.export_kwh_time_saving)}
+                scenario_credits.append((weight, credits))
         self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
         values = [value for value in self.value_saving_sessions(self.import_kwh_time_saving, self.export_kwh_time_saving) if str2time(value["start"]) in candidates]
         cost = metric
@@ -6813,8 +6831,22 @@ class Octopus:
             cost -= value["expected_reward_pence"]
             if priced:
                 # Only what the metric still includes: credit for half hours (or minutes) already over is not in it
-                cost += value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"])
+                credit = value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"])
+                blended = weight_nominal * credit
+                for weight, credits in scenario_credits:
+                    blended += weight * credits.get(value["start"], credit)
+                cost += blended
         return cost, values
+
+    def saving_metric_weights(self):
+        """The weights compute_metric() blends the nominal, PV10 and PV90 scenarios with, as (nominal, pv10, pv90); PV90 is 0 when it is not simulated."""
+        weight10 = self.pv_metric10_weight
+        weight90 = self.pv_metric90_weight if self.pv_metric90_weight > 0 else 0.0
+        weight_total = weight10 + weight90
+        if weight_total > 1.0:
+            weight10 = weight10 / weight_total
+            weight90 = weight90 / weight_total
+        return 1.0 - weight10 - weight90, weight10, weight90
 
     def saving_rate_deltas(self, candidates):
         """The amount each candidate session adds to the import and export rates, by minute, as load_saving_slot() prices it."""
