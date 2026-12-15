@@ -220,8 +220,9 @@ class DummyInverter:
         self.count_register_writes = 0
         self.reserve = 0
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.isCharging = isCharging
         self.isExporting = isExporting
 
@@ -236,11 +237,13 @@ class TestHAInterface:
         self.service_store = []
         self.service_store_fail = set()
         self.db_primary = False
+        self.states_refresh_pending = False
         # Set by create_predbat() so set_state_external() can route a CONFIG_ITEMS entity's
         # change through the real switch/input_number/select service simulation, the same way
         # HAInterface.set_state_external() does. None for the handful of narrower component
         # tests that build a TestHAInterface() directly without a base to wire it to.
         self.base = None
+        self.delete_state_calls = []
 
     def get_service_store(self):
         stored_service = self.service_store
@@ -333,6 +336,12 @@ class TestHAInterface:
                 print("Warn: Service for entity {} not a switch".format(entity_id))
             elif entity_id in self.dummy_items:
                 self.dummy_items[entity_id] = "off"
+        elif service in ["input_boolean/turn_on", "input_boolean/turn_off"]:
+            entity_id = kwargs.get("entity_id", None)
+            if not entity_id.startswith("input_boolean."):
+                print("Warn: Service for entity {} not an input_boolean".format(entity_id))
+            elif entity_id in self.dummy_items:
+                self.dummy_items[entity_id] = "on" if service.endswith("turn_on") else "off"
         elif service == "select/select_option":
             entity_id = kwargs.get("entity_id", None)
             if not entity_id.startswith("select."):
@@ -402,6 +411,13 @@ class TestHAInterface:
                 return
         self.set_state(entity_id, state, attributes)
 
+    def delete_state(self, entity_id):
+        """Delete a state from the test HA state store."""
+        entity_id = entity_id.lower()
+        self.delete_state_calls.append(entity_id)
+        self.dummy_items.pop(entity_id, None)
+        return True
+
     def get_history(self, entity_id, now=None, days=30):
         # print("Getting history for {}".format(entity_id))
         if entity_id == "predbat.status":
@@ -416,6 +432,8 @@ class TestInverter:
     def __init__(self):
         self.id = 0
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
 
     def refresh_config(self, quiet=False):
         """
@@ -711,6 +729,8 @@ def reset_inverter(my_predbat):
     my_predbat.battery_loss_discharge = 1.0
     my_predbat.inverter_hybrid = False
     my_predbat.inverter_support_feedin_first = False
+    my_predbat.inverter_reserve_full_only_above_80 = False
+    my_predbat.min_export_minutes = 5
     my_predbat.battery_charge_power_curve = {}
     my_predbat.battery_discharge_power_curve = {}
     my_predbat.battery_rate_max_scaling = 1.0

@@ -180,6 +180,12 @@ def test_annual_results(my_predbat):
         print("  ERROR: expected the degraded month's total to be the survivor's figure times the full 31 days ({}), got {} (original-weight total would have been {})".format(expected_reweighted, totals["no_pvbat"]["cost_p"], wrong_if_unweighted))
         failed = True
 
+    print("Test: _reweight_survivors returns an empty survivor list untouched, rather than dividing by zero")
+    predictor = make_predictor()
+    if predictor._reweight_survivors([], days_in_month=31) != []:
+        print("  ERROR: an empty survivor list should reweight to an empty list")
+        failed = True
+
     print("Test: average_rate")
     full_rates = {0: 10.0, 1: 20.0, 2: 30.0}
     if average_rate(full_rates, 3) != 20.0:
@@ -264,6 +270,17 @@ def test_annual_results(my_predbat):
     caveat = AnnualPredictor._p10_fallback_caveat({3, 9}, list(range(1, 13)), 0.7)
     if caveat is None or "Months [3, 9]" not in caveat:
         print("  ERROR: expected months 3 and 9 named unchanged for a full-year request, got {!r}".format(caveat))
+        failed = True
+
+    print("Test: _baseline_fallback_caveat names the affected months sorted, and returns None for none")
+    # The same helper feeds both run() paths (single tariff and sweep); pin its message
+    # contract here so a wording change is caught once, not twice.
+    caveat = AnnualPredictor._baseline_fallback_caveat({6, 3})
+    if caveat is None or "month(s) [3, 6]" not in caveat or "main tariff" not in caveat:
+        print("  ERROR: expected the caveat to name months 3 and 6 sorted, got {!r}".format(caveat))
+        failed = True
+    if AnnualPredictor._baseline_fallback_caveat(set()) is not None:
+        print("  ERROR: expected no caveat when no month fell back")
         failed = True
 
     print("Test: the annual block carries a cost breakdown")
