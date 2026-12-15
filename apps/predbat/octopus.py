@@ -1996,7 +1996,16 @@ class OctopusAPI(ComponentBase):
         Automatic configuration of entities
         """
         self.log("OctopusAPI: Automatic configuration of entities")
+        previous_tariff_keys = self.automatic_config_tariff_keys or set()
         self.automatic_config_tariff_keys = set(tariffs)
+        # An export or gas agreement that has ended drops out of the tariffs, and its rates sensor is no longer
+        # published, so clear its setting - otherwise the plan keeps replicating its last rates until a restart (GH#6493).
+        # Only clear what is still this component's own wiring. Import is left alone: without it there is no plan.
+        for tariff in sorted({"export", "gas"} & (previous_tariff_keys - self.automatic_config_tariff_keys)):
+            arg = "metric_octopus_{}".format(tariff)
+            if self.get_arg(arg, default=None, indirect=False) == self.get_entity_name("sensor", tariff + "_rates"):
+                self.log("OctopusAPI: The {} tariff has ended, clearing {}".format(tariff, arg))
+                self.set_arg(arg, None)
         self.set_arg("octopus_saving_session", self.get_entity_name("binary_sensor", "saving_session"))
         self.set_arg("octopus_saving_session_join", self.get_entity_name("select", "saving_session_join"))
         self.set_arg("octopus_free_electricity", self.get_entity_name("sensor", "free_electricity"))
