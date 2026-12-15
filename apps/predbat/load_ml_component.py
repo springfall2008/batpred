@@ -24,7 +24,7 @@ import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
 from utils import get_now_from_cumulative, dp2, dp4, minute_data
-from load_predictor import LoadPredictor, MODEL_VERSION
+from load_predictor import LoadPredictor, MODEL_VERSION, printable_text
 from const import TIME_FORMAT, PREDICT_STEP
 import json
 import traceback
@@ -129,6 +129,8 @@ class LoadMLComponent(ComponentBase):
         # Model and database file paths
         self.model_filepath = None
         self.database_filepath = None
+        self.model_filepath_p = None
+        self.database_filepath_p = None
 
         # Validate configuration
         if self.ml_enable and not self.ml_load_sensor:
@@ -146,13 +148,17 @@ class LoadMLComponent(ComponentBase):
         if self.config_root:
             self.model_filepath = os.path.join(self.config_root, "predbat_ml_model.npz")
             self.database_filepath = os.path.join(self.config_root, "predbat_ml_history.npz")
+            self.model_filepath_p = os.path.join(self.config_root_p, "predbat_ml_model.npz")
+            self.database_filepath_p = os.path.join(self.config_root_p, "predbat_ml_history.npz")
         else:
             self.model_filepath = None
             self.database_filepath = None
+            self.model_filepath_p = None
+            self.database_filepath_p = None
 
         # Try to load existing model
         if self.model_filepath and os.path.exists(self.model_filepath):
-            load_success = self.predictor.load(self.model_filepath)
+            load_success = self.predictor.load(self.model_filepath, self.model_filepath_p)
             if load_success:
                 self.log("ML Component: Loaded existing model")
                 # Until it next trains the model only predicts: keep the float16 copy and free the rest, which train() reloads from the file
@@ -862,7 +868,7 @@ class LoadMLComponent(ComponentBase):
                         await self.save_database_history()
 
             except Exception:
-                self.log("Error: ML Component: Failed during ML work: {}".format(traceback.format_exc()))
+                self.log("Error: ML Component: Failed during ML work: {}".format(printable_text(traceback.format_exc(), self.database_filepath, self.database_filepath_p)))
             finally:
                 self.load_ml_calculating = False
         else:
@@ -929,7 +935,7 @@ class LoadMLComponent(ComponentBase):
             export_rate=dict_to_array(self.export_rates_data),
         )
         np.savez_compressed(self.database_filepath, **save_kwargs)
-        self.log("ML Component: Saved {} steps ({} days) of history to {}".format(total_steps, self.load_data_age_days, self.database_filepath))
+        self.log("ML Component: Saved {} steps ({} days) of history to {}".format(total_steps, self.load_data_age_days, self.database_filepath_p))
 
     async def load_database_history(self):
         """Load and time-shift historical channel data from the compressed binary database.
@@ -1004,7 +1010,7 @@ class LoadMLComponent(ComponentBase):
                 self.log("ML Component: Loaded database history: {} load points, {:.1f}h elapsed since save, age {:.1f} days (shift will be applied on next fetch)".format(len(self.load_data), elapsed_minutes / 60.0, self.load_data_age_days))
 
         except Exception as e:
-            self.log("Warn: ML Component: Failed to load database history: {} - {}".format(e, traceback.format_exc()))
+            self.log("Warn: ML Component: Failed to load database history: {}".format(printable_text("{} - {}".format(e, traceback.format_exc()), self.database_filepath, self.database_filepath_p)))
             # Reset any partial state
             self.load_data = None
             self.pv_data = None
@@ -1100,7 +1106,7 @@ class LoadMLComponent(ComponentBase):
                     self.log("Warn: ML Component: Validation MAE ({:.4f}) exceeds threshold ({:.4f})".format(val_mae, self.ml_validation_threshold))
 
                 # Save model (fast - no lock needed), then free the training state until the next training reloads it from the file
-                if self.model_filepath and self.predictor.save(self.model_filepath):
+                if self.model_filepath and self.predictor.save(self.model_filepath, self.model_filepath_p):
                     self.predictor.release_training_state()
             else:
                 self.log("Warn: ML Component: Training failed")
