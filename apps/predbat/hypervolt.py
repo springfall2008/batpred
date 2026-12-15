@@ -905,6 +905,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.explicit_car_hand_back = set()
         self.listed_charger_ids = set()
         self.explicit_car_bound_at = None
+        self.explicit_car_version = None
         self.explicit_car_error = None
         # The control switch is saved by save_control_state(), alongside the released list
         self.charger_control_setup("hypervolt", "Hypervolt", control=self.hypervolt_control, switch_prefix="hypervolt", control_setting="hypervolt_control")
@@ -1174,12 +1175,20 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         owned[arg] = value[assignment[0]]
                 self.set_arg(arg, value)
             self.explicit_car_bound_at = now
+            if hasattr(self.base, "charger_binding_version"):
+                self.base.charger_binding_version += 1
+                self.explicit_car_version = self.base.charger_binding_version
             self.charger_control_windows.clear()
             self.request_replan("Hypervolt assigned to car {}".format(assignment[0]))
-        # A restored plan predates the binding. The calculation's rounded timestamp must move
-        # strictly past the binding time so an in-flight calculation cannot enable the charger.
         updated = getattr(self.base, "plan_last_updated", None)
-        return bool(updated and updated > self.explicit_car_bound_at and self.base.plan_valid and not self.prediction_in_progress())
+        if not updated or not self.base.plan_valid or self.prediction_in_progress():
+            return False
+        # The five-minute timestamp can predate the wiring even for a new calculation.
+        # Only a completed calculation that read this binding can authorise it.
+        if self.explicit_car_version is not None:
+            return self.explicit_car_version == self.base.charger_binding_version == self.base.planned_charger_binding_version
+        # Standalone hosts without binding tracking still need a strictly newer stamp.
+        return updated > self.explicit_car_bound_at
 
     async def refresh_charger_list(self, seconds, first):
         """Read the account's chargers on the first run and every CHARGER_LIST_SECONDS, connecting any new one."""

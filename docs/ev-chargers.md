@@ -203,6 +203,10 @@ An explicit assignment requires one Hypervolt on the account and an unclaimed ca
 
 With `hypervolt_car_index` set, **read-only mode sends no charger commands**. This includes manual switch, current and mode changes through Predbat. Those requests are discarded. An existing pause or export hold can remain in place until writes are enabled and a safe release is possible. Read-only mode will not stop a charge already in progress.
 
+After an initial assignment, a restart or a change of binding, Predbat requests a new plan. Only a calculation that started with the current binding can enable planned charging. This also applies when the previous and new plans display the same five-minute timestamp.
+
+With an idle planner and healthy components, allow up to 15 seconds for the planning callback and up to 60 seconds after calculation for the next Hypervolt control check. Add the time spent calculating and running the components. This is independent of `calculate_plan_every`. A busy planner, failed calculation, stale telemetry or an unresolved conflict can delay control further. A stop request does not confirm that charging has stopped.
+
 If a stop times out, Predbat keeps its record across restarts. After a temporary conflict clears, the same charger can retry a due stop once a fresh plan is available. If a plan becomes invalid, Predbat can still stop a session it was controlling at the end of the last accepted window. It cannot start a new session from that cached plan.
 
 Keep the EDF dispatch sensor assigned to Car 0. Enable smart charging for Car 1 and set its maximum price, target and ready time as usual. Predbat can then plan Car 1 into eligible discounted windows, including EDF dispatch windows where the tariff applies to the household. Check with EDF that charging the second car during a dispatch receives that price.

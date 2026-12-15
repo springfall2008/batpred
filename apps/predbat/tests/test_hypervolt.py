@@ -2206,6 +2206,91 @@ def _explicit_pending_stop():
     return component, charger, store, now
 
 
+def test_explicit_rebind_plan_lifecycle():
+    """Replan after a timed-out stop even when the new plan rounds down to before the binding."""
+    from tests.test_infra import prime_flat_prediction, reset_inverter, reset_rates
+    from unit_test import create_predbat
+
+    component, charger, _, now = _explicit_pending_stop()
+    base = create_predbat()
+    reset_inverter(base)
+    # Use the real scheduler and planner, with the same in-memory entities and ledger as the timed-out stop.
+    base.args.update(component.base.args)
+    base.args.update(threads=0, set_read_only=False, timezone="Europe/London")
+    base.get_state_wrapper = component.base.get_state_wrapper
+    base.set_state_wrapper = component.base.set_state_wrapper
+    base.components = component.base.components
+    component.base = base
+    base.calculate_plan_every = 30
+    base.calculate_best = True
+    base.prediction_kernel_enable = False
+    base.calculate_savings = False
+    base.ha_interface.websocket_active = True
+    base.ha_interface.states_refresh_pending = False
+    base.ha_interface.update_states = MagicMock()
+    base.prediction_started = base.update_pending = False
+    update_time = base.update_time
+    base.update_time = lambda now=None: update_time(now=clock, print=False)
+    for name in (
+        "check_entity_refresh validate_config_check_retry dynamic_load_car_poll car_charging_now_poll octopus_cap_poll "
+        "load_user_config validate_config_schedule_retry validate_config create_entity_list expose_config save_current_config "
+        "download_predbat_releases fetch_config_options check_export_more_solar_effective log_replay_state log_replay_inverter "
+        "save_plan_if_changed publish_rate_and_threshold publish_rate_overrides _post_run_bookkeeping"
+    ).split():
+        setattr(base, name, MagicMock(return_value=None))
+    base.fetch_inverter_data = lambda: True
+    base.dynamic_load = lambda: False
+    base.execute_once = lambda **kwargs: ("Simulation", "")
+
+    def inputs():
+        reset_rates(base, 30, 5)
+        prime_flat_prediction(base)
+        base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_OUTSIDE})
+        return False
+
+    base.fetch_sensor_data = inputs
+    clock = now + datetime.timedelta(minutes=2, seconds=5)
+    base.args.pop("octopus_intelligent_slot")
+    _tick_at(component, clock)
+    assert base.update_pending and not _requests(component)
+    clock += datetime.timedelta(seconds=10)
+    base.update_time_loop({})
+    assert base.plan_valid and base.plan_last_updated < component.explicit_car_bound_at
+    _tick_at(component, clock + datetime.timedelta(seconds=50))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    assert not base.update_pending
+
+    # A second conflict after inputs were read must invalidate even a successfully completed calculation.
+    component.transport.calls.clear()
+    apply_snapshot(charger, {"release_state": "released"})
+    clock = now + datetime.timedelta(minutes=5)
+    base.update_pending = True
+
+    def rebind_during_save():
+        _set_supplier_dispatch(component, 1, clock, clock + datetime.timedelta(minutes=10), active=False)
+        _tick_at(component, clock)
+        base.args.pop("octopus_intelligent_slot")
+        _tick_at(component, clock)
+
+    base.save_plan_if_changed.side_effect = rebind_during_save
+    base.update_time_loop({})
+    assert base.update_pending and base.plan_valid and base.plan_last_updated == component.explicit_car_bound_at
+    assert not component.configure_explicit_car(clock) and not _requests(component)
+    # A scheduled callback can consume update_pending first. It must also recompute, once.
+    base.save_plan_if_changed.side_effect = None
+    clock += datetime.timedelta(seconds=15)
+    with patch.object(base, "calculate_plan", wraps=base.calculate_plan) as calculate:
+        base.run_time_loop({})
+        calculate.assert_called_once_with(recompute=True)
+        _tick_at(component, clock)
+        assert component.charger_control_windows and not _requests(component)
+        assert not component.pending_stops and component.released_by_predbat == {V3_ID}
+        assert not base.update_pending
+        calculate.reset_mock()
+        base.run_time_loop({})
+        calculate.assert_called_once_with(recompute=False)
+
+
 def test_pending_stop_rebind():
     """Only a fresh plan for the same charger can retry an unanswered stop after a conflict."""
     component, charger, store, now = _explicit_pending_stop()
@@ -3666,6 +3751,7 @@ def test_hypervolt(my_predbat=None):
     test_supplier_export_hand_back_respects_cancellation()
     test_supplier_export_hand_back_respects_restored_deadline()
     test_supplier_hand_back_defers_after_car_index_changes()
+    test_explicit_rebind_plan_lifecycle()
     test_pending_stop_rebind()
     test_pending_stop_late_snapshot()
     test_pending_stop_replacement()
