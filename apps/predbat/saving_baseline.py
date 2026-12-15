@@ -30,6 +30,7 @@ import history (60 days, about 30 KB) from the import_today/export_today history
 Validated against two households' meter data and awarded Octopoints on issue #2090.
 """
 
+import bisect
 from datetime import date, timedelta
 
 from const import TIME_FORMAT
@@ -175,6 +176,49 @@ def predicted_session_net(import_series, export_series, start_utc, slots, now_ut
                 exported += max(0.0, export_cumulative.get(0, 0.0) - export_cumulative.get(minutes_in, 0.0))
         result.append(round(imported - exported, 4))
     return result
+
+
+def session_credit_pence(import_series, export_series, start_utc, slots, now_utc, rate_pence, import_share=None, export_share=None, step_minutes=5):
+    """
+    The credit the plan's metric gives a session from now on, in whole pence, when the session is priced into the rates.
+
+    The session rate is added to each import and export minute it is in force for, so the plan credits rate_pence per kWh
+    exported and charges it per kWh imported. import_share/export_share(block_start_utc, minutes) give the fraction of a
+    block's minutes whose rate still carries the session's (a rate override replaces it); None means all of them. With
+    every minute carrying it this is assumed_session_value_pence() of the plan's net import from now on.
+    """
+    if rate_pence is None:
+        return 0
+    points = {}
+    for name, series in (("import", import_series), ("export", export_series)):
+        parsed = []
+        for stamp, value in (series or {}).items():
+            try:
+                parsed.append((strptime_aware(stamp, TIME_FORMAT), value))
+            except (ValueError, TypeError):
+                continue
+        parsed.sort(key=lambda point: point[0])
+        points[name] = ([at for at, _ in parsed], [value for _, value in parsed])
+
+    def total_at(name, when):
+        """The running total at when: the value at the latest stamp at or before it, as running_total_at()."""
+        times, values = points[name]
+        index = bisect.bisect_right(times, when)
+        return values[index - 1] if index else 0.0
+
+    end = start_utc + timedelta(minutes=30 * slots)
+    when = max(start_utc, now_utc)
+    imported, exported = total_at("import", when), total_at("export", when)
+    credit = 0.0
+    while when < end:
+        block_end = min(when + timedelta(minutes=step_minutes), end)
+        minutes = max(1, int((block_end - when).total_seconds() // 60))
+        imported_next, exported_next = total_at("import", block_end), total_at("export", block_end)
+        share_import = import_share(when, minutes) if import_share else 1.0
+        share_export = export_share(when, minutes) if export_share else 1.0
+        credit += rate_pence * ((exported_next - exported) * share_export - (imported_next - imported) * share_import)
+        imported, exported, when = imported_next, exported_next, block_end
+    return int(round(credit))
 
 
 def assumed_session_value_pence(actual, rate_pence):

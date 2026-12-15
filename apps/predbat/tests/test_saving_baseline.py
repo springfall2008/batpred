@@ -7,7 +7,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 
 from const import TIME_FORMAT
-from saving_baseline import SLOTS_PER_DAY, SavingBaseline, assumed_session_value_pence, easter_sunday, expected_reward_pence, is_non_working_day, localize, predicted_session_net, running_total_at, uk_bank_holidays
+from saving_baseline import SLOTS_PER_DAY, SavingBaseline, assumed_session_value_pence, easter_sunday, expected_reward_pence, is_non_working_day, localize, predicted_session_net, running_total_at, session_credit_pence, uk_bank_holidays
 
 try:
     import pytz
@@ -294,6 +294,7 @@ def _test_predbat_update(my_predbat):
             "saving_session_rewards",
             "import_kwh_time_best",
             "export_kwh_time_best",
+            "rate_export_max",
         )
     }
     had_arg = "octopus_saving_session" in my_predbat.args
@@ -347,6 +348,8 @@ def _test_predbat_update(my_predbat):
 
             # The plan exports 4 kWh in each half hour of the session; with the -1.5 baseline that beats it by 2.5 kWh each
             if sessions and sessions[0]["baseline"] is not None:
+                # An export tariff, so the plan's rates credit the session on export
+                my_predbat.rate_export_max = 15.0
                 start_utc = start.astimezone(timezone.utc)
                 minutes_to_end = int((start_utc + timedelta(hours=1) - my_predbat.now_utc).total_seconds() // 60) + 10
                 my_predbat.import_kwh_time_best = _plan_series(my_predbat.now_utc, lambda at: 0.0, minutes_to_end)
@@ -747,6 +750,82 @@ def _test_saving_review_round3(my_predbat):
     return failed
 
 
+def _test_saving_review_round4(my_predbat):
+    """
+    Fourth PR review (#2090): a rate override or manual rate replaces a saving session's rate in its minutes (an
+    incremental one adds to it), so those minutes keep the user's rate when published, get no session rate added or
+    taken away in the plan compared, and earn the plan no session credit to add back.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = ("rate_import", "rate_export", "rate_export_max", "rate_import_replicated", "rate_export_replicated", "octopus_saving_slots", "saving_plan_unpriced", "saving_baseline", "saving_session_baselines", "now_utc", "import_today", "export_today", "load_scaling_dynamic")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    real_get_arg = my_predbat.get_arg
+    try:
+        now_utc = my_predbat.midnight_utc + timedelta(hours=15)
+        start_utc = my_predbat.midnight_utc + timedelta(hours=17)
+        first = 17 * 60
+        my_predbat.now_utc = now_utc
+        my_predbat.import_today, my_predbat.export_today = {}, {}
+        my_predbat.rate_export_max = 15.0
+        # The plan exports 3 kWh and imports 0.5 kWh in each half hour of a 17:00-18:00 event
+        in_event = lambda at: start_utc <= at < start_utc + timedelta(hours=1)
+        series_import = _plan_series(now_utc, lambda at: 0.5 / 6 if in_event(at) else 0.0, 4 * 60)
+        series_export = _plan_series(now_utc, lambda at: 3.0 / 6 if in_event(at) else 0.0, 4 * 60)
+
+        # With every minute carrying the event rate, the credit is the rate on the plan's net export, as before
+        net = predicted_session_net(series_import, series_export, start_utc, 2, now_utc)
+        failed |= _check(session_credit_pence(series_import, series_export, start_utc, 2, now_utc, 10.0) == assumed_session_value_pence(net, 10.0) == 50, "with no override the credit should be the rate on net export (50p)")
+        # With the import rate overridden throughout, only the export is credited
+        failed |= _check(session_credit_pence(series_import, series_export, start_utc, 2, now_utc, 10.0, import_share=lambda when, minutes: 0.0) == 60, "with import overridden only the 6 kWh export should be credited")
+
+        # Tags: a fixed or manual override replaces the rate, an incremental one adds to it
+        my_predbat.rate_import_replicated = {first + minute: "user" for minute in range(30)}
+        my_predbat.rate_import_replicated.update({first + 30 + minute: "increment" for minute in range(30)})
+        my_predbat.rate_export_replicated = {first + minute: "manual" for minute in range(15)}
+        failed |= _check(my_predbat.saving_rate_overridden(first) and not my_predbat.saving_rate_overridden(first + 30), "user replaces the event rate, increment does not")
+        failed |= _check(my_predbat.saving_rate_overridden(first, export=True) and not my_predbat.saving_rate_overridden(first + 20, export=True), "a manual export rate replaces the event rate")
+        failed |= _check(my_predbat.saving_rate_share(start_utc, 30, export=True) == 0.5, "half the first export half hour carries the event rate")
+        my_predbat.rate_export_max = 0.0
+        failed |= _check(my_predbat.saving_rate_share(start_utc + timedelta(minutes=30), 30, export=True) == 0.0, "without an export tariff no export minute carries the event rate")
+        my_predbat.rate_export_max = 15.0
+
+        # The plan's credit leaves out the overridden minutes: import only charged in the second half hour, export credited
+        # for 15 minutes of the first and all of the second
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_session_baselines = [{"start": start_utc.isoformat(), "end": (start_utc + timedelta(hours=1)).isoformat(), "joined": True, "octopoints_per_kwh": 80, "baseline": [-1.0, -1.0]}]
+        values = my_predbat.value_saving_sessions(series_import, series_export)
+        expected = int(round(10.0 * (1.5 + 3.0 - 0.5)))
+        failed |= _check(values and values[0]["plan_assumed_remaining_pence"] == expected, "the credit should leave out the overridden minutes, expected {} got {}".format(expected, values and values[0]["plan_assumed_remaining_pence"]))
+
+        # The compared plan neither adds nor takes away the event rate in an overridden minute
+        my_predbat.rate_import = {minute: 50.0 for minute in range(0, 2 * 1440)}
+        my_predbat.rate_export = {minute: 15.0 for minute in range(0, 2 * 1440)}
+        my_predbat.octopus_saving_slots = [{"start": start_utc.isoformat(), "end": (start_utc + timedelta(hours=1)).isoformat(), "rate": 10.0, "state": False}]
+        delta_import, delta_export = my_predbat.saving_rate_deltas({start_utc})
+        failed |= _check(delta_import[first] == 0.0 and delta_import[first + 30] == 10.0, "the overridden import minute should get no event rate, got {} {}".format(delta_import[first], delta_import[first + 30]))
+        failed |= _check(delta_export[first] == 0.0 and delta_export[first + 20] == 10.0, "the overridden export minute should get no event rate, got {} {}".format(delta_export[first], delta_export[first + 20]))
+
+        # Published rates: an overridden minute keeps the user's rate
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.saving_plan_unpriced = set()
+        my_predbat.saving_baseline.baseline_for = lambda start_local, slots: ([-1.0, -1.0], {"days_used": 10})
+        display_import, display_export = my_predbat.saving_display_rates(series_import, series_export)
+        failed |= _check(display_import is not None and display_import[first] == 50.0, "an overridden import minute should keep the user's rate, got {}".format(display_import and display_import[first]))
+        failed |= _check(display_import is not None and display_import[first + 30] != 50.0, "an incremental override's minute should still be adjusted")
+        failed |= _check(display_export is not None and display_export[first] == 15.0 and display_export[first + 20] != 15.0, "only the overridden export minutes should keep their rate")
+    finally:
+        my_predbat.__dict__.pop("get_arg", None)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+    return failed
+
+
 def _test_saving_plan_end_to_end(my_predbat):
     """
     choose_saving_session_plan() on a real plan (#2090): a 17:00-18:00 session priced at 100p on the committed template,
@@ -1070,8 +1149,10 @@ def _test_saving_session_under_way(my_predbat):
     failed = False
     if my_predbat is None:
         return failed
-    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "saving_session_baselines", "saving_baseline", "import_today", "export_today")}
+    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "saving_session_baselines", "saving_baseline", "import_today", "export_today", "rate_export_max")}
     try:
+        # An export tariff, so the plan's rates credit the session on export
+        my_predbat.rate_export_max = 15.0
         start_utc = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
         my_predbat.now_utc = start_utc + timedelta(minutes=40)
         my_predbat.saving_session_baselines = [{"start": start_utc.isoformat(), "end": (start_utc + timedelta(hours=1)).isoformat(), "joined": True, "octopoints_per_kwh": 144, "baseline": [-2.0, -2.0]}]
@@ -1157,6 +1238,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_review_fixes,
         _test_saving_review_round2,
         _test_saving_review_round3,
+        _test_saving_review_round4,
     ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))

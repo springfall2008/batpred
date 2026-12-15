@@ -66,7 +66,7 @@ from utils import (
 from component_base import ComponentBase, new_http_session
 from billing import BillingReader, billing_slot_key, saving_session_rate
 import copy
-from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline, assumed_session_value_pence, expected_reward_pence, predicted_session_net
+from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline, assumed_session_value_pence, expected_reward_pence, predicted_session_net, session_credit_pence
 from mock_base import MockBase as SharedMockBase
 import aiohttp
 import hashlib
@@ -99,6 +99,9 @@ SAVING_PLAN_REEVALUATE_MINUTES = 30
 SAVING_PLAN_NET_TOLERANCE_KWH = 0.05
 # Attribute names the sessions on predbat.octopus_event_baseline are published under, where they differ from the in-memory ones
 SAVING_SESSION_PUBLISHED_NAMES = {"baseline": "baseline_kwh", "predicted_net": "predicted_net_kwh"}
+# Rate tags (rate_import_replicated/rate_export_replicated) of a minute whose rate a rate override or manual rate replaced,
+# so a saving session's rate is no longer in it; an incremental override ("increment") adds to it and leaves it in
+SAVING_RATE_REPLACED_TAGS = ("user", "manual")
 SAVING_PLAN_EXTRA_STATE = (
     "rate_import",
     "rate_export",
@@ -6596,9 +6599,21 @@ class Octopus:
             baseline = session.get("baseline")
             turn_up = session.get("event_type") == "TURN_UP"
             reward = expected_reward_pence(baseline, predicted, rate_pence, turn_up=turn_up) if baseline else None
-            assumed = assumed_session_value_pence(predicted, rate_pence)
-            # The plan's metric only covers from now on, so its credit for a session under way is only for what is still to come
-            assumed_remaining = assumed_session_value_pence(predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc), rate_pence)
+            # The plan's metric only covers from now on, so its credit for a session under way is only for what is still to come,
+            # and only in the minutes whose rate still carries the session's (a rate override replaces it)
+            assumed_remaining = session_credit_pence(
+                import_kwh_time,
+                export_kwh_time,
+                start_time,
+                slots,
+                self.now_utc,
+                rate_pence,
+                import_share=lambda when, minutes: self.saving_rate_share(when, minutes),
+                export_share=lambda when, minutes: self.saving_rate_share(when, minutes, export=True),
+            )
+            # The whole session: the half hours already over at the session rate on every kWh, as before, plus what is to come
+            assumed_past = assumed_session_value_pence(predicted, rate_pence) - assumed_session_value_pence(predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc), rate_pence)
+            assumed = assumed_past + assumed_remaining
             if turn_up:
                 # A Power Up's rate is taken off the plan's rates (#6470), so the plan credits it for net import
                 assumed = -assumed
@@ -6746,9 +6761,10 @@ class Octopus:
                     rate_import, rate_export = dict(self.rate_import), dict(self.rate_export)
                 first = int((slot_start - self.midnight_utc).total_seconds() // 60)
                 for minute in range(first, first + 30):
-                    if minute in rate_import:
+                    # A minute a rate override or manual rate replaced has no session rate in it, so it keeps the user's rate
+                    if minute in rate_import and not self.saving_rate_overridden(minute):
                         rate_import[minute] = rate_import[minute] - applied + adjusted
-                    if minute in rate_export and self.rate_export_max > 0:
+                    if minute in rate_export and self.rate_export_max > 0 and not self.saving_rate_overridden(minute, export=True):
                         rate_export[minute] = rate_export[minute] - applied + adjusted
         return rate_import, rate_export
 
@@ -6853,6 +6869,20 @@ class Octopus:
                 cost += blended
         return cost, values
 
+    def saving_rate_overridden(self, minute, export=False):
+        """True when a rate override or manual rate replaced the rate at minute (from midnight_utc), so a saving session's rate is not in it (#2090)."""
+        tags = self.rate_export_replicated if export else self.rate_import_replicated
+        return (tags or {}).get(minute) in SAVING_RATE_REPLACED_TAGS
+
+    def saving_rate_share(self, when_utc, minutes, export=False):
+        """The fraction of the minutes from when_utc whose rate carries a priced-in saving session's, as load_saving_slot() adds it (#2090)."""
+        if export and self.rate_export_max <= 0:
+            # load_saving_slot() leaves the export rates alone without an export tariff
+            return 0.0
+        first = int((when_utc - self.midnight_utc).total_seconds() // 60)
+        carried = sum(1 for minute in range(first, first + minutes) if not self.saving_rate_overridden(minute, export))
+        return carried / minutes if minutes > 0 else 1.0
+
     def saving_rate_deltas(self, candidates):
         """The amount each candidate session adds to the import and export rates, by minute, as load_saving_slot() prices it."""
         slots = [slot for slot in self.octopus_saving_slots if slot.get("start") and str2time(slot["start"]) in candidates]
@@ -6866,6 +6896,13 @@ class Octopus:
                 self.load_saving_slot(slots, delta_export, export=True, rate_replicate={})
         finally:
             self.load_scaling_dynamic = load_scaling_dynamic
+        # A minute a rate override or manual rate replaced has no session rate in it either way, as fetch replaces it again
+        for minute in delta_import:
+            if delta_import[minute] and self.saving_rate_overridden(minute):
+                delta_import[minute] = 0.0
+        for minute in delta_export:
+            if delta_export[minute] and self.saving_rate_overridden(minute, export=True):
+                delta_export[minute] = 0.0
         return delta_import, delta_export
 
     def run_saving_plan_alternative(self, priced_now, candidates):
