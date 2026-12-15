@@ -320,6 +320,18 @@ def _load_last_period(my_predbat, failed):
                 status = my_predbat.dynamic_load_classify()
             failed = _check(failed, status == expected, "live {}kW less 1kW excluded should give {}, got {}".format(live, expected, status))
 
+    # Only car load confirms a car charging: the car energy alone when set, else the house load less the excluded loads
+    my_predbat.load_last_period = 4.0
+    my_predbat.load_last_period_excluded = 3.5
+    my_predbat.car_charging_energy = {}
+    failed = _check(failed, abs(my_predbat.dynamic_load_car_confirm_load() - 0.5) < 1e-9, "without a car sensor, the excluded loads should not count, got {}".format(my_predbat.dynamic_load_car_confirm_load()))
+    my_predbat.car_charging_energy = build_cumulative({minute: 0.6 for minute in range(PREDICT_STEP)}, 40)  # 3kWh in the last period
+    confirm = my_predbat.dynamic_load_car_confirm_load()
+    failed = _check(failed, abs(confirm - 3.0 * 60 / PREDICT_STEP) < 1e-9, "with a car sensor its energy alone should count, got {}".format(confirm))
+    my_predbat.car_charging_energy = build_cumulative({}, 40)
+    failed = _check(failed, my_predbat.dynamic_load_car_confirm_load() == 0, "a car sensor showing nothing should not confirm, however high the house load")
+    my_predbat.car_charging_energy = {}
+
     # The published last-period load is the measured one, with the excluded share as an attribute
     published = {}
     my_predbat.load_last_period = 3.5

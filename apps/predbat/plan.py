@@ -419,6 +419,18 @@ class Plan:
             return "low"
         return "baseline"
 
+    def dynamic_load_car_confirm_load(self):
+        """
+        The load in kW, over the last PREDICT_STEP, that can confirm a car is charging (#6769).
+
+        With car_charging_energy set, that is the car energy alone: the house load also holds a cooker, a hot tub or
+        a heat pump, none of which is a car charging. Without it the house load stands in, less the load_exclude_energy
+        loads the user has said are not a car.
+        """
+        if self.car_charging_energy:
+            return sum(self.get_from_incrementing(self.car_charging_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+        return self.load_last_period - self.load_last_period_excluded
+
     def dynamic_load_car_low_kw(self):
         """
         The load in kW under which no car can be charging: DYNAMIC_LOAD_CAR_LOW_FACTOR of car_charging_threshold.
@@ -945,9 +957,11 @@ class Plan:
                 # hot tub also gives; keeping the cheap rate needs load at the car's own charging rate.
                 # A charge seen to start in this half hour is not one that stopped before it, so that confirms
                 # in the first minutes too - otherwise a dispatch over by then could never confirm (GH#6354)
+                # Only car load confirms (#6769): with car_charging_energy set, its own energy is all that is looked
+                # at; without it, the house load less the loads the user has named as not a car (load_exclude_energy)
                 if car_n in self.dynamic_load_car_sensors or self.dynamic_load_any_car_charging_now():
                     seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES or self.dynamic_load_car_fresh_start(minute, dispatch_end) else None
-                elif self.load_last_period >= self.car_charging_threshold_kw():
+                elif self.dynamic_load_car_confirm_load() >= self.car_charging_threshold_kw():
                     seen_minute = self.minutes_now - 1
                 else:
                     seen_minute = None
