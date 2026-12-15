@@ -6780,6 +6780,10 @@ class Octopus:
             return
         if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None:
             return
+        # Which events are priced in changed after this cycle's rates were built, so the rates don't match it until the next
+        # fetch: publish the planner's rates this once rather than adjust them for events they don't price as assumed
+        if self.saving_plan_force_replan:
+            return
         # Without an event saving_display_rates() has nothing to adjust, so skip the prediction it would be given
         if not self.rate_import or not self.octopus_saving_slots:
             return
@@ -7003,6 +7007,10 @@ class Octopus:
             return
         if not recomputed:
             # Wait for a cycle that optimises the plan afresh, so both plans compared are equally up to date
+            return
+        if self.saving_plan_force_replan:
+            # Which events are priced in changed after this cycle's rates were built (here or earlier in the cycle), so the
+            # plan in force doesn't match it; compare once the next fetch has built the rates for it and replanned
             return
         priced_now = not (self.saving_plan_unpriced & candidates)
         cost_now, values_now = self.saving_plan_true_cost(priced_now, candidates)

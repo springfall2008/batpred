@@ -711,7 +711,8 @@ def _test_saving_review_round3(my_predbat):
         failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a mix of priced and unpriced should be reset to all priced with a replan, got {}".format(my_predbat.saving_plan_unpriced))
         failed |= _check(calls == [] and my_predbat.saving_plan_key is None, "no comparison should run on the mixed rates, got {}".format(calls))
 
-        # Once replanned with both priced in, the comparison runs on a consistent plan
+        # Once the next fetch has built the rates with both priced in (clearing the flag) and replanned, the comparison runs
+        my_predbat.saving_plan_force_replan = False
         my_predbat.choose_saving_session_plan()
         failed |= _check(calls == [True], "the next cycle should compare with both priced in, got {}".format(calls))
 
@@ -720,8 +721,12 @@ def _test_saving_review_round3(my_predbat):
         my_predbat.saving_session_baselines = [session(start_a)]
         my_predbat.saving_plan_unpriced = {start_a, start_old}
         my_predbat.saving_plan_key = None
+        my_predbat.saving_plan_force_replan = False
         my_predbat.choose_saving_session_plan()
-        failed |= _check(my_predbat.saving_plan_unpriced == {start_a} and calls == [False], "a stale session should be dropped and the rest compared unpriced, got {} {}".format(my_predbat.saving_plan_unpriced, calls))
+        failed |= _check(my_predbat.saving_plan_unpriced == {start_a} and calls == [], "a stale session should be dropped, comparing after the next fetch, got {} {}".format(my_predbat.saving_plan_unpriced, calls))
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [False], "after the fetch the rest should be compared unpriced, got {}".format(calls))
 
         # The load scaling applies to a joined Power Down planned without its rate, but its rates are left alone
         slot_a = {"start": start_a.isoformat(), "end": (start_a + timedelta(minutes=30)).isoformat(), "rate": 30.0, "state": False}
@@ -837,6 +842,68 @@ def _test_saving_review_round4(my_predbat):
         failed |= _check(display_export is not None and display_export[first] == 15.0 and display_export[first + 20] != 15.0, "only the overridden export minutes should keep their rate")
     finally:
         my_predbat.__dict__.pop("get_arg", None)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+    return failed
+
+
+def _test_saving_review_round5(my_predbat):
+    """
+    Fifth PR review (#2090): once which events are priced in changes, this cycle's rates no longer match it until the
+    next fetch, so a later plan in the same cycle (the late recompute of an ageing plan) neither publishes adjusted
+    rates nor compares plans; once the next cycle has fetched and replanned, both go ahead.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = ("saving_baseline", "saving_session_baselines", "octopus_saving_slots", "saving_plan_unpriced", "saving_plan_key", "saving_plan_evaluated", "saving_plan_force_replan", "saving_display_saved", "rate_import")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    real_get_arg = my_predbat.get_arg
+    calls = []
+    try:
+        base = my_predbat.now_utc.replace(minute=0, second=0, microsecond=0)
+        start_a, start_b = base + timedelta(hours=3), base + timedelta(hours=5)
+
+        def session(start):
+            """A joined Power Down with a baseline."""
+            return {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "joined": True, "event_type": "TURN_DOWN", "baseline": [-1.0, -1.0]}
+
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_plan_true_cost = lambda priced, candidates: calls.append(("compare", priced)) or (None, None)
+        my_predbat.run_prediction = lambda *args, **kwargs: calls.append(("predict",))
+        my_predbat.octopus_saving_slots = [{"start": start_a.isoformat(), "end": (start_a + timedelta(hours=1)).isoformat(), "rate": 30.0, "state": False}]
+        my_predbat.rate_import = {minute: 25.0 for minute in range(0, 2 * 1440)}
+
+        # A was planned unpriced and B is newly joined: the plan without a recompute resets to all priced, for the next fetch
+        my_predbat.saving_session_baselines = [session(start_a), session(start_b)]
+        my_predbat.saving_plan_unpriced = {start_a}
+        my_predbat.saving_plan_key = (start_a,)
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.update_saving_session_plan(recomputed=False)
+        failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "the mix should be reset to all priced with a replan")
+
+        # The same cycle's late recompute: its rates still price A out, so it neither adjusts the published rates nor compares
+        my_predbat.saving_display_saved = None
+        my_predbat.saving_display_begin()
+        failed |= _check(calls == [] and my_predbat.saving_display_saved is None, "the late recompute should not adjust the published rates, got {}".format(calls))
+        my_predbat.update_saving_session_plan(recomputed=True)
+        failed |= _check(calls == [], "the late recompute should not compare plans on rates that don't match, got {}".format(calls))
+
+        # The next cycle fetches the rates for the new set and clears the flag: now it compares, with both priced in
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.update_saving_session_plan(recomputed=True)
+        failed |= _check(calls == [("compare", True)], "after the fetch the comparison should run with both priced in, got {}".format(calls))
+        calls.clear()
+        my_predbat.saving_display_begin()
+        failed |= _check(calls == [("predict",)], "after the fetch the published rates should be worked out again, got {}".format(calls))
+    finally:
+        for name in ("saving_plan_true_cost", "run_prediction", "get_arg"):
+            my_predbat.__dict__.pop(name, None)
         for name, value in saved.items():
             setattr(my_predbat, name, value)
         my_predbat.args.clear()
@@ -1414,6 +1481,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_review_round2,
         _test_saving_review_round3,
         _test_saving_review_round4,
+        _test_saving_review_round5,
     ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))

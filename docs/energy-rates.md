@@ -306,7 +306,6 @@ Events from the Octopus Energy integration, which only lists Power Down events t
 
 These figures do not change the plan unless you turn on **switch.predbat_octopus_event_baseline** (default Off).  With it On, whenever every joined event in the plan has a baseline, Predbat makes a second plan without the event's rate uplift, and compares the two with each valued at the reward Octopus would really pay for what that plan does during the event. It uses whichever works out cheaper from its next cycle on.
 
-By comparing the with-Power Down event plan and without-Power Down event plan, Predbat will use whichever plan is cheaper from its next cycle on.
 A plan made without the Power Down event can be cheaper - for example when the baseline is a large export that the battery can't beat, and running down the battery would mean that you'd then have to grid import later in the evening.
 
 - A switch between the two plans needs to save at least **input_number.predbat_metric_min_improvement_plan** (default 2p), the same margin any new plan must beat the old one by, so the plan doesn't flip back and forth.
