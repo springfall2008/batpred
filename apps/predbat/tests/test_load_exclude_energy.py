@@ -157,6 +157,16 @@ def _fetch_history(my_predbat, failed):
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
     failed = _check(failed, not any("also in car_charging_energy" in line for line in logs), "separate sensors should not be warned about, got {}".format(logs))
+
+    # No history at all for the excluded sensors: warned once and kept on the status sensor, as for car_charging_energy
+    logs.clear()
+    statuses = []
+    my_predbat.load_exclude_warned = set()
+    with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None), patch.object(my_predbat, "record_status", side_effect=lambda message, **kwargs: statuses.append(message)):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    failed = _check(failed, len([line for line in logs if "no history could be loaded" in line]) == 1, "missing history should be warned about once, got {}".format(logs))
+    failed = _check(failed, len([status for status in statuses if "has no history" in status]) == 2, "and kept on the status sensor every cycle, got {}".format(statuses))
     return failed
 
 
@@ -228,9 +238,16 @@ def _car_energy_check(my_predbat, failed):
             lines = check(["re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"], [zappi])
             failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note: apps.yaml sets 'car_charging_energy"), "a replacement with nothing dropped should give the usual note, got {}".format(lines))
 
-            # An re: that only matches part of a charger's name is not in use, as resolve_arg_re() anchors it
-            lines = check(["re:energy"], [zappi.replace("charge_added_session", "session_energy")])
-            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Warn:"), "a loose pattern should not count as the charger found, got {}".format(lines))
+            # The templates' default pattern that matched nothing, replaced by a charger integration: it removed nothing, so no load to move
+            default = "re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session|sensor.wallbox_portal_added_energy)"
+            lines = check(default, ["sensor.predbat_myenergi_zappi_aaa_session_energy"])
+            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note:"), "an unmatched default pattern should get the usual note, not a warning, got {}".format(lines))
+            lines = check(["sensor.{prefix}_ashp_energy"], [zappi])
+            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note:"), "a template is not judged dropped, got {}".format(lines))
+
+            # num_cars 0 with the templates' default pattern (fox, sofar): no Info
+            lines = check(default, [], num_cars=0, replaced=False)
+            failed = _check(failed, not lines, "a default pattern with no cars should say nothing, got {}".format(lines))
 
             # Not replaced: an re: that matched nothing, or a template, is not in the list either but was not dropped
             for raw in (["re:sensor.no_such_charger"], ["sensor.{prefix}_energy"], ["re:sensor.(myenergi_zappi_[0-9a-z]+)_charge_added_session"]):

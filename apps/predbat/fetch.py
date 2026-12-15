@@ -5485,10 +5485,11 @@ class Fetch:
 
         - When auto-discovery has replaced the list (apps_yaml_overridden, recorded by set_arg_auto()), an apps.yaml
           entry not in the list in use is no longer removed from the load history, and it is warned about by name,
-          giving both remedies: delete an old charger name, move another load. An re: entry counts as in use if it
-          matches any entity in the list, anchored as resolve_arg_re() matches. Without a replacement nothing is judged dropped: an re: that matched
-          nothing, one resolve_arg_re() reduced to its capture group, or a template entry is not in the list as
-          written either, and was not dropped.
+          giving both remedies: delete an old charger name, move another load. Without a replacement nothing is
+          judged dropped.
+        - Only a sensor named outright is judged, here and below. An re: pattern or a template is how a charger is
+          usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
+          is no load to move.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
@@ -5502,17 +5503,13 @@ class Fetch:
         live = self.get_arg("car_charging_energy", None, indirect=False)
         live = [entity for entity in (live if isinstance(live, list) else [live]) if isinstance(entity, str)]
 
-        def in_use(entry):
-            """Whether this apps.yaml entry is still in the car_charging_energy list in use."""
-            if entry.startswith("re:"):
-                try:
-                    return any(re.search("^" + entry[3:] + "$", entity) for entity in live)
-                except re.error:
-                    return False
-            return entry in live
+        def named(entry):
+            """Whether this apps.yaml entry names a sensor outright, rather than as an re: pattern or a template."""
+            return is_entity_id(entry) and not entry.startswith("re:") and "{" not in entry
 
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
-        dropped = [entry for entry in entries if not in_use(entry)] if replaced else []
+        dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
+        extra = [entry for entry in entries[self.num_cars :] if named(entry)]
         message = None
         if dropped:
             one = len(dropped) == 1
@@ -5525,12 +5522,10 @@ class Fetch:
         elif replaced:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
             message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
-        elif len(entries) > self.num_cars:
+        elif extra:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "
-                "If any of them is not an EV charger (a heat pump or hot water tank, say), move it to load_exclude_energy, which removes it whatever car_charging_hold is set to".format(
-                    len(entries), self.num_cars, entries[self.num_cars :], "is" if len(entries) - self.num_cars == 1 else "are"
-                )
+                "If any of them is not an EV charger (a heat pump or hot water tank, say), move it to load_exclude_energy, which removes it whatever car_charging_hold is set to".format(len(entries), self.num_cars, extra, "is" if len(extra) == 1 else "are")
             )
         if message and message != self.car_charging_energy_check_logged:
             self.log(message)
@@ -5589,7 +5584,12 @@ class Fetch:
                 )
                 self.load_exclude_twice_warned = True
             self.record_status("Warn: load_exclude_energy lists a sensor also in car_charging_energy or iboost_energy_today", had_errors=True)
-        return self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
+        energy = self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
+        if not energy:
+            # As for car_charging_energy with no data: otherwise the loads silently stay in the forecast
+            self.load_exclude_warn("Warn: load_exclude_energy is set ({}) but no history could be loaded for it, so those loads stay in the load forecast. Check the sensors exist and are recorded.".format(entities))
+            self.record_status("Warn: load_exclude_energy has no history, so its loads are not removed", had_errors=True)
+        return energy
 
     def load_last_period_exclude(self):
         """
