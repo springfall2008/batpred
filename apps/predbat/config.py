@@ -555,6 +555,18 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "metric_battery_grid_charge_cost",
+        "friendly_name": "Metric Battery Grid Charge Cost",
+        "type": "input_number",
+        "min": 0,
+        "max": 50.0,
+        "step": 0.1,
+        "unit": "p/kWh",
+        "icon": "mdi:currency-usd",
+        "enable": "expert_mode",
+        "default": 0,
+    },
+    {
         "name": "metric_battery_value_scaling",
         "friendly_name": "Metric Battery Value Scaling",
         "description": "Changes how valuable Predbat considers energy left in the battery at the end of the forecast; higher values encourage retaining more energy.",
