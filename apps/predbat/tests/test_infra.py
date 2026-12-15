@@ -237,6 +237,13 @@ class TestHAInterface:
         self.service_store = []
         self.service_store_fail = set()
         self.db_primary = False
+        self.db_enable = False
+        # No key, so the recorder check (#6288) has no Home Assistant to ask unless a test sets one
+        self.ha_key = None
+        # entity -> (recorded, reason) that recorder_records_entity() answers; recorded (True, None) otherwise
+        self.recorder_answers = {}
+        self.recorder_calls = []
+        self.recorder_timeouts = []
         self.states_refresh_pending = False
         # Set by create_predbat() so set_state_external() can route a CONFIG_ITEMS entity's
         # change through the real switch/input_number/select service simulation, the same way
@@ -417,6 +424,15 @@ class TestHAInterface:
         self.delete_state_calls.append(entity_id)
         self.dummy_items.pop(entity_id, None)
         return True
+
+    def recorder_records_entity(self, entity_id, timeout=None):
+        """Stand-in for HAInterface.recorder_records_entity(): noted in recorder_calls, answered from recorder_answers, else recorded."""
+        self.recorder_calls.append(entity_id)
+        self.recorder_timeouts.append(timeout)
+        answer = self.recorder_answers.get(entity_id, (True, None))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def get_history(self, entity_id, now=None, days=30):
         # print("Getting history for {}".format(entity_id))

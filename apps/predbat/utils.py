@@ -499,6 +499,8 @@ DEBUG_EXCLUDE_LIST = [
     "octopus_url_cache",
     "secrets",
     "status_lock",
+    "recorder_check_entities",
+    "recorder_check_lock",
     "io_slot_log_gate",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
