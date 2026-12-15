@@ -318,10 +318,16 @@ A plan made without the Power Down event can be cheaper - for example when the b
   reward of each plan, in pence, whether they predict the same net import in the event (`same_event_net`), and when it was made.
 
 With the switch On and a baseline available for an event, Predbat will value each joined event with its real reward.
-The published Predbat plan, its Cost and Total Cost columns, the predicted cost sensors, **predbat.rates** and **predbat.rates_export**, and **predbat.cost_today** will all use an adjusted rate that takes account of the baseline in each half hour of the event: the reward Octopus would pay divided by the net export, or nothing extra when the half hour doesn't beat the baseline.
+The published Predbat plan, its Cost and Total Cost columns, the predicted cost sensors, **predbat.rates** and **predbat.rates_export**, and **predbat.cost_today** will all use an adjusted rate that takes account of the baseline in each half hour of the event: the reward Octopus would pay divided by the half hour's net import or export, or nothing extra when the half hour doesn't beat the baseline.
 Half hours still to come use the plan's prediction; half hours already over use the net import Predbat recorded, so cost today shows the reward actually earned.
 
 For example, an event whose headline 'Octopoints to money' rate is 16p/kWh might show as only a few pence extra on the import and export rates, because the baseline means most of the exported energy would not earn the Octopoints reward, only the energy exported in excess of the baseline.
+
+If you have no export tariff, or your battery exports very little during the event, the reward is spread over the predicted energy left in that half hour.
+A half hour that beats the baseline but still imports a little, or exports only a little, can then show an unusual rate: a negative import rate, or a very high export rate.
+
+For example, with no export tariff, a 25p tariff and a 100p/kWh event, a half hour that imports 1.2 kWh against a 2 kWh baseline earns 80p, which shows as an import rate of about -42p/kWh: 1.2 kWh × -42p = -50p, which is the 30p the import costs less the 80p reward.
+The plan's costs and **predbat.cost_today** are all correct; only the rate looks odd. Your export rate is never changed when you have no export tariff.
 
 Predbat's plan optimiser still optimises with the full Power Down event rate added to the import and export rates, because once the baseline is beaten every extra kWh does earn the full rate.
 
