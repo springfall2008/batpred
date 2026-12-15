@@ -423,6 +423,18 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.2:
             print("  ERROR: EV status, state of charge or today's energy was not returned")
             failed += 1
+        # A Wh sensor is converted to kWh, and car_charging_energy_scale applies as it does for the plan
+        my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4200, "unit_of_measurement": "Wh"}
+        wh_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
+        saved_scale = getattr(my_predbat, "car_charging_energy_scale", 1.0)
+        my_predbat.car_charging_energy_scale = 0.001
+        my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4200}
+        scaled_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
+        my_predbat.car_charging_energy_scale = saved_scale
+        my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4.2, "unit_of_measurement": "kWh"}
+        if wh_energy != 4.2 or scaled_energy != 4.2:
+            print(f"  ERROR: EV energy in Wh or with car_charging_energy_scale was not shown in kWh: {wh_energy!r}, {scaled_energy!r}")
+            failed += 1
         my_predbat.num_cars = 2
         my_predbat.args.update({"car_charging_status": ["sensor.car_status", "sensor.car_status_2"], "car_charging_soc": ["sensor.car_soc", "sensor.car_soc_2"], "car_charging_now": ["sensor.car_now", "sensor.car_now_2"]})
         my_predbat.ha_interface.dummy_items.update({"sensor.car_status_2": {"state": "unplugged"}, "sensor.car_soc_2": {"state": 42, "unit_of_measurement": "%"}, "sensor.car_now": {"state": "off"}, "sensor.car_now_2": {"state": "on"}})
