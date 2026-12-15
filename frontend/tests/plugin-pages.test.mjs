@@ -116,7 +116,7 @@ test('the app routes /ui/plugin to the plugin page and feeds the navigation from
   assert.match(app, /const PluginPage = lazy\(\(\) => import\('\.\/pages\/PluginPage'\)\)/)
   assert.match(app, /currentPage === 'plugin' \? <PluginPage pages=\{pluginPages\} \/>/)
   assert.match(app, /const pluginPages = statusData\?\.plugin_pages \?\? \[\]/)
-  assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 2, 'both navigation shells receive the plugin pages')
+  assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 1, 'the shared navigation shell receives the plugin pages')
   const backend = fs.readFileSync(new URL('../../apps/predbat/web.py', import.meta.url), 'utf8')
   assert.match(backend, /app\.router\.add_get\("\/ui\/plugin", self\.html_modern_ui\)/)
 })
