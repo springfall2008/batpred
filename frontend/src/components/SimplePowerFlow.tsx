@@ -32,8 +32,8 @@ function FlowLine({ path, power, tone, reverse = false, threshold = 10 }: { path
 }
 
 /** Keep the icon, power and state within a labelled circular node. */
-function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction }: {
-  x: number; y: number; label: string; value: string; tone: string; icon: IconDefinition | ReactNode; soc?: number; socTone?: string; direction?: string
+function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction, caption }: {
+  x: number; y: number; label: string; value: string; tone: string; icon: IconDefinition | ReactNode; soc?: number; socTone?: string; direction?: string; caption?: string
 }) {
   return <g transform={`translate(${x} ${y})`} className={`simple-node ${tone}`} role="group" aria-label={`${label}: ${direction ?? ''} ${value}${soc === undefined ? '' : `, ${soc}% full`}`}>
     <circle r="43" className="simple-node-circle" />
@@ -46,6 +46,7 @@ function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction }: {
       {(direction === 'Importing' || direction === 'Exporting') && <tspan aria-hidden="true">{direction === 'Importing' ? '↓ ' : '↑ '}</tspan>}{value}
     </text>
     {label !== 'Home' && <text y={label === 'Grid' ? -60 : label === 'Solar' || label === 'ASHP' ? -53 : 63} className="simple-node-label">{label}</text>}
+    {caption && <text y={80} className="simple-node-caption" aria-hidden="true">{caption}</text>}
   </g>
 }
 
@@ -55,10 +56,11 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
   const flow = resolvePowerFlow(data, subtract === 'on')
   const gridTone = data.grid_importing ? 'flow-grid' : 'flow-export'
   const batteryTone = data.battery_charging ? 'flow-charge' : 'flow-battery'
+  const batteryState = Math.abs(data.battery_power) < 10 ? 'Idle' : data.battery_charging ? 'Charging' : data.battery_discharging ? 'Discharging' : 'Idle'
   const socTone = data.soc_percent <= socBoundaries.low ? 'soc-low' : data.soc_percent <= socBoundaries.medium ? 'soc-medium' : 'soc-high'
   const carX = data.car.inside_clamp ? 490 : 110
   return <div className="simple-power-flow">
-    <svg viewBox="20 -10 560 414" className="simple-power-flow-diagram" role="group" aria-label="Live energy flow">
+    <svg viewBox="20 -10 560 430" className="simple-power-flow-diagram" role="group" aria-label="Live energy flow">
       <FlowLine path="M 312 92 C 325 176 350 174 447 174" power={flow.solarHome} tone="flow-solar" />
       <FlowLine path="M 300 97 L 300 283" power={flow.solarBattery} tone="flow-charge" />
       <FlowLine path="M 288 92 C 275 174 250 174 153 174" power={flow.solarGrid} tone="flow-export" />
@@ -69,7 +71,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.car.configured && <FlowLine path={`M ${carX} 233 L ${carX} 283`} power={data.car.inside_clamp ? flow.car : flow.gridCar} tone="flow-car" threshold={100} />}
       <FlowNode x={110} y={190} label="Grid" value={formatPower(data.grid_power)} tone={gridTone} icon={<GridIcon />} direction={Math.abs(data.grid_power) >= 10 ? data.grid_importing ? 'Importing' : 'Exporting' : undefined} />
       <FlowNode x={300} y={54} label="Solar" value={formatPower(data.pv_power)} tone="flow-solar" icon={faSolarPanel} />
-      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={<span className="simple-battery-icon"><FontAwesomeIcon icon={getBatteryIcon(data.soc_percent)} />{data.battery_charging && <FontAwesomeIcon icon={faBolt} className="simple-battery-charge-badge" />}</span>} soc={data.soc_percent} socTone={socTone} direction={Math.abs(data.battery_power) >= 10 ? data.battery_charging ? 'Charging' : data.battery_discharging ? 'Discharging' : undefined : undefined} />
+      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={<span className="simple-battery-icon"><FontAwesomeIcon icon={getBatteryIcon(data.soc_percent)} />{batteryState === 'Charging' && <FontAwesomeIcon icon={faBolt} className="simple-battery-charge-badge" />}</span>} soc={data.soc_percent} socTone={socTone} direction={batteryState} caption={batteryState} />
       <FlowNode x={490} y={190} label="Home" value={formatPower(flow.home)} tone="flow-home" icon={faHouse} />
       {data.ashp && <FlowNode x={490} y={54} label="ASHP" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}

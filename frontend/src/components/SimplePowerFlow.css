@@ -43,6 +43,7 @@
 .simple-node-power { fill: currentColor; font-size: 13px; font-weight: 600; }
 .simple-node-label { fill: var(--color-text-muted); font-size: 14px; }
 .simple-node-soc { fill: var(--color-text); font-size: 12px; }
+.simple-node-caption { fill: var(--color-text-muted); font-size: 11px; }
 .simple-node-power.is-muted { fill: var(--color-text-muted); }
 .flow-solar { color: var(--color-flow-solar, #f59e0b); }
 .flow-grid { color: var(--color-flow-grid, #6b7280); }
@@ -91,4 +92,5 @@
   .flow-solar .simple-node-label,
   .flow-heat-pump .simple-node-label { transform: translateY(-6px); }
   .simple-node-soc { font-size: 17px; }
+  .simple-node-caption { font-size: 15px; transform: translateY(10px); }
 }

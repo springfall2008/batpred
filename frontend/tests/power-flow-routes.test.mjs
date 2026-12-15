@@ -127,6 +127,12 @@ test('battery node shows a charge bolt instead of an arrow, grid keeps its arrow
   assert.doesNotMatch(discharging, /simple-battery-charge-badge/)
   assert.doesNotMatch(discharging, /<\/tspan>1.0 kW/)
   assert.match(discharging, /Battery: Discharging 1.0 kW, 55% full/)
+  assert.match(charging, /simple-node-caption" aria-hidden="true">Charging</)
+  assert.match(discharging, /simple-node-caption" aria-hidden="true">Discharging</)
+  const idle = renderDiagram({ ...data, battery_power: 5 })
+  assert.doesNotMatch(idle, /simple-battery-charge-badge/)
+  assert.match(idle, /simple-node-caption" aria-hidden="true">Idle</)
+  assert.match(idle, /Battery: Idle 5 W/)
 })
 test('configured devices stay visible below 100 W and their dots stop', () => {
   const html = renderDiagram({ ...data, car: { ...data.car, power: 99 }, ashp: { power: 99 } })
