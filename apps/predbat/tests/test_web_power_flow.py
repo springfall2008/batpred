@@ -398,7 +398,9 @@ def run_overview_api_tests(my_predbat, web_interface):
         )
         my_predbat.load_minutes_now = 10.1
         # The card shows kWh since midnight from the scaled history (backwards minutes, 0 = now), not the sensor's raw state
-        my_predbat.car_charging_energy = {minute: 10.5 if minute == 0 else 6.25 for minute in range(2 * 24 * 60)}
+        # Earlier today reads 8.0 and before midnight 6.25, so only reading back to midnight gives 4.25
+        day_start = web_interface.minutes_since_day_start()
+        my_predbat.car_charging_energy = {minute: 10.5 if minute == 0 else (6.25 if minute >= day_start else 8.0) for minute in range(2 * 24 * 60)}
         my_predbat.pv_today_now = 6.2
         my_predbat.import_today_now = 3.3
         my_predbat.export_today_now = 1.4
