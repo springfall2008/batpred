@@ -33,9 +33,9 @@ function FlowLine({ path, power, tone, reverse = false, threshold = 10 }: { path
 
 /** Keep the icon, power and state within a labelled circular node. */
 function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction, caption, badge }: {
-  x: number; y: number; label: string; value: string; tone: string; icon: IconDefinition | ReactNode; soc?: number; socTone?: string; direction?: string; caption?: string; badge?: IconDefinition
+  x: number; y: number; label: string; value: string; tone: string; icon: IconDefinition | ReactNode; soc?: number; socTone?: string; direction?: 'Importing' | 'Exporting'; caption?: string; badge?: IconDefinition
 }) {
-  return <g transform={`translate(${x} ${y})`} className={`simple-node ${tone}`} role="group" aria-label={`${label}: ${direction ?? ''} ${value}${soc === undefined ? '' : `, ${soc}% full`}`}>
+  return <g transform={`translate(${x} ${y})`} className={`simple-node ${tone}`} role="group" aria-label={`${label}: ${direction ?? caption ?? ''} ${value}${soc === undefined ? '' : `, ${soc}% full`}`}>
     <circle r="43" className="simple-node-circle" />
     {soc !== undefined && <text y="-24" className="simple-node-soc">{soc.toFixed(0)}%</text>}
     {/* Safari misplaces positioned or transformed HTML inside foreignObject, so the badge gets its own and shifts happen on the <g> */}
@@ -48,8 +48,7 @@ function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction, cap
       </foreignObject>}
     </g>
     <text y="23" className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
-      {/* Arrows only on the grid: under the battery SoC they read as the level changing (#6799) */}
-      {(direction === 'Importing' || direction === 'Exporting') && <tspan aria-hidden="true">{direction === 'Importing' ? '↓ ' : '↑ '}</tspan>}{value}
+      {direction && <tspan aria-hidden="true">{direction === 'Importing' ? '↓ ' : '↑ '}</tspan>}{value}
     </text>
     {label !== 'Home' && <text y={label === 'Grid' ? -60 : label === 'Solar' || label === 'ASHP' ? -53 : 63} className="simple-node-label">{label}</text>}
     {caption && <text y={80} className="simple-node-caption" aria-hidden="true">{caption}</text>}
@@ -77,7 +76,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.car.configured && <FlowLine path={`M ${carX} 233 L ${carX} 283`} power={data.car.inside_clamp ? flow.car : flow.gridCar} tone="flow-car" threshold={100} />}
       <FlowNode x={110} y={190} label="Grid" value={formatPower(data.grid_power)} tone={gridTone} icon={<GridIcon />} direction={Math.abs(data.grid_power) >= 10 ? data.grid_importing ? 'Importing' : 'Exporting' : undefined} />
       <FlowNode x={300} y={54} label="Solar" value={formatPower(data.pv_power)} tone="flow-solar" icon={faSolarPanel} />
-      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={getBatteryIcon(data.soc_percent)} badge={data.battery_charging ? faBolt : undefined} soc={data.soc_percent} socTone={socTone} direction={batteryState} caption={batteryState} />
+      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={getBatteryIcon(data.soc_percent)} badge={data.battery_charging ? faBolt : undefined} soc={data.soc_percent} socTone={socTone} caption={batteryState} />
       <FlowNode x={490} y={190} label="Home" value={formatPower(flow.home)} tone="flow-home" icon={faHouse} />
       {data.ashp && <FlowNode x={490} y={54} label="ASHP" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
