@@ -869,7 +869,12 @@ def _test_saving_sessions_configured(my_predbat):
     try:
         my_predbat.args.pop("octopus_saving_session", None)
         failed |= _check(not my_predbat.saving_sessions_configured(), "a missing octopus_saving_session should not count as configured")
-        for value, expected in (("", False), ("re:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))", False), ("event.octopus_energy_test_octoplus_power_down_events", True), ("binary_sensor.predbat_octopus_test_saving_session", True)):
+        for value, expected in (
+            ("", False),
+            ("re:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))", False),
+            ("event.octopus_energy_test_octoplus_power_down_events", True),
+            ("binary_sensor.predbat_octopus_test_saving_session", True),
+        ):
             my_predbat.args["octopus_saving_session"] = value
             failed |= _check(my_predbat.saving_sessions_configured() == expected, "octopus_saving_session {!r} should be configured={}".format(value, expected))
         # An unmatched pattern: nothing loaded, recorded or published
