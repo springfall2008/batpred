@@ -29,6 +29,16 @@ function loadTypeScriptModule(path) {
   return module.exports
 }
 
+function loadPopup() {
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/components/Popup.tsx', import.meta.url)), 'utf8')
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
+  }).outputText
+  const module = { exports: {} }
+  vm.runInNewContext(compiled, { module, exports: module.exports, require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
+  return module.exports
+}
+
 function loadPlanTable(globals = {}) {
   const source = fs.readFileSync(componentPath, 'utf8')
   const compiled = ts.transpileModule(source, {
@@ -57,6 +67,10 @@ function loadPlanTable(globals = {}) {
 
       if (specifier.endsWith('/utils/plan')) {
         return loadTypeScriptModule(planUtilityPath)
+      }
+
+      if (specifier === './Popup') {
+        return loadPopup()
       }
 
       if (specifier === './NordPoolIcon') {
@@ -171,7 +185,7 @@ test('historical warnings show a flag and all errors in the action tooltip', () 
   })
   assert.match(html, /data-icon="flag"/)
   assert.match(html, /class="[^"]*plan-warning-flag/)
-  const tooltip = html.match(/role="tooltip">(.*?)<\/span>/)?.[1]
+  const tooltip = html.match(/class="popup plan-action-tooltip"[^>]*>(.*?)<\/span>/)?.[1]
   assert.ok(tooltip?.includes('Warn: Sensor &lt;unavailable&gt;; Error: Inverter offline'))
   assert.doesNotMatch(renderPlanTable(false), /data-icon="flag"/)
 })
@@ -445,10 +459,11 @@ test('a past slot is described by its explanation instead of being disabled', ()
     ]
   })
   // The past slot promises no popup (wide screens open none) and is described by its tooltip text.
-  const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
+  // Column help buttons in the header are described too, so look in the body.
+  const pastButton = html.slice(html.indexOf('<tbody')).match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
-  assert.match(html, new RegExp(`id="${pastButton[1]}" class="plan-action-tooltip" role="tooltip">[^<]*Error: Inverter offline`))
+  assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
   assert.match(html, /aria-haspopup="menu"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
@@ -456,7 +471,8 @@ test('a past slot is described by its explanation instead of being disabled', ()
 test('in the sheet layout a past slot opens a dialog, and the layout query matches the CSS', () => {
   const pastPlan = { ...plan, rows: [{ ...row, time: '2020-01-01T12:00:00Z' }, { ...row, time: '2020-01-01T12:30:00Z' }, { ...row, time: '2099-01-01T12:00:00Z' }] }
   const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
-  const pastButton = renderPlanTable(false, pastPlan, { window }).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
+  const sheetHtml = renderPlanTable(false, pastPlan, { window })
+  const pastButton = sheetHtml.slice(sheetHtml.indexOf('<tbody')).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.match(pastButton[0], /aria-haspopup="dialog"/)
   assert.match(pastButton[0], /aria-expanded="false"/)
@@ -496,4 +512,13 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
+})
+
+test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, import_rate_adjust_type: 'future' }] })
+  const button = html.match(/<button[^>]*aria-label="import rate [^"]*, predicted"[^>]*>/)
+  assert.ok(button, 'the import rate button says the rate is predicted')
+  const describedBy = button[0].match(/aria-describedby="([^"]+)"/)?.[1]
+  assert.match(html, new RegExp(`id="${describedBy}"[^>]*role="tooltip"[^>]*>Predicted rate: Predbat is using Nord Pool data`))
+  assert.doesNotMatch(renderPlanTable(false), /, predicted"/)
 })

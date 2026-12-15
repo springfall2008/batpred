@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarController,
@@ -81,7 +82,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }

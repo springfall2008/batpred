@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -74,7 +75,7 @@ function InDayLegend({ item }: { item: InDayLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -282,7 +283,7 @@ export default function InDayChart({ data }: InDayChartProps) {
         <div>
           <span className="battery-chart-summary-help" tabIndex={0}>
             Adjustment factor
-            <span className="battery-chart-help-popup" role="tooltip">{adjustmentFactorDescription}</span>
+            <Popup className="battery-chart-help-popup">{adjustmentFactorDescription}</Popup>
           </span>
           <strong>{formatAdjustmentFactor(currentAdjustment)}</strong>
         </div>
@@ -301,7 +302,7 @@ export default function InDayChart({ data }: InDayChartProps) {
       <details className="battery-chart-comparisons">
         <summary>Show adjustment detail</summary>
         <div>
-          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription :'No adjustment history is available today'}>
+          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription : 'No adjustment history is available today'}>
             <input
               type="checkbox"
               checked={showAdjustment}

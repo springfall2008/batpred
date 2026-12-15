@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -98,7 +99,7 @@ function SolarLegend({ item }: { item: SolarLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -444,7 +445,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             <div>
               <span className="battery-chart-summary-help" tabIndex={0}>
                 Forecast achieved in view
-                <span className="battery-chart-help-popup" role="tooltip">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</span>
+                <Popup className="battery-chart-help-popup">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</Popup>
               </span>
               <strong>{formatPercentage(accuracy.achieved)}</strong>
             </div>

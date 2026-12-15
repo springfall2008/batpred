@@ -349,6 +349,11 @@
 }
 
 .plan-column-heading .plan-tooltip-trigger {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1;
   font-size: 0.75rem;
   color: var(--color-text-muted);
   opacity: 1;
@@ -361,24 +366,12 @@
 }
 
 /*
- * Column-header tooltips open downwards.
- *
- * Opening upwards causes them to be clipped by the table/card
- * overflow because the headings sit at the very top.
- */
-.plan-column-heading .plan-tooltip-trigger::after {
-  top: calc(100% + 0.6rem);
-  bottom: auto;
-}
-
-/*
  * Generic tooltip trigger.
  *
  * Used both for column descriptions and the explanation behind
  * individual Predbat actions.
  */
 .plan-tooltip-trigger {
-  position: relative;
   outline: none;
 }
 
@@ -386,78 +379,6 @@
   border-radius: 4px;
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-
-.plan-tooltip-trigger::after {
-  display: none;
-  content: attr(data-tooltip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 0.6rem);
-  z-index: 50;
-  width: max-content;
-  max-width: 320px;
-  padding: 0.55rem 0.65rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--color-surface) 96%, var(--color-text) 4%);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text) 16%, transparent);
-  font-size: 0.75rem;
-  font-weight: 400;
-  line-height: 1.4;
-  text-align: left;
-  text-transform: none;
-  letter-spacing: normal;
-  white-space: normal;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(-50%, 4px);
-  transition:
-    opacity 0.12s ease,
-    transform 0.12s ease,
-    visibility 0.12s ease;
-}
-
-.plan-tooltip-trigger:hover::after,
-.plan-tooltip-trigger:focus::after {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-  transform: translate(-50%, 0);
-}
-
-/*
- * Edge column tooltips must stay inside the horizontally
- * scrollable table container.
- *
- * The normal tooltip is centred over its info icon, which means
- * the first and last column tooltips can extend beyond the
- * scroll container and be clipped.
- */
-
-/* First column: align tooltip's left edge with the trigger. */
-.plan-table thead th:first-child .plan-tooltip-trigger::after {
-  left: 0;
-  right: auto;
-  transform: translate(0, 4px);
-}
-
-.plan-table thead th:first-child .plan-tooltip-trigger:hover::after,
-.plan-table thead th:first-child .plan-tooltip-trigger:focus::after {
-  transform: translate(0, 0);
-}
-
-/* Last column: align tooltip's right edge with the trigger. */
-.plan-table thead th:last-child .plan-tooltip-trigger::after {
-  left: auto;
-  right: 0;
-  transform: translate(0, 4px);
-}
-
-.plan-table thead th:last-child .plan-tooltip-trigger:hover::after,
-.plan-table thead th:last-child .plan-tooltip-trigger:focus::after {
-  transform: translate(0, 0);
 }
 
 @media (max-width: 700px) {
@@ -501,46 +422,15 @@
 }
 
 .plan-action-tooltip {
-  position: absolute;
-  bottom: calc(100% + 0.6rem);
-  left: 50%;
-  z-index: 50;
-  display: block;
-  width: max-content;
-  max-width: calc(100vw - 1rem);
-  padding: 0.55rem 0.65rem;
+  --popup-width: 520px;
+}
+
+.plan-table .popup {
   border: 1px solid var(--color-border);
-  border-radius: 7px;
   background: color-mix(in srgb, var(--color-surface) 96%, var(--color-text) 4%);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text) 16%, transparent);
   color: var(--color-text-secondary);
-  font-size: 0.75rem;
   font-weight: 400;
-  line-height: 1.4;
-  text-align: left;
-  text-transform: none;
-  letter-spacing: normal;
-  white-space: normal;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(calc(-50% + var(--plan-action-tooltip-shift, 0px)), 4px);
-  transition:
-    opacity 0.12s ease,
-    visibility 0.12s ease;
-  overflow-wrap: anywhere;
-}
-
-.plan-action-control:hover .plan-action-tooltip,
-.plan-action-control:focus-within .plan-action-tooltip {
-  opacity: 1;
-  visibility: visible;
-  transform: translate(calc(-50% + var(--plan-action-tooltip-shift, 0px)), 0);
-}
-
-.plan-action-control.is-open .plan-action-tooltip {
-  opacity: 0;
-  visibility: hidden;
 }
 
 /*
@@ -937,9 +827,9 @@
 }
 
 /*
- * A device that cannot hover opens the explanation with a tap instead. Hiding the
- * tooltip there also stops iOS treating the first tap as a hover (it holds back the
- * click when :hover changes what is visible).
+ * A device that cannot hover opens the explanation with a tap instead (the menu or
+ * the explanation sheet). Popup also opens on any non-mouse tap, so without this
+ * rule a tap would show the tooltip as well as the menu. Keep it.
  */
 @media (hover: none) {
   .plan-action-tooltip {

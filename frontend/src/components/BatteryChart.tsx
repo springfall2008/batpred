@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -148,7 +149,7 @@ function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: b
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -501,9 +502,9 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
             aria-label="Battery at chart end: forecast battery energy at the end of the selected chart range."
           >
             Battery at chart end
-            <span className="battery-chart-help-popup" role="tooltip">
+            <Popup className="battery-chart-help-popup">
               Forecast battery energy at the end of the selected {forecastHours}-hour range.
-            </span>
+            </Popup>
           </span>
           <strong>{formatEnergy(horizonEnd)}</strong>
         </div>

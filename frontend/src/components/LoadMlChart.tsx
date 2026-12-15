@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -186,7 +187,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
         {summary.map(([label, value, unit]) => <div key={String(label)}><span>{label}</span><strong>{value === null ? '—' : `${Number(value).toFixed(2)} ${unit}`}</strong></div>)}
       </div>
       <div className="battery-chart-legend" aria-label="Chart series">
-        {legendItems.map(([label, colour]) => <span className="battery-chart-legend-item is-line" tabIndex={0} key={label}><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" /><span>{label}</span><span className="battery-chart-help-popup" role="tooltip">{descriptions[label]}</span></span>)}
+        {legendItems.map(([label, colour]) => <span className="battery-chart-legend-item is-line" tabIndex={0} key={label}><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" /><span>{label}</span><Popup className="battery-chart-help-popup">{descriptions[label]}</Popup></span>)}
       </div>
       <div className="battery-chart-canvas"><canvas ref={canvasRef} role="img" aria-label="Machine-learned load history and forecast" /></div>
       {view === 'power' && <details className="battery-chart-comparisons"><summary>Compare earlier predictions</summary><div><label><input type="checkbox" checked={history === 'show'} onChange={() => setHistory(history === 'show' ? 'hide' : 'show')} /><span>Show predictions recorded at the time</span></label></div></details>}

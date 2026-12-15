@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -170,7 +171,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
             <span className="battery-chart-legend-item is-line" tabIndex={0} key={`${inverter.id}-${key}`}>
               <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colours[index % colours.length][colourIndex] } as React.CSSProperties} aria-hidden="true" />
               <span>{key === 'calculated' ? 'Estimated capacity' : key[0].toUpperCase() + key.slice(1)}{suffix}</span>
-              <span className="battery-chart-help-popup" role="tooltip">{descriptions[key]}</span>
+              <Popup className="battery-chart-help-popup">{descriptions[key]}</Popup>
             </span>
           ))
         })}

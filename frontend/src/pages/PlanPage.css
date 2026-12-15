@@ -412,9 +412,18 @@
     gap: 0;
   }
 
-  .plan-table .plan-column-label,
   .plan-table .plan-column-heading .plan-tooltip-trigger {
     display: none;
+  }
+
+  /* Hidden visually, but still the column's name for screen readers. */
+  .plan-table .plan-column-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .plan-table .plan-column-label-mobile {

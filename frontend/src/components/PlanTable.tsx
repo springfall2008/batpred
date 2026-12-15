@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -281,6 +282,8 @@ function RateCell({
 
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const predictedPointerType = useRef('')
+  const predictedHelpId = useId()
 
   useEffect(() => {
     if (!open) {
@@ -429,11 +432,9 @@ function RateCell({
           className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
           onClick={openEditor}
           aria-disabled={isPast}
-          aria-label={
-            override
-              ? `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh, manually overridden`
-              : `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
-          }
+          // The predicted-rate icon inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
+          aria-label={`${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh${isPredicted ? ', predicted' : ''}${override ? ', manually overridden' : ''}`}
+          aria-describedby={isPredicted ? predictedHelpId : undefined}
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
@@ -449,10 +450,18 @@ function RateCell({
               {isPredicted && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
-                  data-tooltip="Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate."
                   aria-label="Predicted rate"
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // A tap shows the explanation (Popup opens it) instead of opening the rate editor.
+                    // The type comes from pointerdown, as a click is not a PointerEvent in every browser.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
                 >
                   <NordPoolIcon />
+                  <Popup id={predictedHelpId}>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
                 </span>
               )}
             </span>
@@ -1306,34 +1315,37 @@ type ColumnHeadingProps = {
 
 function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHeadingProps) {
   const mobileName = mobileLabel ?? label
+  const helpId = useId()
 
   return (
     <span className="plan-column-heading">
       {icon && (
         <span
           className={['plan-column-icon', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          aria-label={mobileName}
+          aria-hidden="true"
           title={mobileName}
         >
           <FontAwesomeIcon icon={icon} aria-hidden="true" />
         </span>
       )}
 
+      {/* The full label names the column for screen readers at every width; the icon and short label are visual only. */}
       <span className="plan-column-label">{label}</span>
 
       {!icon && (
         <span
           className={['plan-column-label-mobile', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          aria-label={mobileName}
+          aria-hidden="true"
           title={mobileName}
         >
           {mobileName}
         </span>
       )}
 
-      <span className="plan-tooltip-trigger" data-tooltip={help} tabIndex={0} aria-label={help}>
+      <button type="button" className="plan-tooltip-trigger" aria-label="Help" aria-describedby={helpId}>
         <FontAwesomeIcon icon={faCircleInfo} />
-      </span>
+        <Popup id={helpId}>{help}</Popup>
+      </button>
     </span>
   )
 }
@@ -1441,7 +1453,7 @@ export default function PlanTable({
 
       // Measure from the unshifted position. Otherwise, a later measurement
       // treats the previous correction as the starting point and can move the
-      // tooltip back outside the viewport.
+      // menu back outside the viewport.
       element.style.removeProperty(shiftProperty)
 
       const viewport = window.visualViewport
@@ -1464,14 +1476,6 @@ export default function PlanTable({
     if (menu && getComputedStyle(menu).position !== 'fixed') {
       constrainFloatingElement(menu, '--plan-action-menu-shift')
     }
-  }
-
-  function constrainActionTooltip(tooltip: HTMLSpanElement | null) {
-    constrainFloatingElement(tooltip, '--plan-action-tooltip-shift')
-  }
-
-  function constrainActionTooltipForControl(control: HTMLElement) {
-    constrainActionTooltip(control.querySelector<HTMLSpanElement>('.plan-action-tooltip'))
   }
 
   const [colourStyle, setColourStyle] = useState<'dots' | 'cells'>(() => {
@@ -1829,15 +1833,7 @@ export default function PlanTable({
 
                     <td>
                       <div
-                        className={['plan-action-control', menuOpen ? 'is-open' : '']
-                          .filter(Boolean)
-                          .join(' ')}
-                        onPointerEnter={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
-                        onFocusCapture={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
+                        className="plan-action-control"
                         onPointerDown={(event) => {
                           event.stopPropagation()
                         }}
@@ -1861,7 +1857,7 @@ export default function PlanTable({
                            */
                           aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
                           aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
-                          aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
                           }}
@@ -1931,9 +1927,12 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <span ref={constrainActionTooltip} id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip" role="tooltip">
-                          {actionTooltip}
-                        </span>
+                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. */}
+                        {!menuOpen && (
+                          <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                            {actionTooltip}
+                          </Popup>
+                        )}
 
                         {menuOpen && (
                           <div
