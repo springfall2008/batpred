@@ -24,6 +24,7 @@ from utils import (
     battery_temperature_entities,
     clock_change_minutes,
     minutes_to_time,
+    parse_demand_sequence,
     str2time,
     dp1,
     dp2,
@@ -5115,6 +5116,16 @@ class Fetch:
             self.log("Warn: export_more_solar is enabled but has no effect, as it works by enabling Freeze Export on idle solar slots and " + reason)
         self.export_more_solar_warned_reason = reason
 
+    def fetch_fleet_options(self):
+        """
+        Read the multi-inverter fleet settings from apps.yaml: fleet_power_curves_enable, and the demand_discharge_sequence entries that
+        are usable (the rest are logged as warnings and ignored).
+        """
+        self.fleet_power_curves_enable = bool(self.get_arg("fleet_power_curves_enable", False))
+        self.fleet_demand_sequence, sequence_warnings = parse_demand_sequence(self.get_arg("demand_discharge_sequence", [], indirect=False), int(self.get_arg("num_inverters", 1)))
+        for warning in sequence_warnings:
+            self.log("Warn: {}".format(warning))
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5257,6 +5268,7 @@ class Fetch:
         self.battery_temperature_charge_curve = self.validate_curve(self.args.get("battery_temperature_charge_curve", {}), "battery_temperature_charge_curve")
         self.battery_temperature_discharge_curve = self.validate_curve(self.args.get("battery_temperature_discharge_curve", {}), "battery_temperature_discharge_curve")
         self.battery_rate_grid_auto = bool(self.get_arg("battery_rate_grid_auto", True))
+        self.fetch_fleet_options()
         # How much history the rate grid scans read: the first (and any until one succeeds) and the daily ones
         self.battery_rate_grid_history_days = max(int(self.get_arg("battery_rate_grid_history_days", BATTERY_RATE_GRID_FIRST_SCAN_DAYS)), 1)
         self.battery_rate_grid_scan_days = max(int(self.get_arg("battery_rate_grid_scan_days", BATTERY_RATE_GRID_DAILY_SCAN_DAYS)), 1)

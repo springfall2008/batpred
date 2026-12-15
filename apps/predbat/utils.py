@@ -507,6 +507,7 @@ DEBUG_EXCLUDE_LIST = [
     "battery_discharge_rate_grid",
     "control_ledger",
     "control_monitor",
+    "fleet_curves_memory",
 ]
 
 
@@ -2977,6 +2978,347 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
             new_limit_best.append(limit)
 
     return new_limit_best, new_window_best
+
+
+def share_by_weight(total, room, weights):
+    """
+    Share total across members in proportion to their weights, giving what a member has no room for to the others.
+    A member with no room or no weight takes nothing. Used by execute.split_change_by_rate() to level the fleet and by derive_fleet_power_curves()
+    to model how the executor does it.
+    """
+    out = [0.0] * len(room)
+    open_members = [i for i in range(len(room)) if room[i] > 1e-12 and weights[i] > 0]
+    left = total
+    while open_members and left > 1e-12:
+        total_weight = sum(weights[i] for i in open_members)
+        shares = {i: left * weights[i] / total_weight for i in open_members}
+        full = [i for i in open_members if shares[i] > room[i]]
+        if not full:
+            for i in open_members:
+                out[i] = shares[i]
+            return out
+        for i in full:
+            left -= room[i]
+            out[i] = room[i]
+            open_members.remove(i)
+    return out
+
+
+def _charge_for_minutes(soc, cap, rate_charge, charge_taper, minutes, percent):
+    """
+    The inverters' SoCs (kWh) after each has charged at its own rate (kW per minute), following its taper, for this many minutes
+    """
+    out = list(soc)
+    for i in range(len(out)):
+        for _ in range(int(minutes)):
+            if out[i] >= cap[i] - 1e-6:
+                break
+            out[i] = min(cap[i], out[i] + rate_charge[i] * charge_taper.get(percent(out[i], cap[i]), 1.0))
+    return out
+
+
+def fleet_charge_windows_ahead(charge_windows, minutes_now, min_length=60):
+    """
+    The charge windows long enough to level a multi-inverter fleet: contiguous windows are merged (a charge period is often
+    held as several half-hour slots) and a window of at least min_length minutes counts.
+
+    Args:
+        charge_windows: list of dictionaries with start and end in minutes (charge_window_best)
+        minutes_now: the current minute, the start of the forecast
+
+    Returns:
+        a list of (minutes from now when the window ends, minutes of charge all the windows so far give from now), one per
+        window, empty if there are none
+    """
+    merged = []
+    for window in charge_windows or []:
+        if window["end"] <= minutes_now:
+            continue
+        if merged and window["start"] <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], window["end"])
+        else:
+            merged.append([window["start"], window["end"]])
+    stages = []
+    total = 0
+    for start, end in merged:
+        length = end - max(start, minutes_now)
+        if length >= min_length:
+            total += length
+            stages.append((end - minutes_now, total))
+    return stages
+
+
+FLEET_CHARGE_SOON_INTERVALS = 3  # In plan intervals: a window opening sooner than this counts as starting from the state the fleet is in now
+
+
+def fleet_charge_opens_in(charge_windows, minute):
+    """
+    Minutes from this minute until the next charge window of any length is open, 0 if one is open now, None if there is none.
+    A long wait means the fleet will have drifted from its state at this minute before it charges, so a charge curve built
+    from that state would be wrong.
+    """
+    waits = [max(window["start"] - minute, 0) for window in charge_windows or [] if window["end"] > minute]
+    return min(waits) if waits else None
+
+
+def _whole_number(value):
+    """
+    A whole number from an apps.yaml value: an integer, a float or a string that is a whole number. Booleans, fractions, NaN and infinity are
+    refused (ValueError), as they are almost certainly a mistake for an inverter or sequence number.
+    """
+    if isinstance(value, bool):
+        raise ValueError("a boolean is not a whole number")
+    number = float(value)
+    if not math.isfinite(number) or number != int(number):
+        raise ValueError("not a whole number")
+    return int(number)
+
+
+def parse_demand_sequence(raw, count):
+    """
+    Validate the demand_discharge_sequence setting: the order in which the inverters supply the house when nothing is being
+    exported, as a list of {inverter_num, sequence, weight}. Inverters with the lowest sequence number supply the load first, in
+    proportion to their weights, and the next sequence number takes over once those are at reserve.
+
+    Args:
+        raw: the setting as read from apps.yaml (anything; None or empty means not set)
+        count: the number of inverters
+
+    Returns:
+        (entries, warnings): the usable entries as dictionaries with integer inverter_num and sequence and a positive float
+        weight (default 100), and a message for each entry that was skipped
+    """
+    entries = []
+    warnings = []
+    if not raw:
+        return entries, warnings
+    if not isinstance(raw, list):
+        return entries, ["demand_discharge_sequence should be a list of entries with inverter_num, sequence and weight"]
+    seen = set()
+    for item in raw:
+        try:
+            inverter_num = _whole_number(item["inverter_num"])
+            sequence = _whole_number(item["sequence"])
+            weight = float(item.get("weight", 100))
+            if not math.isfinite(weight):
+                raise ValueError("weight is not a finite number")
+        except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
+            warnings.append("demand_discharge_sequence entry {} needs a whole inverter_num and sequence, and a numeric weight".format(item))
+            continue
+        if inverter_num < 0 or inverter_num >= count:
+            warnings.append("demand_discharge_sequence entry {} is for inverter {} but there are {} inverters (numbered from 0)".format(item, inverter_num, count))
+        elif sequence < 0 or weight <= 0:
+            warnings.append("demand_discharge_sequence entry {} needs a sequence of 0 or more and a weight above 0".format(item))
+        elif inverter_num in seen:
+            warnings.append("demand_discharge_sequence lists inverter {} more than once, using the first entry".format(inverter_num))
+        else:
+            seen.add(inverter_num)
+            entries.append({"inverter_num": inverter_num, "sequence": sequence, "weight": weight})
+    return entries, warnings
+
+
+def fleet_curves_cached(cache, inverters, soc_total, stats=None, **kwargs):
+    """
+    derive_fleet_power_curves(), remembering the answer. A plan builds the curves for every plan it tries, but they depend only on
+    the inverters, the windows ahead and the settings, so there are a handful of different ones: cache is a dictionary kept by the caller.
+    stats, if given, is a list [hits, builds] that is added to, for the log.
+    """
+
+    def get(inverter, name):
+        """The named field of an inverter given as an object or a dictionary"""
+        return inverter[name] if isinstance(inverter, dict) else getattr(inverter, name)
+
+    names = ("soc_kw", "soc_max", "reserve", "battery_rate_max_charge", "battery_rate_max_discharge")
+    sequence = tuple((entry["inverter_num"], entry["sequence"], entry["weight"]) for entry in kwargs.get("demand_sequence") or ())
+    key = (
+        tuple(tuple(get(inverter, name) for name in names) for inverter in inverters),
+        round(soc_total, 4),
+        kwargs.get("charge_minutes"),
+        kwargs.get("charge_soon", True),
+        round(kwargs.get("drain", 0.0), 4),
+        sequence,
+        tuple(sorted((kwargs.get("battery_charge_curve") or {}).items())),
+        tuple(sorted((kwargs.get("battery_discharge_curve") or {}).items())),
+    )
+    if key not in cache:
+        if len(cache) > 256:
+            cache.clear()
+        cache[key] = derive_fleet_power_curves(inverters, soc_total, **kwargs)
+        if stats is not None:
+            stats[1] += 1
+    elif stats is not None:
+        stats[0] += 1
+    return cache[key]
+
+
+def derive_fleet_power_curves(inverters, soc_total, battery_charge_curve=None, battery_discharge_curve=None, charge_minutes=None, charge_soon=True, drain=0.0, demand_sequence=()):
+    """
+    Build the aggregate battery power curves of a multi-inverter fleet from what each inverter can deliver at its own SoC (#830)
+
+    The simulator models the fleet as one battery with a power curve: a fraction of the summed nominal rate against the
+    aggregate SoC in percent. With several inverters that fraction is not flat: an inverter that has run down to its
+    reserve (or filled up) drops out, and the rate the fleet can give falls with it. This works out that fraction at each
+    aggregate SoC so the simulator stops promising a rate the inverters cannot deliver.
+
+    The path through the inverters' SoCs is that of the executor, which shares a change between the inverters by their rates:
+    a charge goes up from today's state (below today's SoC it starts from an emptied fleet) and a discharge goes down from it,
+    an inverter dropping out at its own reserve (an inverter with a higher reserve drops out first). A held inverter (discharge
+    rate of zero) keeps its energy, as that cannot be delivered however full the fleet is.
+
+    With charge_minutes, the discharge is that of the fleet once it has charged for that long (the length of the charge windows so far),
+    for use after them, when today's imbalance has been partly or wholly charged away.
+
+    Args:
+        inverters: list of inverters (objects or dictionaries) with soc_kw, soc_max, reserve, battery_rate_max_charge and
+            battery_rate_max_discharge
+        soc_total: the aggregate SoC in kWh; the inverters' SoCs are scaled to match if they disagree
+        battery_charge_curve: the taper each battery follows when charging (percent: fraction), applied at each inverter's own SoC
+        battery_discharge_curve: the same when discharging
+        charge_minutes: if given, the discharge curve is for the fleet after charging for this many minutes from today's state
+
+    Returns:
+        (charge curve, discharge curve) as dictionaries of percent to fraction, leaving out entries at 1.0 as that is the
+        default. None, None if there is nothing to derive (one inverter, or no rate)
+    """
+    if len(inverters) < 2:
+        return None, None
+
+    def get(inverter, name):
+        """The named field of an inverter given as an object or a dictionary"""
+        return inverter[name] if isinstance(inverter, dict) else getattr(inverter, name)
+
+    soc = [get(i, "soc_kw") for i in inverters]
+    cap = [get(i, "soc_max") for i in inverters]
+    reserve = [get(i, "reserve") for i in inverters]
+    rate_charge = [get(i, "battery_rate_max_charge") for i in inverters]
+    rate_discharge = [get(i, "battery_rate_max_discharge") for i in inverters]
+    sum_charge = sum(rate_charge)
+    sum_discharge = sum(rate_discharge)
+    cap_total = sum(cap)
+    if cap_total <= 0 or sum_charge <= 0 or sum_discharge <= 0:
+        return None, None
+
+    listed = sum(soc)
+    if listed > 0 and abs(listed - soc_total) > 0.01:
+        soc = [s * soc_total / listed for s in soc]
+
+    charge_taper = battery_charge_curve or {}
+    discharge_taper = battery_discharge_curve or {}
+    members = range(len(soc))
+
+    def percent(value, size):
+        """The value as a whole percent of the size, kept between 0 and 100"""
+        return 0 if size <= 0 else min(max(int(round(100.0 * value / size)), 0), 100)
+
+    start = soc
+    if charge_minutes:
+        start = _charge_for_minutes(soc, cap, rate_charge, charge_taper, charge_minutes, percent)
+    start_total = sum(start)
+    # The charge curve starts from the same state: an inverter that the earlier windows filled drops out of the next one
+    charge_from = start if charge_minutes else soc
+    if not charge_soon:
+        # The next charge window is a long way off: the fleet will have run down towards its reserve by then
+        charge_from = [min(reserve[i], charge_from[i]) for i in members]
+    charge_total = sum(charge_from)
+
+    # Before the first export the house runs the fleet down. demand_sequence says in what order: inverters with the lowest
+    # sequence number supply the load first, in the proportions of their rates, and the next sequence takes over once those are at reserve
+    drifted = start
+    if drain > 0 and demand_sequence:
+        drifted = list(start)
+        left = drain
+        count = len(soc)
+        listed = [entry for entry in demand_sequence if 0 <= entry["inverter_num"] < count]
+        for level in sorted({entry["sequence"] for entry in listed}):
+            weights = [0.0] * count
+            for entry in listed:
+                if entry["sequence"] == level:
+                    weights[entry["inverter_num"]] = max(float(entry.get("weight", 100)), 0.0)
+            moved = share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) if weights[i] > 0 else 0.0 for i in members], weights)
+            drifted = [drifted[i] - moved[i] for i in members]
+            left -= sum(moved)
+        if left > 1e-9:
+            moved = share_by_weight(left, [max(drifted[i] - reserve[i], 0.0) for i in members], rate_discharge)
+            drifted = [drifted[i] - moved[i] for i in members]
+    drifted_total = sum(drifted)
+
+    charge_curve = {}
+    discharge_curve = {}
+    for pc in range(101):
+        # The simulator looks a curve up at the SoC rounded to a whole percent, so entry pc stands for every SoC from pc - 0.5% to pc + 0.5%.
+        # Sampling exactly at pc would zero the bucket holding the reserve (or the full level) while up to half a percent of usable
+        # energy is still above (or below) it, and the fleet would stop short of the reserve. A step's rate is that at where it starts, so
+        # discharge is sampled at the top of the bucket and charge at the bottom, and the simulator's own reserve and capacity limits stop it
+        target = cap_total * min(pc + 0.5, 100.0) / 100.0
+        charge_target = cap_total * max(pc - 0.5, 0.0) / 100.0
+
+        # Discharge: down from the starting state (today's, or after a charge), or up from it if the target is above
+        if drain > 0 and target <= drifted_total:
+            room = [max(drifted[i] - reserve[i], 0.0) for i in members]
+            moved = share_by_weight(drifted_total - target, room, rate_discharge)
+            level = [drifted[i] - moved[i] for i in members]
+        elif target <= start_total:
+            room = [max(start[i] - reserve[i], 0.0) for i in members]
+            moved = share_by_weight(start_total - target, room, rate_discharge)
+            level = [start[i] - moved[i] for i in members]
+        else:
+            room = [max(cap[i] - start[i], 0.0) for i in members]
+            moved = share_by_weight(target - start_total, room, rate_charge)
+            level = [start[i] + moved[i] for i in members]
+        power = sum(rate_discharge[i] * discharge_taper.get(percent(level[i], cap[i]), 1.0) for i in members if rate_discharge[i] > 0 and level[i] > reserve[i] + 1e-6)
+        discharge_curve[pc] = power / sum_discharge
+
+        # Charge: up from today's state (after the earlier charge windows, for a later stage), or from an emptied fleet below it
+        if charge_target >= charge_total:
+            room = [max(cap[i] - charge_from[i], 0.0) for i in members]
+            moved = share_by_weight(charge_target - charge_total, room, rate_charge)
+            level = [charge_from[i] + moved[i] for i in members]
+        else:
+            empty = [min(reserve[i], charge_from[i]) for i in members]
+            room = [max(cap[i] - empty[i], 0.0) for i in members]
+            moved = share_by_weight(max(charge_target - sum(empty), 0.0), room, rate_charge)
+            level = [empty[i] + moved[i] for i in members]
+        power = sum(rate_charge[i] * charge_taper.get(percent(level[i], cap[i]), 1.0) for i in members if level[i] < cap[i] - 1e-6)
+        charge_curve[pc] = power / sum_charge
+
+    # Leave out the entries at 1.0, the curve lookup defaults to it, which keeps the Python simulator's per-step cost down
+    charge_curve = {pc: round(v, 4) for pc, v in charge_curve.items() if abs(v - 1.0) > 1e-4}
+    discharge_curve = {pc: round(v, 4) for pc, v in discharge_curve.items() if abs(v - 1.0) > 1e-4}
+    return charge_curve, discharge_curve
+
+
+def describe_fleet_fractions(fractions):
+    """
+    Describe the fractions of the rated rate that a multi-inverter fleet can deliver (from derive_fleet_power_curves()) as the
+    ranges of SoC percent that they limit, for the log, for example "0-4% 0.0, 5-11% 0.32". "no limit" if there are none.
+    """
+    runs = []
+    for percent in range(101):
+        value = fractions.get(percent, 1.0)
+        if value >= 1.0:
+            continue
+        value = round(value, 2)
+        if runs and runs[-1][1] == percent - 1 and runs[-1][2] == value:
+            runs[-1][1] = percent
+        else:
+            runs.append([percent, percent, value])
+    if not runs:
+        return "no limit"
+    return ", ".join("{}% {}".format(start if start == end else "{}-{}".format(start, end), value) for start, end, value in runs)
+
+
+def fleet_limited_rate_curve(rate_curve, fractions):
+    """
+    A rate curve (battery_rate_grid.rate_grid_curve(): 101 SoC ceilings in kW per minute, the rated rate, the temperature cap)
+    held under what a multi-inverter fleet can deliver, given as the fraction of the rated rate at each SoC percent.
+
+    It only ever lowers the curve, so a fleet that can deliver the full rate everywhere leaves it unchanged, and what the
+    rate grid has learned about the battery is kept where it is already the lower.
+    """
+    rated = rate_curve[101]
+    # A fraction of 1 (the fleet can deliver the rated rate) leaves the entry alone, as the grid may legitimately sit above the rated rate
+    limited = tuple(rate_curve[percent] if fractions.get(percent, 1.0) >= 1.0 else min(rate_curve[percent], fractions[percent] * rated) for percent in range(101))
+    return limited + tuple(rate_curve[101:])
 
 
 def rate_curve_ceiling(soc, soc_max, rate_max, rate_curve):

@@ -1263,6 +1263,7 @@ See [Components - AI Chat Agent](components-ai.md#ai-chat-agent-chat) for the fu
 <a id="checking-the-grids"></a>
 <a id="battery-chargedischarge-curves"></a>
 <a id="battery-temperature-curves"></a>
+<a id="fleet-power-curves"></a>
 <a id="weather-alert-system"></a>
 <a id="triggers"></a>
 
@@ -1274,6 +1275,7 @@ These sections have moved to their own page, [apps.yaml: advanced settings](apps
 - [Automatic restarts](apps-yaml-advanced.md#automatic-restarts)
 - [Battery rate grids](apps-yaml-advanced.md#battery-rate-grids)
 - [Battery charge/discharge curves](apps-yaml-advanced.md#battery-chargedischarge-curves)
+- [Fleet power curves](apps-yaml-advanced.md#fleet-power-curves)
 - [Battery temperature curves](apps-yaml-advanced.md#battery-temperature-curves)
 - [Weather Alert System](apps-yaml-advanced.md#weather-alert-system)
 - [Triggers](apps-yaml-advanced.md#triggers)

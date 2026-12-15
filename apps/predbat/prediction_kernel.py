@@ -738,6 +738,7 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     charge_rows = {}
     discharge_rows = {}
     step_temperature = None
+    curve_stage = 0
     step_rows = None
     carbon = []
     gas_rate = []
@@ -762,10 +763,12 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
         pv90.append(pred.pv_forecast_minute90_step[minute])
         # The step's battery ceiling curves - mirrors prediction.py run_prediction()'s rate_curves(battery_temperature)
         battery_temperature = pred.battery_temperature_prediction.get(minute, pred.battery_temperature)
-        if battery_temperature != step_temperature:
+        step_stage = pred.fleet_stage(minute)
+        if battery_temperature != step_temperature or step_stage != curve_stage:
             step_temperature = battery_temperature
+            curve_stage = step_stage
             step_rows = []
-            for curve, rows, table in zip(pred.rate_curves(battery_temperature), (charge_rows, discharge_rows), (charge_curves, discharge_curves)):
+            for curve, rows, table in zip(pred.rate_curves(battery_temperature, minute), (charge_rows, discharge_rows), (charge_curves, discharge_curves)):
                 row = rows.get(curve)
                 if row is None:
                     row = len(rows)

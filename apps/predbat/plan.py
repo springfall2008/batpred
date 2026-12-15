@@ -45,6 +45,7 @@ from utils import (
     available_cpu_count,
     calc_percent_limit,
     clone_windows,
+    describe_fleet_fractions,
     dp0,
     dp1,
     dp2,
@@ -2498,6 +2499,42 @@ class Plan:
             p90_signature = p50_signature
         self.pv_forecast_minute90_signatures = (p50_signature, p90_signature)
 
+    def log_fleet_power_curves(self):
+        """
+        Log what the fleet power curves are doing in this plan run: the stretches they are made for, where each starts from, the
+        house drain allowed for, the limits each puts on the rates, and what building them cost. The limits follow the inverters' SoC.
+        """
+        if not self.fleet_power_curves_enable:
+            return
+        prediction = self.prediction
+        if prediction.fleet_charge_fractions is None:
+            # Said once, not every plan run: a single-inverter site with the option on would otherwise log it every cycle
+            if not self.fleet_power_curves_unused_logged:
+                self.fleet_power_curves_unused_logged = True
+                self.log("Fleet power curves: enabled but not in use, they need more than one inverter with a charge and discharge rate (found {})".format(len(self.inverters)))
+            return
+        self.fleet_power_curves_unused_logged = False
+        if not self.fleet_power_curves_logged:
+            self.fleet_power_curves_logged = True
+            self.log("Fleet power curves: enabled for {} inverters, the plan's rate curves are held under what the inverters can deliver".format(len(self.inverters)))
+        sequence = ", ".join("inverter {} sequence {} weight {:g}".format(entry["inverter_num"], entry["sequence"], entry["weight"]) for entry in self.fleet_demand_sequence) or "not set"
+        hits, builds = prediction.fleet_cache_stats
+        self.log(
+            "Fleet power curves: {} stretches, a charge window counts as soon if it opens within {} minutes, demand discharge sequence {}; {} curves built and {} reused in {:.1f} ms".format(
+                len(prediction.fleet_stage_info), prediction.fleet_soon_minutes, sequence, builds, hits, prediction.fleet_build_seconds * 1000.0
+            )
+        )
+        for end, minutes, soon, drain, charge, discharge in prediction.fleet_stage_info:
+            if end:
+                name = "after charge windows ending {} (up to {} minutes of charge so far)".format(self.time_abs_str(self.minutes_now + end), minutes)
+            else:
+                name = "from now"
+            self.log(
+                "Fleet power curves: {}: charging {}, house drain {:.1f} kWh before the next export; charge limit {}; discharge limit {}".format(
+                    name, "starts from the inverters as they are" if soon else "starts from the inverters run down to reserve", drain, describe_fleet_fractions(charge), describe_fleet_fractions(discharge)
+                )
+            )
+
     def publish_clip_exposure(self, log=True):
         """Publish, and with log write to the log, how much solar each PV scenario could lose to clipping before midnight.
 
@@ -2776,6 +2813,7 @@ class Plan:
         self.log("Prediction batch using {} kernel thread(s)".format(self.prediction.batch_threads))
         kernel_message, kernel_is_warning = kernel_status_summary(self.prediction)
         self.log("{}Prediction kernel: {}".format("Warn: " if kernel_is_warning else "", kernel_message))
+        self.log_fleet_power_curves()
 
         # Check if LoadML is active - it used to force the process pool off, which no longer exists;
         # the kernel's threads are C++ threads with no fork and no NumPy involvement
