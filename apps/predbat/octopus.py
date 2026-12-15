@@ -6447,6 +6447,17 @@ class Octopus:
                     self.log("Octopus Saving session is active!")
         return octopus_free_slots, octopus_saving_slots
 
+    def saving_sessions_configured(self):
+        """
+        True when octopus_saving_session is set to an entity: an Octopus Energy integration events entity the
+        apps.yaml regular expression matched, or the binary sensor Octopus Direct sets. False when it is missing,
+        empty or still an unmatched "re:" pattern (#2090).
+        """
+        if "octopus_saving_session" not in self.args:
+            return False
+        entity_id = self.get_arg("octopus_saving_session", indirect=False)
+        return bool(entity_id) and isinstance(entity_id, str) and not entity_id.startswith("re:")
+
     def update_saving_session_baseline(self):
         """
         Record Predbat's own baseline history and calculate the baselines of upcoming saving sessions (#2090).
@@ -6454,9 +6465,12 @@ class Octopus:
         Each run records the completed half hours of net import from the import_today/export_today
         history, the days of every announced Octopus session (joined or not) and when each Axle event
         was first seen, saves the record if it changed, then publishes the per-half-hour baseline of
-        each upcoming session to predbat.octopus_event_baseline. Only runs when saving sessions are configured.
+        each upcoming session to predbat.octopus_event_baseline. Only runs when saving sessions are configured
+        and octopus_saving_session points at an entity: the default apps.yaml sets it to a regular expression,
+        which stays as its literal "re:" text when nothing matches (no Octopus integration, or its Power Down
+        events entity not enabled), so those households keep no history and get no sensor.
         """
-        if "octopus_saving_session" not in self.args:
+        if not self.saving_sessions_configured():
             return
         components = getattr(self, "components", None)
         storage = components.get_component("storage") if components else None

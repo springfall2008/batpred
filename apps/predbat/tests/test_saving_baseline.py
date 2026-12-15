@@ -853,6 +853,41 @@ def _test_saving_session_under_way(my_predbat):
     return failed
 
 
+def _test_saving_sessions_configured(my_predbat):
+    """
+    The baseline is only kept when octopus_saving_session points at an entity (#2090). The default apps.yaml sets
+    it to a regular expression, which stays as its literal "re:" text when nothing matches, as it does for a
+    household without Octopus: then no history is recorded and no sensor published.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    had_arg = "octopus_saving_session" in my_predbat.args
+    old_arg = my_predbat.args.get("octopus_saving_session")
+    saved_store = my_predbat.saving_baseline
+    sensor = my_predbat.prefix + ".octopus_event_baseline"
+    try:
+        my_predbat.args.pop("octopus_saving_session", None)
+        failed |= _check(not my_predbat.saving_sessions_configured(), "a missing octopus_saving_session should not count as configured")
+        for value, expected in (("", False), ("re:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))", False), ("event.octopus_energy_test_octoplus_power_down_events", True), ("binary_sensor.predbat_octopus_test_saving_session", True)):
+            my_predbat.args["octopus_saving_session"] = value
+            failed |= _check(my_predbat.saving_sessions_configured() == expected, "octopus_saving_session {!r} should be configured={}".format(value, expected))
+        # An unmatched pattern: nothing loaded, recorded or published
+        my_predbat.args["octopus_saving_session"] = "re:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))"
+        my_predbat.saving_baseline = None
+        my_predbat.ha_interface.dummy_items.pop(sensor, None)
+        my_predbat.update_saving_session_baseline()
+        failed |= _check(my_predbat.saving_baseline is None, "an unmatched pattern should not load or keep a baseline history")
+        failed |= _check(sensor not in my_predbat.ha_interface.dummy_items, "an unmatched pattern should not publish {}".format(sensor))
+    finally:
+        my_predbat.saving_baseline = saved_store
+        if had_arg:
+            my_predbat.args["octopus_saving_session"] = old_arg
+        else:
+            my_predbat.args.pop("octopus_saving_session", None)
+    return failed
+
+
 def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
@@ -861,7 +896,7 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way):
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way, _test_saving_sessions_configured):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
