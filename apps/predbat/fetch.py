@@ -41,6 +41,7 @@ from utils import (
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
 from const import (
+    BATTERY_TEMPERATURE_HISTORY_DAYS,
     MINUTE_WATT,
     PREDICT_STEP,
     TIME_FORMAT,
@@ -84,9 +85,6 @@ import ast
 import math
 import re
 
-# Days of battery temperature history to fetch: predict_battery_temperature() looks back at most
-# 24 hours plus one step, so a longer window is only held in memory (about 3 MB at 22 days)
-BATTERY_TEMPERATURE_HISTORY_DAYS = 2
 # A battery temperature history reading exactly 0 for this long is taken as a dead sensor (GH#6193)
 BATTERY_TEMPERATURE_STUCK_MINUTES = 24 * 60
 
@@ -1726,7 +1724,7 @@ class Fetch:
 
         # Battery temperature
         if "battery_temperature_history" in self.args:
-            self.fetch_battery_temperature()
+            self.fetch_battery_temperature(save=save)
 
         # Car charging hold - when enabled battery is held during car charging in simulation
         self.car_charging_energy = self.load_car_energy(self.now_utc)
@@ -1816,6 +1814,12 @@ class Fetch:
                 required_unit="kWh",
                 can_modify_history=True,  # soc_kwh_data is not accessed after this point, so minute_data can freely modify it
             )
+
+        # Battery thermal model: after the SoC history, so both histories are keyed from this cycle's now (GH#5919)
+        # Not for a tariff comparison's re-fetch (save False): at an unchanged now it would add nothing, only refit and log again
+        if save and "battery_temperature_history" in self.args:
+            self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))
+        self.battery_thermal_check_config()
 
         # Fetch sensor data for cars, e.g. car plan, car energy, car sessions etc.
         self.dispatch_timeline_pending = []
@@ -2983,9 +2987,11 @@ class Fetch:
 
         return pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90
 
-    def fetch_battery_temperature(self):
+    def fetch_battery_temperature(self, save=True):
         """
         Fetch the battery temperature history and predict the temperature forward from it.
+
+        save is False for a tariff comparison's re-fetch (compare.py), which skips the per-cycle forecast log line.
 
         Only BATTERY_TEMPERATURE_HISTORY_DAYS are fetched, not max_days_previous: the prediction looks
         back at most 24 hours plus one step, so a longer per-minute window is only held in memory.
@@ -2994,7 +3000,7 @@ class Fetch:
         # models one combined battery, and the rate grid learner reads the same average (average_temperature_minutes)
         entity_ids = battery_temperature_entities(self.get_arg("battery_temperature_history", indirect=False))
         self.battery_temperature_history = average_temperature_minutes([self.minute_data_import_export(BATTERY_TEMPERATURE_HISTORY_DAYS, self.now_utc, entity_id, scale=1.0, increment=False, smoothing=False) for entity_id in entity_ids])
-        self.battery_temperature_prediction = self.predict_battery_temperature(self.battery_temperature_history, step=PREDICT_STEP)
+        self.battery_temperature_prediction = self.predict_battery_temperature(self.battery_temperature_history, step=PREDICT_STEP, log_forecast=save)
         self.log("Fetched battery temperature history data, current temperature {}°C".format(self.battery_temperature_history.get(0, None)))
         self.check_battery_temperature_history_stuck(self.battery_temperature_history)
 
@@ -3034,15 +3040,20 @@ class Fetch:
             message += ". GivTCP 3.6.13 renamed this sensor, use {} instead".format(re.sub(r"_bms_temperature$", "_battery_temperature", entity_id))
         self.record_status(message, had_errors=True)
 
-    def predict_battery_temperature(self, battery_temperature_history, step):
+    def predict_battery_temperature(self, battery_temperature_history, step, log_forecast=True):
         """
-        Given historical battery temperature data, predict the future temperature
+        Given historical battery temperature data, predict the future temperature. log_forecast False skips the thermal
+        forecast's log line (a tariff comparison re-fetches once per tariff at the same time).
 
-        For now a fairly simple look back over 24 hours is used, can be improved with outdoor temperature later
+        By default a simple look back: the forecast repeats the changes seen over the same hours 24 hours ago. When the
+        thermal model (battery_thermal.py) is fitted it also forecasts from the outdoor temperature forecast and the planned
+        battery power. That forecast is logged and kept for the plan's debug column, with the fit published as attributes,
+        and it replaces the look back (in the plan and in this sensor's results) when battery_temperature_outdoor is on (GH#5919).
         """
 
         predicted_temp = {}
         current_temp = battery_temperature_history.get(0, 20)
+        current_temp_now = current_temp
         predict_timestamps = {}
 
         for minute in range(0, self.forecast_minutes, step):
@@ -3057,6 +3068,29 @@ class Fetch:
             current_temp += change
             current_temp = max(min(current_temp, 30), -20)
 
+        # The thermal model forecasts alongside the look back whenever it is fitted, and replaces it with battery_temperature_outdoor on (GH#5919)
+        # Guarded: a fault in the experimental model falls back to the look back rather than stopping the cycle
+        model_attributes = {"model": "history"}
+        thermal = None
+        try:
+            thermal, ambient, power = self.battery_thermal_forecast(current_temp_now, step)
+            model = self.battery_thermal_model
+            if thermal:
+                model_attributes.update({"thermal_tau_hours": model["tau_hours"], "thermal_heat_rate": model["heat_rate"], "thermal_samples": model["samples"], "thermal_step_rms": model["rmse"]})
+                if self.battery_temperature_outdoor:
+                    model_attributes["model"] = "thermal"
+            if log_forecast:
+                self.battery_thermal_log(model_attributes["model"], current_temp_now, predicted_temp, thermal, ambient, power)
+        except Exception as e:
+            self.log("Warn: Battery thermal forecast failed, using the look back: {}".format(e))
+            thermal = None
+            model_attributes = {"model": "history"}
+        # Kept for the plan's debug temperature column while the plan uses the look back
+        self.battery_temperature_thermal = thermal if thermal and model_attributes["model"] != "thermal" else {}
+        if model_attributes["model"] == "thermal":
+            predicted_temp = thermal
+            predict_timestamps = {(self.now_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT): value for minute, value in thermal.items()}
+
         self.dashboard_item(
             self.prefix + ".battery_temperature",
             state=dp2(battery_temperature_history.get(0, 20)),
@@ -3065,6 +3099,7 @@ class Fetch:
                 "temperature_h1": battery_temperature_history.get(60, 20),
                 "temperature_h2": battery_temperature_history.get(60 * 2, 20),
                 "temperature_h8": battery_temperature_history.get(60 * 8, 20),
+                **model_attributes,
                 "friendly_name": "Battery temperature",
                 "state_class": "measurement",
                 "unit_of_measurement": "°C",
@@ -5257,6 +5292,7 @@ class Fetch:
         self.battery_temperature_charge_curve = self.validate_curve(self.args.get("battery_temperature_charge_curve", {}), "battery_temperature_charge_curve")
         self.battery_temperature_discharge_curve = self.validate_curve(self.args.get("battery_temperature_discharge_curve", {}), "battery_temperature_discharge_curve")
         self.battery_rate_grid_auto = bool(self.get_arg("battery_rate_grid_auto", True))
+        self.battery_temperature_outdoor = bool(self.get_arg("battery_temperature_outdoor", False))
         # How much history the rate grid scans read: the first (and any until one succeeds) and the daily ones
         self.battery_rate_grid_history_days = max(int(self.get_arg("battery_rate_grid_history_days", BATTERY_RATE_GRID_FIRST_SCAN_DAYS)), 1)
         self.battery_rate_grid_scan_days = max(int(self.get_arg("battery_rate_grid_scan_days", BATTERY_RATE_GRID_DAILY_SCAN_DAYS)), 1)
