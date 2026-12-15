@@ -15,6 +15,8 @@ import math
 import re
 from types import SimpleNamespace
 
+from tests.test_clock_change_day import CHANGE_DAYS, LONDON, PER_MINUTE, _cumulative_back, _london
+
 from config import APPS_SCHEMA
 from web import WebInterface, build_apps_json_schema
 
@@ -344,7 +346,9 @@ def run_overview_api_tests(my_predbat, web_interface):
     original_num_cars = my_predbat.num_cars
     original_manual_api = my_predbat.manual_api[:]
     original_charging_state = my_predbat.car_charging_now_state
-    original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at", "car_charging_energy")}
+    original_values = {
+        name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at", "car_charging_energy", "local_tz", "now_utc", "midnight_utc", "minutes_now")
+    }
     added_entities = [
         "weather.forecast_home",
         "weather.overview_test",
@@ -438,6 +442,21 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.25:
             print("  ERROR: EV status, state of charge or today's energy was not returned")
             failed += 1
+        # On a clock-change day minutes_now is an hour off the real minutes since midnight, which the history is keyed by (GH#5760)
+        saved_clock = {name: getattr(my_predbat, name) for name in ("car_charging_energy", "local_tz", "now_utc", "midnight_utc", "minutes_now")}
+        for label, wall, real_minutes, minutes_now in CHANGE_DAYS:
+            now = _london(wall)
+            my_predbat.local_tz = LONDON
+            my_predbat.now_utc = now
+            my_predbat.midnight_utc = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            my_predbat.minutes_now = minutes_now
+            my_predbat.car_charging_energy = _cumulative_back()
+            change_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
+            if change_energy is None or abs(change_energy - real_minutes * PER_MINUTE) > 0.001:
+                print(f"  ERROR: {label} clock-change EV energy today should be {real_minutes * PER_MINUTE} kWh, got {change_energy!r}")
+                failed += 1
+        for name, value in saved_clock.items():
+            setattr(my_predbat, name, value)
         # A raw reading in Wh, or a lifetime counter, no longer leaks onto the card
         my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4200, "unit_of_measurement": "Wh"}
         raw_wh_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
