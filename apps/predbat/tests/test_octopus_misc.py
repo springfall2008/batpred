@@ -2455,11 +2455,13 @@ def test_octopus_automatic_config_clears_ended_tariffs(my_predbat):
     if "metric_octopus_export" in my_predbat.args or "metric_octopus_gas" in my_predbat.args:
         print(f"ERROR: Expected export and gas to be cleared, got {my_predbat.args.get('metric_octopus_export')} / {my_predbat.args.get('metric_octopus_gas')}")
         failed = True
-    elif my_predbat.args.get("metric_octopus_import") != import_wired or my_predbat.args.get("metric_standing_charge") != standing_wired:
+    else:
+        print("PASS: Ended export and gas tariffs cleared")
+    if not import_wired or my_predbat.args.get("metric_octopus_import") != import_wired or my_predbat.args.get("metric_standing_charge") != standing_wired:
         print(f"ERROR: Expected import wiring untouched, got {my_predbat.args.get('metric_octopus_import')} / {my_predbat.args.get('metric_standing_charge')}")
         failed = True
     else:
-        print("PASS: Ended export and gas tariffs cleared, import untouched")
+        print("PASS: Import wiring untouched")
 
     print("\n*** Test 2: A value set elsewhere since the wiring is left alone ***")
     api2 = OctopusAPI(my_predbat, key="test-api-key", account_id="test-account", automatic=False)
