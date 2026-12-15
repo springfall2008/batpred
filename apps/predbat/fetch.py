@@ -5518,7 +5518,7 @@ class Fetch:
         if dropped:
             one = len(dropped) == 1
             message = (
-                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history. "
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
                 "If {} an EV charger under an old name, delete {} from apps.yaml; if {} another load (a heat pump or hot water tank, say), move {} to load_exclude_energy".format(
                     dropped, live, "it is" if one else "they are", "it is" if one else "they are", "it" if one else "them", "it is" if one else "any is", "it" if one else "those"
                 )
