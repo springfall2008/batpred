@@ -2905,9 +2905,14 @@ def clone_windows(windows):
     return [w.copy() for w in windows]
 
 
-def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best):
+def remove_intersecting_windows(charge_limit_best, charge_window_best, export_limit_best, export_window_best, slot_minutes=0):
     """
     Filters and removes intersecting charge windows
+
+    slot_minutes > 0 is used when calculate_export_oncharge is off: each enabled export window is widened out
+    to whole plan slots of that length before it clips, so a charge never shares a slot with an export (#6553).
+    Without it a charge cut to 18:00-18:15 by an export from 18:15 survives, and the slot charges then exports.
+    The C++ kernel does the same in build_export_active (export_charge_slot_minutes).
 
     This runs on every simulation (see Prediction.run_prediction and run_prediction_kernel), so it
     sits in front of the C++ kernel on the hot path and only does the work that can change something:
@@ -2927,7 +2932,11 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     the result against a naive reference implementation over randomised window layouts.
     """
     # Enabled export windows only - the sole candidates for clipping anything
-    export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    if slot_minutes > 0:
+        # Rounding out keeps the start order, so widening before the sort gives the same order
+        export_active = sorted(round_out_to_period(export_window_best[n]["start"], export_window_best[n]["end"], slot_minutes) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
+    else:
+        export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
     if not export_active:
         # Rebuild the windows rather than passing the caller's dicts back, so the returned windows
         # carry exactly the same keys (and are as freshly owned) as on the clipping path below

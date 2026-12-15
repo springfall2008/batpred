@@ -737,6 +737,7 @@ def test_reverted_step_not_dispatch_gone(my_predbat):
 
 def test_reverted_step_no_io_credit(my_predbat):
     """A reverted step banks no confirmed-dispatch credit for what a charge window stores in it."""
+    saved_oncharge = my_predbat.calculate_export_oncharge
     with _engine_scenario(my_predbat):
         my_predbat.car_charging_slots = [[_car(1080, 1110)]]
         _dispatch_rates(my_predbat, 1080, 1110)
@@ -744,7 +745,12 @@ def test_reverted_step_no_io_credit(my_predbat):
         model = my_predbat.car_charging_slots_model()
         table = build_car_cancel_table(my_predbat, model, my_predbat.car_cancel_slots())
         pv_step, pv10_step, load_step, load10_step = make_step_data(my_predbat, pv_kw=0.0, load_kw=LOAD_KW)
-        prediction = Prediction(my_predbat, pv_step, pv10_step, load_step, load10_step, car_charging_slots=model, car_cancel=table)
+        # The export and the charge share the 18:00 slot, which only export-on-charge allows (#6553)
+        my_predbat.calculate_export_oncharge = True
+        try:
+            prediction = Prediction(my_predbat, pv_step, pv10_step, load_step, load10_step, car_charging_slots=model, car_cancel=table)
+        finally:
+            my_predbat.calculate_export_oncharge = saved_oncharge
         # A short export cancels the whole slot; the charge window fills the rest of the half hour
         charge_window = [{"start": 1085, "end": 1110, "average": OFF_PEAK}]
         result = prediction.run_prediction([10.0], charge_window, [{"start": 1080, "end": 1085}], [TARGET_EMPTY], PV_SCENARIO_NOMINAL, HORIZON)
