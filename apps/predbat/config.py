@@ -3349,7 +3349,7 @@ APPS_SCHEMA = {
     "hypervolt_username": {"type": "string", "empty": False, "description": "Hypervolt account email address."},
     "hypervolt_password": {"type": "string", "empty": False, "description": "Hypervolt account password. Keep it in secrets.yaml."},
     "hypervolt_automatic": {"type": "boolean", "description": "Sets Predbat's car charging entities to the Hypervolt chargers and raises num_cars to match (default true)."},
-    "hypervolt_control": {"type": "boolean", "description": "Lets Predbat stop and start each Hypervolt charger from its own car charging plan. Needs hypervolt_automatic; released by read only mode."},
+    "hypervolt_control": {"type": "boolean", "description": "Needs hypervolt_automatic. Follows the car plan. Read-only blocks all charger writes with hypervolt_car_index set. Otherwise it hands chargers back."},
     "hypervolt_car_index": {
         "type": "integer",
         "min": 0,

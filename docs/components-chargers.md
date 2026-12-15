@@ -389,9 +389,9 @@ Predbat does not set **car_charging_soc**. If you want Predbat to plan to a targ
 
 Set `hypervolt_control: True` to let Predbat stop and start each charger from its own car charging plan. It needs `hypervolt_automatic`. While it is active Predbat publishes `switch.predbat_hypervolt_control`, which you can turn off to hand back stops it owns. With `hypervolt_car_index` set, read-only mode blocks charger writes and leaves outstanding hand-backs pending until you leave read-only mode. Positional control continues to hand chargers back in read-only mode.
 
-- Inside a planned car charging slot, a stopped charger is let charge again.
-- Outside a slot, a charger with a car plugged in is stopped, whether or not the car has started charging, so a car plugged in outside a slot is stopped within a minute.
-- When control is released, every charger Predbat stopped is let charge again, which hands it back to its own charge mode and schedule. A charger Predbat stopped is also let charge again when the car is unplugged, so the next car is not held.
+- Inside a planned car charging slot, Predbat allows charging again. With an explicit index, a manual pause stays in place.
+- Outside a slot, Predbat stops a connected charger once the assignment, plan and charger state allow control.
+- When control is released, Predbat hands back its stops once it is safe to do so. A supplier-controlled Hypervolt with an explicit index needs an eligible dispatch. A charger Predbat stopped is also let charge again when the car is unplugged, so the next car is not held.
 - `switch.predbat_hypervolt_guest_charging` hands the chargers back so a visitor's car can charge - see [Guest charging](ev-chargers.md#guest-charging).
 - Keep the Hypervolt app closed while Predbat is in control. Opening it re-applies the charger's settings and can stop or start a charge, which Predbat then puts back.
 - A charger Predbat has stopped reads as connected until it reports otherwise, so its car keeps its plan and is started in the next slot.
@@ -404,7 +404,7 @@ Things to know:
 
 ### Holding a charger off for an export (hypervolt)
 
-With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. For an explicit assignment, read-only mode defers both pause and hand-back. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
 
 ### Configuration Options (hypervolt)
 
