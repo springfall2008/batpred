@@ -30,10 +30,9 @@ source venv/bin/activate   # or: source setup.csh
 
 A **template debug YAML** is required for the run and profile steps. This is any `predbat_debug_*.yaml` file that provides the HA entity state and configuration baseline. The random scenario data (rates, load, PV, battery) is overlaid on top of it.
 
-Example template files already present:
+Example template file already present (used by `./run_random`):
 
 - `cases/predbat_debug_agile1.yaml`
-- `predbat_debug_plan.yaml`
 
 ---
 
@@ -73,7 +72,7 @@ python3 ../apps/predbat/unit_test.py \
 | `--random-scenarios PATH` | `random_scenarios.yaml` | Scenarios YAML file to read |
 | `--random-results PATH` | `random_results.json` | Output JSON file for results |
 | `--random-scenario N` | *(all)* | Run only the scenario with this id number |
-| `--full-debug` | off | Save a `plan_scenario{id}.html` plan visualisation for each scenario |
+| `--full_debug` | off | Save a `plan_scenario{id}.html` plan visualisation for each scenario |
 
 Each scenario prints a progress line:
 
@@ -81,7 +80,7 @@ Each scenario prints a progress line:
 Scenario 3/50 seed=2 metric=541.6 cost=726.1 runtime=0.462s [ok]
 ```
 
-The `metric` is the full optimisation metric (cost + battery value adjustment + PV10 weighting + carbon). The `cost` is the raw import/export money with no adjustments. `runtime_s` measures the wall-clock time of `calculate_plan()` alone.
+The `metric` is the planner's own objective for the final plan, from the same `run_prediction_metric()` the optimiser scores its trials with: cost plus battery value adjustment, blended across nominal, PV10 and PV90 by `pv_metric10_weight` and `pv_metric90_weight` (PV90 only when `calculate_pv90_plan` is on), plus carbon and cycle cost, with no standing charge. The `cost` is the raw import/export money with no adjustments, from the published plan's nominal run (so it does include the standing charge). `runtime_s` measures the wall-clock time of `calculate_plan()` alone.
 
 ### Results JSON format
 
