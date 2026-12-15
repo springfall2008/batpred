@@ -36,7 +36,7 @@ from const import TIME_FORMAT
 from utils import str2time, strptime_aware
 
 SAVING_BASELINE_MODULE = "octopus"
-SAVING_BASELINE_NAME = "saving_session_baseline"
+SAVING_BASELINE_NAME = "event_baseline"
 SAVING_BASELINE_VERSION = 1
 SAVING_BASELINE_KEEP_DAYS = 60
 SLOTS_PER_DAY = 48

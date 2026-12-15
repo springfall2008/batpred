@@ -336,9 +336,9 @@ def _test_predbat_update(my_predbat):
             failed |= _check(session_day.isoformat() in store.session_days and store.session_days[session_day.isoformat()]["joined"], "joined session day should be recorded")
             sessions = my_predbat.saving_session_baselines
             failed |= _check(len(sessions) == 1 and sessions[0]["joined"], "expected one upcoming session, got {}".format(sessions))
-            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".octopus_event_baseline")
             failed |= _check(item is not None and item.get("state") is not None, "baseline sensor not published with a state: {}".format(item))
-            published = (item or {}).get("sessions") or []
+            published = (item or {}).get("events") or []
             failed |= _check(len(published) == 1 and "baseline_kwh" in published[0] and "baseline" not in published[0], "published sessions should carry baseline_kwh, got {}".format(published))
             if sessions and sessions[0]["baseline"] is not None:
                 failed |= _check(all(abs(value + 1.5) < 0.01 for value in sessions[0]["baseline"]), "baseline should be -1.5 per half hour, got {}".format(sessions[0]["baseline"]))
@@ -356,19 +356,19 @@ def _test_predbat_update(my_predbat):
                 expected = int(round(5.0 * 80 / 8))
                 failed |= _check(rewards and rewards[0]["expected_reward_pence"] == expected, "expected reward {}p, got {}".format(expected, rewards))
                 failed |= _check(rewards and rewards[0]["plan_assumed_pence"] == int(round(8.0 * 10)), "plan assumed value should be 80p, got {}".format(rewards))
-                item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+                item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".octopus_event_baseline")
                 attributes = item if isinstance(item, dict) else {}
                 failed |= _check(attributes.get("next_expected_reward_pence") == expected, "next_expected_reward_pence should be {}, got {}".format(expected, attributes.get("next_expected_reward_pence")))
-                failed |= _check(attributes.get("sessions") and attributes["sessions"][0].get("expected_reward_pence") == expected, "session should carry its expected reward: {}".format(attributes.get("sessions")))
+                failed |= _check(attributes.get("events") and attributes["events"][0].get("expected_reward_pence") == expected, "session should carry its expected reward: {}".format(attributes.get("events")))
                 failed |= _check(my_predbat.prefix + ".saving_session_reward" not in my_predbat.ha_interface.dummy_items, "there should be no separate reward sensor")
 
             # With no upcoming session the state must still not be null, or Home Assistant rejects the entity
             my_predbat.octopus_saving_joined_events = []
             my_predbat.octopus_saving_available_events = []
             my_predbat.update_saving_session_baseline()
-            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".octopus_event_baseline")
             failed |= _check(item is not None and item.get("state") == "unknown", "no-session state should be unknown, got {}".format(item))
-            failed |= _check(item.get("plan_with_session") is None, "with no comparison made, plan_with_session should be unset, got {}".format(item.get("plan_with_session")))
+            failed |= _check(item.get("plan_with_event") is None, "with no comparison made, plan_with_event should be unset, got {}".format(item.get("plan_with_event")))
 
             # Reloads from Storage after a restart
             my_predbat.saving_baseline = None
@@ -438,7 +438,7 @@ def _test_saving_plan_choice(my_predbat):
         my_predbat.saving_plan_force_replan = False
         my_predbat.publish_saving_session_baseline = lambda: None
         switch = {"on": True}
-        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
         costs = {"now": 500.0, "alt": 480.0}
         nets = {"now": [-1.5, -1.5], "alt": [-1.0, -1.0]}
         calls = []
@@ -498,7 +498,7 @@ def _test_saving_plan_choice(my_predbat):
         my_predbat.choose_saving_session_plan()
         failed |= _check(len(calls) == 2, "the comparison should have run, got {}".format(calls))
         failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "the same net in the session should keep the plan in force, got {}".format(my_predbat.saving_plan_unpriced))
-        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_session_net") is True, "the comparison should record the same net, got {}".format(my_predbat.saving_plan_comparison))
+        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_event_net") is True, "the comparison should record the same net, got {}".format(my_predbat.saving_plan_comparison))
 
         # A different net in the session lets the same costs switch
         calls.clear()
@@ -506,7 +506,7 @@ def _test_saving_plan_choice(my_predbat):
         nets.update({"alt": [-1.6, -1.5]})
         my_predbat.choose_saving_session_plan()
         failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a different net in the session should switch to pricing it in, got {}".format(my_predbat.saving_plan_unpriced))
-        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_session_net") is False, "the comparison should record a different net, got {}".format(my_predbat.saving_plan_comparison))
+        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_event_net") is False, "the comparison should record a different net, got {}".format(my_predbat.saving_plan_comparison))
 
         # The match itself: a missing half hour, a missing session or no sessions count as different
         match = my_predbat.saving_session_nets_match
@@ -666,7 +666,7 @@ def _test_saving_plan_end_to_end(my_predbat):
             predbat.import_today, predbat.export_today = {}, {}
             predbat.saving_session_baselines = [{"start": slot["start"], "end": slot["end"], "joined": True, "event_type": "TURN_DOWN", "octopoints_per_kwh": 800, "baseline": baseline}]
             real_get_arg = predbat.get_arg
-            predbat.get_arg = lambda name, *args, real_get_arg=real_get_arg, **kwargs: True if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+            predbat.get_arg = lambda name, *args, real_get_arg=real_get_arg, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
             before = (list(predbat.export_window_best), list(predbat.export_limits_best), predbat.rate_import[session_start], predbat.rate_export[session_start])
             predbat.choose_saving_session_plan()
         after = (list(predbat.export_window_best), list(predbat.export_limits_best), predbat.rate_import[session_start], predbat.rate_export[session_start])
@@ -712,7 +712,7 @@ def _test_saving_display_rates(my_predbat):
     real_get_arg = my_predbat.get_arg
     try:
         switch = {"on": True}
-        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
         my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
         midnight = my_predbat.midnight_utc
         # Session 17:00-18:00 today; the clock is at 17:30, so the first half hour is over and the second is to come

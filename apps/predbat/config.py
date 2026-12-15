@@ -1001,8 +1001,8 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
-        "name": "octopus_saving_session_baseline",
-        "friendly_name": "Octopus Saving Session plan against baseline",
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
         "type": "switch",
         "default": False,
     },

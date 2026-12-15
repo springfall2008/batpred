@@ -95,7 +95,7 @@ _ATTRIBUTE_UNSET = object()
 SAVING_PLAN_REEVALUATE_MINUTES = 30
 # Two plans whose predicted net import in every session half hour is within this (kWh) behave the same in the sessions (#2090)
 SAVING_PLAN_NET_TOLERANCE_KWH = 0.05
-# Attribute names the sessions on predbat.saving_session_baseline are published under, where they differ from the in-memory ones
+# Attribute names the sessions on predbat.octopus_event_baseline are published under, where they differ from the in-memory ones
 SAVING_SESSION_PUBLISHED_NAMES = {"baseline": "baseline_kwh", "predicted_net": "predicted_net_kwh"}
 SAVING_PLAN_EXTRA_STATE = (
     "rate_import",
@@ -6454,7 +6454,7 @@ class Octopus:
         Each run records the completed half hours of net import from the import_today/export_today
         history, the days of every announced Octopus session (joined or not) and when each Axle event
         was first seen, saves the record if it changed, then publishes the per-half-hour baseline of
-        each upcoming session to predbat.saving_session_baseline. Only runs when saving sessions are configured.
+        each upcoming session to predbat.octopus_event_baseline. Only runs when saving sessions are configured.
         """
         if "octopus_saving_session" not in self.args:
             return
@@ -6604,7 +6604,7 @@ class Octopus:
         the reward Octopus would pay (only the kWh beyond the baseline, per half hour, rounded to whole
         pence) and what Predbat's plan currently credits it with (the session rate on every kWh of net
         export, with no baseline); the difference is the
-        correction to the plan's cost. The results are added to each session in predbat.saving_session_baseline.
+        correction to the plan's cost. The results are added to each session in predbat.octopus_event_baseline.
         Informational only: choose_saving_session_plan() is what acts on them.
         """
         if "octopus_saving_session" not in self.args or self.saving_baseline is None:
@@ -6627,9 +6627,9 @@ class Octopus:
 
     def publish_saving_session_baseline(self):
         """
-        Publish predbat.saving_session_baseline, Predbat's one saving session sensor.
+        Publish predbat.octopus_event_baseline, Predbat's one saving session (Octopus event) sensor.
 
-        The state is the next session's total baseline (kWh net import). The sessions attribute lists every
+        The state is the next session's total baseline (kWh net import). The events attribute lists every
         upcoming session with its per-half-hour baseline and, once a plan has been made, the plan's predicted
         net import and the expected reward; next_expected_reward_pence is the next joined session's reward.
         """
@@ -6644,18 +6644,18 @@ class Octopus:
         if sessions and sessions[0]["baseline"] is not None:
             state = round(sum(sessions[0]["baseline"]), 3)
         self.dashboard_item(
-            self.prefix + ".saving_session_baseline",
+            self.prefix + ".octopus_event_baseline",
             state=state,
             attributes={
-                "friendly_name": "Predbat Octopus saving session baseline",
+                "friendly_name": "Predbat Octopus event baseline",
                 "unit_of_measurement": "kWh",
                 "icon": "mdi:transmission-tower-export",
                 "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
                 "next_expected_reward_pence": next_reward,
                 # Published with their units in the names; the in-memory sessions keep the short ones
-                "sessions": [{SAVING_SESSION_PUBLISHED_NAMES.get(key, key): value for key, value in session.items()} for session in sessions],
+                "events": [{SAVING_SESSION_PUBLISHED_NAMES.get(key, key): value for key, value in session.items()} for session in sessions],
                 # Only meaningful once choose_saving_session_plan() has compared the two plans; otherwise unset
-                "plan_with_session": None if self.saving_plan_comparison is None else not self.saving_plan_unpriced,
+                "plan_with_event": None if self.saving_plan_comparison is None else not self.saving_plan_unpriced,
                 "plan_comparison": self.saving_plan_comparison,
             },
         )
@@ -6672,9 +6672,9 @@ class Octopus:
         export, or nothing when it doesn't beat the baseline. A half hour already over uses the net import
         Predbat recorded, so cost today shows the reward actually earned; the rest use the plan's prediction
         (import_kwh_time/export_kwh_time). Returns (rate_import, rate_export), or (None, None) when there is
-        nothing to adjust or octopus_saving_session_baseline is off.
+        nothing to adjust or octopus_event_baseline is off.
         """
-        if not self.get_arg("octopus_saving_session_baseline", False) or self.saving_baseline is None or "octopus_saving_session" not in self.args:
+        if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None or "octopus_saving_session" not in self.args:
             return None, None
         if not self.rate_import or not self.octopus_saving_slots:
             return None, None
@@ -6732,7 +6732,7 @@ class Octopus:
         self.rate_export_display = None
         if self.saving_display_saved is not None:
             return
-        if not self.get_arg("octopus_saving_session_baseline", False) or self.saving_baseline is None:
+        if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None:
             return
         self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
         rate_import, rate_export = self.saving_display_rates(self.import_kwh_time_saving, self.export_kwh_time_saving)
@@ -6856,7 +6856,7 @@ class Octopus:
 
     def choose_saving_session_plan(self, recomputed=True):
         """
-        Plan joined saving sessions against their baselines (#2090), when octopus_saving_session_baseline is on.
+        Plan joined saving sessions against their baselines (#2090), when octopus_event_baseline is on.
 
         Predbat normally prices a joined session into the rates, which credits every kWh the plan cuts, even
         those above the baseline that Octopus pays nothing for. So when every joined session in the plan has a
@@ -6868,7 +6868,7 @@ class Octopus:
         in a cycle whose plan was itself just optimised (recomputed): a plan kept from an earlier cycle can be
         stale, and comparing it with a freshly optimised one would favour whichever plan was made second.
         """
-        enabled = self.get_arg("octopus_saving_session_baseline", False)
+        enabled = self.get_arg("octopus_event_baseline", False)
         if not enabled or "octopus_saving_session" not in self.args or self.saving_baseline is None:
             self.set_saving_plan_unpriced(set(), "planning saving sessions against the baseline is off, pricing them in")
             self.saving_plan_comparison = None
@@ -6930,7 +6930,7 @@ class Octopus:
             "unpriced_cost_pence": dp2(cost_unpriced),
             "priced_reward_pence": sum(value["expected_reward_pence"] for value in values_priced),
             "unpriced_reward_pence": sum(value["expected_reward_pence"] for value in values_unpriced),
-            "same_session_net": same_net,
+            "same_event_net": same_net,
         }
         self.publish_saving_session_baseline()
 
