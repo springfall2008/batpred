@@ -199,9 +199,13 @@ def _car_energy_check(my_predbat, failed):
     zappi = "sensor.myenergi_zappi_aaa_charge_added_session"
     logs = []
 
-    def check(raw, live, num_cars=1, replaced=True):
+    def check(raw, live, num_cars=1, replaced=True, moved=None):
         """Run the check once against an apps.yaml list and a list in use, returning the lines logged."""
         logs.clear()
+        if moved:
+            my_predbat.args["load_exclude_energy"] = moved
+        else:
+            my_predbat.args.pop("load_exclude_energy", None)
         my_predbat.apps_yaml_overridden = {"car_charging_energy"} if replaced else set()
         my_predbat.num_cars = num_cars
         my_predbat.args_from_apps_yaml = {"car_charging_energy": raw} if raw is not None else {}
@@ -245,6 +249,13 @@ def _car_energy_check(my_predbat, failed):
             failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note:"), "an unmatched default pattern should get the usual note, not a warning, got {}".format(lines))
             lines = check(["sensor.{prefix}_ashp_energy"], [zappi])
             failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note:"), "a template is not judged dropped, got {}".format(lines))
+
+            # A load already moved to load_exclude_energy but left in the list: neither dropped nor extra
+            moved = {"heat_pump": "sensor.ashp_energy_today"}
+            lines = check([zappi, "sensor.ashp_energy_today"], [zappi], moved=moved)
+            failed = _check(failed, len(lines) == 1 and lines[0].startswith("Note:"), "a moved load should not be called dropped, got {}".format(lines))
+            lines = check([zappi, "sensor.ashp_energy_today"], [zappi, "sensor.ashp_energy_today"], replaced=False, moved=moved)
+            failed = _check(failed, not lines, "a moved load should not be called extra, got {}".format(lines))
 
             # num_cars 0 with the templates' default pattern (fox, sofar): no Info
             lines = check(default, [], num_cars=0, replaced=False)

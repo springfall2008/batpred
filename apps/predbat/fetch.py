@@ -5503,9 +5503,12 @@ class Fetch:
         live = self.get_arg("car_charging_energy", None, indirect=False)
         live = [entity for entity in (live if isinstance(live, list) else [live]) if isinstance(entity, str)]
 
+        # A load already moved to load_exclude_energy is removed there, so it is neither dropped nor one to move
+        moved, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+
         def named(entry):
-            """Whether this apps.yaml entry names a sensor outright, rather than as an re: pattern or a template."""
-            return is_entity_id(entry) and not entry.startswith("re:") and "{" not in entry
+            """Whether this apps.yaml entry names a sensor outright, rather than as an re: pattern or a template, and is not already in load_exclude_energy."""
+            return is_entity_id(entry) and not entry.startswith("re:") and "{" not in entry and entry not in moved
 
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
         dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
