@@ -614,6 +614,8 @@ function App() {
                 batteryStale={powerFreshness === 'stale'}
                 socBoundaries={themeSettings.draft.socBoundaries}
                 yesterday={planData.yesterday}
+                historyDays={planData.history_days ?? []}
+                historyDayEvents={planData.history_day_events ?? {}}
                 baseline={planData.baseline}
                 overrides={planData.overrides}
                 debugEnabled={statusData.debug_enable}
