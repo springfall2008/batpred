@@ -25,18 +25,16 @@
   color: var(--color-text);
 }
 .simple-node-icon svg { width: 23px; height: 23px; }
-.simple-battery-icon { position: relative; display: inline-grid; place-items: center; }
-.simple-node-icon .simple-battery-charge-badge {
-  position: absolute;
-  right: -5px;
-  bottom: -3px;
-  width: 11px;
-  height: 11px;
-  padding: 1.5px;
+.simple-node-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
   border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-charge);
 }
+.simple-node-badge svg { width: 11px; height: 11px; }
 .simple-node-icon.soc-low { color: var(--color-battery-low); }
 .simple-node-icon.soc-medium { color: var(--color-battery-medium); }
 .simple-node-icon.soc-high { color: var(--color-battery-high); }
@@ -92,6 +90,6 @@
   .flow-solar .simple-node-label,
   .flow-heat-pump .simple-node-label { transform: translateY(-6px); }
   .simple-node-soc { font-size: 17px; transform: translateY(-2px); }
-  .simple-battery-icon { transform: translateY(-1.5px); }
+  .simple-node-soc-icon { transform: translateY(-1.5px); }
   .simple-node-caption { font-size: 15px; transform: translateY(10px); }
 }
