@@ -1449,6 +1449,21 @@ class Prediction(PredictionBatch):
                     else:
                         battery_draw = min(battery_draw + over_limit * inverter_loss, 0)
 
+            # iBoost Solar diversion model: only energy that would otherwise be exported (solar, and with iboost_on_export
+            # battery energy in a forced export), so only the export limits apply. The diverter sits after the inverter
+            # but before the meter, so it takes its share of the surplus before the export limit clips what is left (GH#6310)
+            if self.iboost_enable and self.iboost_solar and self.iboost_solar_excess:
+                diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
+                excess = 0
+                if diff < 0:
+                    excess = -diff
+                if iboost_export_okay and iboost_today_kwh < self.iboost_max_energy and (excess > (self.iboost_min_power * step) and ((soc * 100.0 / soc_max) >= self.iboost_min_soc)) and (self.iboost_on_export or (export_window_n < 0)):
+                    iboost_pv_amount = min(excess, max(self.iboost_max_power * step - iboost_amount, 0), max(self.iboost_max_energy - iboost_today_kwh - iboost_amount, 0))
+                    load_yesterday += iboost_pv_amount
+                    iboost_amount += iboost_pv_amount
+                    if iboost_pv_amount > 0 and minute == 0:
+                        iboost_running_solar = True
+
             # Export limit, clip PV output
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
             if diff < 0 and abs(diff) > export_limit:
@@ -1474,19 +1489,6 @@ class Prediction(PredictionBatch):
 
             # Iboost finally count
             if self.iboost_enable:
-                # iBoost Solar diversion model: only energy that would otherwise be exported (solar, and with iboost_on_export
-                # battery energy in a forced export), so only the export limits apply
-                if self.iboost_solar and self.iboost_solar_excess:
-                    excess = 0
-                    if diff < 0:
-                        excess = -diff
-                    if iboost_export_okay and iboost_today_kwh < self.iboost_max_energy and (excess > (self.iboost_min_power * step) and ((soc * 100.0 / soc_max) >= self.iboost_min_soc)) and (self.iboost_on_export or (export_window_n < 0)):
-                        iboost_pv_amount = min(excess, max(self.iboost_max_power * step - iboost_amount, 0), max(self.iboost_max_energy - iboost_today_kwh - iboost_amount, 0))
-                        load_yesterday += iboost_pv_amount
-                        iboost_amount += iboost_pv_amount
-                        if iboost_pv_amount > 0 and minute == 0:
-                            iboost_running_solar = True
-
                 # Cumulative iBoost energy
                 iboost_today_kwh += iboost_amount
 

@@ -730,7 +730,7 @@ Predbat has an 'iBoost model' that, instead of exporting excess solar to the gri
 
 - **switch.predbat_iboost_solar** Whether Predbat assumes the diverter will use solar power - default True.
 
-- **switch.predbat_iboost_solar_excess** Whether the diverter is restricted to excess solar power (power that would otherwise be exported). When False, any solar power may be diverted, not just excess - default False.
+- **switch.predbat_iboost_solar_excess** Whether the diverter is restricted to excess solar power (power that would otherwise be exported). This includes solar the export limit would otherwise clip, because the diverter takes its share before the export limit applies. When False, any solar power may be diverted, not just excess - default False.
 
 - **input_number.predbat_iboost_min_soc** Sets the minimum battery SoC (percentage) required for the solar diverter to turn on. If 0, diversion can occur regardless of battery level - default 0.
 

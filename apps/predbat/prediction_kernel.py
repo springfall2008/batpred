@@ -41,7 +41,8 @@ KERNEL_ABI_VERSION = 15
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 # Parity 26: iBoost limits per mode - import limits gate the charging-linked boost, export limits excess-solar diversion, both plain solar diversion (#4473).
-KERNEL_PARITY_REVISION = 26
+# Parity 27: excess-solar diversion takes its share of the surplus before the export limit clips it, gated on the SoC before the step's battery draw (#6310).
+KERNEL_PARITY_REVISION = 27
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
