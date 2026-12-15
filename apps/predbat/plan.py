@@ -3171,13 +3171,8 @@ class Plan:
         # Signed weighted average across the simulated scenarios. Unlike the previous downside-only
         # clamp this lets a better-than-nominal scenario pull the metric down, which is what gives
         # PV90 a gradient at all - PV90 is nearly always cheaper than nominal.
-        weight10 = self.pv_metric10_weight
-        weight90 = self.pv_metric90_weight if metric90 is not None else 0.0
-        weight_total = weight10 + weight90
-        if weight_total > 1.0:
-            weight10 = weight10 / weight_total
-            weight90 = weight90 / weight_total
-        metric = (1.0 - weight10 - weight90) * metric + weight10 * metric10 + weight90 * (metric90 if metric90 is not None else 0.0)
+        weight_nominal, weight10, weight90 = self.pv_scenario_weights(metric90 is not None)
+        metric = weight_nominal * metric + weight10 * metric10 + weight90 * (metric90 if metric90 is not None else 0.0)
 
         # Carbon metric
         if self.carbon_enable:
@@ -3190,6 +3185,21 @@ class Plan:
         metric += battery_cycle * self.metric_battery_cycle + metric_keep
 
         return dp4(metric), dp4(battery_value)
+
+    def pv_scenario_weights(self, with_pv90):
+        """
+        The weights compute_metric() blends the nominal, PV10 and PV90 scenarios with, as (nominal, pv10, pv90)
+
+        with_pv90 is whether the PV90 scenario was simulated: without it its weight collapses into the nominal
+        weight. PV10 and PV90 are scaled down together if they add up to more than 1.
+        """
+        weight10 = self.pv_metric10_weight
+        weight90 = self.pv_metric90_weight if with_pv90 else 0.0
+        weight_total = weight10 + weight90
+        if weight_total > 1.0:
+            weight10 = weight10 / weight_total
+            weight90 = weight90 / weight_total
+        return 1.0 - weight10 - weight90, weight10, weight90
 
     def optimise_charge_limit(self, window_n, record_charge_windows, charge_limit, charge_window, export_window, export_limits, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """

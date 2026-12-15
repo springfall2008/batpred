@@ -647,6 +647,15 @@ def _test_saving_review_round2(my_predbat):
         cost, _ = my_predbat.saving_plan_true_cost(True, candidates)
         failed |= _check(abs(cost - (1000.0 + 0.85 * 150 + 0.15 * 100 - 60)) < 1e-6 and ran == [1, False], "PV90 off: only PV10 is blended in, got {} {}".format(cost, ran))
 
+        # The weights shared with compute_metric(): PV90 only when simulated, and PV10 and PV90 scaled down together past 1
+        my_predbat.pv_metric10_weight, my_predbat.pv_metric90_weight = 0.15, 0.1
+        failed |= _check(my_predbat.pv_scenario_weights(False) == (0.85, 0.15, 0.0), "without PV90 its weight should go to nominal, got {}".format(my_predbat.pv_scenario_weights(False)))
+        nominal, weight10, weight90 = my_predbat.pv_scenario_weights(True)
+        failed |= _check(abs(nominal - 0.75) < 1e-9 and weight10 == 0.15 and weight90 == 0.1, "with PV90 all three should be weighted, got {}".format((nominal, weight10, weight90)))
+        my_predbat.pv_metric10_weight, my_predbat.pv_metric90_weight = 0.8, 0.8
+        nominal, weight10, weight90 = my_predbat.pv_scenario_weights(True)
+        failed |= _check(abs(nominal) < 1e-9 and abs(weight10 - 0.5) < 1e-9 and abs(weight90 - 0.5) < 1e-9, "weights over 1 should be scaled down together, got {}".format((nominal, weight10, weight90)))
+
         # No event: saving_display_begin() has nothing to adjust, so it runs no prediction
         ran.clear()
         my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)

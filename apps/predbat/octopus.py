@@ -6812,7 +6812,8 @@ class Octopus:
         its own rates, so the credit added back is the same blend of each scenario's credit. The reward is the nominal one.
         """
         metric = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
-        weight_nominal, weight10, weight90 = self.saving_metric_weights()
+        # The same weights the metric was blended with; run_prediction_metric() simulates PV90 only when it is weighted
+        weight_nominal, weight10, weight90 = self.pv_scenario_weights(self.pv_metric90_weight > 0)
         scenario_credits = []
         if priced:
             # The other scenarios first, so the nominal run below is the last and leaves its state behind, as in run_prediction_metric()
@@ -6837,16 +6838,6 @@ class Octopus:
                     blended += weight * credits.get(value["start"], credit)
                 cost += blended
         return cost, values
-
-    def saving_metric_weights(self):
-        """The weights compute_metric() blends the nominal, PV10 and PV90 scenarios with, as (nominal, pv10, pv90); PV90 is 0 when it is not simulated."""
-        weight10 = self.pv_metric10_weight
-        weight90 = self.pv_metric90_weight if self.pv_metric90_weight > 0 else 0.0
-        weight_total = weight10 + weight90
-        if weight_total > 1.0:
-            weight10 = weight10 / weight_total
-            weight90 = weight90 / weight_total
-        return 1.0 - weight10 - weight90, weight10, weight90
 
     def saving_rate_deltas(self, candidates):
         """The amount each candidate session adds to the import and export rates, by minute, as load_saving_slot() prices it."""
