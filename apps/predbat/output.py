@@ -1085,6 +1085,16 @@ class Output:
                 break
         return export_window_n
 
+    def charge_window_target_percent(self, charge_window_n):
+        """Return the SoC percentage a charge window is shown as charging to: its planned target, else its limit."""
+        return calc_percent_limit(self.charge_window_best[charge_window_n].get("target", self.charge_limit_best[charge_window_n]), self.soc_max)
+
+    def charge_window_held(self, charge_window_n, lowest_soc_percent):
+        """Return True if a charge window whose SoC never falls below lowest_soc_percent is shown as HoldChrg, holding at its target."""
+        if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
+            return False
+        return self.charge_window_target_percent(charge_window_n) <= lowest_soc_percent
+
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
         """
         Get the charge export text for the given minute
@@ -1109,7 +1119,7 @@ class Output:
             else:
                 text = "force exporting to {}% for the next {}".format(target_export, self.duration_string(self.export_window_best[export_window_n]["end"] - minutes_now))
         elif charge_window_n >= 0:
-            target_charge = calc_percent_limit(self.charge_window_best[charge_window_n].get("target", self.charge_limit_best[charge_window_n]), self.soc_max)
+            target_charge = self.charge_window_target_percent(charge_window_n)
             if self.charge_limit_best[charge_window_n] == self.reserve:
                 text = "freeze charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
             else:
@@ -1406,6 +1416,18 @@ class Output:
             sources["90"] = (self.predict_soc_best90, self.predict_metric_best90, self.pv_forecast_minute90_step, self.load_minutes_step90)
         return sources
 
+    def plan_local_stamp(self, minute):
+        """
+        The instant minute real minutes after midnight_utc, in the configured timezone
+
+        midnight_utc carries the UTC offset of the run that built it (now with the clock set to 00:00), so
+        midnight_utc + timedelta(minutes=minute) prints that one offset's wall clock for every slot. Across a clock change
+        the slots on the other side were labelled an hour out (GH#1566): adding the minutes in UTC and converting back gives
+        the wall clock the slot really has. The UTC add is right even after the change, when midnight_utc is an hour away
+        from the real start of the day, because the minute keys count from the same midnight_utc anchor.
+        """
+        return (self.midnight_utc.astimezone(timezone.utc) + timedelta(minutes=minute)).astimezone(self.local_tz)
+
     def plan_row_scenarios(self, scenario_sources, minute_relative_start, minute_relative_slot_end, expected):
         """
         A plan row's values under each other scenario, in PLAN_SCENARIO_FIELDS order (#5871).
@@ -1541,7 +1563,7 @@ class Output:
             minute_end = minute_relative_end + self.minutes_now
             minute_relative_slot_end = min(minute_relative_end, self.forecast_minutes - PREDICT_STEP)
 
-            minute_timestamp = self.midnight_utc + timedelta(minutes=(minute_relative_start + self.minutes_now))
+            minute_timestamp = self.plan_local_stamp(minute_relative_start + self.minutes_now)
 
             rate_start = minute_timestamp
             # From minute_start, not the aligned interval start: the first row covers now to the end of its
@@ -1592,11 +1614,34 @@ class Output:
                 if discharge_intersect >= 0:
                     charge_end_minute = min(charge_end_minute, self.export_window_best[discharge_intersect]["start"])
 
-                rowspan = min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left)
+                # The span drawn ends at the last whole row before the window ends, is cut by an export or leaves the plan
+                span_end = minute + min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left) * self.plan_interval_minutes
+
+                # A window that charges up to its target and then holds there ends this span at the earliest slot
+                # boundary from which SoC stays at the target to the span's end, so the rest starts its own span and
+                # is labelled HoldChrg rather than Chrg (#5990). Staying there is the test the HoldChrg label applies.
+                if export_window_n < 0:
+                    held_from = None
+                    lowest_percent = float("inf")
+                    check_minute = span_end - self.minutes_now
+                    for split_minute in reversed(range(minute, span_end, self.plan_interval_minutes)):
+                        while check_minute >= max(split_minute - self.minutes_now, minute_relative_start):
+                            lowest_percent = min(lowest_percent, calc_percent_limit(self.predict_soc_best.get(check_minute, 0.0), self.soc_max))
+                            check_minute -= PREDICT_STEP
+                        if not self.charge_window_held(charge_window_n, lowest_percent):
+                            break
+                        held_from = split_minute
+                    # Held from the first row means the whole span is held, so there is nothing to split
+                    if held_from is not None and held_from > minute:
+                        span_end = held_from
+                        charge_end_minute = held_from
+
+                rowspan = int((span_end - minute) / self.plan_interval_minutes)
                 if rowspan > 1 and (export_window_n < 0):
                     in_span = True
                     start_span = True
-                    minute_relative_end = self.charge_window_best[charge_window_n]["end"] - minute_now_align
+                    # Judge the label on the span drawn, not the whole window
+                    minute_relative_end = span_end - self.minutes_now
                     rate_text_import = self.rate_range_text(self.rate_import, minute_start, charge_end_minute, rate_value_import)
                 else:
                     rowspan = 0
@@ -1608,7 +1653,8 @@ class Output:
                 if start <= minute and rowspan > 1 and (charge_window_n < 0):
                     in_span = True
                     start_span = True
-                    minute_relative_end = self.export_window_best[export_window_n]["end"] - minute_now_align
+                    # Judge the label on the span drawn, not the whole window
+                    minute_relative_end = minute + rowspan * self.plan_interval_minutes - self.minutes_now
                     rate_text_export = self.rate_range_text(self.rate_export, minute_start, export_end_minute, rate_value_export)
                 else:
                     rowspan = 0
@@ -1780,11 +1826,7 @@ class Output:
 
             if charge_window_n >= 0:
                 limit = self.charge_limit_best[charge_window_n]
-                target = limit
-                if "target" in self.charge_window_best[charge_window_n]:
-                    target = self.charge_window_best[charge_window_n]["target"]
-
-                limit_percent = calc_percent_limit(target, self.soc_max)
+                limit_percent = self.charge_window_target_percent(charge_window_n)
                 if limit > 0.0:
                     if self.is_freeze_charge(limit):
                         state = "FrzChrg&rarr;"
@@ -1792,7 +1834,7 @@ class Output:
                         raw_state = "FrzChrg"
                         limit_percent = soc_percent
                         reason_parts.append({"code": "freeze_charge", "params": {"rate": rate_text_import, "threshold": "{:.2f}".format(import_cost_threshold)}})
-                    elif limit_percent <= soc_percent_min_window:
+                    elif self.charge_window_held(charge_window_n, soc_percent_min_window):
                         state = "HoldChrg&rarr;"
                         state_color = "#34DBEB"
                         raw_state = "HoldChrg"
@@ -1826,7 +1868,7 @@ class Output:
                         holding_for_car_segment = self.plan_row_holding_for_car(minute_start, start, car_hold_minutes)
 
                         soc_change_this = self.predict_soc_best.get(max(start - self.minutes_now, 0), 0.0) - self.predict_soc_best.get(minute_relative_start, 0.0)
-                        split_time_str = (self.midnight_utc + timedelta(minutes=start)).strftime("%H:%M")
+                        split_time_str = self.plan_local_stamp(start).strftime("%H:%M")
                         if holding_for_car_segment:
                             state = "&#128663;"
                             reason_parts.append({"code": "hold_for_car_before_export", "params": {"split_time": split_time_str}})
@@ -4627,7 +4669,9 @@ class Output:
 
         Read from the on/off history of the entities octopus_saving_session, octopus_free_electricity and axle_session
         point at, and of Predbat's own import/export rate override sensors. The sensors change a few minutes after an event does and events run on half-hours, so each change is
-        rounded down to its half-hour; an event still on is taken to run to now.
+        rounded down to its half-hour; an event still on is taken to run to now. An entity found with no history is not read again for
+        up to a run longer than history_refresh_minutes() (HAHistory.allow_empty_cache), so that the next rebuild is answered from the cache;
+        an event that starts in that time can be marked that much later (50 minutes with the default plan_interval_minutes and calculate_plan_every).
         """
         sources = []
         for arg, tag in HISTORY_EVENT_ENTITIES:
@@ -4636,10 +4680,18 @@ class Output:
                 sources.append((entity_id, tag))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_import", "manual"))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_export", "manual"))
+        ha_history = self.components.get_component("ha_history") if self.components else None
+        # Longer than the longest gap between History rebuilds (one a plan slot, see history_slot), with a run to spare, so the
+        # empty entry one rebuild stores still answers the next. HISTORY_EMPTY_RECHECK_SECONDS suits the 2-minute tracked refresh,
+        # but at 30 minutes it is no longer than the default slot, so it would expire just as the next rebuild reads
+        empty_recheck_seconds = (self.history_refresh_minutes() + RUN_EVERY) * 60
         spans = []
         for entity_id, default_tag in sources:
             # tracked=False: read only when the History view is rebuilt. Tracking would add these rarely-changing
-            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time
+            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time.
+            # They are usually empty, so an empty read is cached for a while rather than repeated on every rebuild
+            if ha_history:
+                ha_history.allow_empty_cache(entity_id, recheck_seconds=empty_recheck_seconds)
             history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
             if not history or not history[0]:
                 continue
