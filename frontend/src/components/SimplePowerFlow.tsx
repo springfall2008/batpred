@@ -1,5 +1,5 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faSolarPanel, faHouse, faBatteryEmpty, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBatteryFull, faCar, faFan } from '@fortawesome/free-solid-svg-icons'
+import { faSolarPanel, faHouse, faBatteryEmpty, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBatteryFull, faCar, faFan, faBolt } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import type { ReactNode } from 'react'
 import GridIcon from './GridIcon'
@@ -37,12 +37,13 @@ function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction }: {
 }) {
   return <g transform={`translate(${x} ${y})`} className={`simple-node ${tone}`} role="group" aria-label={`${label}: ${direction ?? ''} ${value}${soc === undefined ? '' : `, ${soc}% full`}`}>
     <circle r="43" className="simple-node-circle" />
-    {soc !== undefined && <text y="-25" className="simple-node-soc">{soc.toFixed(0)}%</text>}
-    <foreignObject x="-13" y={soc === undefined ? -23 : -16} width="26" height="26" aria-hidden="true">
+    {soc !== undefined && <text y="-27" className="simple-node-soc">{soc.toFixed(0)}%</text>}
+    <foreignObject x="-16" y={soc === undefined ? -23 : -20} width="32" height="26" aria-hidden="true">
       <div className={`simple-node-icon ${socTone ?? ''}`}>{icon && typeof icon === 'object' && 'iconName' in icon ? <FontAwesomeIcon icon={icon as IconDefinition} /> : icon as ReactNode}</div>
     </foreignObject>
-    <text y="23" className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
-      {direction && <tspan aria-hidden="true">{direction === 'Importing' || direction === 'Charging' ? '↓ ' : '↑ '}</tspan>}{value}
+    <text y={soc === undefined ? 23 : 26} className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
+      {/* Arrows only on the grid: under the battery SoC they read as the level changing (#6799) */}
+      {(direction === 'Importing' || direction === 'Exporting') && <tspan aria-hidden="true">{direction === 'Importing' ? '↓ ' : '↑ '}</tspan>}{value}
     </text>
     {label !== 'Home' && <text y={label === 'Grid' ? -60 : label === 'Solar' || label === 'ASHP' ? -53 : 63} className="simple-node-label">{label}</text>}
   </g>
@@ -68,7 +69,7 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
       {data.car.configured && <FlowLine path={`M ${carX} 233 L ${carX} 283`} power={data.car.inside_clamp ? flow.car : flow.gridCar} tone="flow-car" threshold={100} />}
       <FlowNode x={110} y={190} label="Grid" value={formatPower(data.grid_power)} tone={gridTone} icon={<GridIcon />} direction={Math.abs(data.grid_power) >= 10 ? data.grid_importing ? 'Importing' : 'Exporting' : undefined} />
       <FlowNode x={300} y={54} label="Solar" value={formatPower(data.pv_power)} tone="flow-solar" icon={faSolarPanel} />
-      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={getBatteryIcon(data.soc_percent)} soc={data.soc_percent} socTone={socTone} direction={Math.abs(data.battery_power) >= 10 ? data.battery_charging ? 'Charging' : data.battery_discharging ? 'Discharging' : undefined : undefined} />
+      <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={<span className="simple-battery-icon"><FontAwesomeIcon icon={getBatteryIcon(data.soc_percent)} />{data.battery_charging && <FontAwesomeIcon icon={faBolt} className="simple-battery-charge-badge" />}</span>} soc={data.soc_percent} socTone={socTone} direction={Math.abs(data.battery_power) >= 10 ? data.battery_charging ? 'Charging' : data.battery_discharging ? 'Discharging' : undefined : undefined} />
       <FlowNode x={490} y={190} label="Home" value={formatPower(flow.home)} tone="flow-home" icon={faHouse} />
       {data.ashp && <FlowNode x={490} y={54} label="ASHP" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
       {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}

@@ -118,6 +118,16 @@ test('battery icon uses configured SOC boundaries', () => {
   assert.match(renderDiagram(data, 'off', { low: 30, medium: 70 }), /simple-node-icon soc-medium/)
   assert.match(renderDiagram(data, 'off', { low: 60, medium: 80 }), /simple-node-icon soc-low/)
 })
+test('battery node shows a charge bolt instead of an arrow, grid keeps its arrow', () => {
+  const charging = renderDiagram({ ...data, grid_importing: true })
+  assert.match(charging, /simple-battery-charge-badge/)
+  assert.doesNotMatch(charging, /<\/tspan>1.0 kW/)
+  assert.match(charging, /↓ <\/tspan>400 W/)
+  const discharging = renderDiagram({ ...data, battery_charging: false, battery_discharging: true })
+  assert.doesNotMatch(discharging, /simple-battery-charge-badge/)
+  assert.doesNotMatch(discharging, /<\/tspan>1.0 kW/)
+  assert.match(discharging, /Battery: Discharging 1.0 kW, 55% full/)
+})
 test('configured devices stay visible below 100 W and their dots stop', () => {
   const html = renderDiagram({ ...data, car: { ...data.car, power: 99 }, ashp: { power: 99 } })
   assert.match(html, /Car:  Idle/)
