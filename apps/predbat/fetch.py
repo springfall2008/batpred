@@ -1917,6 +1917,9 @@ class Fetch:
             # the battery costs
             self.rate_min_forward = self.rate_min_forward_calc(import_rates)
             self.load_saving_slot(self.saving_slots_priced(), import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            # A joined session planned without its rate (#2090) still has the household cutting its usage, so both plans
+            # choose_saving_session_plan() compares assume the same load
+            self.load_saving_slot(self.saving_slots_unpriced(), import_rates, export=False, scale_only=True)
             self.load_free_slot(self.octopus_free_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             load_axle_slot(self, self.axle_sessions, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             # Snapshot which minutes a saving/free/Axle session tagged "saving" here, before

@@ -4113,9 +4113,12 @@ class Octopus:
                                 self.load_scaling_dynamic[minute] = self.load_scaling_free
                             rate_replicate[minute] = "saving"
 
-    def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None):
+    def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None, scale_only=False):
         """
         Load octopus saving session slot into rate_dict (in place)
+
+        With scale_only only the household's load scaling is applied, leaving the rates alone: for a joined session the
+        plan is made without pricing in (#2090), which the household still cuts its usage for.
 
         A Power Down (TURN_DOWN, or a slot with no event type) pays for importing less, so the session
         rate is added to both import and export: import costs more and export earns more. A Power Up
@@ -4154,7 +4157,12 @@ class Octopus:
                 start_minutes = minutes_to_time(start, self.midnight_utc)
                 end_minutes = min(minutes_to_time(end, self.midnight_utc), self.forecast_minutes + self.minutes_now)
 
-            if start_minutes < (self.forecast_minutes + self.minutes_now):
+            if start_minutes < (self.forecast_minutes + self.minutes_now) and scale_only:
+                if not turn_up:
+                    for minute in range(start_minutes, end_minutes):
+                        if minute in rate_dict:
+                            self.load_scaling_dynamic[minute] = self.load_scaling_saving
+            elif start_minutes < (self.forecast_minutes + self.minutes_now):
                 self.log("Octopus: Setting Octopus {} session in range {} - {} export {} rate {}".format("Power Up" if turn_up else "saving", self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
                 for minute in range(start_minutes, end_minutes):
                     if minute in rate_dict:
@@ -6790,6 +6798,12 @@ class Octopus:
             return self.octopus_saving_slots
         return [slot for slot in self.octopus_saving_slots if not self.saving_session_unpriced(slot.get("start"))]
 
+    def saving_slots_unpriced(self):
+        """The saving session slots the plan is made without pricing in (#2090): the ones saving_slots_priced() leaves out."""
+        if not self.saving_plan_unpriced:
+            return []
+        return [slot for slot in self.octopus_saving_slots if self.saving_session_unpriced(slot.get("start"))]
+
     def set_saving_plan_unpriced(self, unpriced, reason=None):
         """Change which sessions the plan leaves unpriced; a change makes the next cycle fetch its rates again and replan."""
         unpriced = set(unpriced)
@@ -6936,6 +6950,17 @@ class Octopus:
             self.set_saving_plan_unpriced(set(), "no joined saving session with a baseline in the plan, pricing them in")
             self.saving_plan_comparison = None
             return
+        # The plan in force prices either every candidate in or none of them; the comparison below relies on that
+        unpriced = self.saving_plan_unpriced & candidates
+        if unpriced and unpriced != candidates:
+            # A session joined while another was planned without its rate, so the rates in force mix the two. Price them
+            # all in, and compare once a fresh plan has been made with those rates
+            self.set_saving_plan_unpriced(set(), "a newly joined session mixes priced and unpriced sessions, pricing them all in to compare afresh")
+            self.saving_plan_key = None
+            return
+        if unpriced != self.saving_plan_unpriced:
+            # Forget sessions no longer in the plan
+            self.set_saving_plan_unpriced(unpriced)
         key = tuple(sorted(candidates))
         if self.saving_plan_key == key and self.saving_plan_evaluated and (self.now_utc - self.saving_plan_evaluated) < timedelta(minutes=SAVING_PLAN_REEVALUATE_MINUTES):
             return

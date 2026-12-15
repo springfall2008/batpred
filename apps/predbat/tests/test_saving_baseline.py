@@ -672,6 +672,81 @@ def _test_saving_review_round2(my_predbat):
     return failed
 
 
+def _test_saving_review_round3(my_predbat):
+    """
+    Third PR review (#2090): the plan in force prices every candidate session in or none of them, so a newly joined
+    session alongside an unpriced one resets to all priced before comparing, and sessions no longer in the plan are
+    forgotten; and a joined session planned without its rate still gets the household's load scaling.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = ("saving_baseline", "saving_session_baselines", "octopus_saving_slots", "saving_plan_unpriced", "saving_plan_key", "saving_plan_evaluated", "saving_plan_force_replan", "load_scaling_dynamic", "load_scaling_saving")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    real_get_arg = my_predbat.get_arg
+    calls = []
+    try:
+        base = my_predbat.now_utc.replace(minute=0, second=0, microsecond=0)
+        start_a, start_b, start_old = base + timedelta(hours=3), base + timedelta(hours=5), base - timedelta(hours=3)
+
+        def session(start):
+            """A joined Power Down with a baseline."""
+            return {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "joined": True, "event_type": "TURN_DOWN", "baseline": [-1.0, -1.0]}
+
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_plan_true_cost = lambda priced, candidates: calls.append(priced) or (None, None)
+
+        # A was planned unpriced; B is newly joined, so the rates in force price B in but not A
+        my_predbat.saving_session_baselines = [session(start_a), session(start_b)]
+        my_predbat.saving_plan_unpriced = {start_a}
+        my_predbat.saving_plan_key = (start_a,)
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a mix of priced and unpriced should be reset to all priced with a replan, got {}".format(my_predbat.saving_plan_unpriced))
+        failed |= _check(calls == [] and my_predbat.saving_plan_key is None, "no comparison should run on the mixed rates, got {}".format(calls))
+
+        # Once replanned with both priced in, the comparison runs on a consistent plan
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [True], "the next cycle should compare with both priced in, got {}".format(calls))
+
+        # A session no longer in the plan is forgotten, leaving the plan in force unpriced for the one still in it
+        calls.clear()
+        my_predbat.saving_session_baselines = [session(start_a)]
+        my_predbat.saving_plan_unpriced = {start_a, start_old}
+        my_predbat.saving_plan_key = None
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(my_predbat.saving_plan_unpriced == {start_a} and calls == [False], "a stale session should be dropped and the rest compared unpriced, got {} {}".format(my_predbat.saving_plan_unpriced, calls))
+
+        # The load scaling applies to a joined Power Down planned without its rate, but its rates are left alone
+        slot_a = {"start": start_a.isoformat(), "end": (start_a + timedelta(minutes=30)).isoformat(), "rate": 30.0, "state": False}
+        slot_up = {"start": start_b.isoformat(), "end": (start_b + timedelta(minutes=30)).isoformat(), "rate": 30.0, "state": False, "event_type": "TURN_UP"}
+        my_predbat.octopus_saving_slots = [slot_a, slot_up]
+        my_predbat.saving_plan_unpriced = {start_a, start_b}
+        failed |= _check(my_predbat.saving_slots_unpriced() == [slot_a, slot_up] and my_predbat.saving_slots_priced() == [], "both slots should be unpriced")
+        my_predbat.load_scaling_saving = 0.8
+        my_predbat.load_scaling_dynamic = {}
+        minute_a = int((start_a - my_predbat.midnight_utc).total_seconds() // 60)
+        minute_b = int((start_b - my_predbat.midnight_utc).total_seconds() // 60)
+        rates = {minute: 25.0 for minute in range(0, 3 * 1440)}
+        my_predbat.load_saving_slot(my_predbat.saving_slots_unpriced(), rates, export=False, scale_only=True)
+        failed |= _check(all(rate == 25.0 for rate in rates.values()), "scale_only should leave the rates alone")
+        failed |= _check(all(my_predbat.load_scaling_dynamic.get(minute) == 0.8 for minute in range(minute_a, minute_a + 30)), "the unpriced Power Down should get the load scaling")
+        failed |= _check(minute_b not in my_predbat.load_scaling_dynamic, "a Power Up should not be scaled down")
+        my_predbat.saving_plan_unpriced = set()
+        failed |= _check(my_predbat.saving_slots_unpriced() == [], "with nothing unpriced there should be no unpriced slots")
+    finally:
+        my_predbat.__dict__.pop("saving_plan_true_cost", None)
+        my_predbat.__dict__.pop("get_arg", None)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+    return failed
+
+
 def _test_saving_plan_end_to_end(my_predbat):
     """
     choose_saving_session_plan() on a real plan (#2090): a 17:00-18:00 session priced at 100p on the committed template,
@@ -1081,6 +1156,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_sessions_configured,
         _test_saving_review_fixes,
         _test_saving_review_round2,
+        _test_saving_review_round3,
     ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
