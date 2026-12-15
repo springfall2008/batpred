@@ -375,7 +375,7 @@ class LoadMLComponent(ComponentBase):
             if exclude_entities:
                 # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
                 # in the summed series that would read as one interval's worth of excluded energy
-                exclude_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, exclude_entities, required_unit="kWh")
+                exclude_energy = self.base.minute_data_import_export(int(days_to_fetch), self.now_utc, exclude_entities, required_unit="kWh")
                 if exclude_energy:
                     if exclude_entities != self.load_exclude_logged:
                         self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))

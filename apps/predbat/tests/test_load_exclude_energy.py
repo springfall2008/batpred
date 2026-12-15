@@ -348,15 +348,20 @@ def _load_last_period(my_predbat, failed):
             failed = _check(failed, status == expected, "live {}kW should give {}, got {}".format(live, expected, status))
 
     # Only car load confirms a car charging: the car energy alone when set, else the house load less the excluded loads
-    my_predbat.load_last_period = 4.0
-    my_predbat.load_last_period_excluded = 3.5
+    my_predbat.car_charging_threshold = 6.0 / 60  # 6kW
     my_predbat.car_charging_energy = {}
-    failed = _check(failed, abs(my_predbat.dynamic_load_car_confirm_load() - 0.5) < 1e-9, "without a car sensor, the excluded loads should not count, got {}".format(my_predbat.dynamic_load_car_confirm_load()))
-    my_predbat.car_charging_energy = build_cumulative({minute: 0.6 for minute in range(PREDICT_STEP)}, 40)  # 3kWh in the last period
-    confirm = my_predbat.dynamic_load_car_confirm_load()
-    failed = _check(failed, abs(confirm - 3.0 * 60 / PREDICT_STEP) < 1e-9, "with a car sensor its energy alone should count, got {}".format(confirm))
+    for measured, excluded, expected, why in ((10.0, 3.5, True, "house load less excluded loads above the threshold"), (8.0, 3.5, False, "a load above the threshold only with the heat pump")):
+        my_predbat.load_last_period = measured
+        my_predbat.load_last_period_excluded = excluded
+        failed = _check(failed, my_predbat.dynamic_load_car_confirm_charging() == expected, "without a car sensor, {} should give {}".format(why, expected))
+    my_predbat.load_last_period = 10.0
+    my_predbat.load_last_period_excluded = 0
+    my_predbat.car_charging_energy = build_cumulative({minute: 0.06 for minute in range(PREDICT_STEP)}, 40)  # 0.3kWh in 5 minutes: 3.6kW
+    failed = _check(failed, my_predbat.dynamic_load_car_confirm_charging(), "a 3.6kW car's own energy should confirm, below the 6kW house-load threshold")
+    my_predbat.car_charging_energy = build_cumulative({minute: 0.005 for minute in range(PREDICT_STEP)}, 40)  # 0.3kW
+    failed = _check(failed, not my_predbat.dynamic_load_car_confirm_charging(), "a car sensor under the car_charging_now power should not confirm")
     my_predbat.car_charging_energy = build_cumulative({}, 40)
-    failed = _check(failed, my_predbat.dynamic_load_car_confirm_load() == 0, "a car sensor showing nothing should not confirm, however high the house load")
+    failed = _check(failed, not my_predbat.dynamic_load_car_confirm_charging(), "a car sensor showing nothing should not confirm, however high the house load")
     my_predbat.car_charging_energy = {}
 
     # The published last-period load is the measured one, with the excluded share as an attribute

@@ -20,6 +20,7 @@ call to the C++ prediction kernel, which is where the threading now lives.
 
 from datetime import datetime, timedelta, timezone
 from const import (
+    CAR_CHARGING_NOW_POWER_W,
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
     DYNAMIC_LOAD_CAR_CONFIRM_MINUTES,
@@ -418,17 +419,20 @@ class Plan:
             return "low"
         return "baseline"
 
-    def dynamic_load_car_confirm_load(self):
+    def dynamic_load_car_confirm_charging(self):
         """
-        The load in kW, over the last PREDICT_STEP, that can confirm a car is charging (#6769).
+        Whether the load over the last PREDICT_STEP confirms a car is charging (#6769).
 
         With car_charging_energy set, that is the car energy alone: the house load also holds a cooker, a hot tub or
-        a heat pump, none of which is a car charging. Without it the house load stands in, less the load_exclude_energy
-        loads the user has said are not a car.
+        a heat pump, none of which is a car charging. As the car's own reading, it needs only the car_charging_now
+        power (CAR_CHARGING_NOW_POWER_W), not car_charging_threshold, which is set to tell a car from house load and
+        is above what some cars draw. Without it the house load stands in at car_charging_threshold, less the
+        load_exclude_energy loads the user has said are not a car.
         """
         if self.car_charging_energy:
-            return sum(self.get_from_incrementing(self.car_charging_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
-        return self.load_last_period - self.load_last_period_excluded
+            car_kw = sum(self.get_from_incrementing(self.car_charging_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+            return car_kw >= CAR_CHARGING_NOW_POWER_W / 1000
+        return self.load_last_period - self.load_last_period_excluded >= self.car_charging_threshold_kw()
 
     def dynamic_load_car_low_kw(self):
         """
@@ -960,7 +964,7 @@ class Plan:
                 # at; without it, the house load less the loads the user has named as not a car (load_exclude_energy)
                 if car_n in self.dynamic_load_car_sensors or self.dynamic_load_any_car_charging_now():
                     seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES or self.dynamic_load_car_fresh_start(minute, dispatch_end) else None
-                elif self.dynamic_load_car_confirm_load() >= self.car_charging_threshold_kw():
+                elif self.dynamic_load_car_confirm_charging():
                     seen_minute = self.minutes_now - 1
                 else:
                     seen_minute = None
