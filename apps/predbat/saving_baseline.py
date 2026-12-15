@@ -259,7 +259,13 @@ class SavingBaseline:
             for start, event in (data.get("axle_events") or {}).items():
                 if isinstance(event, dict) and event.get("date"):
                     first_seen = event.get("first_seen")
-                    self.axle_events[start] = {"date": event["date"], "first_seen": first_seen, "short_notice": axle_short_notice(start, first_seen)}
+                    # Keep the classification made live, with Predbat's time zone, as a reload has no time zone and would
+                    # judge the dates in UTC. Only an event first seen after it started is corrected (to unknown) on
+                    # load, which repairs records saved before that rule; one saved without a classification gets one.
+                    recomputed = axle_short_notice(start, first_seen)
+                    saved = event.get("short_notice")
+                    short_notice = None if recomputed is None else (saved if isinstance(saved, bool) else recomputed)
+                    self.axle_events[start] = {"date": event["date"], "first_seen": first_seen, "short_notice": short_notice}
 
     def to_dict(self):
         """Return the data to save."""

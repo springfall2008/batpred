@@ -2963,121 +2963,123 @@ class Plan:
         if publish:
             self.saving_display_begin()
 
-        # Final simulation of base
-        metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction(
-            self.charge_limit, self.charge_window, self.export_window, self.export_limits, False, save="base" if publish else None, end_record=self.end_record
-        )
-        # And base 10
-        (
-            metricb10,
-            import_kwh_batteryb10,
-            import_kwh_houseb10,
-            export_kwhb10,
-            soc_minb10,
-            socb10,
-            soc_min_minuteb10,
-            battery_cycle10,
-            metric_keep10,
-            final_iboost10,
-            final_carbon_g10,
-        ) = self.run_prediction(
-            self.charge_limit,
-            self.charge_window,
-            self.export_window,
-            self.export_limits,
-            True,
-            save="base10" if publish else None,
-            end_record=self.end_record,
-        )
-
-        if self.calculate_best:
-            # Final simulation of best, do 10% and normal scenario
+        try:
+            # Final simulation of base
+            metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction(
+                self.charge_limit, self.charge_window, self.export_window, self.export_limits, False, save="base" if publish else None, end_record=self.end_record
+            )
+            # And base 10
             (
-                best_metric10,
-                import_kwh_battery10,
-                import_kwh_house10,
-                export_kwh10,
-                soc_min10,
-                soc10,
-                soc_min_minute10,
+                metricb10,
+                import_kwh_batteryb10,
+                import_kwh_houseb10,
+                export_kwhb10,
+                soc_minb10,
+                socb10,
+                soc_min_minuteb10,
                 battery_cycle10,
                 metric_keep10,
                 final_iboost10,
                 final_carbon_g10,
             ) = self.run_prediction(
-                self.charge_limit_best,
-                self.charge_window_best,
-                self.export_window_best,
-                self.export_limits_best,
+                self.charge_limit,
+                self.charge_window,
+                self.export_window,
+                self.export_limits,
                 True,
-                save="best10" if publish else None,
+                save="base10" if publish else None,
                 end_record=self.end_record,
             )
-            # PV90 on the final plan too, so the plan table can show all three scenarios (#5871). Run before
-            # the nominal run, which must stay last as it leaves the expected-case state behind
-            if publish and self.pv_metric90_weight > 0:
-                self.run_prediction(
+
+            if self.calculate_best:
+                # Final simulation of best, do 10% and normal scenario
+                (
+                    best_metric10,
+                    import_kwh_battery10,
+                    import_kwh_house10,
+                    export_kwh10,
+                    soc_min10,
+                    soc10,
+                    soc_min_minute10,
+                    battery_cycle10,
+                    metric_keep10,
+                    final_iboost10,
+                    final_carbon_g10,
+                ) = self.run_prediction(
                     self.charge_limit_best,
                     self.charge_window_best,
                     self.export_window_best,
                     self.export_limits_best,
-                    PV_SCENARIO_PV90,
-                    save="best90",
+                    True,
+                    save="best10" if publish else None,
                     end_record=self.end_record,
                 )
-            elif publish:
-                self.predict_soc_best90 = {}
-                self.predict_metric_best90 = {}
-            (
-                best_metric,
-                import_kwh_battery,
-                import_kwh_house,
-                export_kwh,
-                soc_min,
-                soc,
-                soc_min_minute,
-                battery_cycle,
-                metric_keep,
-                final_iboost,
-                final_carbon_g,
-            ) = self.run_prediction(
-                self.charge_limit_best,
-                self.charge_window_best,
-                self.export_window_best,
-                self.export_limits_best,
-                False,
-                save="best" if publish else None,
-                end_record=self.end_record,
-            )
-            # round charge_limit_best (kWh) to 3 decimal places
-            self.charge_limit_best = [dp3(elem) for elem in self.charge_limit_best]
-
-            self.log(
-                "Best charging limit SoC's {}kWh, export {}kWh gives import battery {}kWh, house {}kWh, export {}kWh, metric {}{}, metric10 {}{}".format(
-                    self.charge_limit_best, self.export_limits_best, dp2(import_kwh_battery), dp2(import_kwh_house), dp2(export_kwh), dp2(best_metric), curr, dp2(best_metric10), curr
+                # PV90 on the final plan too, so the plan table can show all three scenarios (#5871). Run before
+                # the nominal run, which must stay last as it leaves the expected-case state behind
+                if publish and self.pv_metric90_weight > 0:
+                    self.run_prediction(
+                        self.charge_limit_best,
+                        self.charge_window_best,
+                        self.export_window_best,
+                        self.export_limits_best,
+                        PV_SCENARIO_PV90,
+                        save="best90",
+                        end_record=self.end_record,
+                    )
+                elif publish:
+                    self.predict_soc_best90 = {}
+                    self.predict_metric_best90 = {}
+                (
+                    best_metric,
+                    import_kwh_battery,
+                    import_kwh_house,
+                    export_kwh,
+                    soc_min,
+                    soc,
+                    soc_min_minute,
+                    battery_cycle,
+                    metric_keep,
+                    final_iboost,
+                    final_carbon_g,
+                ) = self.run_prediction(
+                    self.charge_limit_best,
+                    self.charge_window_best,
+                    self.export_window_best,
+                    self.export_limits_best,
+                    False,
+                    save="best" if publish else None,
+                    end_record=self.end_record,
                 )
-            )
+                # round charge_limit_best (kWh) to 3 decimal places
+                self.charge_limit_best = [dp3(elem) for elem in self.charge_limit_best]
 
-            # Publish charge and export window best
-            if publish:
-                self.publish_charge_limit(self.charge_limit_best, self.charge_window_best, best=True, soc=self.predict_soc_best)
-                self.publish_export_limit(self.export_window_best, self.export_limits_best, best=True)
-                # Only when cancelling for export is on: the slots it cancels have just changed, and the fetch-time publish covers the rest
-                if self.car_cancel_enabled():
-                    self.publish_car_plan(after_plan=True)
+                self.log(
+                    "Best charging limit SoC's {}kWh, export {}kWh gives import battery {}kWh, house {}kWh, export {}kWh, metric {}{}, metric10 {}{}".format(
+                        self.charge_limit_best, self.export_limits_best, dp2(import_kwh_battery), dp2(import_kwh_house), dp2(export_kwh), dp2(best_metric), curr, dp2(best_metric10), curr
+                    )
+                )
 
-                # Compute marginal energy cost matrix (what-if extra load scenarios)
-                self.calculate_marginal_costs()
+                # Publish charge and export window best
+                if publish:
+                    self.publish_charge_limit(self.charge_limit_best, self.charge_window_best, best=True, soc=self.predict_soc_best)
+                    self.publish_export_limit(self.export_window_best, self.export_limits_best, best=True)
+                    # Only when cancelling for export is on: the slots it cancels have just changed, and the fetch-time publish covers the rest
+                    if self.car_cancel_enabled():
+                        self.publish_car_plan(after_plan=True)
 
-                # HTML data
-                text = self.short_textual_plan(soc_min, soc_min_minute, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record)
-                text_lines = text.split("\n")
-                for line in text_lines:
-                    self.log(line)
-                self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True)
+                    # Compute marginal energy cost matrix (what-if extra load scenarios)
+                    self.calculate_marginal_costs()
 
-        # And the planner's own rates are back in force for everything after publishing
-        self.saving_display_end()
+                    # HTML data
+                    text = self.short_textual_plan(soc_min, soc_min_minute, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record)
+                    text_lines = text.split("\n")
+                    for line in text_lines:
+                        self.log(line)
+                    self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True)
+
+        finally:
+            # And the planner's own rates are back in force for everything after publishing, even if publishing failed
+            self.saving_display_end()
 
         # Record planning duration for SLO metrics
         self.plan_last_duration_seconds = time.time() - plan_start_time

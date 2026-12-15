@@ -694,6 +694,104 @@ def _test_saving_plan_end_to_end(my_predbat):
                     abs(shown * net[index] + reward) < 0.05, "baseline {} half hour {}: the published rate should add {}p for net {} (reward {}p), added {}p".format(baseline, index, -reward / net[index] if net[index] else 0, net[index], reward, shown)
                 )
             failed |= _check(predbat.rate_import[session_start] == full_import and predbat.prediction.rate_import[session_start] == full_import, "the planner's rates should be back in force after publishing")
+            # A failure while publishing still puts the planner's rates back, so the next cycle neither publishes the full
+            # event rate nor restores stale rates over fresh ones
+            def failing_publish(*args, **kwargs):
+                """Stand in for publish_html_plan() failing part way through publishing."""
+                raise RuntimeError("publish failed")
+
+            predbat.publish_html_plan = failing_publish
+            raised = False
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    predbat.calculate_plan(recompute=False)
+            except RuntimeError:
+                raised = True
+            failed |= _check(raised, "the publishing failure should reach the caller")
+            failed |= _check(predbat.saving_display_saved is None, "a publishing failure should not leave the display rates swapped in")
+            failed |= _check(predbat.rate_import[session_start] == full_import and predbat.prediction.rate_import[session_start] == full_import, "the planner's rates should be back in force after a publishing failure")
+    return failed
+
+
+def _test_saving_review_fixes(my_predbat):
+    """
+    PR review fixes (#2090): a session with no reported rate and no octopus_saving_session_rate fallback is left unvalued, as
+    fetch_octopus_sessions() leaves it unpriced; the live Axle short-notice classification survives a reload; a session
+    running past midnight publishes without error; and the baseline history round-trips through a debug dump as a real
+    SavingBaseline, so a replay can use it.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    from userinterface import DEBUG_YAML_LOADER
+
+    names = ("saving_session_baselines", "saving_baseline", "octopus_saving_slots", "saving_plan_unpriced", "rate_import", "rate_export", "rate_export_max", "now_utc", "import_today", "export_today")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    try:
+        start_utc = my_predbat.midnight_utc + timedelta(days=1, hours=17)
+        session = {"start": start_utc.isoformat(), "end": (start_utc + timedelta(hours=1)).isoformat(), "joined": True, "octopoints_per_kwh": None, "baseline": [-1.0, -1.0]}
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_session_baselines = [session]
+        my_predbat.import_today, my_predbat.export_today = {}, {}
+        series = _plan_series(my_predbat.now_utc, lambda at: 0.0, 3000)
+        # No rate reported and no fallback: nothing priced it in, so nothing values it
+        my_predbat.args.pop("octopus_saving_session_rate", None)
+        failed |= _check(my_predbat.value_saving_sessions(series, series) == [], "a session with no rate and no fallback should not be valued")
+        # With a fallback configured it is priced, and valued, at that rate
+        my_predbat.args["octopus_saving_session_rate"] = 20.0
+        values = my_predbat.value_saving_sessions(series, series)
+        failed |= _check(len(values) == 1 and values[0].get("rate_pence") == 20.0, "a session with a fallback rate should be valued at it, got {}".format(values))
+
+        # A day-ahead Axle event near local midnight keeps its live classification after a reload
+        store = SavingBaseline()
+        store.axle_events["2026-07-01T23:15:00+00:00"] = {"date": "2026-07-02", "first_seen": "2026-07-01T22:00:00+00:00", "short_notice": False}
+        reloaded = SavingBaseline(store.to_dict())
+        failed |= _check(reloaded.axle_events["2026-07-01T23:15:00+00:00"]["short_notice"] is False, "the saved short_notice should survive a reload, got {}".format(reloaded.axle_events))
+        # A record saved without one is still classified
+        legacy = store.to_dict()
+        del legacy["axle_events"]["2026-07-01T23:15:00+00:00"]["short_notice"]
+        failed |= _check("short_notice" in SavingBaseline(legacy).axle_events["2026-07-01T23:15:00+00:00"], "a record saved without short_notice should be classified on load")
+
+        # A session from 23:30 to 00:30 has a baseline for its first half hour only; publishing it must not fail
+        late_start = my_predbat.midnight_utc + timedelta(days=1) - timedelta(minutes=30)
+        late_local = late_start.astimezone(my_predbat.local_tz)
+        my_predbat.saving_baseline.baseline_for = lambda start_local, slots: ([-1.0], {"days_used": 10})
+        my_predbat.octopus_saving_slots = [{"start": late_start.isoformat(), "end": (late_start + timedelta(hours=1)).isoformat(), "rate": 20.0, "state": True}]
+        my_predbat.saving_plan_unpriced = set()
+        my_predbat.rate_import = {minute: 25.0 for minute in range(-1440, 2 * 1440)}
+        my_predbat.rate_export = {minute: 15.0 for minute in range(-1440, 2 * 1440)}
+        my_predbat.rate_export_max = 15.0
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        real_get_arg = my_predbat.get_arg
+        my_predbat.get_arg = lambda name, *args, **kwargs: True if name == "octopus_event_baseline" else real_get_arg(name, *args, **kwargs)
+        try:
+            display = my_predbat.saving_display_rates(series, _plan_series(my_predbat.now_utc, lambda at: 0.05 if at >= late_start else 0.0, 3000))
+            failed |= _check(display[0] is not None, "the session before midnight should still be adjusted")
+        except IndexError as e:
+            failed |= _check(False, "a session running past midnight should publish without error, got {} ({})".format(e, late_local))
+        finally:
+            my_predbat.__dict__.pop("get_arg", None)
+
+        # The baseline history in a debug dump comes back as a SavingBaseline a replay can use
+        history = SavingBaseline()
+        history.net["2026-12-01"] = [0.0] * SLOTS_PER_DAY
+        my_predbat.saving_baseline = history
+        text = my_predbat.create_debug_yaml(write_file=False)
+        loader = DEBUG_YAML_LOADER(text)
+        try:
+            debug = loader.get_single_data()
+            unknown = set(loader.unknown_object_tags)
+        finally:
+            loader.dispose()
+        failed |= _check(not unknown, "a dump should hold no object the replay loader does not know, got {}".format(sorted(unknown)))
+        restored = debug.get("saving_baseline")
+        failed |= _check(isinstance(restored, SavingBaseline) and restored.net.get("2026-12-01") == [0.0] * SLOTS_PER_DAY, "the baseline history should replay as a SavingBaseline, got {}".format(type(restored)))
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
     return failed
 
 
@@ -901,7 +999,7 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way, _test_saving_sessions_configured):
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way, _test_saving_sessions_configured, _test_saving_review_fixes):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True

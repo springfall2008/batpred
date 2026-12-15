@@ -6472,8 +6472,7 @@ class Octopus:
         """
         if not self.saving_sessions_configured():
             return
-        components = getattr(self, "components", None)
-        storage = components.get_component("storage") if components else None
+        storage = self.components.get_component("storage") if self.components else None
         if self.saving_baseline is None:
             data = None
             if storage:
@@ -6560,7 +6559,10 @@ class Octopus:
         part of plan_assumed_pence still to come, which is all the plan's metric includes once a session is under way.
         """
         octopoints_per_penny = self.get_arg("octopus_saving_session_octopoints_per_penny", 8) or 8
-        default_rate_pence = self.get_arg("octopus_saving_session_rate", 100.0)
+        # The same fallback fetch_octopus_sessions() prices sessions with, so a session it leaves unpriced (no reported
+        # rate and no octopus_saving_session_rate) is not valued here either. Octopus Direct folds its own default into
+        # the session's octopoints, so it is unaffected.
+        default_rate_pence = self.get_arg("octopus_saving_session_rate", 0.0)
         rewards = []
         for session in self.saving_session_baselines or []:
             try:
@@ -6570,6 +6572,8 @@ class Octopus:
                 continue
             slots = max(1, int((end_time - start_time).total_seconds() // 1800))
             rate_pence = saving_session_rate(session.get("octopoints_per_kwh"), octopoints_per_penny, default_rate_pence)
+            if rate_pence is None:
+                continue
             predicted = predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc, self.import_today, self.export_today)
             # Half hours already over use the net import Predbat recorded for them
             for slot, value in enumerate(predicted):
@@ -6712,7 +6716,9 @@ class Octopus:
             turn_up = slot.get("event_type") == "TURN_UP"
             predicted = predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc, self.import_today, self.export_today)
             applied = 0.0 if self.saving_session_unpriced(slot["start"]) else (-rate if turn_up else rate)
-            for index in range(slots):
+            # baseline_for() stops at midnight, so a session running past it has baselines for its first part only;
+            # the half hours after midnight keep the planner's rate, as value_saving_sessions() leaves them out too
+            for index in range(min(slots, len(baseline))):
                 slot_start = start_time + timedelta(minutes=30 * index)
                 net = predicted[index]
                 if net is None:
