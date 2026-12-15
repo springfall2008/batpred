@@ -623,6 +623,13 @@ class Prediction(PredictionBatch):
                     self.prediction_cache[sim_hash] = kernel_result[:11] + ([], []) + kernel_result[13:]
                 return kernel_result
 
+        # Charge timing trials use the same low-power control as the published plan without
+        # collecting the extra publishing series. The kernel only models full-power searches.
+        charge_completion_trial = save == "charge_completion"
+        if charge_completion_trial:
+            save = None
+        set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (charge_completion_trial or save in ["best", "best10", "best90", "test"])
+
         # The car slots this plan's target exports cancel, read from the limits as passed in: flooring never
         # changes a window's mode. With no table or nothing cancelled the engine runs exactly as without one.
         car_cancel = self.car_cancel
@@ -739,7 +746,15 @@ class Prediction(PredictionBatch):
         car_load_energy_bypass = 0
 
         # Remove intersecting windows and optimise the data format of the charge/discharge window
+        charge_deadlines = {(w["start"], w["end"]): w["charge_complete_by"] for w in charge_window if "charge_complete_by" in w} if set_charge_low_power else {}
         charge_limit, charge_window = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window)
+        # A clipped window has a different deadline. Timing refinement only uses windows
+        # clear of exports, so carry the deadline only when the original bounds survive.
+        if charge_deadlines:
+            for window in charge_window:
+                bounds = (window["start"], window["end"])
+                if bounds in charge_deadlines:
+                    window["charge_complete_by"] = charge_deadlines[bounds]
         charge_window_optimised = self.find_charge_window_optimised(charge_window, charge_limit)
         export_window_optimised = self.find_charge_window_optimised(export_window, export_limits, is_export=True)
 
@@ -766,7 +781,6 @@ class Prediction(PredictionBatch):
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
         pv_ac_limit = self.pv_ac_limit * step
-        set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
         carbon_enable = self.carbon_enable
         reserve = self.reserve
         soc_max = self.soc_max

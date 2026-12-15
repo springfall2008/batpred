@@ -71,6 +71,7 @@ import time
 from math import ceil
 from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask, cancelled_windows
 from clip_exposure import CLIP_SCENARIOS, clip_charge_rate, clip_exposure
+from charge_completion import apply_charge_completion, restore_charge_completion
 
 # How many windows the post-settle plan pass revisits when calculate_second_pass is off. The near-term
 # windows are the ones about to be executed, so a small budget keeps the common path cheap; raising it
@@ -2572,6 +2573,16 @@ class Plan:
             recompute = True
             self.plan_valid = False
 
+        completion_margin = max(0, min(360, self.get_arg("charge_completion_margin", 0)))
+        start_at_low_rate = self.get_arg("charge_start_at_low_rate", False)
+        charge_completion = self.calculate_best_charge and self.set_charge_window and not self.set_charge_freeze_only and (completion_margin > 0 or start_at_low_rate)
+        adjusted_charge = any("charge_complete_by" in window for window in self.charge_window_best)
+        if adjusted_charge and not charge_completion:
+            recompute = True
+        # Compare the ordinary economic plan against its ordinary incumbent. Revalidate the timing
+        # preference against current tariffs and forecasts after that selection.
+        completion_hold = restore_charge_completion(self) if adjusted_charge and recompute else None
+
         # Shift onto next charge window if required
         while self.charge_window_best:
             window = self.charge_window_best[0]
@@ -2937,6 +2948,9 @@ class Plan:
                     self.log("New plan costs no more and prefers the Intelligent dispatch run now in hand, using new plan")
                 else:
                     self.log("New plan is a cost-neutral improvement but less fragmented ({} vs {} segments), using new plan".format(fragmentation_new, fragmentation_prev))
+
+            if charge_completion:
+                apply_charge_completion(self, completion_margin, start_at_low_rate, preclip_new, completion_hold)
 
             # Carry the pre-clip snapshot of whichever plan we kept into the next cycle
             self.plan_preclip = preclip_new

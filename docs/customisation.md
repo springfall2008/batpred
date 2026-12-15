@@ -558,6 +558,33 @@ Set the list of [devices to notify](apps-yaml.md#notify_devices) in `apps.yaml`.
 
 ## Inverter control options
 
+### Battery charge timing
+
+These settings apply when Predbat controls charge windows. Use them to give the battery time at its planned state of charge (SoC)
+before a low-rate period ends, or to have stored energy available sooner.
+
+| Entity | Default | Effect |
+| ------ | ------- | ------ |
+| `input_number.predbat_charge_completion_margin` | 0 minutes | Aim to reach the planned SoC this many minutes before the end of the eligible low-rate period. The range is 0–360 minutes, in five-minute steps. |
+| `switch.predbat_charge_start_at_low_rate` | Off | Prefer starting a planned charge when the eligible low-rate period opens. This can be used on its own or with a completion margin. |
+
+For a 22:00–06:00 low rate and a planned target of 100%, a 60-minute margin aims for 100% by 05:00 and can keep the charge window
+open until 06:00. With the early-start switch on, Predbat tries a 22:00 start first. The same timing preferences also apply to partial
+charges. For a full target, the timing check looks for full capacity in the battery model. The battery manages cell balancing, and the
+time actually spent near full SoC depends on the battery and inverter.
+
+Predbat joins adjacent eligible import slots, including 15- and 30-minute slots, and evaluates each candidate at the actual tariff
+prices. Manual window overrides and active exports take priority. Predbat keeps the economic schedule if an earlier charge would
+cost more or the model cannot meet the earlier deadline. With both settings at their defaults, Predbat uses its ordinary economic
+schedule.
+
+With **switch.predbat_set_charge_low_power** enabled, the existing charge-rate calculation aims for the earlier of the two relevant
+deadlines. The completion margin is measured from the end of the low-rate period, and the low-power margin from the end of its charge
+window. The calculation allows an extra prediction step for the final top-up at a full target. The configured maximum charge rate
+applies, and the charge window remains available at that rate if the earlier deadline passes while the battery is below target.
+
+### Charge and export rates
+
 **switch.predbat_set_charge_low_power** Enables low-power charging mode where the max charge rate will be automatically determined by Predbat to be the
 lowest possible rate to meet the charge target. This is only really effective for charge windows longer than a single slot.
 If this setting is turned on, it is strongly recommended that you create a [charge rate grid](apps-yaml-advanced.md#battery-rate-grids) (learned automatically, or set a battery_charge_power_curve in apps.yaml)
