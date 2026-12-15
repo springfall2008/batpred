@@ -8,13 +8,13 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import tests.replay_forward as replay_forward_module
-
 import pytz
+
+import tests.replay_forward as replay_forward_module
 
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
-from tests.replay_forward import parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
+from tests.replay_forward import apply_logged_state, parse_state, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, rebuild_io_confirmed_credit, live_midnight, dispatch_decision_note, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
 
 SAMPLE_LOG = """2026-10-01 08:30:00.575570: --------------- PredBat - update at 2026-10-01 08:30:00+01:00 with clock skew 0 minutes, minutes now 510
 2026-10-01 08:30:00.577646: Predbat /config/github.py repository springfall2008/batpred version v9.3.3 currently running, latest version is v9.3.3, latest beta is v9.3.3
@@ -771,18 +771,29 @@ def test_replay_runs_reads_outcome_by_real_time():
     On the day the clocks go back, from a 00:30 BST yaml, runs at 11:00 and 12:00 GMT. The series has PV only at keys
     720-779: real 12:00-13:00 BST, which is 11:00-12:00 GMT, so the second gap. Read by wall-clock minutes (660 and
     720 for the two runs) the first gap would take that hour instead. The plan and the battery model are stubbed out,
-    so only replay_runs' own stepping is under test.
+    so only replay_runs' own stepping is under test. It also checks the clock the Intelligent credit is rebuilt on
+    (#6158): the first run has no logged exact clock, so its update time less the skew; the second logs one, kept as is.
     """
     zone = pytz.timezone("Europe/London")
     yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
     today = (0.0, 0.0, 0.0, 0.0)
+    logged_clock = datetime(2026, 10, 25, 12, 3, 17, tzinfo=timezone.utc)
     runs = [
         {"time": "2026-10-25 11:00:00+00:00", "minute": 11 * 60, "minutes_now": 11 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
-        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
+        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None, "state": {"now_real": logged_clock.timestamp()}},
     ]
     series = {minute: 1.0 for minute in range(12 * 60, 13 * 60)}
-    bat = SimpleNamespace(soc_kw=5.0, soc_max=10.0, soc_percent=50, minutes_now=30, now_utc=yaml_now, inverters=[], reserve_percent=4, num_cars=0, car_charging_slots=[], replay_rates_logged=True, log=lambda *args: None)
+    bat = SimpleNamespace(soc_kw=5.0, soc_max=10.0, soc_percent=50, minutes_now=30, now_utc=yaml_now, now_utc_real=yaml_now, inverters=[], reserve_percent=4, num_cars=0, car_charging_slots=[], replay_rates_logged=True, log=lambda *args: None, args={"clock_skew": 30}, io_confirmed_tiebreak=False)
     fed = []
+    credit_rebuilds = []
+
+    def fake_rebuild_io_confirmed_credit(my_predbat):
+        """Record the run and its clock, and start a dispatch run on the first run, as the real rebuild would."""
+        credit_rebuilds.append((my_predbat.minutes_now, my_predbat.now_utc_real))
+        started = len(credit_rebuilds) == 1
+        if started:
+            my_predbat.io_confirmed_tiebreak = True
+        return started
 
     def fake_simulate_soc(my_predbat, soc, gap, pv_kwh, load_kwh, totals=None):
         """Record the PV the gap is fed and leave the battery alone."""
@@ -790,10 +801,13 @@ def test_replay_runs_reads_outcome_by_real_time():
         return soc
 
     def fake_apply_run(my_predbat, prev, run):
-        """Move the clock to the run's own wall-clock minute, as apply_run does."""
+        """Move the clocks to the run's own update time and minute, then apply its logged clock, as apply_run does."""
         my_predbat.minutes_now = run["minutes_now"]
+        my_predbat.now_utc = datetime.fromisoformat(run["time"])
+        my_predbat.now_utc_real = my_predbat.now_utc
+        apply_logged_state(my_predbat, run.get("state"))
 
-    stubs = {"simulate_soc": fake_simulate_soc, "apply_run": fake_apply_run, "rebuild_load_pv_models": lambda my_predbat: None, "model_car_charging_now": lambda my_predbat: None, "refresh_load_forecast": lambda my_predbat, run: None}
+    stubs = {"simulate_soc": fake_simulate_soc, "apply_run": fake_apply_run, "rebuild_load_pv_models": lambda my_predbat: None, "model_car_charging_now": lambda my_predbat: None, "rebuild_io_confirmed_credit": fake_rebuild_io_confirmed_credit, "refresh_load_forecast": lambda my_predbat, run: None}
     saved = {name: getattr(replay_forward_module, name) for name in stubs}
     try:
         for name, stub in stubs.items():
@@ -804,6 +818,18 @@ def test_replay_runs_reads_outcome_by_real_time():
             setattr(replay_forward_module, name, original)
     if fed != [(690, 0.0), (60, 60.0)]:
         print("ERROR: across the clock change replay_runs should feed the PV hour to the second gap (690 real minutes, then 60), got {}".format(fed))
+        return 1
+    # Live rebuilds the bird-in-hand credit every cycle, so the replay must too, after the run's inputs are applied (#6158)
+    if [minute for minute, _ in credit_rebuilds] != [11 * 60, 12 * 60]:
+        print("ERROR: replay_runs should rebuild the Intelligent dispatch credit once per run after apply_run, got {}".format(credit_rebuilds))
+        return 1
+    # Without a logged exact clock the "update at" time stands in, less the skew it already carries; with one it is kept
+    if [clock for _, clock in credit_rebuilds] != [datetime(2026, 10, 25, 10, 30, tzinfo=timezone.utc), logged_clock]:
+        print("ERROR: the credit should be judged on the real clock, without the skew, got {}".format([clock for _, clock in credit_rebuilds]))
+        return 1
+    # A run that starts with no re-plan live is drift: live held no tie-break, so the replay must not keep one either
+    if bat.io_confirmed_tiebreak:
+        print("ERROR: a tie-break from a run live did not re-plan on should be dropped, not spent on a later re-plan")
         return 1
     return 0
 
@@ -948,7 +974,7 @@ def test_pv_exact():
 def test_cars_input():
     """A logged car state is parsed, carried past a dropped run, and set on the instance by apply_run."""
     lines = """2026-10-05 17:25:00.000000: --------------- PredBat - update at 2026-10-05 17:25:00+01:00 with clock skew 0 minutes, minutes now 1045
-2026-10-05 17:25:01.000000: Replay input: cars changed {'car_charging_planned': [True], 'car_charging_soc': [33.11], 'car_charging_slots': [[{'start': 1290, 'end': 1350, 'kwh': 7.658, 'octopus': True}]], 'car_charging_limit_model': [9999.0]}
+2026-10-05 17:25:01.000000: Replay input: cars changed {'car_charging_planned': [True], 'car_charging_soc': [33.11], 'car_charging_slots': [[{'start': 1290, 'end': 1350, 'kwh': 7.658, 'octopus': True}]], 'car_charging_limit_model': [9999.0], 'dynamic_load_car_effective': {0: True}}
 2026-10-05 17:25:41.000000: --------------- PredBat - update at 2026-10-05 17:25:00+01:00 with clock skew 0 minutes, minutes now 1045
 2026-10-05 17:25:42.000000: Inverter 0 SoC: 18.08kWh 100%, current charge rate 9200W, current discharge rate 9660W, current battery power 0W
 """
@@ -962,7 +988,7 @@ def test_cars_input():
         return 1
     bat = SimpleNamespace(minutes_now=1040, now_utc=datetime(2026, 10, 5, 16, 20, tzinfo=timezone.utc), soc_max=18.08, load_minutes={}, import_today={}, export_today={}, pv_today={}, inverters=[], rate_export={}, car_charging_planned=[False], car_charging_slots=[[]])
     apply_run(bat, {"today": None, "force": None, "time": "2026-10-05 17:20:00+01:00"}, runs[0])
-    if bat.car_charging_planned != [True] or bat.car_charging_slots[0][0]["kwh"] != 7.658 or bat.car_charging_limit_model != [9999.0]:
+    if bat.car_charging_planned != [True] or bat.car_charging_slots[0][0]["kwh"] != 7.658 or bat.car_charging_limit_model != [9999.0] or bat.dynamic_load_car_effective != {0: True}:
         print("ERROR: car state not applied: {}".format(vars(bat)))
         return 1
     return 0
@@ -1317,6 +1343,146 @@ def test_rebuild_io_rates(my_predbat):
     return 0
 
 
+def test_rebuild_io_confirmed_credit(my_predbat):
+    """The bird-in-hand credit is rebuilt from the run's logged dispatch decision, not kept from the yaml (#6158).
+
+    A car in its Intelligent dispatch that the check has not cancelled gets the credit over the dispatch minutes from
+    now, and the one-off tie-break starts with it; the check cancelling the car clears it again, as live does.
+    """
+    names = ("num_cars", "car_charging_slots", "dynamic_load_car_effective", "io_adjusted", "io_confirmed_credit", "io_confirmed_active", "io_confirmed_tiebreak", "now_utc_real", "minutes_now", "midnight_utc")
+    missing = object()
+    saved = {name: getattr(my_predbat, name, missing) for name in names}
+    failed = 0
+    try:
+        # A fixed day well clear of a clocks change, so the rebuild's own midnight agrees with this one
+        my_predbat.midnight_utc = pytz.timezone("Europe/London").localize(datetime(2026, 12, 7))
+        my_predbat.now_utc_real = my_predbat.midnight_utc + timedelta(minutes=1205)  # 20:05
+        my_predbat.minutes_now = 1205
+        my_predbat.num_cars = 1
+        my_predbat.car_charging_slots = [[{"start": 1200, "end": 1290, "kwh": 10.0, "octopus": True}]]
+        my_predbat.io_adjusted = {minute: True for minute in range(1200, 1290)}
+        # What the yaml left: a stale credit from an earlier moment, and no run in force
+        my_predbat.io_confirmed_credit = {600: 0.1}
+        my_predbat.io_confirmed_active = False
+        my_predbat.io_confirmed_tiebreak = False
+
+        my_predbat.dynamic_load_car_effective = {0: False}
+        if not rebuild_io_confirmed_credit(my_predbat):
+            print("ERROR: the rebuild should report a dispatch run newly boosted, as live's fetch does to force a re-plan")
+            failed += 1
+        credit = my_predbat.io_confirmed_credit
+        if sorted(credit) != list(range(1205, 1290)) or not credit[1205] > credit[1230] > credit[1260]:
+            print("ERROR: a car charging in its dispatch should get the credit from now to the dispatch end, tapering by half hour, got {}".format(sorted(credit)[:3]))
+            failed += 1
+        if not my_predbat.io_confirmed_active or not my_predbat.io_confirmed_tiebreak:
+            print("ERROR: the run starting should be marked in force with its one-off tie-break, as live does")
+            failed += 1
+
+        my_predbat.dynamic_load_car_effective = {0: True}
+        rebuild_io_confirmed_credit(my_predbat)
+        if my_predbat.io_confirmed_credit or my_predbat.io_confirmed_active:
+            print("ERROR: a car the dispatch check cancelled should get no credit, got {}".format(my_predbat.io_confirmed_credit))
+            failed += 1
+        failed += check_credit_across_clocks_change(my_predbat)
+    finally:
+        for name, value in saved.items():
+            if value is missing:
+                if hasattr(my_predbat, name):
+                    delattr(my_predbat, name)
+            else:
+                setattr(my_predbat, name, value)
+    return failed
+
+
+def check_credit_across_clocks_change(my_predbat):
+    """After the clocks go back, the dispatch is judged on live's midnight, not the yaml's moved on by whole days.
+
+    A yaml from BST rolled into the first GMT day keeps a midnight of 00:00+01:00, an hour before live's 00:00+00:00, so
+    at 10:05 the replay's minute was 665 and a 10:00-10:30 dispatch looked over.
+    """
+    failed = 0
+    london = pytz.timezone("Europe/London")
+    my_predbat.midnight_utc = london.localize(datetime(2026, 10, 24)) + timedelta(days=1)  # roll_over_midnight's 25 Oct
+    replay_midnight = my_predbat.midnight_utc
+    my_predbat.now_utc_real = datetime(2026, 10, 25, 10, 5, tzinfo=timezone.utc).astimezone(london)  # 10:05 GMT
+    my_predbat.minutes_now = 605
+    my_predbat.car_charging_slots = [[{"start": 600, "end": 630, "kwh": 3.0, "octopus": True}]]
+    my_predbat.io_adjusted = {minute: True for minute in range(600, 630)}
+    my_predbat.dynamic_load_car_effective = {0: False}
+    my_predbat.io_confirmed_active = False
+    if live_midnight(my_predbat) != datetime(2026, 10, 25, tzinfo=timezone.utc):
+        print("ERROR: live's midnight after the clocks go back should be 00:00 GMT, got {}".format(live_midnight(my_predbat)))
+        failed += 1
+    rebuild_io_confirmed_credit(my_predbat)
+    if sorted(my_predbat.io_confirmed_credit)[:1] != [605]:
+        print("ERROR: after the clocks change, a car in its 10:00-10:30 dispatch at 10:05 should get the credit, got {}".format(sorted(my_predbat.io_confirmed_credit)[:3]))
+        failed += 1
+    if my_predbat.midnight_utc != replay_midnight:
+        print("ERROR: the rebuild should leave the replay's own midnight as it was, got {}".format(my_predbat.midnight_utc))
+        failed += 1
+    # The zone is the yaml's timezone setting, not create_predbat()'s default local_tz
+    berlin = SimpleNamespace(now_utc_real=datetime(2026, 12, 7, 9, 5, tzinfo=timezone.utc), args={"timezone": "Europe/Berlin"})
+    if live_midnight(berlin) != pytz.timezone("Europe/Berlin").localize(datetime(2026, 12, 7)):
+        print("ERROR: live's midnight should be in the configured timezone, got {}".format(live_midnight(berlin)))
+        failed += 1
+    return failed
+
+
+def test_dispatch_decision_note():
+    """The note for a log without the logged dispatch decision is printed only where there is a credit to rebuild."""
+    failed = 0
+    old_runs = [{"state": {"soc_kw": 5.0}, "cars": {"car_charging_slots": []}}]
+
+    def install(slot_entity, octopus):
+        """A stand-in instance with an Intelligent slot entity or Octopus car slots, or neither."""
+        return SimpleNamespace(num_cars=1, get_arg=lambda name, default=None, indirect=True: slot_entity if name == "octopus_intelligent_slot" else default, dynamic_load_car_is_octopus=lambda car_n: octopus)
+
+    if not dispatch_decision_note(install("binary_sensor.intelligent_dispatching", False), old_runs):
+        print("ERROR: a log without the logged decision from an Intelligent install should get the note")
+        failed += 1
+    if not dispatch_decision_note(install(None, True), old_runs):
+        print("ERROR: Octopus car slots alone should be enough for the note")
+        failed += 1
+    if dispatch_decision_note(install(None, False), old_runs):
+        print("ERROR: a Predbat-led car, which can never have the credit, should get no note")
+        failed += 1
+    if dispatch_decision_note(install("binary_sensor.intelligent_dispatching", True), [{"state": {"soc_kw": 5.0, "now_real": 1.0}}]):
+        print("ERROR: a log new enough to record the decision should get no note, even with no car change in it")
+        failed += 1
+    if dispatch_decision_note(install("binary_sensor.intelligent_dispatching", True), [{"cars": {"car_charging_slots": []}}]):
+        print("ERROR: a log with no state lines gets the general missing-inputs note instead")
+        failed += 1
+    return failed
+
+
+def test_logged_clock():
+    """The state line's exact clock replaces apply_run's floored "update at" time, which judged a dispatch that starts or
+    ends inside the 5-minute step differently from live (#6158)."""
+    bat = SimpleNamespace(now_utc=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), now_utc_real=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), inverters=[])
+    real = datetime(2026, 12, 7, 20, 3, 10, 250000, tzinfo=timezone.utc)
+    apply_logged_state(bat, parse_state("soc_kw None now_real {!r}".format(real.timestamp())))
+    if bat.now_utc_real != real:
+        print("ERROR: the logged exact clock should set now_utc_real, got {}".format(bat.now_utc_real))
+        return 1
+    apply_logged_state(bat, parse_state("soc_kw None now_real None"))
+    if bat.now_utc_real != real:
+        print("ERROR: a state line without the clock should leave now_utc_real alone, got {}".format(bat.now_utc_real))
+        return 1
+    # Through apply_run: the run's logged clock wins over its "update at" time, and does not outlive its own run
+    bat = SimpleNamespace(minutes_now=1200, now_utc=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), load_minutes={}, import_today={}, export_today={}, pv_today={}, inverters=[], rate_export={}, soc_max=18.08)
+    prev = {"today": None, "force": None, "time": "2026-12-07 20:00:00+00:00"}
+    run = {"time": "2026-12-07 20:05:00+00:00", "minutes_now": 1205, "soc": ("10.0", "55", "0"), "state": parse_state("soc_kw None now_real {!r}".format(real.timestamp()))}
+    apply_run(bat, prev, run)
+    if bat.now_utc_real != real:
+        print("ERROR: apply_run should take the run's logged exact clock, got {}".format(bat.now_utc_real))
+        return 1
+    apply_run(bat, run, {"time": "2026-12-07 20:10:00+00:00", "minutes_now": 1210, "soc": ("10.0", "55", "0")})
+    if bat.now_utc_real != datetime(2026, 12, 7, 20, 10, tzinfo=timezone.utc):
+        print("ERROR: a run without a logged clock should fall back to its own update time, not keep the last logged one, got {}".format(bat.now_utc_real))
+        return 1
+    return 0
+
+
 def run_replay_forward_tests(my_predbat):
     """Run every forward replay test, returning a non-zero count on failure."""
     failed = 0
@@ -1361,5 +1527,8 @@ def run_replay_forward_tests(my_predbat):
     failed += test_model_car_charging_now(my_predbat)
     failed += test_old_log_formats()
     failed += test_rebuild_io_rates(my_predbat)
+    failed += test_rebuild_io_confirmed_credit(my_predbat)
+    failed += test_dispatch_decision_note()
+    failed += test_logged_clock()
     failed += test_multi_inverter_soc()
     return failed
