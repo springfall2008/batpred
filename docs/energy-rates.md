@@ -803,6 +803,10 @@ NB: The postcode must be formatted as just the outward code (e.g. 'SW1') or a fu
 
 This direct connection will also set **sensor.predbat_carbon_intensity** with the current carbon data.
 
+When a refresh fails, Predbat carries on with the forecast it already has, and the sensor's `refresh_error` attribute gives the reason (null after a good refresh); `last_updated` is when the forecast in use was downloaded.
+If the refresh keeps failing for an hour, or the forecast held no longer covers the current time, `binary_sensor.predbat_components_healthy` turns off and `predbat.status` reports the Carbon Intensity API component error with the reason.
+Once every forecast point has passed, the sensor's state is `unknown` and its `forecast` attribute is empty until a download succeeds.
+
 By enabling **switch.predbat_carbon_enable** you can view Carbon Intensity [in the Predbat plan](predbat-plan-card.md).
 
 Predbat can also [optimise your grid charging based on the Carbon footprint](customisation.md#battery-margins-and-metrics-options) by setting **input_number.predbat_carbon_metric**.

@@ -11,7 +11,7 @@
 
 from carbon import CarbonAPI
 import aiohttp
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import asyncio
 from datetime import datetime, timezone, timedelta
 from const import TIME_FORMAT_HA
@@ -25,6 +25,10 @@ class MockCarbonAPI(CarbonAPI):
         # Don't call parent __init__ to avoid ComponentBase
         self.postcode = "BS16 1AB"
         self.automatic = False
+        self.last_fetch_error = None
+        self.failing_since = None
+        self.published_slot = None
+        self.api_started = True
         self.failures_total = 0
         self.last_updated_timestamp = None
         self.carbon_data_points = []
@@ -32,6 +36,7 @@ class MockCarbonAPI(CarbonAPI):
         self.log_messages = []
         self.config_args = {}
         self.prefix = "predbat"
+        self.local_tz = timezone.utc
         self._now_utc = datetime.now(timezone.utc)
         self._last_updated_time = None
 
@@ -44,6 +49,11 @@ class MockCarbonAPI(CarbonAPI):
 
     def dashboard_item(self, entity_id, state, attributes, app=None):
         self.dashboard_items[entity_id] = {"state": state, "attributes": attributes, "app": app}
+
+    def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+        """Read back a published sensor's state, as Predbat's state cache would."""
+        item = self.dashboard_items.get(entity_id)
+        return item["state"] if item else default
 
     def update_success_timestamp(self):
         self._last_updated_time = datetime.now(timezone.utc)
@@ -92,6 +102,12 @@ def test_carbon(my_predbat=None):
         ("initialisation", _test_carbon_initialization, "Carbon API initialisation"),
         ("fetch_success", _test_fetch_carbon_data_success, "Fetch carbon data success"),
         ("http_error", _test_fetch_carbon_data_http_error, "HTTP error handling (404, 500)"),
+        ("failure_details", _test_failure_details, "DNS, body timeouts, HTTP and malformed response details"),
+        ("refresh_health", _test_refresh_health, "Refresh failures, recovery and expiry"),
+        ("startup_failure", _test_startup_failure_starts, "A failed first fetch still starts the component"),
+        ("grace_heartbeat", _test_grace_heartbeat, "Liveness heartbeat follows is_alive() through the grace period"),
+        ("malformed_points", _test_malformed_points_skipped, "Malformed points are skipped, not the whole response"),
+        ("publish_frequency", _test_publish_frequency, "The sensor is published on a fetch or a new half-hour slot, not every minute"),
         ("timeout", _test_fetch_carbon_data_timeout, "Timeout handling"),
         ("json_error", _test_fetch_carbon_data_json_error, "JSON parsing error"),
         ("empty_data", _test_fetch_carbon_data_empty, "Empty data response"),
@@ -421,6 +437,7 @@ def _test_fetch_carbon_data_cache_skip(my_predbat=None):
 
     # Set last updated to 2 hours ago
     api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=2)
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc), 48)
 
     with patch("carbon.aiohttp.ClientSession") as mock_session_class:
         run_async(api.fetch_carbon_data())
@@ -428,6 +445,16 @@ def _test_fetch_carbon_data_cache_skip(my_predbat=None):
         # Should NOT make any API calls
         if mock_session_class.call_count != 0:
             print(f"ERROR: Expected 0 API calls (cache), got {mock_session_class.call_count}")
+            return 1
+
+    # A recent fetch whose points have all ended is refetched rather than served from the cache
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=1)
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=3), 2)
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)) as mock_session_class:
+        run_async(api.fetch_carbon_data())
+        if mock_session_class.call_count != 1:
+            print(f"ERROR: Expected an API call for an expired forecast, got {mock_session_class.call_count}")
             return 1
 
     print("  ✓ Cache skip working correctly")
@@ -648,7 +675,8 @@ def _test_single_fw48h_fetch(my_predbat=None):
         mock_session_class.return_value = mock_session
         with patch("carbon.datetime") as mock_datetime:
             # Mock datetime.now() to return fixed time with timezone
-            fixed_now = datetime(2025, 12, 20, 14, 0, 0, tzinfo=timezone.utc)
+            # Mid-slot, so the request has to round down to the start of the 14:00 half-hour
+            fixed_now = datetime(2025, 12, 20, 14, 17, 42, tzinfo=timezone.utc)
             mock_datetime.now.return_value = fixed_now
             mock_datetime.strptime = datetime.strptime
             mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
@@ -1224,4 +1252,188 @@ def _test_carbon_discovery_run_files_report(my_predbat=None):
     api.report_discovery = filed.append
     asyncio.run(api.run(60, False))
     assert len(filed) == 1 and filed[0]["forecasts"][0]["kind"] == "carbon", filed
+    return 0
+
+
+def _test_refresh_health(my_predbat=None):
+    """Empty timeouts stay visible, stale forecasts survive failures, and valid refreshes recover."""
+    api = MockCarbonAPI()
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(minutes=5), 48)
+    previous = list(api.carbon_data_points)
+    session = create_aiohttp_mock_session(exception=asyncio.TimeoutError())
+    with patch("carbon.aiohttp.ClientSession", return_value=session) as factory:
+        # Inside the grace period a failed refresh doesn't fail the run, so the cycle's status isn't flagged
+        assert run_async(api.run(900, False)) is True
+        timeout = factory.call_args.kwargs["timeout"]
+        assert (timeout.total, timeout.connect, timeout.sock_read) == (30, 10, 20)
+    # Within the grace period a held current forecast keeps the component healthy; the error stays visible
+    assert api.failures_total == 1 and api.is_alive() and api.health_message() is None
+    assert api.last_updated_timestamp is None
+    assert "TimeoutError" in api.last_fetch_error
+    assert "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"]
+    # A second failure keeps the original start of the failure streak
+    first_failure = api.failing_since
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(1800, False)) is True
+    assert api.failing_since == first_failure and api.failures_total == 2 and api.is_alive()
+    # After an hour of continuous failure the component reports unhealthy even with a current forecast
+    api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
+    assert not api.is_alive()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        # The run still succeeds: the failure is reported as a component error through is_alive() / health_message()
+        assert run_async(api.run(2700, False)) is True
+    message = api.health_message()
+    assert message == "Refresh failing since {}: {}".format(api.failing_since.strftime("%a %H:%M"), api.last_fetch_error) and "TimeoutError" in message, message
+    # The text stays the same as the outage goes on, so it doesn't raise a new status notification every few minutes
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        run_async(api.run(3600, False))
+    assert api.health_message() == message, api.health_message()
+    # While the next attempt is in flight the streak's error stays readable, so the status never pairs the start time with no error
+    seen = []
+
+    def session_factory(*args, **kwargs):
+        """Record what Predbat's thread would read mid-fetch, then fail the request."""
+        seen.append(api.health_message())
+        return create_aiohttp_mock_session(exception=asyncio.TimeoutError())
+
+    with patch("carbon.aiohttp.ClientSession", side_effect=session_factory):
+        run_async(api.run(4500, False))
+    assert seen == [message], seen
+    assert any("total timeout=30s" in line and "TimeoutError" in line for line in api.log_messages)
+    assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        assert run_async(api.run(1800, False)) is True
+    assert api.is_alive() and api.last_fetch_error is None and api.failing_since is None and api.health_message() is None
+    updated = api.last_updated_timestamp
+    with patch("carbon.aiohttp.ClientSession") as factory:
+        assert run_async(api.fetch_carbon_data()) is True
+        factory.assert_not_called()
+    assert api.last_updated_timestamp == updated
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=50), 48)
+    api.publish_carbon_data()
+    assert not api.is_alive()
+    item = api.dashboard_items["sensor.predbat_carbon_intensity"]
+    assert item["state"] == "unknown" and item["attributes"]["forecast"] == []
+    api.last_updated_timestamp = None
+    response = create_aiohttp_mock_response(status=200, json_data={"data": {"data": [{"from": "invalid"}]}})
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        assert run_async(api.fetch_carbon_data()) is False
+    # No current forecast held, so a failure is unhealthy straight away without waiting for the grace period
+    assert api.last_updated_timestamp is None and not api.is_alive() and api.failing_since is not None
+    assert "No usable forecast" in api.health_message()
+    return 0
+
+
+def _test_failure_details(my_predbat=None):
+    """Each failed refresh counts once, preserves fetch age, and exposes a meaningful reason."""
+    for session, expected in [
+        (create_aiohttp_mock_session(exception=aiohttp.ClientConnectionError("Temporary failure in name resolution")), "ClientConnectionError"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=asyncio.TimeoutError())), "TimeoutError"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=503)), "HTTP 503"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=ValueError("bad JSON"))), "ValueError"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=aiohttp.ContentTypeError(MagicMock(), (), message="text/html"))), "ContentTypeError"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_data={"data": {"data": []}})), "No usable forecast"),
+    ]:
+        api = MockCarbonAPI()
+        api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=5), 48)
+        updated = datetime.now(timezone.utc) - timedelta(hours=5)
+        api.last_updated_timestamp = updated
+        with patch("carbon.aiohttp.ClientSession", return_value=session):
+            assert run_async(api.run(900, False)) is True
+        assert api.failures_total == 1 and api.last_updated_timestamp == updated
+        assert expected in api.last_fetch_error, api.last_fetch_error
+        assert api.is_alive() and api.failing_since is not None
+        api.failing_since = datetime.now(timezone.utc) - timedelta(hours=1)
+        assert not api.is_alive()
+        assert expected in api.health_message(), api.health_message()
+        if expected == "TimeoutError":
+            assert any("read=20s" in line for line in api.log_messages)
+        if expected == "ContentTypeError":
+            assert any("Failed to parse JSON response" in line for line in api.log_messages), "a non-JSON body is a decode error, not a connection failure"
+    return 0
+
+
+def _test_startup_failure_starts(my_predbat=None):
+    """A failed first fetch returns True so Predbat's startup doesn't wait on the component, while health shows the failure."""
+    api = MockCarbonAPI()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(0, True)) is True
+    assert api.failures_total == 1 and not api.is_alive() and "TimeoutError" in api.health_message()
+    assert api.last_updated_time() is None
+    # Later failed polls are counted and reported through health, not by failing the run
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(900, False)) is True
+    assert api.failures_total == 2 and not api.is_alive()
+    return 0
+
+
+def _test_grace_heartbeat(my_predbat=None):
+    """Every run heartbeats while is_alive() holds, so the registry's 60-minute check matches the one-hour grace period."""
+    api = MockCarbonAPI()
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=5), 48)
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(900, False)) is True
+    assert api.is_alive() and api.last_updated_time() is not None
+    api._last_updated_time = None
+    assert run_async(api.run(960, False)) is True
+    assert api.last_updated_time() is not None, "a non-fetch run inside the grace period should heartbeat"
+    api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
+    api._last_updated_time = None
+    run_async(api.run(1020, False))
+    assert not api.is_alive() and api.last_updated_time() is None, "no heartbeat once the grace period has run out"
+    return 0
+
+
+def _test_malformed_points_skipped(my_predbat=None):
+    """A null intensity or a non-dict entry skips that point only."""
+    response = _carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 2)
+    good = len(response["data"]["data"])
+    response["data"]["data"] += [{"from": "2030-01-01T00:00Z", "to": "2030-01-01T00:30Z", "intensity": None}, "junk", None]
+    api = MockCarbonAPI()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_data=response))):
+        assert run_async(api.fetch_carbon_data()) is True
+    assert len(api.carbon_data_points) == good and api.last_fetch_error is None
+    assert sum("Skipping invalid carbon forecast point" in line for line in api.log_messages) == 3
+    return 0
+
+
+def _test_publish_frequency(my_predbat=None):
+    """One publish per successful fetch, one per failed refresh, and otherwise only when the half-hour slot changes."""
+    api = MockCarbonAPI()
+    publishes = []
+    original = api.dashboard_item
+
+    def counting_dashboard_item(entity_id, state, attributes, app=None):
+        """Count each publish before recording it."""
+        publishes.append(entity_id)
+        original(entity_id, state, attributes, app=app)
+
+    api.dashboard_item = counting_dashboard_item
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        assert run_async(api.run(0, True)) is True
+    assert len(publishes) == 1, "a successful fetch publishes once"
+    for seconds in (60, 120, 180):
+        # Pinned to now's slot, so a run that crosses a :00 or :30 boundary mid-test can't add a publish
+        api.published_slot = api.current_slot(datetime.now(timezone.utc))
+        run_async(api.run(seconds, False))
+    assert len(publishes) == 1, "minutes inside the same half-hour slot don't republish"
+    api.published_slot = api.published_slot - timedelta(minutes=30)
+    run_async(api.run(240, False))
+    assert len(publishes) == 2, "a new half-hour slot republishes the current value"
+    # A Home Assistant restart loses the sensor; once the reconnect refresh rebuilds the state cache it is missing (#6756)
+    del api.dashboard_items["sensor.predbat_carbon_intensity"]
+    api.published_slot = api.current_slot(datetime.now(timezone.utc))
+    run_async(api.run(300, False))
+    assert len(publishes) == 3 and "sensor.predbat_carbon_intensity" in api.dashboard_items, "a sensor HA has lost is republished within a minute"
+    with patch("carbon.aiohttp.ClientSession") as factory:
+        run_async(api.run(900, False))
+        factory.assert_not_called()
+    assert len(publishes) == 3, "a cached poll doesn't republish"
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        run_async(api.run(1800, False))
+    assert len(publishes) == 4 and "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"], "a failed refresh publishes its error"
     return 0
