@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Filler,
@@ -170,7 +171,7 @@ function powerDirection(key: PowerSeriesKey, value: number): string {
 export default function PowerChart({ data, plan }: PowerChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-power-range', 24, [12, 24, 48])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
     () => getPowerChartWindow(data.generated_at, forecastHours),
@@ -187,11 +188,6 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
   const hasIBoost = points.iboost.some((point) => point.y > 0)
   const gridPeaks = gridPowerPeaks(points.grid)
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -8,8 +9,7 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import { useStoredState } from '../hooks/useStoredState'
@@ -17,6 +17,7 @@ import type { MarginalCostsChartData } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatRate } from '../utils/currency'
+import { chartNowMarker } from '../utils/chartNowMarker'
 
 import './BatteryChart.css'
 
@@ -24,50 +25,17 @@ Chart.register(LineController, LineElement, PointElement, LinearScale, Tooltip, 
 
 const colours = ['#0891b2', '#d97706', '#dc2626', '#16a34a']
 
-function nowMarker(now: number, colour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-marginal-now',
-    beforeDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = scales.x.getPixelForValue(now)
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, Math.max(0, x - chartArea.left), chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = scales.x.getPixelForValue(now)
-      ctx.save()
-      ctx.strokeStyle = colour
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(x, chartArea.top)
-      ctx.lineTo(x, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = colour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', x + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
-
 /** Show the extra cost of consuming more energy at different times. */
 export default function MarginalCostsChart({ data }: { data: MarginalCostsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeHours, setRangeHours] = useStoredState<number>('predbat-chart-marginal-range', 24, [24, 72, 168])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const now = Date.parse(data.generated_at)
   const window = useMemo(() => ({
     start: now - (rangeHours - 12) * 60 * 60 * 1000,
     end: now + 12 * 60 * 60 * 1000
   }), [now, rangeHours])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -112,7 +80,7 @@ export default function MarginalCostsChart({ data }: { data: MarginalCostsChartD
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [nowMarker(now, nowColour)],
+      plugins: [chartNowMarker('predbat-marginal-now', now, nowColour)],
       options: {
         animation: false,
         responsive: true,

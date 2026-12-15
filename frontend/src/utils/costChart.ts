@@ -15,11 +15,6 @@ export function getCostChartWindow(
   }
 }
 
-/** Return the latest value at or before a timestamp. */
-export function latestCostValue(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
-}
-
 /** Format Predbat's minor currency units as a normal monetary value. */
 export function formatMinorCurrency(value: number | null, symbol: string): string {
   if (value === null || !Number.isFinite(value)) {

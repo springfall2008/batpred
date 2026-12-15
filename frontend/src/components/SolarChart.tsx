@@ -1,3 +1,4 @@
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -16,7 +17,7 @@ import {
 import type { SolarChartData } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { combineSolarForecast, getSolarChartWindow, getSolarPowerWindow, peakSolarPower, solarAccuracy, sumDailyCumulative } from '../utils/solarChart'
 
 import './BatteryChart.css'
@@ -103,10 +104,6 @@ function SolarLegend({ item }: { item: SolarLegendItem }) {
   )
 }
 
-function latestValueAt(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
-}
-
 function formatPower(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(2)} kW`
 }
@@ -164,7 +161,7 @@ export default function SolarChart({ data }: SolarChartProps) {
   const [powerDays, setPowerDays] = useStoredState<number>('predbat-chart-solar-power-range', 1, [1, 3, 7])
   const [accuracyDays, setAccuracyDays] = useStoredState<number>('predbat-chart-solar-accuracy-range', 7, [1, 3, 7])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set(['raw', 'range']))
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const days = view === 'power' ? powerDays : accuracyDays
   const generatedAt = Date.parse(data.generated_at)
   const allPoints = useMemo(() => ({
@@ -221,11 +218,6 @@ export default function SolarChart({ data }: SolarChartProps) {
     }
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {

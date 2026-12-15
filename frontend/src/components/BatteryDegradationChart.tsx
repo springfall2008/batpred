@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -41,7 +42,7 @@ function latest(points: ChartPoint[]): number | null {
 export default function BatteryDegradationChart({ data }: { data: BatteryDegradationChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-degradation-range', 28, [7, 14, 28])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => ({
     start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
     end: Date.parse(data.generated_at)
@@ -53,11 +54,6 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
     degradation: pointsInWindow(toChartPoints(inverter.degradation), window)
   })), [data.inverters, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
