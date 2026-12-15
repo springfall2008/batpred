@@ -93,7 +93,8 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 26: parity 19 (main) is withdrawn - in PV10 a confirmed run's dispatch minute is assumed gone like any other (#6158).
+#define PK_PARITY_REVISION 26
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -1088,8 +1089,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         // Rates - prediction.py:577-580
         double import_rate = c->rate_import[k];
         double dispatch_rate = import_rate;
+        // Worst case a dispatch more than 30 minutes ahead goes away, a confirmed run's included (#6158) - prediction.py
         bool dispatch_gone = c->io_flag[k] && is_pv10 && minute > 30;
-        double dispatch_risk = 0.0;
         // car_cancel.step_reverted(): the step can revert, nothing trusted covers it, and every dispatch covering it is cancelled
         const bool cancel_reverted = car_cancel && c->cancel_revert_rate[k] >= 0 && !c->cancel_trusted[k] && c->cancel_need_mask[k] != 0 && (c->cancel_need_mask[k] & ~cancel_mask) == 0;
         if (cancel_reverted) {
@@ -1097,13 +1098,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             import_rate = c->cancel_revert_rate[k];
             dispatch_rate = import_rate;
             dispatch_gone = false;
-        }
-        if (dispatch_gone && c->io_credit[k] != 0.0) {
-            // The car is charging in this run, so a dispatch that goes away is seen within a Predbat cycle: the
-            // dispatch is kept, and the house and battery pay PK_RUN_EVERY minutes of each half hour at the
-            // worst-case rate - prediction.py dispatch_risk
-            dispatch_gone = false;
-            dispatch_risk = (std::max(c->rate_max, import_rate) - import_rate) * PK_RUN_EVERY / 30.0;
         }
         if (dispatch_gone) {
             // Worst case the slot goes away: the tariff's highest rate, or the slot's own if an event makes it dearer
@@ -1754,10 +1748,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             // Premium for car charging capped at the actual grid import - prediction.py:1119-1122
             car_amount_premium = std::min(diff, car_amount_premium);
             metric += import_rate * diff + car_rate_premium * car_amount_premium;
-            if (dispatch_risk != 0.0) {
-                // Not on the car's share: the car stops with its dispatch
-                metric += dispatch_risk * (diff - car_amount_premium);
-            }
             if (car_gone_kwh != 0) {
                 // The car's share of the import is paid at its own rate, not the worst-case rate
                 metric -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
