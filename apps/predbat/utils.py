@@ -1320,12 +1320,13 @@ def load_exclude_entity_ids(value):
 
     load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
     gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
-    is read once, as the histories are summed and it would otherwise be removed twice.
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
     """
     if not isinstance(value, dict):
         return [], []
     entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
-    bad = [(name, entity) for name, entity in value.items() if not is_entity_id(entity)]
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
     return entities, bad
 
 

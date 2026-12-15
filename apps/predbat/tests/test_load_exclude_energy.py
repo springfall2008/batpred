@@ -25,7 +25,6 @@ ATTRS = (
     "load_exclude_energy",
     "load_exclude_subtract",
     "load_exclude_warned",
-    "load_exclude_twice_warned",
     "load_last_period",
     "load_last_period_excluded",
     "car_charging_energy_check_logged",
@@ -70,6 +69,8 @@ def _entity_ids(failed):
     failed = _check(failed, entities == ["sensor.ashp_energy_today"], "a sensor under two names should be read once, got {}".format(entities))
     entities, bad = load_exclude_entity_ids({"heat_pump": "sensor.ashp_energy_today", "kiln": 3})
     failed = _check(failed, entities == ["sensor.ashp_energy_today"] and bad == [("kiln", 3)], "a value that is not a sensor should be named, got {} {}".format(entities, bad))
+    entities, bad = load_exclude_entity_ids({"heat_pump": "sensor.ashp_energy_today", "hot_water": None})
+    failed = _check(failed, entities == ["sensor.ashp_energy_today"] and bad == [], "an unmatched re: (None) should be skipped, not called bad, got {} {}".format(entities, bad))
     for value in (["sensor.ashp_energy_today"], "sensor.ashp_energy_today", None):
         entities, bad = load_exclude_entity_ids(value)
         failed = _check(failed, entities == [] and bad == [], "{} is not a mapping and should give nothing, got {} {}".format(value, entities, bad))
@@ -140,7 +141,7 @@ def _fetch_history(my_predbat, failed):
     logs = []
     my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today"}
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session", "sensor.ashp_energy_today"]
-    my_predbat.load_exclude_twice_warned = False
+    my_predbat.load_exclude_warned = set()
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
         my_predbat.load_excluded_energy(my_predbat.now_utc)
@@ -152,7 +153,7 @@ def _fetch_history(my_predbat, failed):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
     failed = _check(failed, len([status for status in statuses if "also in car_charging_energy" in status]) == 2, "but kept on the status sensor every cycle, got {}".format(statuses))
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session"]
-    my_predbat.load_exclude_twice_warned = False
+    my_predbat.load_exclude_warned = set()
     logs.clear()
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", return_value=None):
         my_predbat.load_excluded_energy(my_predbat.now_utc)

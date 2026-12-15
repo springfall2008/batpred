@@ -5576,13 +5576,11 @@ class Fetch:
             others += value if isinstance(value, list) else [value]
         twice = [entity for entity in entities if entity in others]
         if twice:
-            if not self.load_exclude_twice_warned:
-                self.log(
-                    "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy can be removed from the load history twice - list each sensor once".format(
-                        twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
-                    )
+            self.load_exclude_warn(
+                "Warn: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} energy can be removed from the load history twice - list each sensor once".format(
+                    twice, "is" if len(twice) == 1 else "are", "its" if len(twice) == 1 else "their"
                 )
-                self.load_exclude_twice_warned = True
+            )
             self.record_status("Warn: load_exclude_energy lists a sensor also in car_charging_energy or iboost_energy_today", had_errors=True)
         energy = self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
         if not energy:
