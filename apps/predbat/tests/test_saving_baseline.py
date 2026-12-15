@@ -759,7 +759,21 @@ def _test_saving_review_round4(my_predbat):
     failed = False
     if my_predbat is None:
         return failed
-    names = ("rate_import", "rate_export", "rate_export_max", "rate_import_replicated", "rate_export_replicated", "octopus_saving_slots", "saving_plan_unpriced", "saving_baseline", "saving_session_baselines", "now_utc", "import_today", "export_today", "load_scaling_dynamic")
+    names = (
+        "rate_import",
+        "rate_export",
+        "rate_export_max",
+        "rate_import_replicated",
+        "rate_export_replicated",
+        "octopus_saving_slots",
+        "saving_plan_unpriced",
+        "saving_baseline",
+        "saving_session_baselines",
+        "now_utc",
+        "import_today",
+        "export_today",
+        "load_scaling_dynamic",
+    )
     saved = {name: getattr(my_predbat, name, None) for name in names}
     saved_args = dict(my_predbat.args)
     real_get_arg = my_predbat.get_arg
@@ -1057,7 +1071,9 @@ def _test_saving_import_only_end_to_end(my_predbat):
         exported = running_total_at(predbat.export_kwh_time_best, start + timedelta(hours=1)) - running_total_at(predbat.export_kwh_time_best, start)
         expected_reward = int(round(sum(max(0.0, history_kwh - kwh) for kwh in net if kwh is not None) * event_rate))
         failed |= _check(value.get("expected_reward_pence") == expected_reward, "{}: expected reward {}p for net {}, got {}".format(label, expected_reward, net, value))
-        failed |= _check(value.get("plan_assumed_remaining_pence") == int(round(-event_rate * sum(imported))), "{}: the plan's credit should be the event rate on its import ({} kWh) alone, got {}".format(label, imported, value.get("plan_assumed_remaining_pence")))
+        failed |= _check(
+            value.get("plan_assumed_remaining_pence") == int(round(-event_rate * sum(imported))), "{}: the plan's credit should be the event rate on its import ({} kWh) alone, got {}".format(label, imported, value.get("plan_assumed_remaining_pence"))
+        )
         if not expect_unpriced:
             failed |= _check(all(kwh is not None and kwh < history_kwh for kwh in net), "{}: the priced plan should import less than the baseline in the event, got {}".format(label, net))
             failed |= _check(expected_reward > 0, "{}: cutting import below the baseline should earn a reward".format(label))
@@ -1087,7 +1103,9 @@ def _test_saving_import_only_end_to_end(my_predbat):
                     minute = session_start + 30 * index
                     reward = event_rate * max(0.0, history_kwh - net[index])
                     shown = display_import[minute] - tariff_import
-                    failed |= _check(abs(shown * net[index] + reward) < 0.05, "{} half hour {}: published import rate should add {}p for net {} (reward {}p), added {}p".format(label, index, -reward / net[index] if net[index] else 0, net[index], reward, shown))
+                    failed |= _check(
+                        abs(shown * net[index] + reward) < 0.05, "{} half hour {}: published import rate should add {}p for net {} (reward {}p), added {}p".format(label, index, -reward / net[index] if net[index] else 0, net[index], reward, shown)
+                    )
                 failed |= _check(all(display_export[minute] == export_tariff[minute] for minute in range(session_start, session_start + 60)), "{}: the published export rates should be the tariff in the event".format(label))
             failed |= _check(all(predbat.rate_export[minute] == export_tariff[minute] for minute in range(session_start - 60, session_start + 120)), "{}: the export rates should never get the event rate".format(label))
         failed |= _check(exported < 0.01, "{}: with no export tariff the plan should not export in the event, got {} kWh".format(label, exported))
