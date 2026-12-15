@@ -72,6 +72,7 @@ from utils import (
     dp2,
     dp4,
     format_time_ago,
+    get_now_from_cumulative,
     get_override_time_from_string,
     history_attribute,
     is_entity_id,
@@ -3281,13 +3282,9 @@ chart.render();
             # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
             car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 
-            car_energy_values = self.get_arg("car_charging_energy", default=[])
-            if not isinstance(car_energy_values, list):
-                car_energy_values = [car_energy_values] if car_energy_values else []
-            resolved_car_energy = [_optional_float(value) for value in car_energy_values]
-            car_energy_today = sum(value for value in resolved_car_energy if value is not None) if any(value is not None for value in resolved_car_energy) else None
-            if car_energy_today is None and getattr(self.base, "car_charging_energy", None):
-                car_energy_today = sum(self.base.get_from_incrementing(self.base.car_charging_energy, minute) for minute in range(self.base.minutes_now + 1))
+            # Energy charged since midnight from the scaled kWh history, so a session, daily or lifetime sensor all read the same
+            # Real minutes since midnight, so a clock-change day reads back to the right start (GH#5760)
+            car_energy_today = get_now_from_cumulative(self.base.car_charging_energy, self.minutes_since_day_start(), backwards=True) if self.base.car_charging_energy else None
 
             ashp = None
             predheat_is_pump = bool(predheat_config) and str(predheat_config.get("mode", "pump")).lower() == "pump"

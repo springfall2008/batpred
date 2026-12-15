@@ -1636,8 +1636,6 @@ def test_web_api_handlers(my_predbat):
             return "not-a-dict"
         if arg == "car_charging_status":
             return "charging"
-        if arg == "car_charging_energy":
-            return "not-a-number"
         return saved_web_get_arg(arg, default=default, **kwargs)
 
     saved_web_get_arg = web_iface.get_arg
