@@ -124,7 +124,7 @@ SUNSYNK_CAPABILITIES = {
 # Settings whose apps.yaml value wins over the inverter's, as the previous automatic configuration bound them with
 # set_arg_auto(overwrite=False). soc_max_fallback was bound that way too, but is reported tuning (bindings.WRITTEN_TUNING),
 # whose user value the coordinator keeps already.
-SUNSYNK_KEEP_USER_SETTINGS = ("battery_size_power",)
+SUNSYNK_KEEP_USER_SETTINGS = ("battery_size_power", "battery_size_power_source_is_dc")
 # inverter_type values of a slot written by hand for a Sunsynk inverter (compared ignoring case): the HA template's SK, or SunsynkCloud
 SUNSYNK_INVERTER_TYPES = ("SK", "SunsynkCloud")
 
@@ -2088,6 +2088,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             bindings["battery_size_power"] = [self._sensor_name(sn, "battery_power_bms") for sn in devices]
         else:
             log("Warn: Sunsynk not every inverter reports BMS current and voltage, so the battery size is estimated from battery_power, which can read several percent high - set soc_max manually in apps.yaml to use a known size")
+        bindings["battery_size_power_source_is_dc"] = [True for _ in devices]
         if all(self.battery_rate_max(sn) > 0 for sn in driven):
             bindings["battery_rate_max"] = [self._sensor_name(sn, "battery_rate_max") for sn in devices]
         else:
@@ -2348,6 +2349,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         entities = {
             "soc_percent": sensor("soc", "%"),
             "battery_power": sensor("battery_power", "W"),
+            "battery_size_power_source_is_dc": {"value": True, "access": "r"},
             "grid_power": sensor("grid_power", "W"),
             "load_power": sensor("load_power", "W"),
             "battery_temperature": sensor("temperature", "°C"),

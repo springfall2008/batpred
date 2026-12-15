@@ -302,7 +302,7 @@ SIGENERGY_INVERTER_CEILING_MAX_RATIO = 1.5
 # Settings whose apps.yaml value wins over the system's, as the previous automatic configuration bound them with
 # set_arg_auto(overwrite=False). inverter_limit_charge and inverter_limit_discharge were bound that way too, but are
 # reported tuning (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
-SIGENERGY_KEEP_USER_SETTINGS = ("export_limit", "battery_min_soc")
+SIGENERGY_KEEP_USER_SETTINGS = ("export_limit", "battery_min_soc", "battery_size_power_source_is_dc")
 # inverter_type values (lowercased) of a slot written by hand for a Sigenergy system: the Modbus template's SIG, or SIGCLOUD
 SIGENERGY_INVERTER_TYPES = ("sig", "sigcloud")
 
@@ -2887,6 +2887,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             "soc_kw": sensor("battery_soc", "kWh"),
             "soc_max": sensor("battery_capacity", "kWh"),
             "battery_power": sensor("battery_power", "W"),
+            "battery_size_power_source_is_dc": {"value": True, "access": "r"},
             "battery_rate_max": sensor("battery_rate_max", "W"),
             "inverter_limit_charge": sensor("battery_charge_rate_max", "W"),
             "inverter_limit_discharge": sensor("battery_discharge_rate_max", "W"),
@@ -2998,8 +2999,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     async def automatic_config(self):
         """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit and
-        battery_min_soc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
+        Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit,
+        battery_min_soc and battery_size_power_source_is_dc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
         the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
         slots configured by hand in apps.yaml keep their place. No match_account_ids: no record carries an account id.
 
@@ -3036,6 +3037,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             return {}
         slugs = [self._system_slug(sid) for sid in system_ids]
         bindings = {"num_inverters": len(system_ids), "inverter_type": ["SIGCLOUD" for _ in system_ids]}
+        bindings["battery_size_power_source_is_dc"] = [True for _ in system_ids]
         sensors = {
             "soc_kw": "battery_soc",
             "soc_max": "battery_capacity",
