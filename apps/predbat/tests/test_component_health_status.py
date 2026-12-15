@@ -9,10 +9,18 @@
 # pylint: disable=attribute-defined-outside-init
 # fmt on
 
+import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from components import Components
+from ha import HAInterface, HA_OUTAGE_LIMIT_SECONDS, run_async
 from output import split_status_warning
+from tests.test_component_base import TestComponent
+from web import WebInterface
 
 
 class FakeComponent:
@@ -301,6 +309,33 @@ def test_record_status_concurrent(my_predbat):
             failed = 1
         else:
             print("OK: status notification sent with the lock released")
+
+        component = TestComponent(my_predbat)
+        ready = threading.Barrier(threads_count)
+        causes = [f"Fatal cause {index}" for index in range(threads_count)]
+
+        def signal_and_report(cause):
+            """Race the fatal signals and observe the cause each reporter sees."""
+            ready.wait(timeout=5)
+            component.fatal_error_occurred(cause)
+            assert my_predbat.fatal_error
+            observed_cause = my_predbat.fatal_error_reason
+            my_predbat.report_fatal_error()
+            return observed_cause
+
+        with (
+            patch.multiple(my_predbat, fatal_error=False, fatal_error_reason=None, fatal_error_reported=False, previous_status=None),
+            patch.object(my_predbat, "dashboard_item") as dashboard_item,
+            patch.object(my_predbat, "call_notify") as call_notify,
+            ThreadPoolExecutor(max_workers=threads_count) as workers,
+        ):
+            observed_causes = list(workers.map(signal_and_report, causes))
+            cause = my_predbat.fatal_error_reason
+            assert cause in causes and observed_causes == [cause] * threads_count
+            message = f"Error: Predbat stopping due to a fatal error ({cause})"
+            dashboard_item.assert_called_once()
+            assert dashboard_item.call_args.kwargs["state"] == message
+            call_notify.assert_called_once_with(f"{my_predbat.prefix.capitalize()} status change to: {message}")
     finally:
         my_predbat.get_state_wrapper = original_get_state_wrapper
         my_predbat.call_notify = original_call_notify
@@ -607,6 +642,77 @@ def test_record_status_icon(my_predbat):
     return failed
 
 
+def check_threaded_web_restart(my_predbat):
+    """Let a real component cross its poll boundary during a cycle with a web restart pending."""
+    component = TestComponent(my_predbat)
+    component.update_success_timestamp()
+    registry = Components.__new__(Components)
+    registry.components = {"octopus": component}
+    registry.component_errors = {}
+    handler = WebInterface.__new__(WebInterface)
+    handler.base = my_predbat
+    handler.log = my_predbat.log
+    at_first_poll, resume, observed = (threading.Event() for _ in range(3))
+
+    async def poll(_delay):
+        """Advance the first poll on demand and signal when the loop reaches its next poll."""
+        if not at_first_poll.is_set():
+            at_first_poll.set()
+            assert resume.wait(timeout=5)
+        else:
+            observed.set()
+            await asyncio.sleep(0.01)
+
+    def run_component():
+        """Run the real component loop and signal if it exits in response to the request."""
+        try:
+            run_async(component.start())
+        finally:
+            observed.set()
+
+    worker = threading.Thread(target=run_component, name="restart-test-component", daemon=True)
+    registry.component_tasks = {"octopus": worker}
+
+    with ThreadPoolExecutor(max_workers=1) as web_thread:
+
+        def execute_with_restart(refetch_inverter):
+            """Send a web request before allowing the component to recheck its stop flags."""
+            assert web_thread.submit(run_async, handler.html_restart(None)).result(timeout=5).status == 200
+            assert not my_predbat.stop_thread
+            resume.set()
+            assert observed.wait(timeout=5)
+            return "Idle", ""
+
+        with (
+            patch("component_base.asyncio", wraps=asyncio) as component_asyncio,
+            patch.multiple(my_predbat, components=registry, stop_thread=False, fatal_error=False, comparison=None),
+            patch.object(my_predbat, "restart_requested", False, create=True),
+            patch.object(my_predbat, "plan_once", return_value={"recomputed": True}),
+            patch.object(my_predbat, "execute_once", side_effect=execute_with_restart),
+            patch.object(my_predbat, "load_previous_value_from_ha", return_value=None),
+            patch.object(my_predbat, "update_savings_totals"),
+            patch.object(my_predbat, "_capture_debug_history"),
+            patch.object(my_predbat, "save_current_config"),
+            patch.object(my_predbat, "record_status") as record_status,
+        ):
+            component_asyncio.sleep.side_effect = poll
+            worker.start()
+            try:
+                assert at_first_poll.wait(timeout=5)
+                assert registry.is_alive("octopus")
+                assert my_predbat.update_pred(scheduled=False) == {"recomputed": True, "executed": True}
+                record_status.assert_called_once()
+                assert record_status.call_args.args == ("Idle",), record_status.call_args
+                assert registry.is_alive("octopus")
+                assert my_predbat.restart_requested and not my_predbat.stop_thread
+                assert not record_status.call_args.kwargs["notify"]
+            finally:
+                component.api_stop = True
+                resume.set()
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+
+
 def test_component_health_status(my_predbat):
     """
     Verify record_final_run_status() marks the run as an error, naming the failed component(s),
@@ -699,6 +805,152 @@ def test_component_health_status(my_predbat):
             failed = 1
         else:
             print("OK: LoadML failure outside calculation still fails the run status")
+
+        # A web restart can arrive during execution, before the standalone loop starts teardown.
+        check_threaded_web_restart(my_predbat)
+
+        # An exited task can indicate a failure or expected teardown.
+        my_predbat.components = FakeComponents({"octopus": False})
+        for requested, stopping, fatal, expect_error in (
+            (True, True, False, False),
+            (False, False, False, True),
+            (True, False, False, True),
+            (False, True, True, True),
+            (True, True, True, True),
+        ):
+            with (
+                patch.object(my_predbat, "restart_requested", False, create=True),
+                patch.multiple(my_predbat, stop_thread=stopping, fatal_error=fatal),
+                patch.object(my_predbat, "record_status") as record_status,
+                patch.object(my_predbat, "dashboard_item") as dashboard_item,
+            ):
+                if requested:
+                    handler = WebInterface.__new__(WebInterface)
+                    handler.base = my_predbat
+                    handler.log = my_predbat.log
+                    with patch.object(handler, "request_restart", wraps=handler.request_restart) as request_restart:
+                        assert run_async(handler.html_restart(None)).status == 200
+                    request_restart.assert_called_once_with()
+                    assert my_predbat.restart_requested
+                my_predbat.record_final_run_status("Idle", "")
+                record_status.assert_called_once()
+                if fatal:
+                    assert record_status.call_args.args == ("Error: Predbat stopping due to a fatal error (see log for details)",)
+                    assert record_status.call_args.kwargs["had_errors"]
+                    assert record_status.call_args.kwargs["notify"]
+                    dashboard_item.assert_not_called()
+                elif expect_error:
+                    assert "Octopus Energy Direct" in record_status.call_args.args[0]
+                    assert record_status.call_args.kwargs["had_errors"]
+                    assert record_status.call_args.kwargs["notify"]
+                    assert dashboard_item.call_args.kwargs["state"] == "off"
+                else:
+                    assert record_status.call_args.args == ("Idle",)
+                    assert not record_status.call_args.kwargs.get("had_errors", False)
+                    assert not record_status.call_args.kwargs["notify"]
+                    dashboard_item.assert_not_called()
+                assert my_predbat.fatal_error == fatal
+
+        # A fatal outage can stop every task while the engine is still finishing a cycle.
+        ha_interface = HAInterface.__new__(HAInterface)
+        ha_interface.base = my_predbat
+        ha_interface.log = my_predbat.log
+        outage = SimpleNamespace(failure=lambda: "expired")
+        for failure_stage, notifications_enabled in (("before sample", True), ("during sample", True), ("inverter re-read", True), ("inverter re-read", False), ("shutdown", True)):
+            with (
+                patch.multiple(
+                    my_predbat,
+                    fatal_error=False,
+                    fatal_error_reason=None,
+                    fatal_error_reported=False,
+                    stop_thread=False,
+                    had_errors=failure_stage == "during sample",
+                    set_status_notify=notifications_enabled,
+                    previous_status=None,
+                    status_state=None,
+                    status_detail="",
+                    status_warning=None,
+                    status_warning_debug="",
+                    current_status="",
+                    record_status=original_record_status,
+                ),
+                patch.object(my_predbat, "dashboard_item") as dashboard_item,
+                patch.object(my_predbat, "call_notify") as call_notify,
+                patch.object(my_predbat.components, "get_all", wraps=my_predbat.components.get_all) as get_all,
+                patch.object(my_predbat.components, "is_alive", return_value=False) as is_alive,
+            ):
+                if failure_stage == "inverter re-read":
+                    with (
+                        patch.object(my_predbat, "plan_once", return_value={"recomputed": True}),
+                        patch.object(my_predbat, "fetch_inverter_data", side_effect=lambda: ha_interface.outage_failure(outage, "connection error") or False),
+                    ):
+                        assert my_predbat.update_pred() == {"recomputed": True, "executed": False}
+                elif failure_stage == "during sample":
+                    is_alive.side_effect = lambda name: ha_interface.outage_failure(outage, "WebSocket closed") or False
+                    my_predbat.record_final_run_status("Idle", "")
+                else:
+                    ha_interface.outage_failure(outage, "WebSocket closed")
+                    ha_interface.fatal_error_occurred("Home Assistant WebSocket failed to reconnect")
+                    if failure_stage == "shutdown":
+                        with patch.object(my_predbat, "components", None):
+                            run_async(my_predbat.terminate())
+                    else:
+                        my_predbat.record_final_run_status("Idle", "")
+                reason = "Home Assistant has been unavailable for {} minutes".format(HA_OUTAGE_LIMIT_SECONDS // 60)
+                message = "Error: Predbat stopping due to a fatal error ({})".format(reason)
+                assert my_predbat.fatal_error
+                if failure_stage == "before sample":
+                    get_all.assert_not_called()
+                dashboard_item.assert_called_once()
+                assert dashboard_item.call_args.args == (my_predbat.prefix + ".status",)
+                assert dashboard_item.call_args.kwargs["state"] == message
+                assert dashboard_item.call_args.kwargs["attributes"]["error"]
+                my_predbat.record_status("Error: HA interface not active", had_errors=True, notify=True)
+                my_predbat.record_status_under_warning("Demand")
+                with patch.object(my_predbat, "components", None):
+                    run_async(my_predbat.terminate())
+                dashboard_item.assert_called_once()
+                assert my_predbat.status_state == message
+                if notifications_enabled:
+                    call_notify.assert_called_once_with(f"{my_predbat.prefix.capitalize()} status change to: {message}")
+                else:
+                    call_notify.assert_not_called()
+
+        # An unexpected HA state read-back can raise after the status POST.
+        ha_interface.db_mirror_list = {}
+        ha_interface.db_enable = ha_interface.db_primary = False
+        ha_interface.ha_key = "test-key"
+        message = "Error: Predbat stopping due to a fatal error (Original fatal cause)"
+        with (
+            patch.multiple(my_predbat, components=None, ha_interface=ha_interface, fatal_error=False, fatal_error_reason=None, fatal_error_reported=False, stop_thread=False),
+            patch.multiple(
+                my_predbat,
+                record_status=original_record_status,
+                set_status_notify=True,
+                previous_status=None,
+                status_state=None,
+                status_detail="",
+                status_warning=None,
+                status_warning_debug="",
+                current_status="",
+            ),
+            patch.object(my_predbat, "get_state_wrapper", return_value=0),
+            patch.object(my_predbat, "call_notify") as call_notify,
+            patch.object(my_predbat, "dashboard_item", wraps=my_predbat.dashboard_item) as dashboard_item,
+            patch.object(ha_interface, "api_call", side_effect=[{}, ["unexpected JSON array"], {}, None]) as api_call,
+        ):
+            ha_interface.fatal_error_occurred("Original fatal cause")
+            my_predbat.report_fatal_error()
+            assert api_call.call_count == 2
+            call_notify.assert_not_called()
+            assert not my_predbat.fatal_error_reported, "a failed state write must leave fatal reporting eligible for retry"
+            ha_interface.fatal_error_occurred("Later failure")
+            run_async(my_predbat.terminate())
+            assert my_predbat.fatal_error_reported
+            assert dashboard_item.call_count == 2
+            assert dashboard_item.call_args.kwargs["state"] == message
+            my_predbat.report_fatal_error()
+            call_notify.assert_called_once_with(f"{my_predbat.prefix.capitalize()} status change to: {message}")
 
         # --- Pre-existing error takes precedence, and is not overwritten by the component check ---
         my_predbat.had_errors = True

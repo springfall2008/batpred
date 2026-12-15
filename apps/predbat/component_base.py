@@ -20,6 +20,7 @@ from this class.
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from threading import Lock
 
 from utils import clock_change_minutes, minutes_since_midnight
 import aiohttp
@@ -48,6 +49,15 @@ COMPONENT_LOOP_HANDOVER_POLL = 1
 # Factory new_http_session() calls in place of aiohttp.ClientSession, or None for the default.
 # Set it with set_http_session_factory().
 _http_session_factory = None
+_fatal_error_lock = Lock()
+
+
+def set_fatal_error(base, reason):
+    """Latch the first fatal cause before signalling engine shutdown."""
+    with _fatal_error_lock:
+        if not base.fatal_error:
+            base.fatal_error_reason = reason
+            base.fatal_error = True
 
 
 def set_http_session_factory(factory):
@@ -788,14 +798,15 @@ class ComponentBase(ABC):
         """
         self.base.had_errors = True
 
-    def fatal_error_occurred(self):
+    def fatal_error_occurred(self, reason=None):
         """
-        Notify the base system that a fatal error has occurred.
+        Signal a fatal error and retain its cause for final run status.
+        """
+        set_fatal_error(self.base, reason or self.__class__.__name__)
 
-        This method sets the fatal_error flag in the base object,
-        which can trigger system-wide error handling procedures.
-        """
-        self.base.fatal_error = True
+    def request_restart(self):
+        """Ask the host to restart Predbat."""
+        self.base.restart_requested = True
 
     @property
     def fatal_error(self):

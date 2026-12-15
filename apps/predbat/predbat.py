@@ -118,6 +118,7 @@ from utils import (
 from octopus import Octopus
 from energydataservice import Energidataservice
 from stromligning import Stromligning
+from component_base import set_fatal_error
 from components import Components, COMPONENT_LIST
 from execute import Execute
 from marginal import Marginal, MARGINAL_TIME_OFFSETS
@@ -380,6 +381,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Per-car charging reading from the last fetch cycle; empty until the first one, which the web UI can poll before
         self.car_charging_now_state = []
         self.fatal_error = False
+        self.fatal_error_reason = None
+        self.fatal_error_reported = False
+        self.restart_requested = False
         self.components = None
         self.CONFIG_ITEMS = copy.deepcopy(CONFIG_ITEMS)
         self.apply_currency_scale()
@@ -1370,10 +1374,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
     def record_final_run_status(self, status, status_extra):
         """
         Publish the component health dashboard item and record the final run status for this cycle.
-        Any component that is active but not alive fails the run, even if the plan itself computed successfully.
+        Component liveness is unreliable during a fatal error or intentional restart teardown.
         """
+        restart_teardown = self.stop_thread and self.restart_requested
         failed_components = []
-        if self.components:
+        if self.components and not (restart_teardown or self.fatal_error):
             all_components = self.components.get_all()
             active_components = self.components.get_active()
             error_count = 0
@@ -1406,26 +1411,30 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     component_status[component_name] = "running"
                 else:
                     component_status[component_name] = "disabled"
-            self.dashboard_item(
-                "binary_sensor." + self.prefix + "_components_healthy",
-                state="on" if all_healthy else "off",
-                attributes={
-                    "friendly_name": "Predbat components healthy",
-                    "icon": "mdi:cog-outline" if all_healthy else "mdi:cog-off-outline",
-                    "components": component_status,
-                    "component_error_count": component_error_count,
-                    "active_count": len(active_components),
-                    "total_count": len(all_components),
-                    "error_count": error_count,
-                },
-            )
+            # Component threads can signal a fatal error while health is being sampled.
+            if not self.fatal_error:
+                self.dashboard_item(
+                    "binary_sensor." + self.prefix + "_components_healthy",
+                    state="on" if all_healthy else "off",
+                    attributes={
+                        "friendly_name": "Predbat components healthy",
+                        "icon": "mdi:cog-outline" if all_healthy else "mdi:cog-off-outline",
+                        "components": component_status,
+                        "component_error_count": component_error_count,
+                        "active_count": len(active_components),
+                        "total_count": len(all_components),
+                        "error_count": error_count,
+                    },
+                )
 
         # Published as the sensor's run_state attribute by whichever status write follows, and kept until the
         # next run completes: a run that stops early, or a warning part way through one, leaves the inverter
         # on this state.
         self.status_run_state = status
 
-        if self.had_errors:
+        if self.fatal_error:
+            self.report_fatal_error()
+        elif self.had_errors:
             self.log("Error: Completed run status {} with Errors reported (check log)".format(status))
             self.record_status_under_warning(status, status_extra)
         elif failed_components:
@@ -1442,9 +1451,20 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.record_status(
                 status,
                 debug="best_charge_limit={} best_charge_window={} best_export_limit= {} best_export_window={}".format(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best),
-                notify=True,
+                # A pending restart silences successful completion before teardown starts.
+                notify=not self.restart_requested,
                 extra=status_extra,
             )
+
+    def report_fatal_error(self):
+        """Record the fatal cause once through the normal status and notification path."""
+        if self.fatal_error and not self.fatal_error_reported:
+            reason = self.fatal_error_reason or "see log for details"
+            message = "Error: Predbat stopping due to a fatal error ({})".format(reason)
+            try:
+                self.record_status(message, had_errors=True, notify=True, fatal=True)
+            except Exception as error:
+                self.log("Error: Failed to publish fatal status: {}".format(error))
 
     def update_car_manual_soc(self):
         """
@@ -1649,6 +1669,13 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Returns None if planning is refused, otherwise {recomputed, executed}. A refused execution
         returns executed=False and does not run bookkeeping. Existing timer callers ignore it.
         """
+        try:
+            return self._run_prediction_cycle(scheduled, plan_at, scheduled_bookkeeping, timings)
+        finally:
+            self.report_fatal_error()
+
+    def _run_prediction_cycle(self, scheduled, plan_at, scheduled_bookkeeping, timings):
+        """Run the planning, execution and bookkeeping steps for one cycle."""
 
         def timed(stage, call, *args, **kwargs):
             """Accumulate a stage's elapsed time, including an early return or exception."""
@@ -2738,6 +2765,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         """
         self.log("Predbat terminating")
         self.stop_thread = True
+        if self.fatal_error and not self.fatal_error_reported:
+            await asyncio.to_thread(self.report_fatal_error)
         if self.components:
             await self.components.stop()
         self.log("Info: Components stopped")
@@ -2756,7 +2785,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 self.log("Error: HA interface not active and db_primary is {}".format(self.ha_interface.db_primary))
             else:
                 self.log("Error: HA interface not active")
-            self.fatal_error = True
+            set_fatal_error(self, "HA interface not active")
             raise Exception("HA interface not active")
 
         self.check_entity_refresh()
@@ -2849,7 +2878,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         """
         if not self.ha_interface or (not self.ha_interface.websocket_active and not self.ha_interface.db_primary):
             self.log("Error: HA interface not active")
-            self.fatal_error = True
+            set_fatal_error(self, "HA interface not active")
             raise Exception("HA interface not active")
 
         self.check_entity_refresh()
