@@ -37,11 +37,11 @@ function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction, cap
 }) {
   return <g transform={`translate(${x} ${y})`} className={`simple-node ${tone}`} role="group" aria-label={`${label}: ${direction ?? ''} ${value}${soc === undefined ? '' : `, ${soc}% full`}`}>
     <circle r="43" className="simple-node-circle" />
-    {soc !== undefined && <text y="-27" className="simple-node-soc">{soc.toFixed(0)}%</text>}
-    <foreignObject x="-16" y={soc === undefined ? -23 : -20} width="32" height="26" aria-hidden="true">
+    {soc !== undefined && <text y="-24" className="simple-node-soc">{soc.toFixed(0)}%</text>}
+    <foreignObject x="-16" y={soc === undefined ? -23 : -18.5} width="32" height="26" aria-hidden="true">
       <div className={`simple-node-icon ${socTone ?? ''}`}>{icon && typeof icon === 'object' && 'iconName' in icon ? <FontAwesomeIcon icon={icon as IconDefinition} /> : icon as ReactNode}</div>
     </foreignObject>
-    <text y={soc === undefined ? 23 : 26} className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
+    <text y="23" className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
       {/* Arrows only on the grid: under the battery SoC they read as the level changing (#6799) */}
       {(direction === 'Importing' || direction === 'Exporting') && <tspan aria-hidden="true">{direction === 'Importing' ? '↓ ' : '↑ '}</tspan>}{value}
     </text>

@@ -91,6 +91,7 @@
   .simple-node-label { font-size: 20px; transform: translateY(6px); }
   .flow-solar .simple-node-label,
   .flow-heat-pump .simple-node-label { transform: translateY(-6px); }
-  .simple-node-soc { font-size: 17px; }
+  .simple-node-soc { font-size: 17px; transform: translateY(-2px); }
+  .simple-battery-icon { transform: translateY(-1.5px); }
   .simple-node-caption { font-size: 15px; transform: translateY(10px); }
 }
