@@ -1880,6 +1880,8 @@ def test_additional_load_api_start_day(my_predbat):
     my_predbat.args["house_load_additional_forecast"] = []
     my_predbat.forecast_minutes = 24 * 60
     return failed
+
+
 def test_flexible_start_only_keeps_earliest_start(my_predbat):
     """A start-only YAML/API window respects today's earliest start and the remaining forecast horizon."""
     configure_additional_load_test(my_predbat)
