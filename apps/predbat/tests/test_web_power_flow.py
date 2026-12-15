@@ -344,7 +344,7 @@ def run_overview_api_tests(my_predbat, web_interface):
     original_num_cars = my_predbat.num_cars
     original_manual_api = my_predbat.manual_api[:]
     original_charging_state = my_predbat.car_charging_now_state
-    original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at")}
+    original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at", "car_charging_energy", "minutes_now")}
     added_entities = [
         "weather.forecast_home",
         "weather.overview_test",
@@ -397,6 +397,9 @@ def run_overview_api_tests(my_predbat, web_interface):
             }
         )
         my_predbat.load_minutes_now = 10.1
+        # The card shows kWh since midnight from the scaled history (backwards minutes, 0 = now), not the sensor's raw state
+        my_predbat.minutes_now = 2
+        my_predbat.car_charging_energy = {0: 10.5, 1: 6.25, 2: 6.25, 3: 6.25}
         my_predbat.pv_today_now = 6.2
         my_predbat.import_today_now = 3.3
         my_predbat.export_today_now = 1.4
@@ -420,20 +423,15 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("pv_forecast_today") != 7.95:
             print("  ERROR: today's configured PV forecast was not returned")
             failed += 1
-        if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.2:
+        if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.25:
             print("  ERROR: EV status, state of charge or today's energy was not returned")
             failed += 1
-        # A Wh sensor is converted to kWh, and car_charging_energy_scale applies as it does for the plan
+        # A raw reading in Wh, or a lifetime counter, no longer leaks onto the card
         my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4200, "unit_of_measurement": "Wh"}
-        wh_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
-        saved_scale = getattr(my_predbat, "car_charging_energy_scale", 1.0)
-        my_predbat.car_charging_energy_scale = 0.001
-        my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4200}
-        scaled_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
-        my_predbat.car_charging_energy_scale = saved_scale
+        raw_wh_energy = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["energy_today"]
         my_predbat.ha_interface.dummy_items["sensor.car_energy"] = {"state": 4.2, "unit_of_measurement": "kWh"}
-        if wh_energy != 4.2 or scaled_energy != 4.2:
-            print(f"  ERROR: EV energy in Wh or with car_charging_energy_scale was not shown in kWh: {wh_energy!r}, {scaled_energy!r}")
+        if raw_wh_energy != 4.25:
+            print(f"  ERROR: EV energy today should come from the kWh history, not the raw Wh state: {raw_wh_energy!r}")
             failed += 1
         my_predbat.num_cars = 2
         my_predbat.args.update({"car_charging_status": ["sensor.car_status", "sensor.car_status_2"], "car_charging_soc": ["sensor.car_soc", "sensor.car_soc_2"], "car_charging_now": ["sensor.car_now", "sensor.car_now_2"]})
@@ -441,7 +439,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         # Per-car charging comes from the fetch cycle's reading, not a fresh read per poll
         my_predbat.car_charging_now_state = [False, True]
         cars_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]
-        if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False}, {"name": None, "status": "unplugged", "soc": 42, "charging": True}] or cars_data["energy_today"] != 4.2:
+        if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False}, {"name": None, "status": "unplugged", "soc": 42, "charging": True}] or cars_data["energy_today"] != 4.25:
             print(f"  ERROR: per-car readings or shared energy were incorrect: {cars_data!r}")
             failed += 1
         my_predbat.ha_interface.dummy_items.pop("sensor.car_soc")
