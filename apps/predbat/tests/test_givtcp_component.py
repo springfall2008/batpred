@@ -3549,10 +3549,30 @@ def test_build_discovery_temperature_history_on_the_first_record_only(my_predbat
     assert "battery_temperature_history" not in second["entities"], sorted(second["entities"])
     captured = _capture_legacy(component)
     assert captured["battery_temperature_history"] == "sensor.predbat_givtcp_0_battery_temperature", captured.get("battery_temperature_history")
+    # The grid-CT totals are the site's too (#6562): the previous configuration summed every inverter's, the records bind the first one's
+    from givtcp import GIVTCP_SITE_TOTAL_KEYS
+
+    for key in GIVTCP_SITE_TOTAL_KEYS:
+        assert key in first["entities"] and key not in second["entities"], (key, sorted(first["entities"]), sorted(second["entities"]))
+    site_free = {setting: value for setting, value in captured.items() if setting not in GIVTCP_SITE_TOTAL_KEYS}
     for index, record in enumerate((first, second)):
-        assert_record_agrees(record, captured, index=index)
+        assert_record_agrees(record, captured if index == 0 else site_free, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
     print("PASS: temperature history on the first record only")
+    return 0
+
+
+def test_site_total_source_follows_the_state_store(my_predbat=None):
+    """#6562: the grid-CT totals' source is the lowest driven endpoint whose entity is in the state store, not one that once published it."""
+    base, component = _make_component(rest_urls=["http://a:6345", "http://b:6345"])
+    _mark_discovered(component, [0, 1])
+    assert component._site_total_source("load_today") is None
+    component.published_discovery = {0: {"load_today"}, 1: {"load_today"}}
+    component.dashboard_item("sensor.predbat_givtcp_1_load_today", state=5.0, attributes={}, app="givtcp")
+    assert component._site_total_source("load_today") == 1, component._site_total_source("load_today")
+    component.dashboard_item("sensor.predbat_givtcp_0_load_today", state=4.0, attributes={}, app="givtcp")
+    assert component._site_total_source("load_today") == 0, component._site_total_source("load_today")
+    print("PASS: site total source follows the state store")
     return 0
 
 
@@ -4153,6 +4173,7 @@ def test_givtcp_component(my_predbat=None):
         ("temperature_history_unreported", test_battery_temperature_history_left_alone_when_unreported, "battery_temperature_history left to apps.yaml when unreported"),
         ("temperature_history_first_endpoint", test_battery_temperature_history_from_the_first_answering_endpoint, "history from the first answering endpoint, handed back on lapse"),
         ("discovery_temperature_history", test_build_discovery_temperature_history_on_the_first_record_only, "site-wide temperature history on the first record only"),
+        ("site_total_source_state_store", test_site_total_source_follows_the_state_store, "grid-CT totals come from an endpoint whose entity exists"),
         ("discovery_temperature_mixed_fleet", test_build_discovery_temperature_history_mixed_fleet, "temperature history follows battery_temperature per device in a mixed fleet"),
     ]
 
