@@ -284,7 +284,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -303,13 +303,13 @@ export default function CostChart({ data, plan }: CostChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, plan.timezone)
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMinorCurrency(Number(item.parsed.y), data.currency_symbol)}`

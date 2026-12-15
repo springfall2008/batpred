@@ -49,6 +49,7 @@ export type PlanRow = {
 
   soc_percent: number
   soc_change: number
+  alert?: boolean
 
   cost_change: number
   total_cost: number
@@ -65,6 +66,7 @@ export type PlanRow = {
 
 export type Plan = {
   timestamp?: string | null
+  timezone?: string
   rows: PlanRow[]
   reason_templates: Record<string, string>
   currency_symbols?: string | string[]

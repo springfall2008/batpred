@@ -20,7 +20,7 @@ const series = [
 ] as const
 
 /** Show measured temperatures alongside PredHeat's temperature and heating forecasts. */
-export default function PredheatChart({ data }: { data: PredheatChartData }) {
+export default function PredheatChart({ data, timezone }: { data: PredheatChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [hours, setHours] = useStoredState<number>('predbat-chart-predheat-range', 24, [12, 24, 48])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -58,21 +58,21 @@ export default function PredheatChart({ data }: { data: PredheatChartData }) {
         scales: {
           x: {
             type: 'linear', min: window.start, max: window.end, grid: { color: grid },
-            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }
+            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} °C` } }
         },
         plugins: {
           legend: { display: false },
           tooltip: { callbacks: {
-            title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, timezone),
             label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)} °C`
           } }
         }
       }
     })
     return () => chart.destroy()
-  }, [data.series, themeRevision, window])
+  }, [data.series, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="predheat-chart-heading">

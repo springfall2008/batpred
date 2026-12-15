@@ -137,6 +137,11 @@ test('successful polling uses the backend snapshot time rather than the request 
   assert.equal(updatedAt, null)
 })
 
+test('overview passes the plan time zone to both next action times', () => {
+  assert.match(source, /formatActionTime\(actions.next.startsAt, plan.timezone\)/)
+  assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
+})
+
 test('multi-car EV card renders one row per car and waits for per-car rows', () => {
   let carRows
   function findCarRows(node) {

@@ -160,8 +160,9 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
               callback(value) {
-                return formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
               }
             }
           },
@@ -186,7 +187,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x))
+                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC')
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol)}`

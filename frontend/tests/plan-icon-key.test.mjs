@@ -19,7 +19,7 @@ vm.runInNewContext(ts.transpileModule(source, {
 
 test('plan icon key explains every symbol and includes the red warning flag', () => {
   const html = renderToStaticMarkup(React.createElement(module.exports.default))
-  assert.equal((html.match(/<dt>/g) ?? []).length, 26)
+  assert.equal((html.match(/<dt>/g) ?? []).length, 27)
   assert.deepEqual([...html.matchAll(/<h3>(.*?)<\/h3>/g)].map((match) => match[1]), ['Columns', 'Controls', 'Actions', 'Indicators'])
   assert.match(html, /style="color:var\(--color-charge\)"/)
   assert.match(html, /style="color:var\(--color-export\)"/)
@@ -28,6 +28,8 @@ test('plan icon key explains every symbol and includes the red warning flag', ()
   assert.match(html, /plan-warning-flag/)
   assert.match(html, /data-icon="flag"/)
   assert.match(html, /Warning \/ error/)
+  assert.match(html, /data-icon="cloud-bolt"/)
+  assert.match(html, /Weather alert/)
   assert.match(html, /Nord Pool/)
   assert.match(html, /not guaranteed/)
   const page = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')

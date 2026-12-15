@@ -248,7 +248,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -267,13 +267,13 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, plan.timezone)
               },
               label(item) {
                 const key = visibleItems[item.datasetIndex]?.key ?? 'load'

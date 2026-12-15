@@ -53,7 +53,7 @@ function nowMarker(now: number, colour: string): Plugin<'line'> {
 }
 
 /** Show the extra cost of consuming more energy at different times. */
-export default function MarginalCostsChart({ data }: { data: MarginalCostsChartData }) {
+export default function MarginalCostsChart({ data, timezone }: { data: MarginalCostsChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeHours, setRangeHours] = useStoredState<number>('predbat-chart-marginal-range', 24, [24, 72, 168])
   const [themeRevision, setThemeRevision] = useState(0)
@@ -129,7 +129,7 @@ export default function MarginalCostsChart({ data }: { data: MarginalCostsChartD
             ticks: {
               color: textColour,
               maxTicksLimit: 9,
-              callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+              callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone)
             }
           },
           y: {
@@ -142,7 +142,7 @@ export default function MarginalCostsChart({ data }: { data: MarginalCostsChartD
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(Number(items[0]?.parsed.x)),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }, timezone),
               label: (item) => `${item.dataset.label}: ${formatRate(Number(item.parsed.y), data.currency_unit)}`
             }
           }
@@ -152,7 +152,7 @@ export default function MarginalCostsChart({ data }: { data: MarginalCostsChartD
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data, now, themeRevision, window])
+  }, [data, now, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="marginal-chart-heading">
