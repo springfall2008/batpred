@@ -146,7 +146,7 @@ def _fetch_history(my_predbat, failed):
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session", "sensor.ashp_energy_today"]
     my_predbat.load_exclude_warned = set()
     my_predbat.car_charging_hold = True
-    my_predbat.car_charging_energy = _cumulative_history(my_predbat, 0.01)
+    my_predbat.car_charging_energy = build_cumulative({10: 0.1}, 40)
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
         my_predbat.load_excluded_energy(my_predbat.now_utc)
@@ -163,7 +163,7 @@ def _fetch_history(my_predbat, failed):
 
     # With car_charging_hold off the car list is not subtracted, so load_exclude_energy keeps it
     fetched.clear()
-    my_predbat.car_charging_energy = _cumulative_history(my_predbat, 0.01)
+    my_predbat.car_charging_energy = build_cumulative({10: 0.1}, 40)
     my_predbat.car_charging_hold = False
     with patch.object(my_predbat, "log"), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
@@ -214,9 +214,6 @@ def _filtered_window(my_predbat, failed):
     load, _ = my_predbat.get_filtered_load_window(data, [10, 11, 12], 3)
     failed = _check(failed, abs(load - 0.6) < 1e-9, "with load_exclude_subtract off the real load should be kept, got {}".format(load))
     failed = _check(failed, "load_exclude_subtract" in HISTORY_DAY_FAKED_STATE, "the History view should wind load_exclude_subtract back with the other subtraction switches")
-    # calculate_yesterday() turns it off and back on with no try/finally, as for car_charging_hold: set again each cycle
-    my_predbat.fetch_config_options()
-    failed = _check(failed, my_predbat.load_exclude_subtract is True, "fetch_config_options() should switch load_exclude_subtract back on")
     return failed
 
 
@@ -414,6 +411,17 @@ def _load_last_period(my_predbat, failed):
     return failed
 
 
+def _subtract_each_cycle(my_predbat, failed):
+    """
+    fetch_config_options() switches load_exclude_subtract back on each cycle, as it does car_charging_hold, so an
+    exception in calculate_yesterday() (which turns it off and back on) can't leave the exclusion off for good.
+    Run last: it re-reads every setting.
+    """
+    my_predbat.load_exclude_subtract = False
+    my_predbat.fetch_config_options()
+    return _check(failed, my_predbat.load_exclude_subtract is True, "fetch_config_options() should switch load_exclude_subtract back on")
+
+
 def test_load_exclude_energy(my_predbat):
     """
     Test load_exclude_energy: reading the setting, summing its history, removing it from the load history and the
@@ -431,6 +439,7 @@ def test_load_exclude_energy(my_predbat):
         failed = _car_energy_check(my_predbat, failed)
         failed = _integration_replaces(failed)
         failed = _load_last_period(my_predbat, failed)
+        failed = _subtract_each_cycle(my_predbat, failed)
     finally:
         for attr, value in saved.items():
             setattr(my_predbat, attr, value)
