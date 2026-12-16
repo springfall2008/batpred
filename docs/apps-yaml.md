@@ -178,6 +178,9 @@ list or dictionary member is `None`. These pending patterns remain visible on th
 When an entity appears, Predbat restores the missing value, refreshes its watch list and requests
 validation and a new plan. Values that already matched are not rematched. This discovery retry
 continues independently of the bounded configuration validation retries described below.
+The unmodified optional `car_charging_planned` probes shipped in `apps.yaml` and the templates are an
+exception: they are tried at startup, but a missing charger does not warn, flag the Apps page or trigger
+background retries. Custom patterns for this setting still retry.
 Editing or reloading the configuration replaces the old pending patterns.
 
 As an example these do not match and are shown in the web interface in red, I'm ignoring them as I only have one inverter and I'm using

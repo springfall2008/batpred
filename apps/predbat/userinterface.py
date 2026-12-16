@@ -45,6 +45,14 @@ from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
+# Shipped car_charging_planned probes are optional on homes without these chargers.
+# Only the unmodified one-entry lists are exempt; custom expressions still retry.
+_OPTIONAL_CHARGER_PROBES = (
+    "re:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status)",
+    "re:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status|sensor.tesla_wall_connector_status)",
+    r"re:(binary_sensor\.go_echarger_265216_car)",  # cspell:ignore echarger
+)
+
 
 # A debug dump is several megabytes of deeply nested YAML and PyYAML's pure-Python parser spends
 # most of a replay's wall-clock on it - about 5s for a 5MB dump. CSafeLoader pairs libyaml's C parser
@@ -1598,50 +1606,10 @@ class UserInterface:
         self.save_current_config()
 
     def resolve_arg_re(self, arg, arg_value, state_keys):
-        """
-        Resolve argument regular expression on list or string
-        """
-        matched = True
-
-        if isinstance(arg_value, list):
-            new_list = []
-            for item_value in arg_value:
-                item_matched, item_value = self.resolve_arg_re(arg, item_value, state_keys)
-                if not item_matched:
-                    self.log("Warn: Regular argument {} expression {} failed to match - disabling this item".format(arg, item_value))
-                    new_list.append(None)
-                else:
-                    new_list.append(item_value)
-            arg_value = new_list
-        elif isinstance(arg_value, dict):
-            new_dict = {}
-            for item_name in arg_value:
-                item_value = arg_value[item_name]
-                item_matched, item_value = self.resolve_arg_re(arg, item_value, state_keys)
-                if not item_matched:
-                    self.log("Warn: Regular argument {} expression {} failed to match - disabling this item".format(arg, item_value))
-                    new_dict[item_name] = None
-                else:
-                    new_dict[item_name] = item_value
-            arg_value = new_dict
-        elif isinstance(arg_value, str) and arg_value.startswith("re:"):
-            matched = False
-            my_re = "^" + arg_value[3:] + "$"
-            secret_arg = is_secret_key(arg)
-            for key in state_keys:
-                res = re.search(my_re, key)
-                if res:
-                    if len(res.groups()) > 0:
-                        arg_value = res.group(1)
-                    else:
-                        arg_value = res.group(0)
-                    # A matched entity id can itself embed a credential (e.g. an MPAN), and this fires
-                    # before auto_config()'s caller has invalidated the log-redaction cache to cover the
-                    # new value, so a secret-flagged arg only logs the pattern and key name (#5106).
-                    self.log("Regular expression argument {} matched {} with {}".format(arg, my_re, SECRET_MASK if secret_arg else arg_value))
-                    matched = True
-                    break
-        return matched, arg_value
+        """Resolve an argument; report success only if every expression matches."""
+        matched, resolved, pending = self._resolve_arg_re_pending(arg, arg_value, state_keys)
+        # Preserve the direct-call result for an unmatched scalar regex.
+        return matched, pending if not matched and resolved is None else resolved
 
     def _resolve_arg_re_pending(self, arg, value, state_keys):
         """Return match status, safe consumer value and a partially resolved retry value.
@@ -1664,8 +1632,20 @@ class UserInterface:
                     resolved[key] = item_resolved
                     pending[key] = item_pending
             return matched, resolved, pending
-        matched, resolved = self.resolve_arg_re(arg, value, state_keys)
-        return matched, resolved if matched else None, resolved
+        if isinstance(value, str) and value.startswith("re:"):
+            pattern = "^" + value[3:] + "$"
+            secret_arg = is_secret_key(arg)
+            for key in state_keys:
+                match = re.search(pattern, key)
+                if match:
+                    resolved = match.group(1) if match.groups() else match.group(0)
+                    # A matched entity id can itself embed a credential (e.g. an MPAN), and this fires
+                    # before auto_config()'s caller has invalidated the log-redaction cache to cover the
+                    # new value, so a secret-flagged arg does not log the resolved entity id (#5106).
+                    self.log("Regular expression argument {} matched {} with {}".format(arg, pattern, SECRET_MASK if secret_arg else resolved))
+                    return True, resolved, resolved
+            return False, None, value
+        return True, value, value
 
     def retry_auto_config(self):
         """Retry pending arguments with a 1-to-5-minute backoff, never during prediction."""
@@ -1680,9 +1660,9 @@ class UserInterface:
         """Resolve entity patterns, retaining missing leaves outside consumer arguments.
 
         Return whether effective configuration changed. Finalisation warns about missing
-        arguments but does not discard their patterns, including optional arguments that
-        do not cause a validation error. Timer retries restrict resolution to pending args;
-        startup and explicit reconfiguration still resolve the full configuration.
+        arguments and retains their patterns, except for the optional shipped charger
+        probes. Timer retries restrict resolution to pending args; startup and explicit
+        reconfiguration still resolve the full configuration.
         """
         previous = self._auto_config_pending
         sources = {} if pending_only else dict(self.args)
@@ -1700,11 +1680,15 @@ class UserInterface:
         for arg, source in sources.items():
             matched, resolved, pending = self._resolve_arg_re_pending(arg, source, state_keys)
             if not matched:
-                self.unmatched_args[arg] = pending
-                warned = previous.get(arg, (None, None, False))[2]
-                self._auto_config_pending[arg] = (pending, copy.deepcopy(resolved), warned or final)
-                if final and not warned:
-                    self.log("Warn: Regular expression argument: {} not fully matched, disabling missing items until discovery succeeds".format(arg))
+                optional_probe = arg == "car_charging_planned" and any(source == [pattern] for pattern in _OPTIONAL_CHARGER_PROBES)
+                # Give stock probes both startup passes, but don't flag them or poll for them afterwards.
+                if not optional_probe or not final:
+                    warned = previous.get(arg, (None, None, False))[2]
+                    self._auto_config_pending[arg] = (pending, copy.deepcopy(resolved), warned or final)
+                    if not optional_probe:
+                        self.unmatched_args[arg] = pending
+                        if final and not warned:
+                            self.log("Warn: Regular expression argument: {} not fully matched, disabling missing items until discovery succeeds".format(arg))
             if resolved is None and not matched:
                 changed = arg in self.args or changed
                 self.args.pop(arg, None)

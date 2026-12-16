@@ -327,6 +327,8 @@ DEBUG_EXCLUDE_LIST = [
     "control_ledger",
     "control_monitor",
     "_auto_config_pending",
+    "_auto_config_next_retry",
+    "_auto_config_retry_delay",
 ]
 
 

@@ -3,8 +3,11 @@
 import copy
 import asyncio
 import unittest
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
+
+import yaml
 
 from predbat import PredBat
 from userinterface import UserInterface
@@ -203,10 +206,66 @@ class RegexRecoveryTests(unittest.TestCase):
         probe = DiscoveryProbe({"example_token": ["synthetic-private-value", "re:sensor.late_.*"]})
         probe.auto_config(final=True)
         self.assertEqual(probe.unmatched_args["example_token"], SECRET_MASK)
-        self.assertTrue(is_debug_excluded_key("_auto_config_pending"))
+        for key in ("_auto_config_pending", "_auto_config_next_retry", "_auto_config_retry_delay"):
+            self.assertTrue(is_debug_excluded_key(key), key)
         probe.states = {"sensor.late_ready": {}}
         probe.auto_config(final=True)
         self.assertEqual(probe.args["example_token"], ["synthetic-private-value", "sensor.late_ready"])
+
+    def test_shipped_charger_probes_do_not_keep_polling(self):
+        """Missing stock charger probes remain quiet after startup."""
+        root = Path(__file__).resolve().parents[3]
+        for path in ("apps/predbat/config/apps.yaml", "templates/givenergy_givtcp.yaml", "templates/huawei.yaml"):
+            with self.subTest(path=path), patch("userinterface.time.monotonic", return_value=0) as clock:
+                config = yaml.safe_load((root / path).read_text(encoding="utf-8"))
+                source = next(app["car_charging_planned"] for app in config.values() if isinstance(app, dict) and "car_charging_planned" in app)
+                probe = DiscoveryProbe({"car_charging_planned": source})
+                probe.prepare_timer()
+                probe.auto_config()
+                probe.auto_config(final=True)
+                self.assertEqual(probe.args["car_charging_planned"], [None])
+                self.assertFalse(probe.unmatched_args)
+                self.assertFalse(probe._auto_config_pending)
+                probe.log.assert_not_called()
+                probe.get_state_wrapper = Mock(return_value={})
+                for tick in (60, 180, 420, 720, 1020):
+                    clock.return_value = tick
+                    PredBat.update_time_loop(probe, None)
+                probe.get_state_wrapper.assert_not_called()
+                probe.update_pred.assert_not_called()
+
+    def test_stock_charger_probe_can_match_at_finalisation(self):
+        """The optional probe still works if startup components supply the entity."""
+        probe = DiscoveryProbe({"car_charging_planned": ["re:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status)"]})
+        probe.auto_config()
+        self.assertFalse(probe.unmatched_args)
+        probe.states = {"sensor.myenergi_zappi_ab12_plug_status": {}}
+        probe.auto_config(final=True)
+        self.assertEqual(probe.args["car_charging_planned"], ["sensor.myenergi_zappi_ab12_plug_status"])
+        self.assertFalse(probe._auto_config_pending)
+
+    def test_custom_charger_pattern_still_recovers(self):
+        """A user-supplied charger pattern still warns and retries after startup."""
+        with patch("userinterface.time.monotonic", return_value=0) as clock:
+            probe = DiscoveryProbe({"car_charging_planned": ["re:sensor.my_charger_.*"]})
+            probe.prepare_timer()
+            probe.auto_config(final=True)
+            self.assertIn("car_charging_planned", probe.unmatched_args)
+            self.assertTrue(any(call.args[0].startswith("Warn:") for call in probe.log.call_args_list))
+            probe.states = {"sensor.my_charger_status": {}}
+            clock.return_value = 60
+            PredBat.update_time_loop(probe, None)
+            self.assertEqual(probe.args["car_charging_planned"], ["sensor.my_charger_status"])
+            self.assertFalse(probe.unmatched_args)
+            probe.update_pred.assert_called_once_with(scheduled=False)
+
+    def test_resolve_arg_re_reports_nested_missing_members(self):
+        """Direct callers see the same match status and safe values as auto-config."""
+        probe = DiscoveryProbe({})
+        source = ["re:(sensor.ready)", {"missing": "re:sensor.missing"}]
+        self.assertEqual(probe.resolve_arg_re("setting", source, ("sensor.ready",)), (False, ["sensor.ready", {"missing": None}]))
+        self.assertEqual(probe.resolve_arg_re("setting", source, ("sensor.ready", "sensor.missing")), (True, ["sensor.ready", {"missing": "sensor.missing"}]))
+        self.assertEqual(probe.resolve_arg_re("setting", "re:sensor.missing", ()), (False, "re:sensor.missing"))
 
     def test_steady_state_timer_backoff(self):
         """Permanently optional patterns scan only pending args and never warn or replan again."""
