@@ -44,6 +44,7 @@ A car is also shown if you have set [car_charging_power](car-charging.md#configu
 If **switch.predbat_car_energy_reported_load** is on (the default) then your charger sits inside the house CT clamp, so the car is drawn as being fed from the House
 and its power is subtracted from the House figure, which then shows the rest of your household load rather than counting the car twice.
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
+These flow paths are representative of the configured connections; individual energy sources and routes are estimates, not direct measurements.
 
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
@@ -92,7 +93,7 @@ Predbat's planned state for the battery (charging, discharging, etc), predicted 
 ![image](images/web-interface-plan-view.png)
 
 Buttons enable you to easily swap between 'Plan' which shows the current Predbat Plan from now going forwards, a 'History' view of the plan from Midnight yesterday up to now,
-and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml.md#savings-max-charge-slots).
+and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml-advanced.md#savings-max-charge-slots).
 The starting battery SoC for this simulation is carried forward from the end of the previous day's 'Without Predbat' simulation (not the actual midnight SoC), so that the simulated
 'without Predbat' universe remains self-consistent — i.e. if Predbat had not been running, the battery may have had a different SoC at midnight than it actually did.
 This means the starting SoC shown in the 'Yesterday without Predbat' view can differ significantly from the 'History' view, which reflects what actually happened.
@@ -106,7 +107,7 @@ If Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.O
 - A **Billed** column shows what your supplier billed for each slot. Hover over it to see the rate buckets the bill was split into - on Intelligent Octopus Go, for example, Home Low/Standard Rate and EV Low/Standard Rate. The column is shown on every History day, including today's slots; a dash means the supplier hasn't published that half hour yet. Billing usually appears one to two days later, and the view updates as soon as Predbat reads it. A billed figure isn't final straight away: the supplier can re-price a half hour it has already published (Octopus first bills an Intelligent Octopus Go dispatch outside the off-peak hours at the standard rate, then re-prices it at the EV rate a day or so later), so Predbat reads each day again once a day until it is five days old, and the Billed and Diff columns and the day's summary follow any revision.
 - A **Diff** column shows the billed amount less Predbat's own Cost for the slot (left blank where Predbat recorded nothing for it, for example while it wasn't running): red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both and shown separately: the Cost column includes the whole day's standing charge in the midnight slot, as the other plan views do, while the bill spreads it over every half hour, so the two are compared once for the day in the summary instead.
 - A summary above the table gives the day's Predbat cost, billed cost and the difference, the import and export kWh Predbat recorded against the meter's, and both standing charges. It says how far the billing reaches and how many half hours before that are still missing (shown as a dash in the table), and only compares the slots that have been billed.
-- A slot with an Octopus saving session, free electricity session, Axle event or a rate you overrode (a manual rate, or a rate override in apps.yaml) is marked with it, and a day that had one gets a dot on its day button - the bill won't show it the way Predbat priced it, so a difference there is expected. These are read from the recorded history of the saving session, free electricity and Axle event entities and of `binary_sensor.predbat_rate_override_import` / `_export`, so every day in the picker is marked. Rate overrides on older days are only marked from when those two sensors started recording.
+- A slot with an Octopus saving session, free electricity session, Axle event or a rate you overrode (a manual rate, or a rate override in apps.yaml) is marked with it, and a day that had one gets a dot on its day button - the bill won't show it the way Predbat priced it, so a difference there is expected. These are read from the recorded history of the saving session, free electricity and Axle event entities and of `binary_sensor.predbat_rate_override_import` / `_export`, so every day in the picker is marked. Rate overrides on older days are only marked from when those two sensors started recording. An entity with no recorded history yet is only read again every 50 minutes or so (longer if you raise `plan_interval_minutes` or `calculate_plan_every`), so the first event it records can take that long to be marked here.
 - Octopus bills a Weekend Happy Hour's import at your normal rate and refunds it a day or two later as a "Weekend Happy Hour" credit on your account. Predbat reads those credits and pairs each with a Happy Hour you joined: it takes the one closest to the credit in billed cost, among those in the few days before the credit was posted. A credit only counts for the share of its Happy Hour that is in the comparison. The Billed cell of a Happy Hour slot is marked `*`, the summary shows the day's **Credits**, and the Difference is worked out after the credits. A Happy Hour whose credit hasn't been posted yet shows Credits as pending.
 - Axle VPP events are paid by Axle, not by your supplier, so they aren't on the bill. Predbat adds an export event's price to its export rate (and, as a planning cost only, to its import rate), and takes an import event's price off its import rate. So its cost for an event slot is lower than the bill by about what Axle pays. The Billed cell of an Axle slot is marked `†`, and the summary shows **Axle (est.)**: Predbat's recorded kWh in each event at the event's price, giving back the import premium. Each slot's Diff and the day's Difference are worked out after it. This is an estimate: Axle's own settlement isn't read.
 - Octopus saving sessions are rewarded in Octopoints, not money, so they aren't on the bill either. Predbat adds a joined session's price (its Octopoints per kWh over `octopus_saving_session_octopoints_per_penny`) to its import rate, and to its export rate when your export tariff pays; for a Power Up session it takes the price off both instead. The comparison leaves that price out: the Predbat cost, each slot's Diff and the day's Difference are at your tariff's rates alone. The Billed cell of a session slot is marked `§`. The summary shows **Saving session (est.)**: the Octopoints that price came to on Predbat's recorded kWh, and, for sessions wholly inside the compared slots, the Octopoints Octopus has awarded once it posts them. Each points figure, and each slot's in its `§` tooltip, comes with roughly what it is worth at that price (`745 pts, about £0.93`): a guide to their value, not money Octopus pays. The price is worked out with your current settings, so changing `octopus_saving_session_octopoints_per_penny` or `octopus_saving_session_rate` changes it for past days too. Octopus awards points for the import you cut against its own baseline, so the two can differ.
@@ -150,7 +151,7 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
     - A status table for the charge and discharge grids: whether a learned grid is in use, where the grid in use came from, how much evidence it has, its temperature range, when it was learned and when the history was last scanned
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
-    See [Checking the grids](apps-yaml.md#checking-the-grids)
+    See [Checking the grids](apps-yaml-advanced.md#checking-the-grids)
 - **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
     - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
     - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
@@ -196,7 +197,7 @@ A banner across the top of the page is a standing reminder that tool results - i
 lines and configuration - are sent to whichever provider you have configured, and on to whoever
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
-[chat component's security note](components.md#security-note-chat) before enabling the feature -
+[chat component's security note](components-ai.md#security-note-chat) before enabling the feature -
 in particular, unless you set `web_username` and `web_password` (see
 [Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
 anyone who can reach it can use the chat and read every saved conversation.
@@ -272,7 +273,7 @@ and **HA state access**. They are the same switches as `switch.predbat_chat_conf
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
 for HA state access includes the MCP server, and applies the moment you make it rather than
 waiting for the Save button. See the
-[chat component's switch table](components.md#ai-chat-agent-chat) for what each one allows.
+[chat component's switch table](components-ai.md#ai-chat-agent-chat) for what each one allows.
 
 #### Choosing a provider and a model
 
@@ -397,7 +398,7 @@ These are intended for debugging and developer activities, in normal use you can
 
 #### Kraken API Key
 
-The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
+The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components-energy.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
 In the modern interface, open **System → Kraken API Key**.
 
@@ -439,6 +440,8 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
 
+For all forecast sources, **Forecast today** on the solar card shows Predbat's published forecast (`sensor.<prefix>_pv_today`). If that forecast is unavailable, the card uses the Home Assistant sensor configured in `pv_forecast_today`.
+
 The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
 
 ```yaml
@@ -470,6 +473,21 @@ pred_bat:
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
+
+Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
+
+```yaml
+pred_bat:
+  num_cars: 3
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Work car'
+```
+
+The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
 To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
 

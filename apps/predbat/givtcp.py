@@ -1104,7 +1104,7 @@ class GivTCPComponent(ComponentBase):
 
         # givtcp_rest_power_ignore is the documented opt-out for users whose GivTCP power readings
         # are wrong for their setup - typically multi-inverter systems using their own combined
-        # power sensors (see docs/apps-yaml.md). Claiming those keys here would silently override
+        # power sensors (see docs/apps-yaml-inverter.md). Claiming those keys here would silently override
         # exactly the config they set it to protect. It is a per-inverter arg, but these keys are
         # written as one whole list, so any inverter opting out leaves all of them to the user.
         if not any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
