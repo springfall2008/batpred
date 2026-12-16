@@ -350,17 +350,34 @@ def _test_import_rates_lost(my_predbat):
     print("*** Test: losing the import rate source clears the stale rate stats (#6813) ***")
     ha = my_predbat.ha_interface
     args = {"load_today": "sensor.load_today_test", "metric_octopus_import": "sensor.metric_octopus_import_lost", "rates_export": [{"rate": 13.0}]}
-    watch = ("rate_import", "rate_min", "rate_max", "rate_average", "rate_import_tariff_max", "rate_export")
+    derived = ("rate_min_minute", "rate_max_minute", "rate_min_base", "rate_max_base", "rate_import_base", "rate_min_forward")
+    watch = ("rate_import", "rate_min", "rate_max", "rate_average", "rate_import_tariff_max", "rate_export") + derived
 
     # A working rate sensor sets the stats, as on the cycles before the restart
     ha.dummy_items["sensor.metric_octopus_import_lost"] = {"state": "on", "rates": [{"value_inc_vat": 25.81, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=48)}]}
     _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=watch)
     failed = _check(failed, watched["rate_max"] == 25.81 and watched["rate_min"] == 25.81, "a working import rate sensor should set rate_min/rate_max to its rate, got {!r}/{!r}".format(watched["rate_min"], watched["rate_max"]))
+    failed = _check(
+        failed,
+        watched["rate_max_base"] == 25.81 and bool(watched["rate_import_base"]) and bool(watched["rate_min_forward"]),
+        "a working import rate sensor should build the base and forward terms, got max_base {!r}".format(watched["rate_max_base"]),
+    )
 
     # The sensor comes back without its rates attribute, on an instance still holding the last cycle's stats
     ha.dummy_items["sensor.metric_octopus_import_lost"] = {"state": "on"}
     statuses = []
-    stale = {"rate_min": 7.0, "rate_max": 25.81, "rate_average": 15.0, "rate_import_tariff_max": 25.81}
+    stale = {
+        "rate_min": 7.0,
+        "rate_max": 25.81,
+        "rate_average": 15.0,
+        "rate_import_tariff_max": 25.81,
+        "rate_min_minute": 1650,
+        "rate_max_minute": 990,
+        "rate_min_base": 7.0,
+        "rate_max_base": 25.81,
+        "rate_import_base": {my_predbat.minutes_now: 25.81},
+        "rate_min_forward": {my_predbat.minutes_now: 7.0},
+    }
     _replans, watched = _run_fetch(my_predbat, args=args, save=False, statuses=statuses, patches=stale, watch=watch)
     ha.dummy_items.pop("sensor.metric_octopus_import_lost", None)
 
@@ -373,6 +390,8 @@ def _test_import_rates_lost(my_predbat):
         "with no import rates the stale stats must be cleared so the all-zero guard fires, got min {!r} max {!r} average {!r}".format(watched["rate_min"], watched["rate_max"], watched["rate_average"]),
     )
     failed = _check(failed, watched["rate_import_tariff_max"] == 0, "with no import rates rate_import_tariff_max must be cleared too, got {!r}".format(watched["rate_import_tariff_max"]))
+    for name in derived:
+        failed = _check(failed, not watched[name], "with no import rates {} must be back to its startup value, got {!r}".format(name, watched[name]))
 
     return failed
 
