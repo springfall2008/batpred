@@ -166,6 +166,7 @@ def test_fetch_sensor_data(my_predbat):
     failed += _test_import_rate_sources(my_predbat)
     failed += _test_import_rates_lost(my_predbat)
     failed += _test_export_rate_sources(my_predbat)
+    failed += _test_export_rates_lost(my_predbat)
     failed += _test_gas_and_carbon(my_predbat)
     failed += _test_load_bands(my_predbat)
     failed += _test_tail_bands(my_predbat)
@@ -372,6 +373,58 @@ def _test_import_rates_lost(my_predbat):
         "with no import rates the stale stats must be cleared so the all-zero guard fires, got min {!r} max {!r} average {!r}".format(watched["rate_min"], watched["rate_max"], watched["rate_average"]),
     )
     failed = _check(failed, watched["rate_import_tariff_max"] == 0, "with no import rates rate_import_tariff_max must be cleared too, got {!r}".format(watched["rate_import_tariff_max"]))
+
+    return failed
+
+
+def _test_export_rates_lost(my_predbat):
+    """
+    The export side of #6813 does not go stale: when a running Predbat loses its export rate source, the fallback
+    basic_rates() call builds an all-zero table even with no rates_export configured, so rate_scan_export() rescans it
+    and the previous tariff's export stats and battery_value_rate()'s export terms (rate_export_max_forward,
+    rate_export_min_base) are replaced by zeros. This pins that: if the fallback ever returned an empty table, the
+    stats would survive from the last cycle, as the import ones did.
+    """
+    failed = 0
+    print("*** Test: losing the export rate source rescans a zero export table, leaving no stale export stats (#6813) ***")
+    ha = my_predbat.ha_interface
+    args = {"load_today": "sensor.load_today_test", "metric_octopus_export": "sensor.metric_octopus_export_lost", "rates_import": [{"rate": 20.0}]}
+    watch = ("rate_import", "rate_export", "rate_export_min", "rate_export_max", "rate_export_average", "rate_export_max_forward", "rate_export_min_base")
+
+    # A working rate sensor sets the stats, as on the cycles before the restart
+    ha.dummy_items["sensor.metric_octopus_export_lost"] = {"state": "on", "rates": [{"value_inc_vat": 15.0, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=48)}]}
+    _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=watch)
+    failed = _check(failed, watched["rate_export_max"] == 15.0 and watched["rate_export_min"] == 15.0, "a working export rate sensor should set rate_export_min/rate_export_max to its rate, got {!r}/{!r}".format(watched["rate_export_min"], watched["rate_export_max"]))
+    failed = _check(failed, bool(watched["rate_export_max_forward"]) and watched["rate_export_min_base"] == 15.0, "a working export rate sensor should build the battery value export terms, got min_base {!r}".format(watched["rate_export_min_base"]))
+
+    # The sensor comes back without its rates attribute, on an instance still holding the last cycle's stats
+    ha.dummy_items["sensor.metric_octopus_export_lost"] = {"state": "on"}
+    statuses = []
+    stale = {
+        "rate_export_min": 4.0,
+        "rate_export_max": 15.0,
+        "rate_export_average": 9.0,
+        "rate_export_max_forward": {my_predbat.minutes_now: 15.0},
+        "rate_export_min_base": 4.0,
+    }
+    _replans, watched = _run_fetch(my_predbat, args=args, save=False, statuses=statuses, patches=stale, watch=watch)
+    ha.dummy_items.pop("sensor.metric_octopus_export_lost", None)
+
+    failed = _check(failed, any("metric_octopus_export not set correctly" in status for status in statuses), "the lost export rates should be recorded as an error, got {!r}".format(statuses))
+    failed = _check(failed, bool(watched["rate_import"]), "the manual import rates should still load, got {!r}".format(watched["rate_import"]))
+    export_values = list(watched["rate_export"].values()) if watched["rate_export"] else []
+    failed = _check(failed, bool(export_values) and max(export_values) == 0, "with the rate sensor empty the fallback should build an all-zero export table, got {} minutes, max {!r}".format(len(export_values), max(export_values) if export_values else None))
+    failed = _check(
+        failed,
+        watched["rate_export_min"] == 0 and watched["rate_export_max"] == 0 and watched["rate_export_average"] == 0,
+        "the zero table should be rescanned so no stale export stats survive, got min {!r} max {!r} average {!r}".format(watched["rate_export_min"], watched["rate_export_max"], watched["rate_export_average"]),
+    )
+    forward_values = list(watched["rate_export_max_forward"].values()) if watched["rate_export_max_forward"] else []
+    failed = _check(
+        failed,
+        bool(forward_values) and max(forward_values) == 0 and watched["rate_export_min_base"] == 0,
+        "battery_value_rate()'s export terms should be rebuilt from the zero table, got max_forward max {!r} min_base {!r}".format(max(forward_values) if forward_values else None, watched["rate_export_min_base"]),
+    )
 
     return failed
 
