@@ -3876,16 +3876,69 @@ class Fetch:
         high_export_rates_tariff is the tariff's own high-rate windows, at or above rate_export_cost_threshold,
         and drives the high_rate_export sensors - publishing the tariff's cheapest band as the next high rate
         would be wrong. In automatic mode the threshold is then ratcheted to the cheapest high-rate window.
+        With set_export_block_cheap_import on, the optimiser's candidates are scanned from
+        export_rates_without_cheap_import(), so no export is offered where the slot's own import price
+        would refill the battery at a profit (#3325); the tariff windows and sensors are unchanged.
         Returns the lowest and highest average of the high-rate windows.
         """
         self.high_export_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=alt_rates)
-        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold:
-            self.high_export_rates, _, _ = self.rate_scan_window(self.rate_export, 5, self.rate_export_candidate_threshold, True, alt_rates=alt_rates)
+        candidate_rates = self.export_rates_without_cheap_import()
+        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold or candidate_rates is not self.rate_export:
+            candidate_threshold = min(self.rate_export_candidate_threshold, self.rate_export_cost_threshold)
+            self.high_export_rates, _, _ = self.rate_scan_window(candidate_rates, 5, candidate_threshold, True, alt_rates=alt_rates)
         else:
             self.high_export_rates = self.high_export_rates_tariff
         if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
             self.rate_export_cost_threshold = lowest
         return lowest, highest
+
+    def export_rates_without_cheap_import(self):
+        """
+        The export rates the optimiser may plan a forced export in, under set_export_block_cheap_import (#3325)
+
+        With the switch off this is rate_export itself. With it on, every minute where buying at that
+        minute's import rate and selling at its export rate is a profit after losses is left out, using the
+        same loss-adjusted rates as the plan's debug view (plan_json import_rate_adjusted / export_rate_adjusted):
+        import / battery_loss / inverter_loss + metric_battery_cycle against
+        export * battery_loss_discharge * inverter_loss - metric_battery_cycle.
+        The import rate is the one the plan uses, so an Intelligent Octopus slot counts when the plan prices it cheap.
+        A minute missing from the map ends a window in find_charge_window(), so a window crossing a blocked
+        slot is split around it. Exporting stored energy into a peak, where import costs more than export pays,
+        stays allowed. Manual export and manual freeze export slots are left alone.
+        """
+        self.export_blocked_minutes = set()
+        if not self.set_export_block_cheap_import:
+            return self.rate_export
+
+        manual_slots = set(self.manual_export_times + self.manual_freeze_export_times)
+        interval = self.plan_interval_minutes
+        import_scale = 1.0 / (self.battery_loss * self.inverter_loss)
+        export_scale = self.battery_loss_discharge * self.inverter_loss
+        filtered = {}
+        blocked = []
+        for minute, export_rate in self.rate_export.items():
+            import_rate = self.rate_import.get(minute, None)
+            if import_rate is not None and (minute - minute % interval) not in manual_slots:
+                import_adjusted = import_rate * import_scale + self.metric_battery_cycle
+                export_adjusted = export_rate * export_scale - self.metric_battery_cycle
+                if export_adjusted > import_adjusted:
+                    blocked.append(minute)
+                    continue
+            filtered[minute] = export_rate
+        self.export_blocked_minutes = set(blocked)
+
+        # Log the blocked periods from now on, as ranges
+        ranges = []
+        for minute in sorted(blocked):
+            if minute < self.minutes_now or minute >= self.minutes_now + self.forecast_minutes:
+                continue
+            if ranges and minute <= ranges[-1][1] + 1:
+                ranges[-1][1] = minute
+            else:
+                ranges.append([minute, minute])
+        if ranges:
+            self.log("Export blocked where import is cheaper than export after losses: {}".format(", ".join("{} - {}".format(self.time_abs_str(start), self.time_abs_str(end + 1)) for start, end in ranges)))
+        return filtered
 
     def rate_scan_window(self, rates, rate_low_min_window, threshold_rate, find_high, return_raw=False, alt_rates=None, pv_light_dark=None, start_minute=0):
         """
@@ -5315,6 +5368,7 @@ class Fetch:
         self.set_status_notify = self.get_arg("set_status_notify")
         self.set_inverter_notify = self.get_arg("set_inverter_notify")
         self.set_export_freeze_only = self.get_arg("set_export_freeze_only")
+        self.set_export_block_cheap_import = self.get_arg("set_export_block_cheap_import")
         self.set_discharge_during_charge = self.get_arg("set_discharge_during_charge")
         self.set_freeze_export_during_demand = self.get_arg("set_freeze_export_during_demand")
         self.export_more_solar = self.get_arg("export_more_solar")
