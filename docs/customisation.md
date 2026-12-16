@@ -1072,8 +1072,6 @@ When you raise an issue, attach these files. None of them need any debug switch 
 
 **Note:** The **Create**/**Download** links on the web interface (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
 
-The new web interface currently shows its **Debug** panel only while debug mode is on ([#6631](https://github.com/springfall2008/batpred/issues/6631)). Until that changes, use the classic interface's dashboard **Debug** panel to download `predbat_debug.yaml` and the history; `predbat.log` is always on the new interface's **Log** page.
-
 ### Developer debug mode
 
 **switch.predbat_debug_enable** is a developer tool; you do not need it to report a problem, so leave it Off (the default). With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
