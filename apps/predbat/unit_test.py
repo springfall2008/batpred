@@ -983,7 +983,7 @@ def main():
         ("fetch_ge_cloud_load_source", test_fetch_ge_cloud_load_source, "Behind a GivEnergy EMS ge_cloud_data falls back to load_today", False),
         ("set_rate_thresholds", run_set_rate_thresholds_tests, "Rate threshold saving-session exclusion tests (GH#5050)", False),
         ("find_charge_rate", test_find_charge_rate, "Find charge rate tests", False),
-        ("charge_completion", run_charge_completion_tests, "Charge completion margin and early start", False),
+        ("charge_completion", run_charge_completion_tests, "Charge completion margin", False),
         ("find_charge_rate_pv", test_find_charge_rate_pv_overlap, "Find charge rate with PV overlap", False),
         ("find_charge_rate_string_temp", test_find_charge_rate_string_temperature, "Find charge rate string temperature", False),
         ("find_charge_rate_string_curve", test_find_charge_rate_string_charge_curve, "Find charge rate string charge curve", False),

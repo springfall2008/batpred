@@ -1258,14 +1258,6 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
-        "name": "charge_start_at_low_rate",
-        "friendly_name": "Start charging at low rate opening",
-        "description": "Prefer starting a planned battery charge when the eligible low-rate period opens, where the modelled cost allows.",
-        "type": "switch",
-        "icon": "mdi:battery-clock-outline",
-        "default": False,
-    },
-    {
         "name": "low_power_pv_threshold_w",
         "friendly_name": "Low power mode PV threshold",
         "type": "input_number",

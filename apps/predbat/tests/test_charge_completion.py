@@ -7,12 +7,14 @@
 """Charge timing regression tests using the battery and tariff prediction model."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
+
+from pytz import timezone
 
 from charge_completion import apply_charge_completion, charge_completion_score, restore_charge_completion
 from const import EXPORT_MODE_TARGET, PV_SCENARIO_NOMINAL
-from tests.test_infra import prime_flat_prediction, reset_inverter, reset_rates, update_rates_import
+from tests.test_infra import prime_flat_prediction, reset_inverter, reset_rates, update_rates_export, update_rates_import
 from utils import find_charge_rate, pack_export_limit
 
 NIGHT_START = 22 * 60
@@ -39,6 +41,7 @@ def setup_charge_completion(plan, windows, limits, rates=None, initial_soc=8.0, 
     plan.calculate_best = True
     plan.calculate_best_charge = True
     plan.calculate_best_export = False
+    plan.io_adjusted = {}
     plan.all_active_keep = {}
     plan.all_active_keep_max = {}
     plan.set_charge_freeze_only = False
@@ -82,7 +85,7 @@ def test_charge_completion_margins(plan):
         (120, 15, 8.0, 17.4, 1710),
     ):
         base = setup_charge_completion(plan, [window(start, NIGHT_END)], [target], initial_soc=initial_soc, price_step=price_step)
-        apply_charge_completion(plan, margin, False, base)
+        assert apply_charge_completion(plan, margin, base) == []
         if margin == 0:
             assert plan.charge_window_best == base[1]
             assert plan.charge_limit_best == base[0]
@@ -94,6 +97,7 @@ def test_charge_completion_margins(plan):
         assert adjusted["charge_complete_by"] == deadline
         assert plan.charge_limit_best == [target]
         assert_held(plan, target, deadline)
+        print("  margin {} min, {}-min slots: {:.2f} to {:.2f} kWh held from {} to 06:00".format(margin, price_step, initial_soc, target, plan.time_abs_str(deadline)))
 
 
 def test_charge_completion_fallback(plan):
@@ -105,12 +109,14 @@ def test_charge_completion_fallback(plan):
     ):
         base = setup_charge_completion(plan, [window(start, NIGHT_END, rates[-1]["average"])], [target], rates=rates, initial_soc=initial_soc, power=power)
         original = charge_completion_score(plan, base[0], base[1])
-        apply_charge_completion(plan, 60, False, base)
+        misses = apply_charge_completion(plan, 60, base)
+        assert len(misses) == 1 and misses[0]["target_kwh"] == target
         assert plan.charge_window_best == base[1], plan.charge_window_best
         assert plan.charge_limit_best == base[0]
         nominal = charge_completion_score(plan, plan.charge_limit_best, plan.charge_window_best)
         assert nominal == original
         assert (nominal[3][NIGHT_END - plan.minutes_now] >= target - 0.02) == achievable
+        print("  fallback {}: {:.1f} kW, {:.2f} kWh at 06:00, modelled cost unchanged ({:.2f} minor units)".format(misses[0]["reason"], power, nominal[3][NIGHT_END - plan.minutes_now], nominal[2]))
 
 
 def test_charge_completion_interruptions(plan):
@@ -121,7 +127,7 @@ def test_charge_completion_interruptions(plan):
     plan.manual_demand_times = [1605]
     plan.export_window_best = [window(1530, 1545, 40.0)]
     plan.export_limits_best = [pack_export_limit(EXPORT_MODE_TARGET, 40)]
-    apply_charge_completion(plan, 60, False, base)
+    apply_charge_completion(plan, 60, base)
     assert plan.charge_window_best[0]["end"] <= 1515
     assert plan.charge_window_best[-1]["start"] >= 1620
     assert plan.charge_window_best[-1]["start"] < 1710
@@ -129,32 +135,10 @@ def test_charge_completion_interruptions(plan):
     assert_held(plan, 17.4, 1740)
 
 
-def test_charge_completion_early_start(plan):
-    """Start at the tariff opening when selected, and retain later, cheaper charging otherwise."""
-    base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
-    apply_charge_completion(plan, 0, True, base)
-    assert plan.charge_window_best[0]["start"] == NIGHT_START
-    assert_held(plan, 17.4, 1440)
-
-    base = setup_charge_completion(plan, [window(1710, NIGHT_END, 7.0)], [17.4], rates=[window(NIGHT_START, 1710, 19.0), window(1710, NIGHT_END, 7.0)])
-    apply_charge_completion(plan, 0, True, base)
-    assert plan.charge_window_best[0]["start"] == 1710
-
-    base = setup_charge_completion(plan, [], [])
-    apply_charge_completion(plan, 60, True, base)
-    assert not plan.charge_window_best
-
-    base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
-    plan.all_active_keep_max = dict.fromkeys(range(1320, 1710), 50)
-    prime_flat_prediction(plan)
-    apply_charge_completion(plan, 0, True, base)
-    assert plan.charge_window_best[0]["start"] == 1710
-
-
 def test_charge_completion_low_power(plan):
     """Verify the published low-power prediction and the normal maximum-rate fallback."""
     base = setup_charge_completion(plan, [window(1620, NIGHT_END)], [17.4], low_power=True)
-    apply_charge_completion(plan, 60, False, base)
+    assert apply_charge_completion(plan, 60, base) == []
     adjusted = plan.charge_window_best[0]
     assert adjusted["charge_complete_by"] == 1740, adjusted
     assert_held(plan, 17.4, 1740)
@@ -172,14 +156,15 @@ def test_charge_completion_low_power(plan):
 
 def test_charge_completion_replan(plan):
     """Restore the normal plan from storage and hold a completed charge across a day change."""
-    base = setup_charge_completion(plan, [window(1425, NIGHT_END)], [17.4])
-    apply_charge_completion(plan, 60, True, base)
+    base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
+    assert apply_charge_completion(plan, 60, base) == []
+    start = plan.charge_window_best[0]["start"]
     plan.charge_window_best = json.loads(json.dumps(plan.charge_window_best))
     plan.now_utc = plan.midnight_utc + timedelta(days=1, hours=5)
     plan.minutes_now = 5 * 60
     plan.soc_kw = 17.4
     hold = restore_charge_completion(plan)
-    assert hold == (-120, 360, 17.4), hold
+    assert hold == (start - 1440, 360, 17.4), hold
     assert plan.charge_limit_best == base[0]
     assert plan.charge_window_best[0]["start"] == base[1][0]["start"]
 
@@ -189,14 +174,49 @@ def test_charge_completion_replan(plan):
     reset_rates(plan, 25.0, 0)
     update_rates_import(plan, plan.low_rates_tariff)
     prime_flat_prediction(plan)
-    apply_charge_completion(plan, 60, True, base, hold)
+    assert apply_charge_completion(plan, 60, base, hold) == []
     assert plan.charge_limit_best == [17.4], plan.charge_window_best
     assert plan.charge_window_best[0]["end"] == 360
     assert_held(plan, 17.4, 300, 360)
     restore_charge_completion(plan)
     plan.low_rates_tariff = [window(0, 330)]
-    apply_charge_completion(plan, 60, True, base, hold)
+    apply_charge_completion(plan, 60, base, hold)
     assert not plan.charge_window_best, plan.charge_window_best
+
+
+def test_charge_completion_clock_change(plan):
+    """Keep the original plan over both Prague transitions instead of shifting wall-clock slots."""
+    local_tz = timezone("Europe/Prague")
+    for day in (datetime(2026, 3, 28), datetime(2026, 10, 24)):
+        with patch.object(plan, "local_tz", local_tz), patch.object(plan, "midnight_utc", local_tz.localize(day)):
+            base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
+            misses = apply_charge_completion(plan, 60, base)
+            assert [miss["reason"] for miss in misses] == ["clock_change"], misses
+            assert plan.charge_window_best == base[1]
+            assert plan.charge_limit_best == base[0]
+            print("  Prague {}, 22:00–06:00: original window retained, clock change reported".format(day.date()))
+
+
+def test_charge_completion_profitable_peak(plan):
+    """Leave a profitable peak-price charge and its separated export in the economic plan."""
+    peak = window(1260, NIGHT_START, 559.0)
+    export = window(1440, 1530, 1070.0)  # Synthetic OTE 11.00 CZK minus 0.30 CZK per kWh.
+    base = setup_charge_completion(plan, [peak], [8.0], initial_soc=4.0)
+    plan.metric_battery_cycle = 75
+    plan.keep = 0
+    update_rates_import(plan, [peak])
+    update_rates_export(plan, [export])
+    plan.export_window_best = [export]
+    plan.export_limits_best = [pack_export_limit(EXPORT_MODE_TARGET, 10)]
+    with patch.object(plan, "battery_rate_max_export", 7.5 / 60):
+        prime_flat_prediction(plan)
+    ordinary = charge_completion_score(plan, base[0], base[1])
+    no_charge = charge_completion_score(plan, [], [])
+    assert ordinary[1] < no_charge[1], (ordinary[1], no_charge[1])
+    assert apply_charge_completion(plan, 60, base) == []
+    assert plan.charge_window_best == [peak]
+    assert plan.export_window_best == [export]
+    print("  profitable peak: modelled bill CZK {:.2f} with peak charge vs {:.2f} without".format(ordinary[1] / 100, no_charge[1] / 100))
 
 
 def test_charge_completion_full_overnight(plan):
@@ -204,42 +224,63 @@ def test_charge_completion_full_overnight(plan):
     capacity = 17.28
     initial_soc = 2.592
     deadline = NIGHT_END - 60
-    for price_step, low_power in ((30, False), (15, True)):
-        rates = [window(minute, minute + price_step, 3.01) for minute in range(NIGHT_START, NIGHT_END, price_step)]
+    with patch.dict(plan.args, {"currency_scale": 29}), patch.object(plan, "CONFIG_ITEMS", [item.copy() for item in plan.CONFIG_ITEMS]):
+        plan.apply_currency_scale()
+    assert plan.currency_scale == 29
+    for price_step, low_power, combine, solar_kw in ((30, False, False, 0), (15, True, False, 0), (15, True, True, 0), (15, True, True, 6)):
+        rates = [window(minute, minute + price_step, 301.0) for minute in range(NIGHT_START, NIGHT_END, price_step)]
         setup_charge_completion(plan, [], [], rates=rates, initial_soc=initial_soc, low_power=low_power, price_step=price_step, capacity=capacity, reserve_percent=15)
         plan.inverter_hybrid = True
         plan.battery_loss_discharge = 0.97
         plan.battery_rate_max_discharge = 7.5 / 60
         plan.discharge_rate_now = plan.battery_rate_max_discharge
-        reset_rates(plan, 5.59, 0)
+        plan.metric_battery_cycle = 75
+        reset_rates(plan, 559.0, 0)
         update_rates_import(plan, rates)
+        plan.combine_charge_slots = combine
+        plan.charge_slot_split = price_step
+        plan.low_rates_tariff, _, _ = plan.rate_scan_window(plan.rate_import, 5, 301.0, False)
+        plan.low_rates = plan.low_rates_tariff
+        assert len(plan.low_rates_tariff) == (1 if combine else 480 // price_step)
         plan.rate_min_base = plan.rate_min
         plan.rate_max_base = plan.rate_max
-        plan.pv_forecast_minute = {}
-        plan.pv_forecast_minute10 = {}
+        minutes = range(plan.minutes_now, plan.minutes_now + plan.forecast_minutes + 30)
+        plan.pv_forecast_minute = {minute: solar_kw / 60 if 1980 <= minute < 2100 else 0 for minute in minutes}
+        plan.pv_forecast_minute10 = plan.pv_forecast_minute.copy()
         plan.pv_forecast_minute90 = {}
         plan.load_minutes = {}
-        # Daytime demand makes it worthwhile to use the whole battery. The input profile
-        # is 2.8 kW from 06:00 to 14:50, with zero PV and zero overnight load.
+        # Feed the forecast input consumed by the planner, also used by LoadML. The synthetic
+        # profile is 2.8 kW from 06:00 to 14:50. The PV case has load until 10:00
+        # and 6 kW of PV from 09:00 to 11:00.
         plan.load_scaling = 1.05
-        plan.load_forecast = {minute: max(0, min(minute, 2330) - NIGHT_END) * 2.8 / 60 for minute in range(plan.minutes_now, plan.minutes_now + plan.forecast_minutes + 30)}
+        load_end = 2040 if solar_kw else 2330
+        plan.load_forecast = {minute: max(0, min(minute, load_end) - NIGHT_END) * 2.8 / 60 for minute in minutes}
         plan.expose_config("charge_completion_margin", 0)
         plan.calculate_plan(publish=False)
-        assert plan.charge_limit_best[-1] == capacity, plan.charge_limit_best
+        target = plan.charge_limit_best[-1]
+        if solar_kw:
+            assert plan.soc_kw < target < capacity, plan.charge_limit_best
+        else:
+            assert target == capacity, plan.charge_limit_best
         ordinary = charge_completion_score(plan, plan.charge_limit_best, plan.charge_window_best)
-        assert ordinary[3][deadline - plan.minutes_now] < capacity
+        if not combine:
+            assert ordinary[3][deadline - plan.minutes_now] < capacity
 
         plan.expose_config("charge_completion_margin", 60)
         plan.calculate_plan(publish=False)
-        assert plan.charge_limit_best == [capacity], plan.charge_limit_best
+        assert plan.charge_limit_best == [target], plan.charge_limit_best
         adjusted = plan.charge_window_best[0]
-        assert adjusted["charge_complete_by"] == deadline and adjusted["end"] == NIGHT_END, adjusted
+        assert adjusted.get("charge_complete_by", deadline) == deadline and adjusted["end"] == NIGHT_END, adjusted
         forecast = plan.prediction.run_prediction(plan.charge_limit_best, plan.charge_window_best, [], [], PV_SCENARIO_NOMINAL, plan.end_record, save="best")
-        for minute in range(deadline, NIGHT_END + 1, 5):
-            assert forecast[11][minute - plan.minutes_now] == capacity, (minute, forecast[11][minute - plan.minutes_now], adjusted)
+        minimum_soc = min(forecast[11][minute - plan.minutes_now] for minute in range(deadline, NIGHT_END + 1, 5))
+        assert minimum_soc >= (target - 0.02 if solar_kw else target), (minimum_soc, adjusted)
         assert forecast[0] <= ordinary[2] + 0.02
         assert min(plan.prediction.predict_battery_power.values()) >= -7.5
-        print("  {}-minute prices, low power {}: {:.3f} kWh at 05:00 and 06:00, {:.4f} kWh imported for charging".format(price_step, low_power, capacity, forecast[1]))
+        print(
+            "  {}-min prices, low power {}, combine {}, load {:.2f} kWh, PV {:.2f} kWh: start {}, target {:.3f} kWh, minimum 05:00–06:00 {:.3f} kWh; {:.4f} kWh grid charge; bill CZK {:.4f} -> {:.4f}".format(
+                price_step, low_power, combine, sum(plan.load_minutes_step.values()), sum(plan.pv_forecast_minute_step.values()), plan.time_abs_str(adjusted["start"]), target, minimum_soc, forecast[1], ordinary[2] / 100, forecast[0] / 100
+            )
+        )
     plan.expose_config("charge_completion_margin", 0)
 
 
@@ -267,6 +308,14 @@ def test_charge_completion_plan_entry(plan):
         plan.expose_config("charge_completion_margin", 0)
         plan.calculate_plan(recompute=False, publish=False)
         assert plan.charge_window_best[0]["start"] == 1710, plan.charge_window_best
+        plan.expose_config("charge_completion_margin", 120)
+        plan.battery_rate_max_charge = 0.5 / 60
+        with patch.object(plan, "dashboard_item", wraps=plan.dashboard_item) as dashboard:
+            plan.calculate_plan()
+            status = next(call.kwargs for call in dashboard.call_args_list if call.args[0] == plan.prefix + ".charge_completion_missed")
+            assert status["state"] == 1, status
+            assert status["attributes"]["periods"][0]["reason"] == "no_feasible_cost_neutral_schedule", status
+        plan.expose_config("charge_completion_margin", 0)
 
 
 def run_charge_completion_tests(_plan):
@@ -278,9 +327,10 @@ def run_charge_completion_tests(_plan):
         test_charge_completion_margins,
         test_charge_completion_fallback,
         test_charge_completion_interruptions,
-        test_charge_completion_early_start,
         test_charge_completion_low_power,
         test_charge_completion_replan,
+        test_charge_completion_clock_change,
+        test_charge_completion_profitable_peak,
         test_charge_completion_full_overnight,
         test_charge_completion_plan_entry,
     )
