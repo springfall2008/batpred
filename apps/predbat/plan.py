@@ -3962,12 +3962,6 @@ class Plan:
 
         return best_export, best_start, best_metric, best_cost, best_soc_min, best_soc_min_minute, best_keep, best_cycle, best_carbon, best_import, best_metric_plan
 
-    def window_sort_func(self, window):
-        """
-        Helper sort index function
-        """
-        return float(window["key"])
-
     def window_sort_func_start(self, window):
         """
         Helper sort index function
@@ -4053,7 +4047,7 @@ class Plan:
                 else:
                     average_export = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_c%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                sort_key = (False, -average, -dp2(average_export), -window_start, "c%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "c"
@@ -4068,7 +4062,7 @@ class Plan:
                         average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                     average += self.metric_self_sufficiency
                     average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                    sort_key = "%04.2f_%04.2f_%04d_cf%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                    sort_key = (False, -average, -dp2(average_export), -window_start, "cf%02d" % id)
                     window_sort.append(sort_key)
                     window_links[sort_key] = {}
                     window_links[sort_key]["type"] = "cf"
@@ -4097,10 +4091,7 @@ class Plan:
                 else:
                     average_import = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_d%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                if not self.calculate_export_first:
-                    # Push export last if first is not set
-                    sort_key = "zz_" + sort_key
+                sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "d%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "d"
@@ -4119,10 +4110,7 @@ class Plan:
                             carbon_intensity = self.carbon_intensity.get(window["start"] - self.minutes_now, 0)
                             average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                         average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                        sort_key = "%04.2f_%04.2f_%04d_df%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                        if not self.calculate_export_first:
-                            # Push export last if first is not set
-                            sort_key = "zz_" + sort_key
+                        sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "df%02d" % id)
                         window_sort.append(sort_key)
                         window_links[sort_key] = {}
                         window_links[sort_key]["type"] = "df"
@@ -4180,20 +4168,7 @@ class Plan:
         """
         Sort the charge windows by highest price first, return a list of window IDs
         """
-        window_with_id = clone_windows(windows)
-        wid = 0
-        for window in window_with_id:
-            window["id"] = wid
-            if reverse_time:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], 999 - window["id"])
-            else:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], window["id"])
-            wid += 1
-        window_with_id.sort(key=self.window_sort_func)
-        id_list = []
-        for window in window_with_id:
-            id_list.append(window["id"])
-        return id_list
+        return sorted(range(len(windows)), key=lambda index: (-dp2(windows[index]["average"]), -index if reverse_time else index))
 
     def discard_unused_charge_slots(self, charge_limit_best, charge_window_best, reserve):
         """
