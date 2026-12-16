@@ -397,6 +397,13 @@ EDGE_BLOCK_REFRESH_AFTER_SECONDS = 30 * 60
 # component looked healthy while every authenticated call (dispatches, saving sessions) failed.
 OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS = 60 * 60
 
+# GraphQL error codes that, on the obtainKrakenToken APIKey mutation below, mean the key itself was refused, so minting
+# stops until the key changes. KT-CT-1138 is the rejected-credential response this mutation gives (see the fixtures in
+# tests/test_kraken_auth_mixin.py and tests/test_kraken_key.py). Deliberately not here: KT-CT-1139 and the other JWT
+# errors (a bad or expired token on authenticated queries, which a re-mint fixes), KT-CT-1199 (rate limit, backed off)
+# and any unrecognised error, which may be transient and must not permanently disable a valid key.
+TOKEN_MINT_KEY_REJECTED_CODES = ("KT-CT-1138",)
+
 
 api_token_query = """mutation {{
 	obtainKrakenToken(input: {{ APIKey: "{api_key}" }}) {{
@@ -959,6 +966,8 @@ class OctopusAPI(ComponentBase):
         self.billing = BillingReader(self, "octopus_user", "billing")
         self.graphql_token = None
         self.graphql_expiration = None
+        self.token_mint_lock = asyncio.Lock()
+        self.rejected_token_mint_key = None
         self.consecutive_edge_blocks = 0
         # When the current run of edge blocks began, in UTC - see EDGE_BLOCK_REFRESH_AFTER_SECONDS
         self.edge_block_started_at = None
@@ -1113,16 +1122,24 @@ class OctopusAPI(ComponentBase):
         )
 
     def is_alive(self):
-        """Report unhealthy once the token mint has been refused for a while, however much cached or public data is still arriving."""
+        """Report unhealthy if Octopus rejected the configured key or if token mint backoff persists."""
         return bool(self.api_started and self.account_data) and not self.token_mint_failing()
 
+    def token_mint_key_rejected(self):
+        """Return whether Octopus rejected the API key currently configured."""
+        return self.rejected_token_mint_key is not None and self.rejected_token_mint_key == self.api_key
+
     def token_mint_failing(self):
-        """Return True when the token mint has been refused continuously for OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS."""
+        """Return whether the key was rejected or transient token mint failures have lasted too long."""
+        if self.token_mint_key_rejected():
+            return True
         started_at = self.token_mint_backoff.started_at
         return started_at is not None and (datetime.now(timezone.utc) - started_at).total_seconds() >= OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS
 
     def health_message(self):
         """Say why Octopus is unhealthy, so the run status names the refused sign-in rather than just the component."""
+        if self.token_mint_key_rejected():
+            return "API key rejected by Octopus. Update the Octopus API key"
         if not self.token_mint_failing():
             return None
         hours = (datetime.now(timezone.utc) - self.token_mint_backoff.started_at).total_seconds() / 3600
@@ -2919,9 +2936,14 @@ class OctopusAPI(ComponentBase):
         self.edge_block_started_at = None
 
     async def async_refresh_token(self):
-        """
-        Refresh the token using JWT expiry from the token itself
-        """
+        """Serialize token refresh so waiting callers observe a credential rejection."""
+        async with self.token_mint_lock:
+            if self.token_mint_key_rejected():
+                return None
+            return await self._async_refresh_token()
+
+    async def _async_refresh_token(self):
+        """Reuse a valid JWT or attempt to mint one using the configured API key."""
         # Check if we have a valid token by decoding its expiry
         now = datetime.now()
         expiry = self.decode_kraken_token_expiry(self.graphql_token) if self.graphql_token else None
@@ -2952,13 +2974,21 @@ class OctopusAPI(ComponentBase):
         payload = {"query": api_token_query.format(api_key=self.api_key)}
         headers = {integration_context_header: "refresh-token"}
 
+        started = datetime.now(timezone.utc).isoformat()
+        outcome = "interrupted"
+        status = 0
+        error_code = "none"
+        retry_after = None
         try:
             async with client.post(url, headers=headers, json=payload) as token_response:
+                response_status = token_response.status
+                status = response_status if isinstance(response_status, int) else 0
                 # A 403 carrying a CDN block page is rate limiting, not a revoked credential.
                 # Handled here rather than in async_read_response so it is logged as the edge
                 # block it is - the generic "Unauthenticated request" line reads like a bad
                 # API key and sends anyone diagnosing this down the wrong path.
                 if token_response.status == 403 and is_edge_block_body(await token_response.text(errors="replace")):
+                    outcome = "edge_block"
                     self.failures_total += 1
                     self.start_token_mint_backoff()
                     # The block says nothing about the token already held, so do not fail this
@@ -2973,7 +3003,10 @@ class OctopusAPI(ComponentBase):
                 # A mint refused by a rate limit (KT-CT-1199 or HTTP 429) backs off exactly as an edge
                 # block does: re-minting on every query would only keep the limit going.
                 if token_response_body is None and self.last_read_rate_limited:
-                    self.start_token_mint_backoff("rate limited", parse_retry_after(token_response.headers.get("Retry-After")))
+                    outcome = "http_rate_limit" if status == 429 else "graphql_rate_limit"
+                    error_code = "none" if status == 429 else "KT-CT-1199"
+                    retry_after = parse_retry_after(token_response.headers.get("Retry-After"))
+                    self.start_token_mint_backoff("rate limited", retry_after)
                     if expiry and expiry > datetime.now():
                         return self.graphql_token
                     return None
@@ -2985,22 +3018,43 @@ class OctopusAPI(ComponentBase):
                     and "token" in token_response_body["data"]["obtainKrakenToken"]
                 ):
                     self.graphql_token = token_response_body["data"]["obtainKrakenToken"]["token"]
+                    outcome = "success" if self.graphql_token else "missing_token"
                     self.clear_token_mint_backoff()
                     # Save token to cache immediately
                     await self.save_octopus_cache()
                     return self.graphql_token
                 else:
+                    outcome = "http_auth_error" if status in (401, 403) else "http_error" if status >= 400 else "missing_token"
+                    if isinstance(token_response_body, dict) and isinstance(token_response_body.get("errors"), list):
+                        for error in token_response_body["errors"]:
+                            extensions = error.get("extensions") if isinstance(error, dict) else None
+                            code = extensions.get("errorCode") if isinstance(extensions, dict) else None
+                            if code in TOKEN_MINT_KEY_REJECTED_CODES:
+                                self.rejected_token_mint_key = self.api_key
+                                self.graphql_token = None
+                                error_code = code
+                                outcome = "credential_rejected"
+                                record_api_call("octopus", False, "auth_error")
+                                self.log("Warn: OctopusAPI: API key rejected by Octopus, token minting suspended until the key is updated")
+                                return None
+                            if error_code == "none" and isinstance(code, str) and re.fullmatch(r"KT-[A-Z]{2}-[0-9]{1,6}", code):
+                                error_code = code
+                                outcome = "graphql_error"
                     self.log("Warn: OctopusAPI: Failed to retrieve auth token")
                     return None
         except (TimeoutError, aiohttp.ClientError) as error:
             # A timeout, no network, a DNS failure or a dropped connection: a failed mint the caller handles by keeping the
             # data it has, rather than an exception that fails the whole run (and the component's start)
             self.failures_total += 1
+            outcome = "timeout" if isinstance(error, TimeoutError) else "transport_error"
             if isinstance(error, TimeoutError):
                 self.log(f"Warn: OctopusAPI: Failed to connect. Timeout of {self.api.timeout} exceeded.")
             else:
                 self.log(f"Warn: OctopusAPI: Failed to connect to mint a token: {error}")
             return None
+        finally:
+            # Kubernetes log metadata supplies the pod identity for the egress IP join.
+            self.log(f"OctopusAPI: Token mint attempt started={started} outcome={outcome} status={status} error_code={error_code} retry_after={retry_after}")
 
     async def async_graphql_query(self, query, request_context, returns_data=True, ignore_errors=False, _retry_count=0, use_backend=False):
         """
