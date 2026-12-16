@@ -1246,6 +1246,18 @@ CONFIG_ITEMS = [
         "default": 10,
     },
     {
+        "name": "charge_completion_margin",
+        "friendly_name": "Charge completion margin",
+        "description": "Aim to reach the planned battery target this many minutes before the end of an eligible low-rate period.",
+        "type": "input_number",
+        "min": 0,
+        "max": 360,
+        "step": 5,
+        "unit": "minutes",
+        "icon": "mdi:timer-outline",
+        "default": 0,
+    },
+    {
         "name": "low_power_pv_threshold_w",
         "friendly_name": "Low power mode PV threshold",
         "type": "input_number",
