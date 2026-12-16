@@ -5418,6 +5418,9 @@ class Fetch:
         self.iboost_energy_today = {}
         self.iboost_plan = []
 
+        # Other loads (load_exclude_energy) are always subtracted; set every cycle, as calculate_yesterday() turns it off and back on
+        self.load_exclude_subtract = True
+
         # Car options
         self.car_charging_hold = self.get_arg("car_charging_hold")
         if not self.car_energy_reported_load:

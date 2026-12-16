@@ -214,6 +214,9 @@ def _filtered_window(my_predbat, failed):
     load, _ = my_predbat.get_filtered_load_window(data, [10, 11, 12], 3)
     failed = _check(failed, abs(load - 0.6) < 1e-9, "with load_exclude_subtract off the real load should be kept, got {}".format(load))
     failed = _check(failed, "load_exclude_subtract" in HISTORY_DAY_FAKED_STATE, "the History view should wind load_exclude_subtract back with the other subtraction switches")
+    # calculate_yesterday() turns it off and back on with no try/finally, as for car_charging_hold: set again each cycle
+    my_predbat.fetch_config_options()
+    failed = _check(failed, my_predbat.load_exclude_subtract is True, "fetch_config_options() should switch load_exclude_subtract back on")
     return failed
 
 
