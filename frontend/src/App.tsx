@@ -655,15 +655,11 @@ function App() {
 
                   active={statusData.active}
                   readOnly={statusData.read_only}
-                  debugEnabled={statusData.debug_enable}
-
                   onModeChange={(value) => updateControl('mode', value)}
 
                   onActiveChange={(value) => updateControl('active', value)}
 
                   onReadOnlyChange={(value) => updateControl('set_read_only', value)}
-
-                  onDebugChange={(value) => updateControl('debug_enable', value)}
 
                   onUpdate={installLatestUpdate}
                 />
@@ -680,13 +676,12 @@ function App() {
 
                 <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
 
-                {statusData.debug_enable && (
-                  <DebugPanel
-                    planData={planData}
-                    statusData={statusData}
-                    powerFlowData={powerFlowData}
-                  />
-                )}
+                <DebugPanel
+                  planData={planData}
+                  statusData={statusData}
+                  powerFlowData={powerFlowData}
+                  onDebugChange={(value) => updateControl('debug_enable', value)}
+                />
               </>
             )}
           </main>
