@@ -663,14 +663,32 @@ class Plan:
 
     def dynamic_load_car_is_octopus(self, car_n):
         """
-        Whether car_n's slots were built by Octopus Intelligent charging (load_octopus_slots() marks them).
+        Whether car_n is an Octopus Intelligent car: its slots were built by Octopus Intelligent charging
+        (load_octopus_slots() marks them), or it is on Intelligent (car_on_octopus_intelligent()) with no
+        dispatch listed this cycle.
 
-        Only those are ever cancelled. Predbat-led charging is a different mechanism: Predbat itself
+        Only those slots are ever cancelled. Predbat-led charging is a different mechanism: Predbat itself
         decides when the car charges and its car_charging_slot sensor drives the charger, so cancelling
-        a slot would stop the very charge the check is waiting to see.
+        a slot would stop the very charge the check is waiting to see. A car on Intelligent never has
+        Predbat-led slots (fetch_sensor_data_car_planning() skips it), so between its dispatches it is
+        still an Octopus car - otherwise, with octopus_intelligent_trust_slots Off, a cycle with no slots
+        listed would store it as trusted and the next dispatch would start trusted (#6820).
         """
         slots = self.car_charging_slots[car_n] if car_n < len(self.car_charging_slots) else []
-        return any(slot.get("octopus", False) for slot in slots)
+        return any(slot.get("octopus", False) for slot in slots) or (not slots and self.car_on_octopus_intelligent(car_n))
+
+    def car_on_octopus_intelligent(self, car_n):
+        """
+        Whether car_n is on Octopus Intelligent: octopus_intelligent_charging is on and the car has an
+        octopus_intelligent_slot entity of its own, as fetch_sensor_data_cars() reads them.
+        """
+        if not self.octopus_intelligent_charging:
+            return False
+        iog_entities = self.get_arg("octopus_intelligent_slot", indirect=False)
+        if iog_entities and not isinstance(iog_entities, list):
+            iog_entities = [iog_entities]
+        iog_entities = iog_entities or []
+        return car_n < len(iog_entities) and bool(iog_entities[car_n])
 
     def dynamic_load_car_trusted_by_default(self, car_n):
         """
@@ -1114,11 +1132,7 @@ class Plan:
         if not self.octopus_intelligent_trust_slots and self.octopus_intelligent_dynamic and self.octopus_intelligent_charging and not self.car_energy_reported_load:
             # Only cars on Octopus Intelligent (with a slot sensor of their own, as fetch_sensor_data_cars()
             # reads them) have Intelligent slots to distrust
-            iog_entities = self.get_arg("octopus_intelligent_slot", indirect=False)
-            if iog_entities and not isinstance(iog_entities, list):
-                iog_entities = [iog_entities]
-            iog_entities = iog_entities or []
-            cars = [car_n for car_n in range(self.num_cars) if car_n < len(iog_entities) and iog_entities[car_n] and car_n not in self.dynamic_load_car_sensors]
+            cars = [car_n for car_n in range(self.num_cars) if self.car_on_octopus_intelligent(car_n) and car_n not in self.dynamic_load_car_sensors]
         if cars != self.dynamic_load_car_warned:
             if cars:
                 self.log("Warn: octopus_intelligent_trust_slots is Off but car(s) {} have no car_charging_now sensor and are outside the CT clamp, so their Intelligent slots will never be trusted".format(cars))
