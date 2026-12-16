@@ -16,7 +16,9 @@ The expensive failure here is a false alarm, so judgement is deliberately conser
 period after entering a mode, a shortfall measured against the rate the battery can actually
 deliver (the rate written, capped by the charge/discharge curve and battery temperature, and when
 exporting by the AC and export headroom left after solar - so low-power, tapering, cold and
-solar-limited batteries are not failures; the caller works that rate out and passes it in), no
+solar-limited batteries are not failures; the caller works that rate out and passes it in; deep in
+the charge taper as the battery fills, where that rate is only the curve's estimate, a charge fails
+only if it stops), no
 judgement once the slot has ended, and several consecutive failing readings before anything is
 reported. Each failed slot is reported, and counted, once.
 
@@ -41,6 +43,15 @@ FAIL_FRACTION = 0.25
 # Below this requested rate there is too little power to judge; also the wrong-way flow a Freeze
 # mode tolerates before it counts as failing.
 FLOOR_W = 200
+# Charging is in the battery's taper when the charge curve's fall-off with SoC caps the expected
+# rate to this fraction or less of what the same curve allows at its peak, at this temperature. The
+# curve there is an estimate (often the learned rate grid), and the battery's BMS - not Predbat's
+# command - sets the rate, so falling short of it is not a control failure (#6817). A cap from a
+# cold battery alone is not a taper: it applies at every SoC and is judged at FAIL_FRACTION.
+TAPER_FRACTION = 0.5
+# In the taper only a battery that has stopped charging fails: below this, the shortfall that would
+# fail the smallest request still judged (FLOOR_W).
+TAPER_STALL_W = FAIL_FRACTION * FLOOR_W
 # Cap on the failed time credited between two readings, so a long gap in polling is not counted.
 MAX_GAP_S = 120
 # A reading closer than this to the previous one is ignored - a plan-cycle fetch and the 60s poll
@@ -76,11 +87,17 @@ def is_valid_event(event):
     return all(_is_number(event.get(field)) for field in ("slot_start", "slot_end", "at", "failed_minutes"))
 
 
-def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percent):
+def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percent, untapered_w=None):
     """
     Judge one reading against the mode Predbat commanded.
 
     Battery power follows Predbat's convention: negative is charging, positive is discharging.
+
+    requested_w is the rate the battery can be expected to deliver at this SoC; untapered_w, when
+    given, is the rate it could take at the charge curve's peak for this temperature (the rate
+    written, capped by the temperature but not by the SoC taper). A charge the taper has cut to
+    TAPER_FRACTION of that or less is deep in the battery's taper, where only a stalled battery
+    fails.
 
     Returns:
         True if the reading is failing, False if it is passing, None if it cannot be judged (the
@@ -89,6 +106,8 @@ def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percen
     if mode == MODE_CHARGING:
         if requested_w is None or requested_w < FLOOR_W or target_percent is None or soc_percent >= target_percent:
             return None
+        if untapered_w is not None and requested_w <= TAPER_FRACTION * untapered_w:
+            return -battery_power_w < TAPER_STALL_W
         return -battery_power_w < FAIL_FRACTION * requested_w
     if mode == MODE_EXPORTING:
         if requested_w is None or requested_w < FLOOR_W or target_percent is None or soc_percent <= target_percent:
@@ -219,13 +238,15 @@ class ControlMonitor:
         else:
             self.tracking.pop(inverter_id, None)
 
-    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now):
+    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now, untapered_charge_w=None):
         """
         Judge one reading for one inverter.
 
         The requested rates are passed per reading rather than fixed when the expectation is set,
         because the 60s balancer can change them between plan runs. Charging is judged against the
         charge rate, Exporting against the discharge rate; the Freeze modes ignore both.
+        untapered_charge_w is the charge rate the battery could take at its curve's peak for this
+        temperature, which tells judge_reading() when a charge is deep in the battery's SoC taper.
 
         Nothing is judged once the commanded end (the deadline) has passed: the 60s poll keeps
         observing when a plan run is skipped, and the battery has rightly left the mode by then.
@@ -246,13 +267,15 @@ class ControlMonitor:
             return None
 
         mode = track["mode"]
+        untapered_w = None
         if mode == MODE_CHARGING:
             requested_w = requested_charge_w
+            untapered_w = untapered_charge_w
         elif mode == MODE_EXPORTING:
             requested_w = requested_discharge_w
         else:
             requested_w = None
-        if not judge_reading(mode, requested_w, track["target_percent"], battery_power_w, soc_percent):
+        if not judge_reading(mode, requested_w, track["target_percent"], battery_power_w, soc_percent, untapered_w=untapered_w):
             track["consecutive"] = 0
             track["pending_s"] = 0.0
             return None

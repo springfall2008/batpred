@@ -118,6 +118,7 @@ CHECKCODE
 chg
 Chrg
 citem
+cloudflared
 cloudfront
 cmax
 cmin
@@ -911,6 +912,7 @@ unserialisable
 unsmoothed
 unstaged
 unstarted
+untapered
 untriaged
 urandom
 urlsafe
