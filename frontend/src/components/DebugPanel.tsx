@@ -16,6 +16,7 @@ import {
 import type { PlanData } from '../types/plan'
 import type { PredbatStatus } from '../types/status'
 import type { PowerFlowData } from '../types/powerFlow'
+import { requestRestart } from '../utils/restart'
 
 import './DebugPanel.css'
 
@@ -75,21 +76,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
     setRestartMessage(null)
 
     try {
-      const response = await fetch('../api/restart', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      })
-
-      const result = await response.json()
-
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      setRestartMessage('Restart initiated. Predbat will restart shortly.')
+      setRestartMessage(await requestRestart())
     } catch (error) {
       console.error('Unable to restart Predbat:', error)
 
