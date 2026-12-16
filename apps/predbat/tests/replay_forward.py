@@ -297,6 +297,14 @@ def parse_log(path):
                     run[store] = pending[store]
             pending = {}
             kept.append(run)
+    # The plan itself writes some scalars (iboost_next) and live resets them before the next plan reads them, so every
+    # run re-applies the last scalars line rather than keeping whatever the previous replayed plan left
+    scalars = None
+    for run in kept:
+        if run.get("scalars") is not None:
+            scalars = run["scalars"]
+        elif scalars is not None:
+            run["scalars"] = scalars
     return kept
 
 
@@ -765,7 +773,7 @@ def apply_run(my_predbat, prev, run):
         apply_logged_dispatch(my_predbat, run["dispatch"])
     for name, value in (run.get("cars") or {}).items():
         setattr(my_predbat, name, value)
-    # Logged only on a change, so between changes the values stay as the yaml or the last line left them
+    # parse_log gives every run after a scalars line that line's values, so these hold even where the plan wrote one
     for name, value in (run.get("scalars") or {}).items():
         setattr(my_predbat, name, value)
     apply_human_car_lines(my_predbat, run)

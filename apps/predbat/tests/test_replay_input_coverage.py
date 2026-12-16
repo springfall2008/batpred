@@ -21,10 +21,11 @@ Each entry is (kind, detail):
   fails unless the replay ends up holding that value - logging an input is no use if the replay never reads it.
   A new single number is closed as a gap by adding it to REPLAY_SCALAR_FIELDS.
 - rebuilt: the replay derives it from logged inputs. detail names the replay_forward function that does.
-- config: a CONFIG_ITEMS setting, or an APPS_SCHEMA one that cannot be a sensor (a sensor is read every run, so
-  it changes during a log like any other input). The replay keeps the yaml's value for the whole log, so a setting
-  changed during the log is not followed (a known gap shared by every config entry).
-- static: set at start-up or from the inverter's fixed capabilities; detail says why it does not change.
+- config: a CONFIG_ITEMS setting. The replay keeps the yaml's value for the whole log, so a setting changed during
+  the log is not followed (a known gap shared by every config entry).
+- static: set at start-up or from the inverter's fixed capabilities; detail says why it does not change. An
+  apps.yaml-only value is static here too: get_arg resolves any entity id, so one pointed at a sensor would change
+  during a log, but the documented use is a plain value.
 - callable: a method of the base, not data.
 - gap: changes during a log, and the replay neither logs nor rebuilds it. detail says when that matters. The test
   passes with these but prints them, so the list of known gaps lives here and stays current.
@@ -36,9 +37,10 @@ is the natural next step.
 import ast
 import inspect
 import os
+import re
 import tempfile
 
-from config import APPS_SCHEMA, CONFIG_ITEMS
+from config import CONFIG_ITEMS
 from fetch import Fetch, REPLAY_CAR_FIELDS, REPLAY_INVERTER_FIELDS, REPLAY_SCALAR_FIELDS
 import tests.replay_forward as replay_forward
 from tests.replay_forward import apply_run, parse_log
@@ -112,14 +114,9 @@ REPLAY_INPUTS = {
     "iboost_rate_threshold_export": ("config", None),
     "iboost_solar": ("config", None),
     "iboost_solar_excess": ("config", None),
-    "inverter_can_charge_during_export": ("config", None),
-    "inverter_freeze_export_discharge_rate": ("config", None),
     "inverter_hybrid": ("config", None),
     "inverter_loss": ("config", None),
     "low_power_pv_threshold_w": ("config", None),
-    "num_cars": ("config", None),
-    "prediction_kernel_enable": ("config", None),
-    "pv_ac_limit": ("config", None),
     "set_charge_freeze": ("config", None),
     "set_charge_low_power": ("config", None),
     "set_charge_low_power_solar_full_rate": ("config", None),
@@ -133,11 +130,13 @@ REPLAY_INPUTS = {
     "forecast_minutes": ("static", "forecast_hours, set once at start-up"),
     "plan_interval_minutes": ("static", "read from apps.yaml at start-up"),
     "prediction_cache_enable": ("static", "always True outside tests"),
-    "set_charge_window": ("static", "the inverter type's capability"),
-    "set_export_window": ("static", "the inverter type's capability"),
     "inverter_support_feedin_first": ("static", "the inverter type's capability"),
     "inverter_reserve_full_only_above_80": ("static", "the inverter type's capability"),
-    "all_active_keep_max": ("static", "reset to {} by fetch and never filled"),
+    "inverter_can_charge_during_export": ("static", "apps.yaml value"),
+    "inverter_freeze_export_discharge_rate": ("static", "apps.yaml value"),
+    "num_cars": ("static", "apps.yaml value"),
+    "prediction_kernel_enable": ("static", "apps.yaml value"),
+    "pv_ac_limit": ("static", "apps.yaml value"),
     "log": ("callable", None),
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
@@ -148,6 +147,9 @@ REPLAY_INPUTS = {
     "carbon_intensity": ("gap", "carbon_enable on: the grid intensity forecast moves every run"),
     "iboost_plan": ("gap", "iBoost smart plans, recomputed from rates by fetch each run"),
     "all_active_keep": ("gap", "a weather alert starting or ending, or a manual SoC keep changing"),
+    "all_active_keep_max": ("gap", "a manual SoC max ceiling set or cleared during the log"),
+    "set_charge_window": ("gap", "the Predbat mode select switched during the log"),
+    "set_export_window": ("gap", "the Predbat mode select switched during the log"),
 }
 
 
@@ -168,11 +170,9 @@ def prediction_base_reads():
 
 
 def fixed_settings():
-    """Return the setting names whose value cannot come from a sensor: every CONFIG_ITEMS name, and the APPS_SCHEMA
-    names whose type has no sensor in it."""
-    names = {item["name"] for item in CONFIG_ITEMS}
-    names |= {name for name, schema in APPS_SCHEMA.items() if "sensor" not in str(schema.get("type", ""))}
-    return names
+    """Return the setting names the replay may keep from the yaml: every CONFIG_ITEMS name. APPS_SCHEMA items are left
+    out because get_arg resolves any entity id, so any of them can follow a sensor."""
+    return {item["name"] for item in CONFIG_ITEMS}
 
 
 def check_entry(name, kind, detail, settings):
@@ -187,7 +187,7 @@ def check_entry(name, kind, detail, settings):
         method = getattr(Fetch, detail, None)
         if method is None:
             return ["{}: Fetch has no method {}".format(name, detail)]
-        if "self.{}".format(name) not in inspect.getsource(method):
+        if not re.search(r"self\.{}\b".format(re.escape(name)), inspect.getsource(method)):
             return ["{}: Fetch.{} does not read self.{}".format(name, detail, name)]
         return []
     if kind == "rebuilt":
@@ -253,6 +253,7 @@ def test_tripwire_fires():
         "soc_max": ("config", None),
         "metric_standing_charge": ("config", None),
         "iboost_next": ("gap", ""),
+        "midnight": ("logged", "log_replay_changed"),
         "rate_gas": ("guessed", None),
     }
     for name, (kind, detail) in wrong.items():
@@ -327,6 +328,29 @@ def test_logged_inputs_reach_the_replay(my_predbat):
     return 1 if misses else 0
 
 
+def test_scalars_held_between_lines():
+    """A scalars line on a dropped run reaches the next kept run, and runs after it keep those values without a line."""
+    second = RUN_HEADER.replace("11:55", "12:00").replace("715", "720")
+    lines = [
+        RUN_HEADER,
+        "2026-10-04 11:55:00.500000: Replay input: scalars changed {'export_limit': 3.5}\n",
+        RUN_HEADER.replace("11:55:00.000000", "11:55:02.000000"),
+        RUN_SOC,
+        second,
+        RUN_SOC.replace("11:55", "12:00"),
+    ]
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "predbat.log")
+        with open(path, "w") as handle:
+            handle.write("".join(lines))
+        runs = parse_log(path)
+    held = [run.get("scalars") for run in runs]
+    if held != [{"export_limit": 3.5}, {"export_limit": 3.5}]:
+        print("ERROR: a scalars line was not carried to the runs after it: {}".format(held))
+        return 1
+    return 0
+
+
 def run_replay_input_coverage_tests(my_predbat):
     """Run the replay input coverage tripwire and the logged-inputs round trip."""
     print("**** Running replay input coverage tests ****")
@@ -334,4 +358,5 @@ def run_replay_input_coverage_tests(my_predbat):
     failed += test_every_input_classified()
     failed += test_tripwire_fires()
     failed += test_logged_inputs_reach_the_replay(my_predbat)
+    failed += test_scalars_held_between_lines()
     return failed
