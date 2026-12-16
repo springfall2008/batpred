@@ -41,3 +41,10 @@ test('debug panel carries the Debug switch and the dashboard shows it whatever t
   assert.match(app, /\n\s*<DebugPanel\n/)
   assert.doesNotMatch(app, /debug_enable\s*&&/)
 })
+
+test('raw API data is not stringified while its sections are closed', () => {
+  const planData = { toJSON() { throw new Error('plan data was stringified while closed') } }
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: { debug_enable: false }, powerFlowData: null, onDebugChange() {} }))
+  assert.match(html, /Plan API/)
+  assert.doesNotMatch(html, /<pre>/)
+})

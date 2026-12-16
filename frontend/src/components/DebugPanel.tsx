@@ -28,11 +28,14 @@ type DebugPanelProps = {
 }
 
 function DebugJson({ title, data }: { title: string; data: unknown }) {
+  // The panel is always on the dashboard, so only stringify the data while someone has this section open.
+  const [open, setOpen] = useState(false)
+
   return (
-    <details className="debug-panel-section">
+    <details className="debug-panel-section" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{title}</summary>
 
-      <pre>{JSON.stringify(data, null, 2)}</pre>
+      {open && <pre>{JSON.stringify(data, null, 2)}</pre>}
     </details>
   )
 }
