@@ -704,7 +704,8 @@ class Execute:
             if inverter.id not in monitor.tracking or not getattr(inverter, "battery_power_valid", True):
                 continue
             charge_w, discharge_w = self.expected_battery_rates(inverter)
-            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now)
+            # The rate written as well as the curve-capped one, so a charge in the battery's taper is judged on whether it charges at all (#6817)
+            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, written_charge_w=getattr(inverter, "requested_charge_w", None))
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 

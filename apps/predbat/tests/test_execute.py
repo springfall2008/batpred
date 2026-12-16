@@ -2141,6 +2141,53 @@ def test_control_monitor_tapered_charge_not_failing(my_predbat):
     return failed
 
 
+def test_control_monitor_deep_taper_judges_stall_only(my_predbat):
+    """
+    #6817: where the curve cuts the 1000W written to 300W, the battery's BMS sets the rate, so 70W
+    (under 25% of the curve's 300W) is not a failure - only a stalled battery (20W) is. A milder
+    cut to 800W is still judged at 25%, so 150W fails there.
+    """
+    saved_monitor = my_predbat.control_monitor
+    saved_inverters = my_predbat.inverters
+    saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
+    failed = False
+
+    def run_slot(power):
+        """Charge one inverter near full at power W for a slot past grace, returning the count the monitor reached."""
+        inverter = expected_rate_inverter(my_predbat, soc_kw=9.5)
+        inverter.battery_power = power
+        my_predbat.inverters = [inverter]
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_expectation(0, MODE_CHARGING, 0, 10**10, 100.0, 0)
+        for offset in (GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180):
+            my_predbat.observe_control_failures(now=offset)
+        return my_predbat.control_monitor.total
+
+    try:
+        my_predbat.soc_max = 10.0
+        my_predbat.battery_rate_max_charge = 1000 / MINUTE_WATT
+        my_predbat.battery_rate_max_discharge = 1000 / MINUTE_WATT
+        my_predbat.battery_charge_power_curve = {percent: 0.3 for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        for power, expect, what in ((-70, 0, "charging at 70W in the taper"), (-20, 1, "stalled at 20W in the taper")):
+            total = run_slot(power)
+            if total != expect:
+                print("ERROR: {} counted {} failures, expected {}".format(what, total, expect))
+                failed = True
+        my_predbat.battery_charge_power_curve = {percent: 0.8 for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        total = run_slot(-150)
+        if total != 1:
+            print("ERROR: 150W against a mild 800W cap counted {} failures, expected 1".format(total))
+            failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        my_predbat.inverters = saved_inverters
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 def test_control_monitor_invalid_battery_power_not_judged(my_predbat):
     """An unreadable battery_power (read as 0W) is not judged at all, so it can never fail a slot."""
     saved_monitor = my_predbat.control_monitor
@@ -6485,6 +6532,7 @@ def run_execute_tests(my_predbat):
         test_control_monitor_uses_written_rate,
         test_expected_battery_rates,
         test_control_monitor_tapered_charge_not_failing,
+        test_control_monitor_deep_taper_judges_stall_only,
         test_control_monitor_invalid_battery_power_not_judged,
         test_control_monitor_export_target_respects_inverter_reserve,
         test_control_monitor_slot_stops_at_freeze_window,

@@ -87,6 +87,54 @@ def test_judge_reading():
     return failed
 
 
+def test_judge_reading_taper():
+    """
+    A charge the curve has cut to half the written rate or less is in the battery's taper: only a
+    stalled battery fails there. A milder cut is judged at the usual 25%.
+    """
+    failed = False
+    cases = [
+        # requested (curve-capped), written, power, soc, expected
+        (833, 3600, -205, 98, False),  # #6817: the BMS taper takes 205W where the learned curve said 833W
+        (833, 3600, -49, 98, True),  # stalled in the taper (under the 50W stall line) still fails
+        (833, 3600, 0, 98, True),  # idle in the taper still fails
+        (833, 3600, 0, 100, None),  # target reached - not judged
+        (1800, 3600, -100, 90, False),  # exactly half the written rate is the taper
+        (1801, 3600, -100, 90, True),  # just above half: judged at 25%
+        (3000, 3000, -749, 50, True),  # no cap: judged at 25% as before
+        (833, None, -205, 98, True),  # no written rate given: judged at 25% as before
+    ]
+    for requested, written, power, soc, expected in cases:
+        got = judge_reading(MODE_CHARGING, requested, 100, power, soc, written_w=written)
+        if got is not expected:
+            print("ERROR: judge_reading(Charging, {}, 100, {}, {}, written_w={}) = {}, expected {}".format(requested, power, soc, written, got, expected))
+            failed = True
+    # Exporting is not given a written rate: unchanged
+    if judge_reading(MODE_EXPORTING, 2000, 20, 499, 50, written_w=10000) is not True:
+        print("ERROR: a written rate changed the Exporting judgement")
+        failed = True
+    return failed
+
+
+def test_taper_charge_completing_is_silent():
+    """
+    #6817: a charge in its last percent, taking 205W from the BMS against the learned curve's
+    833W, is not a failure; the same charge stalled at 0W still is.
+    """
+    monitor = charging_monitor(target=100.0)
+    offsets = [GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180]
+    events = [monitor.observe(0, -205, 98.0, 833, 3600, T0 + offset, written_charge_w=3600) for offset in offsets]
+    if any(events) or monitor.total != 0:
+        print("ERROR: a tapering charge was reported as a control failure: total {}".format(monitor.total))
+        return True
+    monitor = charging_monitor(target=100.0)
+    events = [monitor.observe(0, 0, 98.0, 833, 3600, T0 + offset, written_charge_w=3600) for offset in offsets]
+    if monitor.total != 1:
+        print("ERROR: a charge stalled in the taper was not reported, total {}".format(monitor.total))
+        return True
+    return False
+
+
 def test_nothing_during_grace():
     """Readings inside the grace period are never judged, however bad."""
     monitor = charging_monitor()
@@ -788,6 +836,8 @@ def run_control_monitor_tests(my_predbat):
     failed = False
     for name, fn in [
         ("judge_reading", test_judge_reading),
+        ("judge_reading_taper", test_judge_reading_taper),
+        ("taper_charge_completing_silent", test_taper_charge_completing_is_silent),
         ("nothing_during_grace", test_nothing_during_grace),
         ("fires_on_third_reading", test_fires_on_third_reading),
         ("longer_grace", test_longer_grace),
