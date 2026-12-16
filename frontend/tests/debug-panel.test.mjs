@@ -32,3 +32,12 @@ test('debug history downloads recent snapshots from the registered backend route
     assert.ok(backend.includes('app.router.add_get("/debug_history_download_recent", self.html_debug_history_download_recent)'))
   }
 })
+
+test('debug panel carries the Debug switch and the dashboard shows it whatever the switch says', () => {
+  const render = (debug_enable) => renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null, onDebugChange() {} }))
+  assert.match(render(true), /<input type="checkbox" aria-label="Debug" checked=""/)
+  assert.doesNotMatch(render(false), /aria-label="Debug" checked/)
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /\n\s*<DebugPanel\n/)
+  assert.doesNotMatch(app, /debug_enable\s*&&/)
+})

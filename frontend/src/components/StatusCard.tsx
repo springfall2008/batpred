@@ -17,12 +17,10 @@ type StatusCardProps = {
 
   active: boolean
   readOnly: boolean
-  debugEnabled: boolean
 
   onModeChange: (value: string) => void
   onActiveChange: (value: boolean) => void
   onReadOnlyChange: (value: boolean) => void
-  onDebugChange: (value: boolean) => void
   onUpdate: () => void
 }
 
@@ -82,11 +80,9 @@ function StatusCard({
   configOk,
   active,
   readOnly,
-  debugEnabled,
   onModeChange,
   onActiveChange,
   onReadOnlyChange,
-  onDebugChange,
   onUpdate
 }: StatusCardProps) {
   const statusHealth = getStatusHealth(status)
@@ -208,26 +204,6 @@ function StatusCard({
           </label>
         </div>
 
-        {/* Debug output */}
-        <div className="status-control-row">
-          <div className="status-control-text">
-            <span className="status-control-label">Debug</span>
-
-            <span className="status-control-description">
-              {debugEnabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-
-          <label className="toggle-switch">
-            <input
-              type="checkbox"
-              aria-label="Debug"
-              checked={debugEnabled}
-              onChange={(event) => onDebugChange(event.target.checked)}
-            />
-            <span className="toggle-slider" />
-          </label>
-        </div>
       </div>
     </section>
   )
