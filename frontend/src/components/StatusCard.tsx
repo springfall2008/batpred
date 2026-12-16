@@ -1,6 +1,8 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faCircleArrowUp } from '@fortawesome/free-solid-svg-icons'
 
+import { formatUptime } from '../utils/metrics'
+
 import './StatusCard.css'
 
 type StatusCardProps = {
@@ -12,6 +14,8 @@ type StatusCardProps = {
   updating: boolean
 
   lastUpdated: string | null
+  lastStarted: string | null
+  now: number
 
   configOk: boolean
 
@@ -77,6 +81,8 @@ function StatusCard({
   updateAvailable,
   updating,
   lastUpdated,
+  lastStarted,
+  now,
   configOk,
   active,
   readOnly,
@@ -146,15 +152,6 @@ function StatusCard({
           </select>
         </div>
 
-        {/* Config health */}
-        <div className="status-card-detail">
-          <span>Config</span>
-
-          <strong className={configOk ? 'config-ok' : 'config-error'}>
-            {configOk ? 'OK' : 'Error'}
-          </strong>
-        </div>
-
         {/* Last update */}
         <div className="status-card-detail">
           <span>Plan generated</span>
@@ -162,6 +159,12 @@ function StatusCard({
           <strong>{formatTimeAgo(lastUpdated)}</strong>
         </div>
 
+        {/* Time since Predbat last started */}
+        <div className="status-card-detail">
+          <span>Uptime</span>
+
+          <strong>{formatUptime(lastStarted, new Date(now))}</strong>
+        </div>
       </div>
 
       {/* Interactive controls */}
@@ -204,6 +207,14 @@ function StatusCard({
           </label>
         </div>
 
+        {/* Config health */}
+        <div className="status-control-row">
+          <div className="status-control-text">
+            <span className="status-control-label">Config</span>
+
+            <span className={`status-control-description${configOk ? '' : ' is-error'}`}>{configOk ? 'OK' : 'Error'}</span>
+          </div>
+        </div>
       </div>
     </section>
   )

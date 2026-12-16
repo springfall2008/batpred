@@ -193,6 +193,11 @@
   color: var(--color-text-muted);
 }
 
+.status-control-description.is-error {
+  color: var(--color-danger);
+  font-weight: 700;
+}
+
 .status-card-select {
   min-height: 32px;
   width: 100%;

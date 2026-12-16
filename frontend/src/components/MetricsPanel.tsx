@@ -3,22 +3,9 @@ import { useEffect, useState } from 'react'
 import type { DashboardMetrics } from '../types/metrics'
 import { formatMajorCurrency } from '../utils/currency'
 import MetricsCharts from './MetricsCharts'
-import { formatMetricAge, metricVersion, sumMetricValues } from '../utils/metrics'
+import { formatMetricAge, formatUptime, metricVersion, sumMetricValues } from '../utils/metrics'
 
 import './MetricsPanel.css'
-
-function formatUptime(value: string | null, currentTime: Date | null) {
-  if (!value || !currentTime) return 'Unknown'
-
-  const minutes = Math.max(0, Math.floor((currentTime.getTime() - new Date(value).getTime()) / 60000))
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  const mins = minutes % 60
-
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  return `${mins}m`
-}
 
 function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone?: 'good' | 'warning' | 'bad' }) {
   return (
