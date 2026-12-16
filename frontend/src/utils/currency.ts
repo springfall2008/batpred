@@ -21,8 +21,10 @@ export function resolveCurrencySymbols(symbols: CurrencySymbols): ResolvedCurren
 
 /** Format a value already expressed in the configured major currency unit. */
 export function formatMajorCurrency(value: number, symbol: string): string {
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
+  const amount = Math.abs(value).toFixed(2)
+  // Sign from the rounded figure, so a value that shows as 0.00 never prints "-0.00".
+  const sign = value < 0 && Number(amount) !== 0 ? '-' : ''
+  return `${sign}${symbol}${amount}`
 }
 
 /** Format an electricity rate using Predbat's configured minor currency unit. */
