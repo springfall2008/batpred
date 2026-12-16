@@ -7189,9 +7189,6 @@ class Plan:
             end = min(window["end"], ready_minutes)
             price = window["average"]
 
-            length = 0
-            kwh = 0
-
             # Stop once we have enough charge, allow small margin for rounding
             if (car_soc + 0.1) >= self.car_charging_limit[car_n]:
                 break
