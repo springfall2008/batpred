@@ -1932,6 +1932,12 @@ class Fetch:
             self.rate_scan(import_rates, print=True)
         else:
             self.rate_import_no_io = {}
+            # Only rate_scan() sets these, so without this a lost rate source (e.g. a component's sensor gone after an
+            # HA restart) keeps the last tariff's stats and plan_once()'s "all zero" guard never fires, while every
+            # import minute is priced at 0 and the plan exports the battery (#6813). Back to their startup values.
+            self.rate_min = self.rate_max = self.rate_average = 0
+            self.rate_min_minute = self.rate_max_minute = 0
+            self.rate_import_tariff_max = 0
             self.log("Warning: No import rate data provided")
             self.record_status(message="Error: No import rate data provided", had_errors=True)
         # Atomic publish: readers (e.g. async components) never see a half-built or transiently-empty rate_import during rebuild.
