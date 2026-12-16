@@ -2205,8 +2205,8 @@ class Output:
             if import_rate_adjust_type == "saving" or export_rate_adjust_type == "saving":
                 json_row["rate_event_type"] = plan_rate_event_type(self, minute_start)
             # Add adjusted rates (always included for client-side debug toggle)
-            json_row["import_rate_adjusted"] = dp2(rate_value_import / self.battery_loss / self.inverter_loss + self.metric_battery_cycle)
-            json_row["export_rate_adjusted"] = dp2(rate_value_export * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle)
+            json_row["import_rate_adjusted"] = dp2(self.loss_adjusted_import_rate(rate_value_import))
+            json_row["export_rate_adjusted"] = dp2(self.loss_adjusted_export_rate(rate_value_export))
             json_row["state"] = raw_state
             json_row["state_target"] = raw_state_target
             json_row["state_override"] = raw_state_override
@@ -4932,6 +4932,7 @@ class Output:
         opts += "calculate_export_oncharge({}), ".format(self.calculate_export_oncharge)
         opts += "calculate_export_on_pv({}), ".format(self.calculate_export_on_pv)
         opts += "set_export_freeze_only({}), ".format(self.set_export_freeze_only)
+        opts += "set_export_block_cheap_import({}), ".format(self.set_export_block_cheap_import)
         opts += "set_charge_freeze_only({}), ".format(self.set_charge_freeze_only)
         opts += "set_discharge_during_charge({}), ".format(self.set_discharge_during_charge)
         opts += "combine_charge_slots({}), ".format(self.combine_charge_slots)

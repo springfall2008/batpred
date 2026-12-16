@@ -7315,10 +7315,13 @@ class Plan:
 
     def exports_in_blocked_slot(self, export_windows, export_limits):
         """
-        Whether any export these windows plan, from now on, falls in a minute set_export_block_cheap_import
-        blocked (export_blocked_minutes, from export_rates_without_cheap_import()). An idle window plans nothing.
+        Whether a previous plan must be replaced because an export it plans, from now on, falls in a minute
+        set_export_block_cheap_import blocked (export_blocked_minutes, from export_rates_without_cheap_import()).
+        An idle window plans nothing. Only when Predbat plans the export windows itself: otherwise the plan
+        starts from the inverter's own export windows, which the switch does not filter, so a new plan would
+        hold the same export and replacing the old one on every cycle would only defeat metric_min_improvement_plan.
         """
-        if not self.export_blocked_minutes:
+        if not self.export_blocked_minutes or not (self.calculate_best_export and self.set_export_window):
             return False
         for window, limit in zip(export_windows, export_limits):
             if export_mode_of(limit) == EXPORT_MODE_IDLE:
