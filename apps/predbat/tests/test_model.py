@@ -2343,6 +2343,38 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     # pv_ac_limit must NOT apply to hybrid inverters (PV is DC-coupled, clipping handled by inverter_limit)
     failed |= simple_scenario("pv_ac_limit_hybrid_ignored", my_predbat, 0, 2.0, assert_final_metric=-export_rate * 24, assert_final_soc=24, with_battery=True, hybrid=True, pv_ac_limit=1.5, assert_clipped=0)
 
+    # Site import limit (#5490): the battery charges only with the grid import left after the house and car
+    failed |= simple_scenario("site_import_limit_none", my_predbat, 0, 0, assert_final_metric=import_rate * 20, assert_final_soc=20, with_battery=True, charge=20, battery_size=20)
+    failed |= simple_scenario("site_import_limit_battery", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    failed |= simple_scenario("site_import_limit_house", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 12), assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75)
+    failed |= simple_scenario("site_import_limit_house_over", my_predbat, 1.0, 0, assert_final_metric=import_rate * 24, assert_final_soc=0, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    failed |= simple_scenario("site_import_limit_car", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 6 + 6), assert_final_soc=6, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75, charge_car=0.25)
+    failed |= simple_scenario(
+        "site_import_limit_car_bypass",
+        my_predbat,
+        0.25,
+        0,
+        # A car outside the CT clamp is not costed as house import, but it still uses the site's import limit
+        assert_final_metric=import_rate * (6 + 6),
+        assert_final_soc=6,
+        with_battery=True,
+        charge=20,
+        battery_size=20,
+        site_import_limit=0.75,
+        charge_car=0.25,
+        car_energy_reported_load=False,
+    )
+    failed |= simple_scenario("site_import_limit_hybrid_pv", my_predbat, 0, 0.5, assert_final_metric=import_rate * 6, assert_final_soc=18, with_battery=True, charge=20, battery_size=20, hybrid=True, site_import_limit=0.25)
+    # A limit above everything changes nothing; one exactly at the house load leaves the battery no grid charge
+    failed |= simple_scenario("site_import_limit_not_binding", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 20), assert_final_soc=20, with_battery=True, charge=20, battery_size=20, site_import_limit=5.0)
+    failed |= simple_scenario("site_import_limit_equal_house", my_predbat, 0.5, 0, assert_final_metric=import_rate * 12, assert_final_soc=0, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    # Inverter losses: 0.5 kW of grid headroom stores 0.45 kW
+    failed |= simple_scenario("site_import_limit_inverter_loss", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=10.8, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5, inverter_loss=0.9)
+    # Discharging and exporting are never touched by an import limit
+    failed |= simple_scenario("site_import_limit_discharge", my_predbat, 0, 0, assert_final_metric=-export_rate * 10, assert_final_soc=0, with_battery=True, discharge=0, battery_soc=10, site_import_limit=0.5)
+    # Battery covering the house in ECO mode is not charging, so it is untouched too
+    failed |= simple_scenario("site_import_limit_eco_house", my_predbat, 0.5, 0, assert_final_metric=0, assert_final_soc=10 - 0.5 * 20, with_battery=True, battery_soc=10, battery_size=20, site_import_limit=0.25, end_record=20 * 60)
+
     # Low power charging must not make the plan more expensive when the charge window overlaps PV production.
     # The planner costs every charge window at the full charge rate as low power is only applied to the final
     # plan, so a throttled rate that caps how much PV reaches the battery pushes the cost above the plan.

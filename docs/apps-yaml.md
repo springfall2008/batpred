@@ -746,6 +746,7 @@ At most 10 branches are shown, any more are ignored (with a warning in the log),
 <a id="inverter_limit"></a>
 <a id="pv_ac_limit"></a>
 <a id="export_limit"></a>
+<a id="site_import_limit"></a>
 <a id="battery_export_permitted"></a>
 <a id="inverter_limit_charge-and-inverter_limit_discharge"></a>
 <a id="inverter_limit_export"></a>
