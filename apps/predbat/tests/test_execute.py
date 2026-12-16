@@ -2028,6 +2028,14 @@ def test_expected_battery_rates(my_predbat):
             return True
         return False
 
+    def check_untapered(name, inverter, expect):
+        """Compare untapered_charge_rate() for inverter against expect, reporting a mismatch."""
+        got = my_predbat.untapered_charge_rate(inverter)
+        if got != expect:
+            print("ERROR: untapered_charge_rate {}: got {} expected {}".format(name, got, expect))
+            return True
+        return False
+
     try:
         my_predbat.battery_charge_power_curve = {}
         my_predbat.battery_discharge_power_curve = {}
@@ -2052,6 +2060,14 @@ def test_expected_battery_rates(my_predbat):
         my_predbat.battery_discharge_power_curve = {percent: 0.5 for percent in range(101)}
         my_predbat.apply_rate_grids()
         failed |= check("charge/discharge curve", expected_rate_inverter(my_predbat, soc_kw=9.5), (400, 500))
+        # A curve that only falls off near full: untapered_charge_rate() takes its peak, not the value at this SoC
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.4) for percent in range(101)}
+        my_predbat.apply_rate_grids()
+        inverter = expected_rate_inverter(my_predbat, soc_kw=9.5)
+        failed |= check("SoC taper", inverter, (400, 500))
+        failed |= check_untapered("SoC taper", inverter, 1000)
+        inverter.requested_charge_w = None
+        failed |= check_untapered("unwritten rate", inverter, None)
         my_predbat.battery_charge_power_curve = {}
         my_predbat.battery_discharge_power_curve = {}
         my_predbat.apply_rate_grids()
@@ -2063,6 +2079,8 @@ def test_expected_battery_rates(my_predbat):
         inverter = expected_rate_inverter(my_predbat)
         inverter.battery_temperature = 0
         failed |= check("temperature cap", inverter, (500, 300))
+        # A cold battery's cap applies at every SoC, so it is kept in the untapered rate
+        failed |= check_untapered("temperature cap", inverter, 500)
         my_predbat.battery_temperature_charge_curve = {}
         my_predbat.battery_temperature_discharge_curve = {}
 
@@ -2143,19 +2161,21 @@ def test_control_monitor_tapered_charge_not_failing(my_predbat):
 
 def test_control_monitor_deep_taper_judges_stall_only(my_predbat):
     """
-    #6817: where the curve cuts the 1000W written to 300W, the battery's BMS sets the rate, so 70W
-    (under 25% of the curve's 300W) is not a failure - only a stalled battery (20W) is. A milder
-    cut to 800W is still judged at 25%, so 150W fails there.
+    #6817: where the curve's fall-off near full cuts the 1000W written to 300W, the battery's BMS
+    sets the rate, so 70W (under 25% of the curve's 300W) is not a failure - only a stalled battery
+    (20W) is. A milder cut to 800W is still judged at 25%, so 150W fails there, and so does 70W
+    on a cold battery capped to 300W at every SoC: that cap is the temperature, not the taper.
     """
     saved_monitor = my_predbat.control_monitor
     saved_inverters = my_predbat.inverters
     saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
     failed = False
 
-    def run_slot(power):
-        """Charge one inverter near full at power W for a slot past grace, returning the count the monitor reached."""
-        inverter = expected_rate_inverter(my_predbat, soc_kw=9.5)
+    def run_slot(power, soc_kw=9.5, temperature=20):
+        """Charge one inverter (near full by default) at power W for a slot past grace, returning the count the monitor reached."""
+        inverter = expected_rate_inverter(my_predbat, soc_kw=soc_kw)
         inverter.battery_power = power
+        inverter.battery_temperature = temperature
         my_predbat.inverters = [inverter]
         my_predbat.control_monitor = ControlMonitor()
         my_predbat.control_monitor.set_expectation(0, MODE_CHARGING, 0, 10**10, 100.0, 0)
@@ -2167,18 +2187,27 @@ def test_control_monitor_deep_taper_judges_stall_only(my_predbat):
         my_predbat.soc_max = 10.0
         my_predbat.battery_rate_max_charge = 1000 / MINUTE_WATT
         my_predbat.battery_rate_max_discharge = 1000 / MINUTE_WATT
-        my_predbat.battery_charge_power_curve = {percent: 0.3 for percent in range(101)}
+        my_predbat.battery_temperature_charge_curve = {}
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.3) for percent in range(101)}
         my_predbat.apply_rate_grids()
         for power, expect, what in ((-70, 0, "charging at 70W in the taper"), (-20, 1, "stalled at 20W in the taper")):
             total = run_slot(power)
             if total != expect:
                 print("ERROR: {} counted {} failures, expected {}".format(what, total, expect))
                 failed = True
-        my_predbat.battery_charge_power_curve = {percent: 0.8 for percent in range(101)}
+        my_predbat.battery_charge_power_curve = {percent: (1.0 if percent < 90 else 0.8) for percent in range(101)}
         my_predbat.apply_rate_grids()
         total = run_slot(-150)
         if total != 1:
             print("ERROR: 150W against a mild 800W cap counted {} failures, expected 1".format(total))
+            failed = True
+        # Cold: 0C allows 0.03C on a 10kWh battery = 300W at every SoC, so half-full is not in the taper
+        my_predbat.battery_charge_power_curve = {}
+        my_predbat.battery_temperature_charge_curve = {0: 0.03}
+        my_predbat.apply_rate_grids()
+        total = run_slot(-70, soc_kw=5.0, temperature=0)
+        if total != 1:
+            print("ERROR: 70W against a cold battery's 300W cap at half full counted {} failures, expected 1".format(total))
             failed = True
     finally:
         my_predbat.control_monitor = saved_monitor

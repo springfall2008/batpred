@@ -42,7 +42,7 @@ from const import (
     RESERVE_HOLD_MARGIN_PERCENT,
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
-from battery_rate_grid import rate_grid_curve
+from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
@@ -677,6 +677,30 @@ class Execute:
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
 
+    def untapered_charge_rate(self, inverter):
+        """
+        The charge power, in W, this inverter's battery could take now were it not for the charge curve's fall-off with SoC.
+
+        expected_battery_rates() caps the written rate by the charge curve at this SoC and temperature; this caps it by
+        the same curve's peak at this temperature instead, so a cold battery's cap is kept but the taper as it fills is
+        not. The control-failure monitor compares the two to tell a charge deep in the SoC taper, where the curve is only
+        an estimate, from one a cold battery caps at every SoC (#6817).
+
+        Args:
+            inverter: the Inverter, with requested_charge_w as last written
+
+        Returns:
+            The written charge rate capped by the curve's peak, or None where no rate was written
+        """
+        charge_w = inverter.requested_charge_w
+        if charge_w is None:
+            return None
+        charge_curve = rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge)
+        # Every SoC at the curve's peak; the rated rate and absolute temperature cap that follow are kept as they are
+        peak_curve = (max(charge_curve[:COLUMNS]),) * COLUMNS + tuple(charge_curve[COLUMNS:])
+        curve_w = MINUTE_WATT * get_charge_rate_curve(inverter.soc_kw, charge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_charge, peak_curve, 0)
+        return int(round(min(charge_w, curve_w)))
+
     def observe_control_failures(self, now=None):
         """
         Judge each inverter's fresh reading against what it was last told to do.
@@ -704,8 +728,8 @@ class Execute:
             if inverter.id not in monitor.tracking or not getattr(inverter, "battery_power_valid", True):
                 continue
             charge_w, discharge_w = self.expected_battery_rates(inverter)
-            # The rate written as well as the curve-capped one, so a charge in the battery's taper is judged on whether it charges at all (#6817)
-            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, written_charge_w=getattr(inverter, "requested_charge_w", None))
+            # The rate at the curve's peak as well as at this SoC, so a charge deep in the battery's SoC taper is judged on whether it charges at all (#6817)
+            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, untapered_charge_w=self.untapered_charge_rate(inverter))
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 
