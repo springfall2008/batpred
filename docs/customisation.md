@@ -607,6 +607,16 @@ Note that if both this and **switch.predbat_set_charge_freeze** are turned Off, 
 **switch.predbat_set_export_freeze_only** (_expert mode_) When turned On forced export is prevented, but export freeze can be used (if enabled) to export excess solar rather than charging the battery.
 This is useful with tariffs that pay you for solar exports but don't allow forced export (brown energy).  Off by default.
 
+**switch.predbat_set_export_block_cheap_import** (_expert mode_) When turned On Predbat won't plan an export (forced or freeze) in any slot where buying at that slot's import rate
+and selling at its export rate would make a profit after losses, for example a 7p Intelligent Octopus slot against a 15p export rate.
+Selling the battery in such a slot while the same slot sells you energy back cheaper is the kind of cycling some export tariffs don't intend.
+The check is made slot by slot against that slot's own prices, so an export in a dearer slot just before a cheap one is not blocked.
+The comparison uses the loss-adjusted rates shown in brackets in the plan's debug view: import / battery loss / inverter loss + **metric_battery_cycle**
+against export x battery discharge loss x inverter loss - **metric_battery_cycle**, so a slot where import is only a little cheaper than export is not blocked.
+Exporting energy charged overnight into a peak, where import costs more than export pays, is still allowed, and surplus solar is still exported once the battery is full.
+Manual export slots are not affected. The blocked periods are logged as "Export blocked where import is cheaper than export after losses". Off by default.
+The switch only has an effect in the 'Control charge & discharge' mode, the one where Predbat plans export windows itself; export windows set on the inverter by other means are not filtered.
+
 If you have **switch.predbat_inverter_hybrid** set to Off then if **switch.predbat_inverter_soc_reset** (_expert mode_) is set to On then the
 target SoC % will be reset to 100% outside of a charge window. This may be required for the AIO inverter to ensure it charges from solar. The default for
 this switch is On but it can be disabled in expert mode if need be.

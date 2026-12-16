@@ -2904,6 +2904,9 @@ class Plan:
                 # clip and prune decisions, while its pre-clip snapshot can tie with the new plan's - so comparing
                 # would keep the old decisions in force. Always replace it.
                 self.log("Previous plan was made by Predbat {}, now running {} - using new plan".format(self.plan_made_by_version or "(unknown version)", self.running_version))
+            elif charge_window_best_prev is not None and not debug_mode and self.exports_in_blocked_slot(export_window_best_prev, export_limits_best_prev):
+                # The new plan was built without these slots, so keeping the old one would export where it is now blocked (#3325)
+                self.log("Previous plan exports where import is cheaper than export after losses - using new plan")
             elif charge_window_best_prev is not None and not debug_mode:
                 # Score the plans as optimised rather than as clipped - see plan_scoring_pair()
                 score_new, score_prev = self.plan_scoring_pair(
@@ -7309,6 +7312,24 @@ class Plan:
         if total_kwh > 0.0001:
             return dp2(total_cost / total_kwh)
         return None
+
+    def exports_in_blocked_slot(self, export_windows, export_limits):
+        """
+        Whether a previous plan must be replaced because an export it plans, from now on, falls in a minute
+        set_export_block_cheap_import blocked (export_blocked_minutes, from export_rates_without_cheap_import()).
+        An idle window plans nothing. Only when Predbat plans the export windows itself: otherwise the plan
+        starts from the inverter's own export windows, which the switch does not filter, so a new plan would
+        hold the same export and replacing the old one on every cycle would only defeat metric_min_improvement_plan.
+        """
+        if not self.export_blocked_minutes or not (self.calculate_best_export and self.set_export_window):
+            return False
+        for window, limit in zip(export_windows, export_limits):
+            if export_mode_of(limit) == EXPORT_MODE_IDLE:
+                continue
+            for minute in range(max(window["start"], self.minutes_now), window["end"]):
+                if minute in self.export_blocked_minutes:
+                    return True
+        return False
 
     def export_freeze_over_car(self, window_start, window_end):
         """
