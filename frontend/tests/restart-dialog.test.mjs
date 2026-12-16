@@ -72,3 +72,33 @@ test('System menu offers Restart Predbat as a button, not a link', () => {
   assert.ok(nodes(restart).some(node => node.props?.children === 'Restart Predbat'))
   assert.ok(!nodes(tree).some(node => node.type === 'a' && node.props?.href === '#restart'))
 })
+
+test('a failed restart keeps Restart available so it can be retried, and success offers Close', async () => {
+  let states = [], cursor = 0
+  const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
+  let outcome = Promise.reject(new Error('boom'))
+  outcome.catch(() => {})
+  const stubs = { react, './Modal': { __esModule: true, default: Modal }, '../utils/restart': { requestRestart: () => outcome } }
+  const Dialog = load('../src/components/RestartDialog.tsx', stubs).default
+  const render = () => { cursor = 0; return renderToStaticMarkup(React.createElement(() => Dialog({ onClose() {} }))) }
+  const click = async label => {
+    cursor = 0
+    const tree = Dialog({ onClose() {} })
+    const buttons = [tree.props.footer].flat(Infinity).flatMap(node => node?.type === React.Fragment ? [node.props.children].flat() : [node])
+    await buttons.find(button => button.props.children === label).props.onClick()
+  }
+
+  await click('Restart')
+  let html = render()
+  // The error comes from this realm, not the vm one, so instanceof Error is false there and the generic text shows
+  assert.match(html, /role="alert"[^>]*>Restart failed/)
+  assert.match(html, />Restart<\/button>/)
+  assert.doesNotMatch(html, />Close<\/button>/)
+
+  outcome = Promise.resolve('Restart initiated. Predbat will restart shortly.')
+  await click('Restart')
+  html = render()
+  assert.match(html, /role="status"[^>]*>Restart initiated/)
+  assert.match(html, />Close<\/button>/)
+  assert.doesNotMatch(html, />Restart<\/button>/)
+})
