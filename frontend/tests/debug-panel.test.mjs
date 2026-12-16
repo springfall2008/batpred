@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 const module = { exports: {} }
 vm.runInNewContext(compiled, {
   module, exports: module.exports,
-  require(specifier) { return specifier.endsWith('.css') ? {} : require(specifier) }
+  require(specifier) { return specifier.endsWith('.css') || specifier === '../utils/restart' ? {} : require(specifier) }
 })
 
 test('debug history downloads recent snapshots from the registered backend route', () => {

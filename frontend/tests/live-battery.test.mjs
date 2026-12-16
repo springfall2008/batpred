@@ -21,6 +21,7 @@ function load(path) {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
+      if (specifier === './RestartDialog') return { default: () => null }
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === 'react') return { ...React, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       return require(specifier)

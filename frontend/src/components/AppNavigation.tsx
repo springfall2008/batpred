@@ -27,6 +27,7 @@ import {
   faList,
   faMicrochip,
   faPuzzlePiece,
+  faRotateRight,
   faRightLeft,
   faScroll,
   faSitemap,
@@ -50,6 +51,7 @@ import batLogoLight from '../assets/bat_logo_light.png'
 import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
+import RestartDialog from './RestartDialog'
 import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
 
 type AppNavigationProps = {
@@ -73,6 +75,8 @@ type NavigationItem = {
   href: string
   icon: IconDefinition
   external?: boolean
+  // Opens the restart confirmation instead of navigating; href then only keys the item.
+  action?: 'restart'
 }
 
 type NavigationGroup = {
@@ -194,7 +198,8 @@ const navigationGroups: NavigationGroup[] = [
         label: 'Docs',
         href: './docs',
         icon: faBookOpen
-      }
+      },
+      { label: 'Restart Predbat', href: '#restart', icon: faRotateRight, action: 'restart' }
     ]
   },
 
@@ -282,6 +287,7 @@ export default function AppNavigation({
   const [mobileOpen, setMobileOpen] = useState(false)
 
   const [batFlying, setBatFlying] = useState(false)
+  const [restartOpen, setRestartOpen] = useState(false)
 
   function flyBat() {
     /*
@@ -523,6 +529,29 @@ export default function AppNavigation({
                 {group.items.filter((item) => item.label !== 'Chat' || chatEnabled).map((item) => {
                   const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`) || item.href === currentPluginHref
 
+                  if (item.action === 'restart') {
+                    return (
+                      <button
+                        key={item.href}
+                        type="button"
+                        className="navigation-item navigation-item-button"
+                        title={collapsed && layout === 'side' ? item.label : undefined}
+                        onClick={(event) => {
+                          // A link closes the top-bar dropdown by leaving the page; this button has to close it itself.
+                          if (layout === 'horizontal' && !mobileOpen) event.currentTarget.closest('details')?.removeAttribute('open')
+                          setMobileOpen(false)
+                          setRestartOpen(true)
+                        }}
+                      >
+                        <span className="navigation-item-icon">
+                          <FontAwesomeIcon icon={item.icon} />
+                        </span>
+
+                        <span className="navigation-item-label">{item.label}</span>
+                      </button>
+                    )
+                  }
+
                   return (
                     <a
                       key={item.href}
@@ -587,6 +616,8 @@ export default function AppNavigation({
           )}
         </footer>
       </aside>
+
+      {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}
 
       {batFlying && (
         <div className="predbat-flying-bat" aria-hidden="true">
