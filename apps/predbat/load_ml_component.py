@@ -362,31 +362,12 @@ class LoadMLComponent(ComponentBase):
             # Subtract iBoost/diverter energy as the standard load forecast does (get_filtered_load_window),
             # whether or not Predbat controls the diverter. Done before the car step so the car threshold test
             # judges diverter-free load, the same order as the standard path.
+            iboost_energy = {}
             if self.iboost_subtract_active():
                 iboost_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "iboost_energy_today", required_unit="kWh", pad=False)
                 if iboost_energy:
                     self.log("ML Component: Applying iBoost energy subtraction")
                     load_minutes = self.iboost_subtraction(load_minutes, iboost_energy, step=PREDICT_STEP)
-
-            # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
-            # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
-            # Fetch warns about a badly formed setting, so it is read quietly here
-            exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
-            # A sensor also subtracted below as car or iBoost energy is left to that, so it is removed once (Fetch logs it)
-            exclude_entities, _ = load_exclude_split(
-                exclude_entities,
-                self.get_arg("car_charging_energy", None, indirect=False) if self.get_arg("car_charging_hold", True) and self.get_arg("car_energy_reported_load", True) else None,
-                self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_subtract_active() else None,
-            )
-            if exclude_entities:
-                # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
-                # in the summed series that would read as one interval's worth of excluded energy
-                exclude_energy = self.base.minute_data_import_export(int(days_to_fetch), self.now_utc, exclude_entities, required_unit="kWh")
-                if exclude_energy:
-                    if exclude_entities != self.load_exclude_logged:
-                        self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
-                        self.load_exclude_logged = exclude_entities
-                    load_minutes = self.iboost_subtraction(load_minutes, exclude_energy, step=PREDICT_STEP)
 
             # Re-read car charging settings dynamically so switch changes are picked up without a restart.
             # Note: car_charging_from_battery does not affect EV subtraction from load history; it only controls
@@ -402,6 +383,27 @@ class LoadMLComponent(ComponentBase):
             car_charging_energy = {}
             if self.get_arg("car_charging_energy", default=None, indirect=False):
                 car_charging_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", pad=False)
+
+            # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
+            # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
+            # Fetch warns about a badly formed setting, so it is read quietly here
+            exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+            # A sensor also subtracted as car or iBoost energy is left to that, so it is removed once (Fetch logs it).
+            # Decided on the history actually loaded: a car or iBoost list with none is not subtracted, so must not take the sensor
+            exclude_entities, _ = load_exclude_split(
+                exclude_entities,
+                self.get_arg("car_charging_energy", None, indirect=False) if car_charging_hold and car_charging_energy else None,
+                self.get_arg("iboost_energy_today", None, indirect=False) if iboost_energy else None,
+            )
+            if exclude_entities:
+                # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
+                # in the summed series that would read as one interval's worth of excluded energy
+                exclude_energy = self.base.minute_data_import_export(int(days_to_fetch), self.now_utc, exclude_entities, required_unit="kWh")
+                if exclude_energy:
+                    if exclude_entities != self.load_exclude_logged:
+                        self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
+                        self.load_exclude_logged = exclude_entities
+                    load_minutes = self.iboost_subtraction(load_minutes, exclude_energy, step=PREDICT_STEP)
 
             max_minute = max(load_minutes.keys()) if load_minutes else 0
             max_minute = (max_minute // 5) * 5  # Align to 5-minute intervals

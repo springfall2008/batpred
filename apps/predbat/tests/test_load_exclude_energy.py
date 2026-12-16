@@ -146,6 +146,7 @@ def _fetch_history(my_predbat, failed):
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session", "sensor.ashp_energy_today"]
     my_predbat.load_exclude_warned = set()
     my_predbat.car_charging_hold = True
+    my_predbat.car_charging_energy = _cumulative_history(my_predbat, 0.01)
     with patch.object(my_predbat, "log", side_effect=logs.append), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
         my_predbat.load_excluded_energy(my_predbat.now_utc)
@@ -153,12 +154,21 @@ def _fetch_history(my_predbat, failed):
     failed = _check(failed, len(twice) == 1, "a sensor listed in both should be logged once, got {}".format(logs))
     failed = _check(failed, "sensor.ashp_energy_today" not in fetched and "sensor.mixergy_energy" in fetched, "it should be left to car_charging_energy, got fetches {}".format(fetched))
 
+    # Car hold on but no car history loaded: get_filtered_load_window() subtracts no car energy, so load_exclude_energy keeps it
+    fetched.clear()
+    my_predbat.car_charging_energy = {}
+    with patch.object(my_predbat, "log"), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
+        my_predbat.load_excluded_energy(my_predbat.now_utc)
+    failed = _check(failed, "sensor.ashp_energy_today" in fetched, "with no car history it should be removed through load_exclude_energy, got fetches {}".format(fetched))
+
     # With car_charging_hold off the car list is not subtracted, so load_exclude_energy keeps it
     fetched.clear()
+    my_predbat.car_charging_energy = _cumulative_history(my_predbat, 0.01)
     my_predbat.car_charging_hold = False
     with patch.object(my_predbat, "log"), patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: fetched.append(entity_id)):
         my_predbat.load_excluded_energy(my_predbat.now_utc)
     failed = _check(failed, "sensor.ashp_energy_today" in fetched, "with car_charging_hold off it should be removed through load_exclude_energy, got fetches {}".format(fetched))
+    my_predbat.car_charging_energy = {}
     my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today"}
     my_predbat.args["car_charging_energy"] = ["sensor.zappi_charge_added_session"]
     my_predbat.load_exclude_warned = set()

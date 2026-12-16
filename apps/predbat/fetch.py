@@ -5570,14 +5570,16 @@ class Fetch:
 
         A sensor also in car_charging_energy or iboost_energy_today, while that is subtracted too, is left to it, so it is
         removed once rather than twice - a mistake easily made while moving a load across - and that is logged once.
+        "Subtracted" is decided as get_filtered_load_window() decides it, on the history loaded (so this runs after
+        load_car_energy() and the iBoost fetch): a list with no history removes nothing, so the sensor stays here.
         """
         entities = self.load_exclude_entities()
         if not entities:
             return {}
         entities, twice = load_exclude_split(
             entities,
-            self.get_arg("car_charging_energy", None, indirect=False) if self.car_charging_hold else None,
-            self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_energy_subtract else None,
+            self.get_arg("car_charging_energy", None, indirect=False) if self.car_charging_hold and self.car_charging_energy else None,
+            self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_energy_subtract and self.iboost_energy_today else None,
         )
         if twice:
             self.load_exclude_warn(

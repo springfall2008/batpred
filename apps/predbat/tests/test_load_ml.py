@@ -2884,13 +2884,22 @@ def _test_component_fetch_load_data():
 
         mock_base.get_arg = mock_get_arg
         mock_base.minute_data_load = MagicMock(return_value=({minute: 289.0 - minute / 5 for minute in range(0, 1446, 5)}, 1.0))
-        mock_base.minute_data_import_export = MagicMock(return_value={})
+        iboost_history = {minute: 10.0 - minute / 1000 for minute in range(0, 1446)}
+        mock_base.minute_data_import_export = MagicMock(side_effect=lambda days, now_utc, key, **kwargs: dict(iboost_history) if key == "iboost_energy_today" else {})
         mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
         component = LoadMLComponent(mock_base, load_ml_enable=True)
         await component._fetch_load_data()
         exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
         assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today"], f"Expected only the heat pump fetched for the exclusion, got {exclude_calls}"
         print("    ✓ load_exclude_energy leaves a sensor already subtracted as iBoost to that")
+
+        # iBoost has no history, so subtracts nothing: the shared sensor must stay with load_exclude_energy
+        iboost_history = {}
+        mock_base.minute_data_import_export.reset_mock()
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"With no iBoost history both should be fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ a shared sensor stays with load_exclude_energy when iBoost has no history")
 
     # Test: the car threshold heuristic judges diverter-free load, as get_filtered_load_window does
     async def test_iboost_before_car_threshold():
