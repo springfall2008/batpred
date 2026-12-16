@@ -689,6 +689,10 @@ This means the SoC shown in the 'Yesterday without Predbat' plan view can differ
 On tariffs such as Intelligent Octopus Go where Predbat charges to a lower target than 100%, the 'without Predbat' simulation may show a higher starting SoC than reality,
 because without Predbat the baseline assumes charging to 100% in the cheapest window each night.
 
+## Power Down/Saving Session data
+
+- predbat.octopus_event_baseline - Calculated [Octopus event baseline energy](energy-rates.md#predbats-power-down-baseline) for future events
+
 ## Marginal energy cost data
 
 After each plan calculation Predbat runs a set of what-if simulations to determine the marginal cost (in pence per kWh) of consuming extra electricity at different

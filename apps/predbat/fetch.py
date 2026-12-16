@@ -1870,6 +1870,8 @@ class Fetch:
         self.axle_sessions = fetch_axle_sessions(self)
         # Fetch octopus saving sessions and free sessions
         self.octopus_free_slots, self.octopus_saving_slots = self.fetch_octopus_sessions(self.axle_sessions)
+        # Record the saving session baseline history and publish upcoming sessions' baselines (#2090)
+        self.update_saving_session_baseline()
 
         # Standing charge
         self.metric_standing_charge = self.get_arg("metric_standing_charge", 0.0) * 100.0
@@ -1914,7 +1916,10 @@ class Fetch:
             # the tariff before any saving/free/Axle session - a one-off free hour tomorrow is not what refilling
             # the battery costs
             self.rate_min_forward = self.rate_min_forward_calc(import_rates)
-            self.load_saving_slot(self.octopus_saving_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            self.load_saving_slot(self.saving_slots_priced(), import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            # A joined session planned without its rate (#2090) still has the household cutting its usage, so both plans
+            # choose_saving_session_plan() compares assume the same load
+            self.load_saving_slot(self.saving_slots_unpriced(), import_rates, export=False, scale_only=True)
             self.load_free_slot(self.octopus_free_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             load_axle_slot(self, self.axle_sessions, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             # Snapshot which minutes a saving/free/Axle session tagged "saving" here, before
@@ -1958,7 +1963,7 @@ class Fetch:
             self.rate_export_pre_saving = export_rates.copy()
             # For export tariff only load the saving session if enabled
             if self.rate_export_max > 0:
-                self.load_saving_slot(self.octopus_saving_slots, export_rates, export=True, rate_replicate=self.rate_export_replicated)
+                self.load_saving_slot(self.saving_slots_priced(), export_rates, export=True, rate_replicate=self.rate_export_replicated)
             load_axle_slot(self, self.axle_sessions, export_rates, export=True, rate_replicate=self.rate_export_replicated)
             # See the import block's equivalent comment above (GH#5050).
             self.rate_export_saving_minutes = {minute for minute, tag in self.rate_export_replicated.items() if tag == "saving"}
@@ -2033,7 +2038,15 @@ class Fetch:
 
         # Work out cost today
         if self.import_today:
-            self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            # Today's saving sessions are costed at the reward actually earned when planning against the baseline (#2090)
+            rate_import_display, rate_export_display = self.saving_display_rates(self.import_kwh_time_best, self.export_kwh_time_best)
+            rates = (self.rate_import, self.rate_export)
+            if rate_import_display is not None:
+                self.rate_import, self.rate_export = rate_import_display, rate_export_display
+            try:
+                self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            finally:
+                self.rate_import, self.rate_export = rates
 
         if self.load_minutes and not self.load_forecast_only and not self.load_forecast_history:
             # Apply modal filter to historical data. Skipped for days_previous_auto: the weighted-bucket
