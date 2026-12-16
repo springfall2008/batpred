@@ -856,6 +856,74 @@ def run_embedding_lifecycle_tests(my_predbat):
     return failed
 
 
+def _scenario_plan_once_rescales_pv_before_reading_inputs(my_predbat):
+    """The first plan after each live scale change reads all three newly published bands."""
+    from fetch import Fetch
+    from tests.test_infra import run_async
+    from tests.test_solcast import TestSolarAPI
+
+    test_api = TestSolarAPI()
+    base, solar = test_api.mock_base, test_api.solar
+    entity = "sensor.predbat_pv_forecast_raw"
+    bands = {"pv_estimate": 1.2, "pv_estimate10": 0.6, "pv_estimate90": 1.8}
+    slots = [dict(bands, period_start="2025-06-15T13:{}:00+0000".format(minute)) for minute in ("00", "30")]
+    slots.append(dict.fromkeys(bands, 0.0) | {"period_start": "2025-06-15T14:00:00+0000"})
+    solar.pv_forecast_today = "sensor.test_solar"
+    test_api.set_mock_ha_state("sensor.test_solar", {"state": "1.2", "detailedForecast": slots})
+    base.set_arg("metric_pv_calibration_enable", False)
+
+    def publish_to_state_cache(entity_id, state, attributes, app=None):
+        """Mirror the production dashboard's synchronous state update."""
+        test_api.set_mock_ha_state(entity_id, {"state": state, **attributes})
+
+    planner_inputs = []
+
+    def read_planner_inputs():
+        """Capture the minute forecasts at the planner's normal input read."""
+        minute = 13 * 60 + 5
+        planner_inputs.append(tuple(series.get(minute, 0.0) for series in Fetch.fetch_pv_forecast(base)))
+        return False
+
+    failed = 0
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(base, "dashboard_item", side_effect=publish_to_state_cache))
+            run_async(solar.fetch_pv_forecast())
+            stacked_components = SimpleNamespace(get_component=lambda name: solar if name == "solar" else None)
+            stack.enter_context(patch.object(my_predbat, "components", stacked_components))
+            stack.enter_context(patch.object(my_predbat, "pv_scaling", 1.0, create=True))
+            mocks = _patch_pipeline(my_predbat, stack)
+            mocks["fetch_sensor_data"].side_effect = read_planner_inputs
+            provider_read = stack.enter_context(patch.object(solar, "fetch_pv_datapoints", side_effect=AssertionError("rescaling queried the provider")))
+            for scale, expected in ((0.0, (0.0, 0.0, 0.0)), (1.0, (0.02, 0.01, 0.03)), (1.0, (0.02, 0.01, 0.03))):
+                scale_changed = my_predbat.pv_scaling != scale
+                my_predbat.pv_scaling = scale
+                base.set_arg("pv_scaling", scale)
+                my_predbat.plan_valid = True
+                my_predbat.plan_last_updated = my_predbat.now_utc
+                artifact = my_predbat.plan_once()
+                failed = _check(failed, planner_inputs[-1] == expected, "PV scaling {}: first plan reads {}".format(scale, expected))
+                failed = _check(failed, artifact["recomputed"] == scale_changed, "PV scaling {}: only a changed scale forces recompute".format(scale))
+            failed = _check(failed, not provider_read.called and entity in base.mock_ha_states, "PV scaling reuses the provider snapshot")
+
+            async def time_out(work, **kwargs):
+                """Simulate the component loop handover expiring before publication."""
+                work.close()
+                return False
+
+            my_predbat.pv_scaling = 0.0
+            base.set_arg("pv_scaling", 0.0)
+            mocks["execute_plan"].reset_mock()
+            stack.enter_context(patch.object(solar, "on_component_loop", side_effect=time_out))
+            stack.enter_context(patch.object(my_predbat, "_post_run_bookkeeping"))
+            result = my_predbat.update_pred(scheduled=False, scheduled_bookkeeping=False)
+            failed = _check(failed, result == {"recomputed": True, "executed": True}, "PV scaling timeout still completes the plan and execution")
+            failed = _check(failed, planner_inputs[-1] == (0.02, 0.01, 0.03) and mocks["execute_plan"].call_count == 1, "PV scaling timeout uses the last available forecast")
+    finally:
+        test_api.cleanup()
+    return failed
+
+
 def test_plan_execute_split(my_predbat):
     """Entry point registered in unit_test.py - characterises update_pred and tests plan_once/execute_once."""
     print("**** Running plan/execute split tests ****")
@@ -875,6 +943,7 @@ def test_plan_execute_split(my_predbat):
         failed += _scenario_fused_template(my_predbat)
         failed += _scenario_plan_once_recompute(my_predbat)
         failed += _scenario_plan_once_reuse(my_predbat)
+        failed += _scenario_plan_once_rescales_pv_before_reading_inputs(my_predbat)
         failed += _scenario_plan_once_publishes_rate_overrides(my_predbat)
         failed += _scenario_plan_once_unscheduled_forces(my_predbat)
         failed += _scenario_plan_once_failures(my_predbat)
