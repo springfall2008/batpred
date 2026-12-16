@@ -62,3 +62,16 @@ test('dashboard chart descriptions contain the values and units shown in each ch
   assert.match(html, /battery charge 2\.50 kW.*grid export 1\.25 kW/)
   assert.match(html, /load 9\.2 kWh.*grid export 4\.7 kWh/)
 })
+
+test('cost and saving tones follow the sign of the figure as displayed', () => {
+  const { costTone, savingTone } = loadUtilities()
+
+  assert.equal(savingTone(125), 'good')
+  assert.equal(savingTone(-125), undefined)
+  assert.equal(savingTone(0.4), undefined)
+  assert.equal(savingTone(0.5), 'good')
+  assert.equal(costTone(-125), 'good')
+  assert.equal(costTone(125), undefined)
+  assert.equal(costTone(-0.4), undefined)
+  assert.equal(costTone(Number.NaN), undefined)
+})
