@@ -162,9 +162,10 @@ class TestSolarAPI:
     We bypass ComponentBase.__init__ and set these manually.
     """
 
-    def __init__(self):
+    def __init__(self, pv_scaling=1.0):
         # Create mock base that provides all needed methods/attributes
         self.mock_base = MockBase()
+        self.mock_base.set_arg("pv_scaling", pv_scaling)
 
         # Create real SolarAPI without calling __init__ chain
         self.solar = SolarAPI.__new__(SolarAPI)
@@ -194,7 +195,7 @@ class TestSolarAPI:
             pv_forecast_tomorrow=None,
             pv_forecast_d3=None,
             pv_forecast_d4=None,
-            pv_scaling=1.0,
+            pv_scaling=pv_scaling,
             open_meteo_forecast=None,
             open_meteo_forecast_max_age=1.0,
         )
@@ -7300,6 +7301,112 @@ def test_build_discovery_round_trips_through_coordinator_and_redaction(my_predba
 # ============================================================================
 
 
+def test_fetch_pv_forecast_live_scaling(my_predbat):
+    """Reprocess unchanged data at the live scale and deliver it to the planner."""
+    from fetch import Fetch
+
+    failed = False
+    for source, initial, calibration, scales in (
+        ("ha_sensors", 1.0, False, (1.0, 0.0, 1.0, 1.0)),
+        ("solcast", 0.0, True, (0.0, 1.0, 1.0)),
+        ("open_meteo", 0.5, True, (0.5, 1.0, 1.5, 1.5)),
+        ("forecast_solar", 1.0, False, (1.0, 0.0, 1.0)),
+    ):
+        test_api = TestSolarAPI(pv_scaling=initial)
+        try:
+            base, solar = test_api.mock_base, test_api.solar
+            base.set_arg("metric_pv_calibration_enable", calibration)
+            bands = {"pv_estimate": 1.2, "pv_estimate10": 0.6, "pv_estimate90": 1.8}
+            slots = [dict(bands, period_start="2025-06-15T13:{}:00+0000".format(minute)) for minute in ("00", "30")]
+            slots.append(dict.fromkeys(bands, 0.0) | {"period_start": "2025-06-15T14:00:00+0000"})
+            if source == "solcast":
+                solar.solcast_host = "https://api.solcast.com.au"
+                solar.solcast_api_key = "test_key"
+                solar.solcast_sites = ["site123"]
+                forecasts = [dict(bands, period="PT30M", period_end=end) for end in ("2025-06-15T13:30:00.0000000Z", "2025-06-15T14:00:00.0000000Z")]
+                forecasts.append(dict.fromkeys(bands, 0.0) | {"period": "PT30M", "period_end": "2025-06-15T14:30:00.0000000Z"})
+                test_api.set_mock_response("forecasts", {"forecasts": forecasts})
+            elif source == "ha_sensors":
+                solar.pv_forecast_today = "sensor.test_solar"
+                test_api.set_mock_ha_state("sensor.test_solar", {"state": "1.2", "detailedForecast": slots})
+            elif source == "open_meteo":
+                solar.open_meteo_forecast = True
+                solar.open_meteo_ensemble_band = True
+            else:
+                solar.forecast_solar = True
+                slots = [{"period_start": slot["period_start"], "pv_estimate": slot["pv_estimate"] / 2} for slot in slots]
+
+            entity = "sensor.predbat_pv_forecast_raw"
+            previous = initial
+            with (
+                test_api.patch_now_utc_exact(),
+                patch("solcast.aiohttp.ClientSession", side_effect=lambda *args, **kwargs: test_api.mock_aiohttp_session()),
+                patch.object(solar, "download_open_meteo_data", return_value=(slots, 10.0)),
+                patch.object(solar, "download_forecast_solar_data", return_value=(slots, 10.0)),
+            ):
+                for scale in scales:
+                    base.set_arg("pv_scaling", scale)
+                    base.update_pending = False
+                    base.plan_valid = True
+                    run_async(solar.fetch_pv_forecast())
+                    published = base.dashboard_items[entity]
+                    test_api.set_mock_ha_state(entity, {"state": published["state"], **published["attributes"]})
+                    forecast = Fetch.fetch_pv_forecast(base)
+                    minute = 13 * 60 + 5
+                    if source == "forecast_solar":
+                        expected = (0.02, 0.014, 0.026)
+                    elif source == "open_meteo":
+                        expected = (0.04, 0.02, 0.06)
+                    else:
+                        expected = (0.02, 0.01, 0.03)
+                    got = tuple(series.get(minute, 0.0) for series in forecast)
+                    want = tuple(round(value * scale, 4) for value in expected)
+                    if got != want or base.update_pending != (scale != previous) or base.plan_valid != (scale == previous):
+                        print("ERROR: {} scaling {}: forecast {} expected {}, replan {}".format(source, scale, got, want, base.update_pending))
+                        failed = True
+                    previous = scale
+            if len(test_api.request_log) != (1 if source == "solcast" else 0):
+                print("ERROR: {} scaling changes caused unexpected requests {}".format(source, test_api.request_log))
+                failed = True
+        finally:
+            test_api.cleanup()
+    return failed
+
+
+def test_fetch_pv_forecast_live_scaling_keeps_calibration_evidence(my_predbat):
+    """A setting change during a fetch takes effect on the next fetch, including in the fit."""
+    test_api = TestSolarAPI(pv_scaling=0.0)
+    try:
+        base, solar = test_api.mock_base, test_api.solar
+        solar.open_meteo_forecast = True
+        solar.open_meteo_ensemble_band = True
+        solar.pv_calibration_loaded = True
+        solar.pv_calibration_next_scan = base.now_utc + timedelta(hours=1)
+        evidence = {"2025-06-{:02d}".format(day): {"slots": {780: [0.2, 0.1]}, "peak_kw": 1.2, "clipped_minutes": 0} for day in (12, 13, 14)}
+        solar.pv_calibration_evidence = evidence
+        slots = [
+            {"period_start": "2025-06-15T13:00:00+0000", "pv_estimate": 1.2, "pv_estimate10": 0.6, "pv_estimate90": 1.8},
+            {"period_start": "2025-06-15T13:30:00+0000", "pv_estimate": 0.0, "pv_estimate10": 0.0, "pv_estimate90": 0.0},
+        ]
+
+        async def change_setting_during_download():
+            base.set_arg("pv_scaling", 1.0)
+            return slots, 10.0
+
+        with patch.object(solar, "download_open_meteo_data", side_effect=change_setting_during_download):
+            run_async(solar.fetch_pv_forecast())
+            if solar.pv_calibration_model is not None or base.dashboard_items["sensor.predbat_pv_forecast_raw"]["attributes"]["forecast"] != {0: 0.0}:
+                print("ERROR: PV scaling changed mid-fetch")
+                return True
+            run_async(solar.fetch_pv_forecast())
+        if solar.pv_calibration_evidence != evidence or not solar.pv_calibration_model or solar.pv_calibration_model["raw_total"] != 0.5:
+            print("ERROR: PV calibration did not reuse stored evidence at the new scale")
+            return True
+        return False
+    finally:
+        test_api.cleanup()
+
+
 def run_solcast_tests(my_predbat):
     """
     Run all Solcast API tests.
@@ -7367,6 +7474,8 @@ def run_solcast_tests(my_predbat):
     failed |= test_fetch_pv_forecast_source_change_warning_steady_state(my_predbat)
     failed |= test_fetch_pv_forecast_open_meteo_first_transient_fallback_no_warning(my_predbat)
     failed |= test_fetch_pv_forecast_ha_sensors(my_predbat)
+    failed |= test_fetch_pv_forecast_live_scaling(my_predbat)
+    failed |= test_fetch_pv_forecast_live_scaling_keeps_calibration_evidence(my_predbat)
 
     # 15-minute resolution tests
     failed |= test_fetch_pv_forecast_ha_sensors_15min_kwh(my_predbat)
