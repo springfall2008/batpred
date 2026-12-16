@@ -805,7 +805,7 @@ Predbat does not throttle the car to make room for the battery - if the car is s
 and set **input_number.predbat_car_charging_rate** to match.
 
 The cars are planned around the same house load forecast the rest of the plan uses, including its in-day adjustment, so in every slot the cars Predbat plans plus the house stay within the limit (unless the house alone is over it).
-A car whose slots Predbat cannot move, such as one on Octopus Intelligent or one charging outside its plan, keeps its slots, so it can still take the site over the limit unless it is car 0.
+A car whose slots Predbat cannot move, such as one on Octopus Intelligent or one charging outside its plan, keeps its slots, so the house plus that car can still go over the limit; making it car 0 only means the cars planned after it are capped around it.
 
 ### **export_limit**
 

@@ -391,7 +391,7 @@ With [site_import_limit](apps-yaml-inverter.md#site_import_limit) set, the cars 
 
 Later cars follow the same way, and the battery charges with what is left after all of them.
 
-You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0.
+You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0, so the cars after it are planned around it. Its own slots are not capped, so the house plus that car can still go over the limit.
 
 Predbat does not enforce the limit or split the power between the cars itself - your chargers' load balancing or your own automations decide that,
 so on nights when more than one car charges the real split may differ from the plan.
