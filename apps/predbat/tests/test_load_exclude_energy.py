@@ -38,17 +38,18 @@ ATTRS = (
     "battery_rate_max_discharge",
     "base_load",
     "num_cars",
+    "max_days_previous",
 )
 
 
-def _cumulative_history(my_predbat, per_minute, days=3):
-    """A cumulative kWh history of 5-minute records rising per_minute kWh a minute, from days back to now."""
+def _cumulative_history(my_predbat, per_minute, days=3, base=0.0):
+    """A cumulative kWh history of 5-minute records rising per_minute kWh a minute from base kWh, from days back to now."""
     history = []
     start = my_predbat.now_utc - timedelta(days=days)
     count = 0
     while start + timedelta(minutes=count) <= my_predbat.now_utc:
         when = start + timedelta(minutes=count)
-        history.append({"state": str(round(count * per_minute, 4)), "last_updated": when.isoformat(), "attributes": {"unit_of_measurement": "kWh"}})
+        history.append({"state": str(round(base + count * per_minute, 4)), "last_updated": when.isoformat(), "attributes": {"unit_of_measurement": "kWh"}})
         count += 5
     return history
 
@@ -133,11 +134,20 @@ def _fetch_history(my_predbat, failed):
     failed = _check(failed, my_predbat.load_excluded_energy(my_predbat.now_utc) == {}, "unset should give no history")
 
     # A sensor with less history than another: padded, the sum has no step where the shorter one starts
-    history = {"sensor.ashp_energy_today": _cumulative_history(my_predbat, 0.01), "sensor.mixergy_energy": _cumulative_history(my_predbat, 0.02, days=1)}
+    history = {"sensor.ashp_energy_today": _cumulative_history(my_predbat, 0.01), "sensor.mixergy_energy": _cumulative_history(my_predbat, 0.02, days=1, base=5.0)}
+    my_predbat.args["load_exclude_energy"] = {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"}
+    my_predbat.max_days_previous = 3
     with patch.object(my_predbat, "get_history_wrapper", side_effect=lambda entity_id, **kwargs: [history[entity_id]] if entity_id in history else None):
-        data = my_predbat.minute_data_import_export(3, my_predbat.now_utc, list(history), required_unit="kWh")
-    worst = max(my_predbat.get_from_incrementing(data, minute) for minute in range(0, 3 * 24 * 60 - 10))
-    failed = _check(failed, worst < 0.1, "padding should leave no step in the summed series, largest minute {}kWh".format(worst))
+        padded = my_predbat.load_excluded_energy(my_predbat.now_utc)
+        # The same fetch unpadded, to show the check can fail: the shorter sensor's 5kWh starting total reads as one minute's load
+        unpadded = my_predbat.minute_data_import_export(my_predbat.max_days_previous, my_predbat.now_utc, list(history), required_unit="kWh", pad=False)
+    del my_predbat.args["load_exclude_energy"]
+    failed = _check(failed, bool(padded), "both sensors' history should be read")
+    minutes = range(0, my_predbat.max_days_previous * 24 * 60 - 10)
+    worst_padded = max(my_predbat.get_from_incrementing(padded, minute) for minute in minutes)
+    failed = _check(failed, worst_padded < 0.1, "load_excluded_energy() should pad, leaving no step in the summed series, largest minute {}kWh".format(worst_padded))
+    worst_unpadded = max(my_predbat.get_from_incrementing(unpadded, minute) for minute in minutes)
+    failed = _check(failed, worst_unpadded > 4.0, "unpadded should show the shorter sensor's starting total as a step, largest minute {}kWh".format(worst_unpadded))
 
     # A sensor in car_charging_energy as well, while that is subtracted, is left to it so it is removed once
     logs = []
