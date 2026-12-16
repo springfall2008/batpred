@@ -6,6 +6,8 @@ import ast
 import re
 from datetime import timedelta
 
+from fetch import REPLAY_SCALAR_FIELDS
+
 SAVED = (
     "midnight_utc",
     "rate_import_saving_minutes",
@@ -60,6 +62,14 @@ SAVED = (
     "battery_rate_max_charge",
     "battery_rate_max_discharge",
     "battery_temperature",
+    "battery_rate_min",
+    "battery_rate_max_export",
+    "battery_rate_max_charge_dc",
+    "export_limit",
+    "inverter_limit",
+    "metric_standing_charge",
+    "iboost_next",
+    "carbon_today_sofar",
 )
 
 
@@ -454,6 +464,29 @@ def test_inverter_logged_on_change(my_predbat):
     return 0
 
 
+def test_scalars_logged_on_change(my_predbat):
+    """The single numbers with no line of their own are logged as one dict that reads back exactly, only on a change."""
+    my_predbat.replay_scalars_text = None
+    values = {name: 0.1 * (index + 1) / 3.0 for index, name in enumerate(REPLAY_SCALAR_FIELDS)}
+    for name, value in values.items():
+        setattr(my_predbat, name, value)
+    lines = capture(my_predbat, my_predbat.log_replay_scalars)
+    if len(lines) != 1 or not lines[0].startswith("Replay input: scalars changed {"):
+        print("ERROR: expected one scalars line, got {}".format(lines))
+        return 1
+    if ast.literal_eval(lines[0].split("scalars changed ", 1)[1]) != values:
+        print("ERROR: scalars line does not read back exactly: {}".format(lines[0]))
+        return 1
+    if capture(my_predbat, my_predbat.log_replay_scalars):
+        print("ERROR: unchanged scalars should not be logged again")
+        return 1
+    my_predbat.export_limit = values["export_limit"] * 2
+    if len(capture(my_predbat, my_predbat.log_replay_scalars)) != 1:
+        print("ERROR: a changed export limit should be logged")
+        return 1
+    return 0
+
+
 def test_logging_never_raises(my_predbat):
     """A malformed forecast is reported as a warning rather than raised into the main loop."""
     my_predbat.pv_forecast_minute = {9 * 60 + 5: "bad"}
@@ -549,7 +582,7 @@ def test_comparison_runs_not_logged(my_predbat):
 def run_log_replay_inputs_tests(my_predbat):
     """Run the replay-input logging tests, restoring the shared fixture afterwards."""
     missing = object()
-    saved = {key: getattr(my_predbat, key, missing) for key in SAVED + ("replay_pv_signature", "replay_ml_signature", "replay_rates_signature", "replay_rate_sessions_signature", "replay_dispatch_signature", "replay_cars_text", "replay_inverter_text", "replay_load_empty", "replay_baseline_text")}
+    saved = {key: getattr(my_predbat, key, missing) for key in SAVED + ("replay_pv_signature", "replay_ml_signature", "replay_rates_signature", "replay_rate_sessions_signature", "replay_dispatch_signature", "replay_cars_text", "replay_inverter_text", "replay_scalars_text", "replay_load_empty", "replay_baseline_text")}
     failed = 0
     try:
         failed += test_pv_forecast_logged_on_change(my_predbat)
@@ -565,6 +598,7 @@ def run_log_replay_inputs_tests(my_predbat):
         failed += test_state_logged(my_predbat)
         failed += test_cars_logged_on_change(my_predbat)
         failed += test_inverter_logged_on_change(my_predbat)
+        failed += test_scalars_logged_on_change(my_predbat)
         failed += test_logging_never_raises(my_predbat)
         failed += test_unreadable_state_warns_once(my_predbat)
         failed += test_empty_load_forecast_logged_on_change(my_predbat)

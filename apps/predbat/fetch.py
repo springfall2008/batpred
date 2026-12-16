@@ -117,6 +117,19 @@ REPLAY_INVERTER_FIELDS = (
     "battery_rate_max_charge",
     "battery_rate_max_discharge",
 )
+# Single numbers the prediction reads that move during a log but have no line of their own: the inverters' other rate
+# limits (summed from the inverters each run), limits apps.yaml may point at a sensor, and the day's iBoost and carbon
+# totals. Closing a replay gap for another such number is adding its name here (see tests/test_replay_input_coverage.py)
+REPLAY_SCALAR_FIELDS = (
+    "battery_rate_min",
+    "battery_rate_max_export",
+    "battery_rate_max_charge_dc",
+    "export_limit",
+    "inverter_limit",
+    "metric_standing_charge",
+    "iboost_next",
+    "carbon_today_sofar",
+)
 
 
 class LoadSourceMissing(ValueError):
@@ -1456,6 +1469,14 @@ class Fetch:
         if not self.num_cars:
             return
         self.log_replay_fields("cars", REPLAY_CAR_FIELDS, "replay_cars_text")
+
+    def log_replay_scalars(self):
+        """Log REPLAY_SCALAR_FIELDS whenever any of them changes, so a log can be replayed across a change in one.
+
+        Each is a single number the prediction copies from Predbat that has no replay line of its own. Logged as one
+        dict whose repr reads back exactly with ast.literal_eval. Never raises - this runs every cycle on the main loop.
+        """
+        self.log_replay_fields("scalars", REPLAY_SCALAR_FIELDS, "replay_scalars_text")
 
     def log_replay_fields(self, label, fields, attribute):
         """Log fields as one "Replay input: <label> changed" dict, on a change, checking that its repr reads back."""

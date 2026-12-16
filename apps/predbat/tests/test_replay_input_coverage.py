@@ -16,7 +16,10 @@ REPLAY_INPUTS, so a new input has to be classified - and a known gap recorded - 
 Each entry is (kind, detail):
 
 - logged: a "Replay input:" line carries it. detail names the Fetch method whose source must read self.<name>,
-  or the field tuple (REPLAY_INVERTER_FIELDS / REPLAY_CAR_FIELDS) that must hold it.
+  or the field tuple (REPLAY_INVERTER_FIELDS / REPLAY_CAR_FIELDS / REPLAY_SCALAR_FIELDS) that must hold it. A
+  second check logs a distinctive value for each, parses the log and applies the run as the replay does, and
+  fails unless the replay ends up holding that value - logging an input is no use if the replay never reads it.
+  A new single number is closed as a gap by adding it to REPLAY_SCALAR_FIELDS.
 - rebuilt: the replay derives it from logged inputs. detail names the replay_forward function that does.
 - config: a CONFIG_ITEMS setting, or an APPS_SCHEMA one that cannot be a sensor (a sensor is read every run, so
   it changes during a log like any other input). The replay keeps the yaml's value for the whole log, so a setting
@@ -33,10 +36,12 @@ is the natural next step.
 import ast
 import inspect
 import os
+import tempfile
 
 from config import APPS_SCHEMA, CONFIG_ITEMS
-from fetch import Fetch, REPLAY_CAR_FIELDS, REPLAY_INVERTER_FIELDS
+from fetch import Fetch, REPLAY_CAR_FIELDS, REPLAY_INVERTER_FIELDS, REPLAY_SCALAR_FIELDS
 import tests.replay_forward as replay_forward
+from tests.replay_forward import apply_run, parse_log
 
 REPLAY_INPUTS = {
     # Logged on the state line every run
@@ -64,6 +69,14 @@ REPLAY_INPUTS = {
     "car_charging_battery_size": ("logged", "REPLAY_CAR_FIELDS"),
     "car_charging_slots": ("logged", "REPLAY_CAR_FIELDS"),
     "car_energy_reported_load": ("logged", "REPLAY_CAR_FIELDS"),
+    "battery_rate_min": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "battery_rate_max_export": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "battery_rate_max_charge_dc": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "export_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "inverter_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "metric_standing_charge": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "iboost_next": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "carbon_today_sofar": ("logged", "REPLAY_SCALAR_FIELDS"),
     # Derived by the replay from logged inputs
     "minutes_now": ("rebuilt", "apply_run"),
     "midnight_utc": ("rebuilt", "roll_over_midnight"),
@@ -129,19 +142,11 @@ REPLAY_INPUTS = {
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
     # Known gaps: change during a log, neither logged nor rebuilt
-    "battery_rate_min": ("gap", "summed from the inverters each run; systems whose minimum rate moves"),
-    "battery_rate_max_export": ("gap", "summed from the inverters each run; systems whose export rate moves"),
-    "battery_rate_max_charge_dc": ("gap", "summed from the inverters each run; hybrid DC charging"),
     "battery_temperature_prediction": ("gap", "every run where a temperature forecast is configured (PR #6243 adds a line)"),
     "io_confirmed_credit": ("gap", "Intelligent Octopus dispatches (PR #6638 rebuilds it)"),
     "rate_gas": ("gap", "gas rates that change during the log (iBoost gas comparison)"),
     "carbon_intensity": ("gap", "carbon_enable on: the grid intensity forecast moves every run"),
-    "carbon_today_sofar": ("gap", "carbon_enable on: today's carbon so far"),
-    "iboost_next": ("gap", "iBoost users: the next run's starting energy"),
     "iboost_plan": ("gap", "iBoost smart plans, recomputed from rates by fetch each run"),
-    "export_limit": ("gap", "apps.yaml points it at a sensor whose value moves"),
-    "inverter_limit": ("gap", "apps.yaml points it at a sensor whose value moves"),
-    "metric_standing_charge": ("gap", "apps.yaml points it at a standing-charge sensor that changes during the log"),
     "all_active_keep": ("gap", "a weather alert starting or ending, or a manual SoC keep changing"),
 }
 
@@ -177,6 +182,8 @@ def check_entry(name, kind, detail, settings):
             return [] if name in REPLAY_INVERTER_FIELDS else ["{} is not in REPLAY_INVERTER_FIELDS".format(name)]
         if detail == "REPLAY_CAR_FIELDS":
             return [] if name in REPLAY_CAR_FIELDS else ["{} is not in REPLAY_CAR_FIELDS".format(name)]
+        if detail == "REPLAY_SCALAR_FIELDS":
+            return [] if name in REPLAY_SCALAR_FIELDS else ["{} is not in REPLAY_SCALAR_FIELDS".format(name)]
         method = getattr(Fetch, detail, None)
         if method is None:
             return ["{}: Fetch has no method {}".format(name, detail)]
@@ -255,10 +262,76 @@ def test_tripwire_fires():
     return failed
 
 
+# The logged inputs the round trip below cannot carry with a plain distinctive value, and the test that covers them
+ROUND_TRIP_ELSEWHERE = {
+    "rate_import": "replay_forward test_replay_state_and_rates (rates are logged as change points from now)",
+    "rate_export": "replay_forward test_replay_state_and_rates (rates are logged as change points from now)",
+}
+# Every "Replay input:" line a logged entry can be carried by, in the order the main loop writes them
+ROUND_TRIP_LOGGERS = ("log_replay_state", "log_replay_inverter", "log_replay_cars", "log_replay_scalars")
+RUN_HEADER = "2026-10-04 11:55:00.000000: --------------- PredBat - update at 2026-10-04 11:55:00+01:00 with clock skew 0 minutes, minutes now 715\n"
+RUN_SOC = "2026-10-04 11:55:01.000000: Inverter 0 SoC: 15.50kWh 86%, current charge rate 9200W, current discharge rate 9660W, current battery power 0W\n"
+
+
+def round_trip_misses(my_predbat, names):
+    """Give each name a distinctive value, log it, parse the log and apply the run as the replay does.
+
+    Returns {name: what the replay holds} for every name whose value did not come back. The values are whole numbers so
+    an input the replay rounds to an int (battery_temperature) still compares equal; a per-car input gets one per car.
+    """
+    # The cars line is written only when there is a car
+    num_cars = max(my_predbat.num_cars, 1)
+    my_predbat.num_cars = num_cars
+    wanted = {}
+    for index, name in enumerate(sorted(names)):
+        value = 1000.0 + index
+        wanted[name] = [value] * num_cars if name in REPLAY_CAR_FIELDS else value
+    before = {name: getattr(my_predbat, name, None) for name in wanted}
+    for name, value in wanted.items():
+        setattr(my_predbat, name, value)
+    for attribute in ("replay_inverter_text", "replay_cars_text", "replay_scalars_text"):
+        setattr(my_predbat, attribute, None)
+    lines = []
+    previous_log = my_predbat.__dict__.get("log")
+    my_predbat.log = lambda message, *args, **kwargs: lines.append(str(message))
+    try:
+        for logger in ROUND_TRIP_LOGGERS:
+            getattr(my_predbat, logger)()
+    finally:
+        if previous_log is None:
+            del my_predbat.log
+        else:
+            my_predbat.log = previous_log
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "predbat.log")
+        with open(path, "w") as handle:
+            handle.write(RUN_HEADER + RUN_SOC + "".join("2026-10-04 11:55:01.500000: {}\n".format(line) for line in lines))
+        runs = parse_log(path)
+    if len(runs) != 1:
+        return {"(parse_log)": "expected one run, got {}: {}".format(len(runs), lines)}
+    run = runs[0]
+    # Start the replay from different values, so a value it never applies shows up
+    for name, value in before.items():
+        setattr(my_predbat, name, value)
+    my_predbat.replay_inverter_logged = True
+    apply_run(my_predbat, {"today": None, "force": None, "time": run["time"]}, run)
+    return {name: getattr(my_predbat, name, None) for name, value in wanted.items() if getattr(my_predbat, name, None) != value}
+
+
+def test_logged_inputs_reach_the_replay(my_predbat):
+    """Every logged entry's value survives log, parse_log and apply_run: the replay really picks it up."""
+    names = [name for name, (kind, _) in REPLAY_INPUTS.items() if kind == "logged" and name not in ROUND_TRIP_ELSEWHERE]
+    misses = round_trip_misses(my_predbat, names)
+    for name, held in sorted(misses.items()):
+        print("ERROR: {} is logged for the replay but the replay does not apply it (holds {!r}): apply it in replay_forward.apply_run".format(name, held))
+    return 1 if misses else 0
+
+
 def run_replay_input_coverage_tests(my_predbat):
-    """Run the replay input coverage tripwire. my_predbat is unused: the checks read source, not a live instance."""
+    """Run the replay input coverage tripwire and the logged-inputs round trip."""
     print("**** Running replay input coverage tests ****")
     failed = 0
     failed += test_every_input_classified()
     failed += test_tripwire_fires()
+    failed += test_logged_inputs_reach_the_replay(my_predbat)
     return failed

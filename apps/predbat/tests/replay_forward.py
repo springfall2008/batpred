@@ -87,6 +87,8 @@ PV_EXACT_RE = re.compile(r"Replay input: PV forecast changed, per-minute kWh run
 INVERTER_INPUT_RE = re.compile(r"Replay input: inverter changed (\{.*\})$")
 # The car state the plan reads, logged only when it changes, as a dict that reads back with ast.literal_eval
 CARS_INPUT_RE = re.compile(r"Replay input: cars changed (\{.*\})$")
+# The single numbers that have no line of their own (Fetch.log_replay_scalars), logged when any of them changes
+SCALARS_INPUT_RE = re.compile(r"Replay input: scalars changed (\{.*\})$")
 # Human-readable lines older logs carry instead (since v5.1 and v7.0): each car's planned slots, and the planned and
 # charging-now flags. Read only where a run has no exact cars line.
 CAR_PLAN_RE = re.compile(r"Car (\d+) charging plan is: (\[.*\])$")
@@ -260,6 +262,7 @@ def parse_log(path):
                 (DISPATCH_INPUT_RE, "dispatch"),
                 (CARS_INPUT_RE, "cars"),
                 (INVERTER_INPUT_RE, "inverter"),
+                (SCALARS_INPUT_RE, "scalars"),
                 (FILTERED_RE, "filtered"),
                 (FORCE_RE, "force"),
             ):
@@ -276,7 +279,7 @@ def parse_log(path):
                         run[store] = parse_sessions(found.groups())
                     elif store == "dispatch":
                         run[store] = (int(found.group(1)) * 60 + int(found.group(2)), ast.literal_eval(found.group(3)))
-                    elif store in ("cars", "inverter"):
+                    elif store in ("cars", "inverter", "scalars"):
                         run[store] = ast.literal_eval(found.group(1))
                     else:
                         run[store] = found.groups() if store in ("soc", "today", "force", "next_limit", "load_input", "load_exact", "pv_input", "pv_exact") else found.group(1)
@@ -285,11 +288,11 @@ def parse_log(path):
     for run in runs:
         # Rates, cars and dispatches are logged only when they change, so a change logged by a dropped run still holds for the
         # runs after it. A logged empty value is a change too - "Octopus slots changed ... to []" is the dispatches withdrawn
-        for store in ("rates", "sessions", "dispatch", "cars", "inverter", "octopus_slots"):
+        for store in ("rates", "sessions", "dispatch", "cars", "inverter", "scalars", "octopus_slots"):
             if run.get(store) is not None:
                 pending[store] = run[store]
         if run.get("soc"):
-            for store in ("rates", "sessions", "dispatch", "cars", "inverter", "octopus_slots"):
+            for store in ("rates", "sessions", "dispatch", "cars", "inverter", "scalars", "octopus_slots"):
                 if pending.get(store) is not None and run.get(store) is None:
                     run[store] = pending[store]
             pending = {}
@@ -298,7 +301,7 @@ def parse_log(path):
 
 
 # The parsed "Replay input:" lines; a log with none of them comes from Predbat before they were added
-REPLAY_INPUT_STORES = ("state", "rates", "sessions", "dispatch", "cars", "inverter", "load_exact", "load_input", "pv_exact", "pv_input", "divergence_exact")
+REPLAY_INPUT_STORES = ("state", "rates", "sessions", "dispatch", "cars", "inverter", "scalars", "load_exact", "load_input", "pv_exact", "pv_input", "divergence_exact")
 
 
 def parse_human_car_lines(run, line):
@@ -762,6 +765,9 @@ def apply_run(my_predbat, prev, run):
         apply_logged_dispatch(my_predbat, run["dispatch"])
     for name, value in (run.get("cars") or {}).items():
         setattr(my_predbat, name, value)
+    # Logged only on a change, so between changes the values stay as the yaml or the last line left them
+    for name, value in (run.get("scalars") or {}).items():
+        setattr(my_predbat, name, value)
     apply_human_car_lines(my_predbat, run)
     if run.get("pv_exact"):
         apply_logged_pv_exact(my_predbat, run["pv_exact"])
@@ -1209,6 +1215,9 @@ def apply_logged_state(my_predbat, state):
     # Moved here from the inverter line so a one-degree change does not re-log the whole inverter; an int live
     if state.get("battery_temperature") is not None:
         my_predbat.battery_temperature = int(state["battery_temperature"])
+    # The iBoost energy so far today, which the prediction's iBoost model starts from
+    if state.get("iboost_today") is not None:
+        my_predbat.iboost_today = state["iboost_today"]
 
 
 def apply_logged_rates(my_predbat, rates_input):
