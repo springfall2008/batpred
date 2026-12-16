@@ -8,6 +8,7 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
+import asyncio
 import os
 import json
 import re
@@ -177,6 +178,8 @@ class TestSolarAPI:
         self.solar.prefix = self.mock_base.prefix
         self.solar.args = self.mock_base.args
         self.solar.api_started = False
+        self.solar.component_name = "SolarAPI"
+        self.solar.component_loop = None
         self.solar.api_stop = False
         self.solar.last_success_timestamp = None
         self.solar.count_errors = 0
@@ -7374,7 +7377,7 @@ def test_fetch_pv_forecast_live_scaling(my_predbat):
 
 
 def test_fetch_pv_forecast_live_scaling_keeps_calibration_evidence(my_predbat):
-    """A setting change during a fetch takes effect on the next fetch, including in the fit."""
+    """A refresh uses the scale changed during the download and reuses calibration evidence."""
     test_api = TestSolarAPI(pv_scaling=0.0)
     try:
         base, solar = test_api.mock_base, test_api.solar
@@ -7395,14 +7398,63 @@ def test_fetch_pv_forecast_live_scaling_keeps_calibration_evidence(my_predbat):
 
         with patch.object(solar, "download_open_meteo_data", side_effect=change_setting_during_download):
             run_async(solar.fetch_pv_forecast())
-            if solar.pv_calibration_model is not None or base.dashboard_items["sensor.predbat_pv_forecast_raw"]["attributes"]["forecast"] != {0: 0.0}:
-                print("ERROR: PV scaling changed mid-fetch")
-                return True
-            run_async(solar.fetch_pv_forecast())
         if solar.pv_calibration_evidence != evidence or not solar.pv_calibration_model or solar.pv_calibration_model["raw_total"] != 0.5:
             print("ERROR: PV calibration did not reuse stored evidence at the new scale")
             return True
         return False
+    finally:
+        test_api.cleanup()
+
+
+def test_live_scaling_during_provider_download(my_predbat):
+    """An in-flight provider download leaves the cached forecast available to the planner."""
+    test_api = TestSolarAPI()
+    try:
+        base, solar = test_api.mock_base, test_api.solar
+        solar.open_meteo_forecast = True
+        solar.open_meteo_ensemble_band = True
+        slots = [
+            {"period_start": "2025-06-15T13:00:00+0000", "pv_estimate": 1.2, "pv_estimate10": 0.6, "pv_estimate90": 1.8},
+            {"period_start": "2025-06-15T13:30:00+0000", "pv_estimate": 0.0, "pv_estimate10": 0.0, "pv_estimate90": 0.0},
+        ]
+
+        async def run_scenario():
+            """Pause the scheduled download while applying a live scale change."""
+            downloading = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def delayed_download():
+                """Hold the new source data until the cached forecast has been used."""
+                downloading.set()
+                await resume.wait()
+                return slots, 10.0
+
+            with patch.object(solar, "download_open_meteo_data", return_value=(slots, 10.0)):
+                await solar.fetch_pv_forecast()
+            with patch.object(solar, "download_open_meteo_data", side_effect=delayed_download), patch.object(solar, "refresh_discovery"):
+                refresh = asyncio.create_task(solar.run(0, False))
+                try:
+                    await asyncio.wait_for(downloading.wait(), timeout=1)
+                    base.set_arg("pv_scaling", 0.0)
+                    updated = await asyncio.wait_for(solar.refresh_scale_for_plan(), timeout=1)
+                finally:
+                    resume.set()
+                    await refresh
+            forecast = base.dashboard_items["sensor.predbat_pv_forecast_raw"]["attributes"]["forecast"]
+            if not updated or forecast != {0: 0.0}:
+                print("ERROR: PV scaling did not apply during the provider download or the refresh restored the old scale")
+                return True
+
+            base.set_arg("pv_scaling", 1.0)
+            base.plan_valid = True
+            base.update_pending = False
+            await solar.rescale_cached_forecast(deadline=0)
+            if base.plan_valid or not base.update_pending:
+                print("ERROR: a PV scale published after the planner's wait did not request another plan")
+                return True
+            return False
+
+        return run_async(run_scenario())
     finally:
         test_api.cleanup()
 
@@ -7476,6 +7528,7 @@ def run_solcast_tests(my_predbat):
     failed |= test_fetch_pv_forecast_ha_sensors(my_predbat)
     failed |= test_fetch_pv_forecast_live_scaling(my_predbat)
     failed |= test_fetch_pv_forecast_live_scaling_keeps_calibration_evidence(my_predbat)
+    failed |= test_live_scaling_during_provider_download(my_predbat)
 
     # 15-minute resolution tests
     failed |= test_fetch_pv_forecast_ha_sensors_15min_kwh(my_predbat)

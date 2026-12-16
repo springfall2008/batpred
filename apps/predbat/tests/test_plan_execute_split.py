@@ -888,7 +888,6 @@ def _scenario_plan_once_rescales_pv_before_reading_inputs(my_predbat):
     try:
         with ExitStack() as stack:
             stack.enter_context(patch.object(base, "dashboard_item", side_effect=publish_to_state_cache))
-            stack.enter_context(patch.object(solar, "component_loop", None, create=True))
             run_async(solar.fetch_pv_forecast())
             stacked_components = SimpleNamespace(get_component=lambda name: solar if name == "solar" else None)
             stack.enter_context(patch.object(my_predbat, "components", stacked_components))
@@ -906,6 +905,19 @@ def _scenario_plan_once_rescales_pv_before_reading_inputs(my_predbat):
                 failed = _check(failed, planner_inputs[-1] == expected, "PV scaling {}: first plan reads {}".format(scale, expected))
                 failed = _check(failed, artifact["recomputed"] == scale_changed, "PV scaling {}: only a changed scale forces recompute".format(scale))
             failed = _check(failed, not provider_read.called and entity in base.mock_ha_states, "PV scaling reuses the provider snapshot")
+
+            async def time_out(work, **kwargs):
+                """Simulate the component loop handover expiring before publication."""
+                work.close()
+                return False
+
+            my_predbat.pv_scaling = 0.0
+            base.set_arg("pv_scaling", 0.0)
+            mocks["execute_plan"].reset_mock()
+            stack.enter_context(patch.object(solar, "on_component_loop", side_effect=time_out))
+            result = my_predbat.update_pred(scheduled=False, scheduled_bookkeeping=False)
+            failed = _check(failed, result == {"recomputed": True, "executed": True}, "PV scaling timeout still completes the plan and execution")
+            failed = _check(failed, planner_inputs[-1] == (0.02, 0.01, 0.03) and mocks["execute_plan"].call_count == 1, "PV scaling timeout uses the last available forecast")
     finally:
         test_api.cleanup()
     return failed

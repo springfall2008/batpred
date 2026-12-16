@@ -283,6 +283,7 @@ The default is 1.2, i.e. 20% extra load in free electricity sessions.
 See also [PV configuration options in apps.yaml](apps-yaml-forecasts.md#solcast-solar-forecast) including an explanation of PV10, PV50 and PV90 terminology.
 
 **input_number.predbat_pv_scaling** is a percentage scaling factor applied to PV data, decrease this if you want to be more pessimistic on PV production vs Solcast.<BR>
+Predbat normally applies a change on the next prediction run using the latest available solar forecast.<BR>
 Use 1.0 to accurately apply the Solcast forecast generation data. A value of 0.9, for instance, would reduce 10% from the Solcast generation forecast.
 
 **input_number.predbat_pv_metric10_weight** is a weighting, expressed as a fraction between 0.0 and 1.0 (not a whole-number percentage), given to the pessimistic scenario, which uses the Solcast 10% PV forecast.

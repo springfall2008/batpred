@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import math
 import random
+import time
 import aiohttp
 from datetime import date, datetime, timedelta, timezone
 
@@ -58,6 +59,8 @@ PV_CALIBRATION_CLIP_MARGIN = 0.95
 # Ceiling on the Open-Meteo ensemble's P90:median ratio. Near dawn and dusk the median is a few
 # W/m2 and the ratio is unbounded; this is the same limit best_day_scaling is held to.
 OPEN_METEO_P90_RATIO_MAX = 2.0
+# Bound the planner's wait if the solar loop is busy publishing or updating calibration evidence.
+PV_SCALE_PLAN_TIMEOUT = 5
 
 # apps.yaml args pointing at solar forecast entities an EXTERNAL integration publishes (typically
 # the HACS "Solcast PV Forecast" integration, when fetch_pv_forecast() falls back to reading HA
@@ -188,16 +191,10 @@ class SolarAPI(ComponentBase):
             same_day = self.last_fetched_timestamp.date() == self.now_utc_exact.date()
 
         if seconds % (self.plan_interval_minutes * 60) == 0 or not same_day or fetch_age > 60:
-            async with self.pv_forecast_lock:
-                await self.fetch_pv_forecast()
+            await self.fetch_pv_forecast()
 
-        # Unconditional and outside both fetch conditions above, exactly like Ohme's and Octopus's
-        # own run()-level call: a report must not be lost for the life of the process just because a
-        # later cycle happens not to call fetch_pv_forecast() again - the common steady-state case
-        # once the cached forecast is still fresh (see fetch_age/same_day above). self.discovered_sites
-        # and the forecast.solar/Open-Meteo/HA-sensor config are already whatever the most recent
-        # successful fetch left them as, so this reflects the current state correctly whether or not
-        # THIS cycle actually re-fetched anything - see ComponentBase.refresh_discovery().
+        # Publish discovery even when this cycle uses cached data, as Ohme and Octopus do.
+        # The sites and provider settings still reflect the last successful fetch.
         self.refresh_discovery()
         return True
 
@@ -2002,9 +1999,6 @@ class SolarAPI(ComponentBase):
         Fetch the PV Forecast data from Solcast
         either via HA or direct to their cloud
         """
-        # Snapshot the live setting once so conversion, calibration and its evidence scan
-        # use the same scale even if a setting changes during an awaited download.
-        self.pv_scaling = self.get_arg("pv_scaling", default=1.0)
         pv_forecast_data = []
         pv_forecast_total_data = 0
         pv_forecast_total_sensor = 0
@@ -2157,14 +2151,17 @@ class SolarAPI(ComponentBase):
             if active_source == "open_meteo" and self.open_meteo_ensemble_band:
                 create_pv10 = False
             forecast = ([dict(entry) for entry in pv_forecast_data], divide_by, period, max_kwh, create_pv10)
-            await self.pv_calibration_update_evidence()
-            scale_changed = self.pv_scaling != self.published_pv_scaling
-            self.publish_scaled_forecast(*forecast)
-            self.cached_pv_forecast = forecast
-            if scale_changed:
-                # The regular refresh may publish the new scale before the planner starts.
-                self.base.plan_valid = False
-                self.base.update_pending = True
+            async with self.pv_forecast_lock:
+                # Keep the evidence scan on one scale. Its stored evidence is unscaled, so use
+                # the latest setting again when publishing after the scan.
+                self.pv_scaling = self.get_arg("pv_scaling", default=1.0)
+                await self.pv_calibration_update_evidence()
+                self.pv_scaling = self.get_arg("pv_scaling", default=1.0)
+                scale_changed = self.pv_scaling != self.published_pv_scaling
+                self.publish_scaled_forecast(*forecast)
+                self.cached_pv_forecast = forecast
+                if scale_changed:
+                    self.request_replan("PV scaling changed", force=True)
             if self.stale_forecast_sources:
                 # The plan still gets the cached forecast, but a failed refresh is not a success: leaving the
                 # stamp alone lets the component's 60-minute liveness bound report it unhealthy if it persists (#6551).
@@ -2179,15 +2176,26 @@ class SolarAPI(ComponentBase):
                 self.log("Warn: SolarAPI: No solar data was returned.")
             self.last_fetched_timestamp = self.now_utc_exact
 
-    async def rescale_cached_forecast(self):
-        """Publish the live scale on the Solar API loop before the planner reads its PV input."""
+    async def refresh_scale_for_plan(self):
+        """Publish a changed PV scale before planning, returning whether the forecast was replaced."""
+        if self.cached_pv_forecast is None or self.get_arg("pv_scaling", default=1.0) == self.published_pv_scaling:
+            return False
+        deadline = time.monotonic() + PV_SCALE_PLAN_TIMEOUT
+        return await self.on_component_loop(self.rescale_cached_forecast(deadline), timeout=PV_SCALE_PLAN_TIMEOUT, what="PV scaling update")
+
+    async def rescale_cached_forecast(self, deadline):
+        """Rebuild the cached forecast and request another plan if the caller has moved on."""
         async with self.pv_forecast_lock:
             scale = self.get_arg("pv_scaling", default=1.0)
-            if scale != self.published_pv_scaling and self.cached_pv_forecast is not None:
-                self.log("SolarAPI: Applying PV scaling {} to the cached forecast before planning".format(scale))
-                self.pv_scaling = scale
-                self.publish_scaled_forecast(*self.cached_pv_forecast)
-        return True
+            if self.cached_pv_forecast is None or scale == self.published_pv_scaling:
+                return False
+            self.log("SolarAPI: Applying PV scaling {} to the cached forecast".format(scale))
+            self.pv_scaling = scale
+            self.publish_scaled_forecast(*self.cached_pv_forecast)
+            # The loop handover can time out while this work is queued or publishing.
+            if time.monotonic() >= deadline:
+                self.request_replan("PV scaling refresh finished after the planner's wait", force=True)
+            return True
 
     def publish_scaled_forecast(self, pv_forecast_data, divide_by, period, max_kwh, create_pv10):
         """Convert, calibrate and publish an unscaled forecast using the current scale snapshot."""
