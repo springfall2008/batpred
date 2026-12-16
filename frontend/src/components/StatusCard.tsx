@@ -1,8 +1,6 @@
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faCircleArrowUp } from '@fortawesome/free-solid-svg-icons'
 
-import { formatUptime } from '../utils/metrics'
-
 import './StatusCard.css'
 
 type StatusCardProps = {
@@ -14,17 +12,17 @@ type StatusCardProps = {
   updating: boolean
 
   lastUpdated: string | null
-  lastStarted: string | null
-  now: number
 
   configOk: boolean
 
   active: boolean
   readOnly: boolean
+  statusNotify: boolean
 
   onModeChange: (value: string) => void
   onActiveChange: (value: boolean) => void
   onReadOnlyChange: (value: boolean) => void
+  onStatusNotifyChange: (value: boolean) => void
   onUpdate: () => void
 }
 
@@ -81,14 +79,14 @@ function StatusCard({
   updateAvailable,
   updating,
   lastUpdated,
-  lastStarted,
-  now,
   configOk,
   active,
   readOnly,
+  statusNotify,
   onModeChange,
   onActiveChange,
   onReadOnlyChange,
+  onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
   const statusHealth = getStatusHealth(status)
@@ -152,18 +150,18 @@ function StatusCard({
           </select>
         </div>
 
+        {/* Config health */}
+        <div className="status-card-detail">
+          <span>Config</span>
+
+          <strong className={configOk ? undefined : 'is-error'}>{configOk ? 'OK' : 'Error'}</strong>
+        </div>
+
         {/* Last update */}
         <div className="status-card-detail">
           <span>Plan generated</span>
 
           <strong>{formatTimeAgo(lastUpdated)}</strong>
-        </div>
-
-        {/* Time since Predbat last started */}
-        <div className="status-card-detail">
-          <span>Uptime</span>
-
-          <strong>{formatUptime(lastStarted, new Date(now))}</strong>
         </div>
       </div>
 
@@ -207,13 +205,23 @@ function StatusCard({
           </label>
         </div>
 
-        {/* Config health */}
+        {/* Phone notifications when Predbat changes state */}
         <div className="status-control-row">
           <div className="status-control-text">
-            <span className="status-control-label">Config</span>
+            <span className="status-control-label">Status Notify</span>
 
-            <span className={`status-control-description${configOk ? '' : ' is-error'}`}>{configOk ? 'OK' : 'Error'}</span>
+            <span className="status-control-description">{statusNotify ? 'Enabled' : 'Disabled'}</span>
           </div>
+
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              aria-label="Status Notify"
+              checked={statusNotify}
+              onChange={(event) => onStatusNotifyChange(event.target.checked)}
+            />
+            <span className="toggle-slider" />
+          </label>
         </div>
       </div>
     </section>

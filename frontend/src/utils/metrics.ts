@@ -18,20 +18,6 @@ export function formatMetricAge(timestamp: number, now = Date.now() / 1000): str
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m ago`
 }
 
-/** How long Predbat has been running since `value` (its last start time). */
-export function formatUptime(value: string | null, currentTime: Date | null) {
-  if (!value || !currentTime) return 'Unknown'
-
-  const minutes = Math.max(0, Math.floor((currentTime.getTime() - new Date(value).getTime()) / 60000))
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  const mins = minutes % 60
-
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  return `${mins}m`
-}
-
 export function metricPowerValues(metrics: Pick<DashboardMetrics, 'battery_power' | 'grid_power' | 'load_power' | 'pv_power'>): number[] {
   return [
     Math.max(0, -metrics.battery_power),

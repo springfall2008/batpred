@@ -652,16 +652,17 @@ function App() {
                   updating={updating || updateRequested}
                   lastUpdated={planFreshness === 'unavailable' ? null : planData.plan.timestamp ?? null}
                   configOk={statusData.config_ok}
-                  lastStarted={statusData.last_started}
-                  now={freshnessNow}
 
                   active={statusData.active}
                   readOnly={statusData.read_only}
+                  statusNotify={statusData.status_notify}
                   onModeChange={(value) => updateControl('mode', value)}
 
                   onActiveChange={(value) => updateControl('active', value)}
 
                   onReadOnlyChange={(value) => updateControl('set_read_only', value)}
+
+                  onStatusNotifyChange={(value) => updateControl('set_status_notify', value)}
 
                   onUpdate={installLatestUpdate}
                 />
