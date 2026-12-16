@@ -49,7 +49,7 @@ from const import (
 )
 from battery_curve import BatteryCurve
 from control_ledger import generation_from_state, OWNED, UNOWNED
-from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware
+from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware, snap_window_times, time_snap_error
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
@@ -103,6 +103,11 @@ class Inverter(BatteryCurve):
     # attempts per write and no per-control backoff. Only GWMQTT sets anything else.
     inv_write_max_retry = INVERTER_MAX_RETRY
     inv_write_backoff = False
+    # Window time steps, set per type by refresh_config() (GH#4947). Declared here for the same reason: 1 is no snapping
+    inv_charge_time_snap = 1
+    inv_discharge_time_snap = 1
+    # The (kind, start, end) of the last window the step collapsed, so its Warn is logged once per window
+    time_snap_collapsed_warned = None
 
     def self_test(self, minutes_now):
         self.base.log("======= INVERTER CONTROL SELF TEST START ========")
@@ -388,6 +393,8 @@ class Inverter(BatteryCurve):
         # Set once an invalid battery_scaling read has been warned about, so a source that keeps
         # reading invalid warns once rather than every cycle (#5368); cleared by a valid read.
         self.battery_scaling_invalid_warned = False
+        # The invalid charge_time_snap / discharge_time_snap value last warned about per key, so it warns once, not every cycle (GH#4947)
+        self.time_snap_warned = {}
         # Set once battery_min_soc naming a reserve entity has been warned about (#4013); cleared when it no longer does
         self.battery_min_soc_is_reserve_warned = False
         # What a missing energy_control_switch stops Predbat enforcing -> when it was last warned about (#5857)
@@ -508,6 +515,61 @@ class Inverter(BatteryCurve):
         self.idle_start_minutes = 0
         self.idle_end_minutes = 0
 
+    def time_snap_setting(self, key):
+        """Return the inverter definition's charge_time_snap or discharge_time_snap step in minutes, 1 (no snapping) when unset or invalid (GH#4947)."""
+        value = INVERTER_DEF[self.inverter_type].get(key, 1)
+        error = time_snap_error(value)
+        if error:
+            if self.time_snap_warned.get(key) != value:
+                self.time_snap_warned[key] = value
+                self.log("Warn: Inverter {}: inverter definition {} is invalid, {} - window times will not be snapped".format(self.id, key, error))
+            return 1
+        self.time_snap_warned.pop(key, None)
+        return value
+
+    def snap_window(self, kind, start_time, end_time):
+        """
+        Snap a charge or export window onto the minute step the inverter accepts its times on (GH#4947).
+
+        kind is "charge" (charge_time_snap) or "export" (discharge_time_snap). The start rounds up and the end
+        rounds down, so the window written never runs outside the planned one. A window shorter than one step
+        collapses to an equal start and end, which inverters read as no window, rather than inverting into one
+        that wraps round the clock.
+        """
+        step = self.inv_charge_time_snap if kind == "charge" else self.inv_discharge_time_snap
+        if step <= 1:
+            return start_time, end_time
+        new_start, new_end = snap_window_times(start_time, end_time, step)
+        if new_start is not None and new_start == new_end and start_time != end_time:
+            # The plan still shows this window but nothing will run in it, so say so once per window rather than every cycle
+            collapsed = (kind, start_time, end_time)
+            if self.time_snap_collapsed_warned != collapsed:
+                self.time_snap_collapsed_warned = collapsed
+                self.log(
+                    "Warn: Inverter {} {} window {} - {} holds no whole {} minute step the inverter accepts, so it is written as {} - {} and will not run".format(
+                        self.id,
+                        kind,
+                        start_time.strftime(TIME_FORMAT_HMS),
+                        end_time.strftime(TIME_FORMAT_HMS),
+                        step,
+                        new_start.strftime(TIME_FORMAT_HMS),
+                        new_end.strftime(TIME_FORMAT_HMS),
+                    )
+                )
+        if new_start != start_time or new_end != end_time:
+            self.log(
+                "Inverter {} {} window {} - {} snapped to the inverter's {} minute step: {} - {}".format(
+                    self.id,
+                    kind,
+                    start_time.strftime(TIME_FORMAT_HMS) if start_time else None,
+                    end_time.strftime(TIME_FORMAT_HMS) if end_time else None,
+                    step,
+                    new_start.strftime(TIME_FORMAT_HMS) if new_start else None,
+                    new_end.strftime(TIME_FORMAT_HMS) if new_end else None,
+                )
+            )
+        return new_start, new_end
+
     def refresh_config(self, quiet=False):
         """
         Read this inverter's configuration and current limits.
@@ -622,6 +684,11 @@ class Inverter(BatteryCurve):
         self.inv_reserve_via_discharge_rate = INVERTER_DEF[self.inverter_type].get("reserve_via_discharge_rate", False)
         self.inv_charge_time_format = INVERTER_DEF[self.inverter_type]["charge_time_format"]
         self.inv_charge_time_entity_is_option = INVERTER_DEF[self.inverter_type]["charge_time_entity_is_option"]
+        # Minute step the inverter accepts charge and export window times on (a Solar Assistant select offering only
+        # :00/:15/:30/:45, GH#4947). Defaults to 1, no snapping, so an inverter type has to opt in. An invalid value is
+        # reported by validate_config() and ignored here, so a typo can not stop the inverter being controlled
+        self.inv_charge_time_snap = self.time_snap_setting("charge_time_snap")
+        self.inv_discharge_time_snap = self.time_snap_setting("discharge_time_snap")
         self.inv_clock_time_format = INVERTER_DEF[self.inverter_type]["clock_time_format"]
         self.inv_soc_units = INVERTER_DEF[self.inverter_type]["soc_units"]
         self.inv_time_button_press = INVERTER_DEF[self.inverter_type]["time_button_press"]
@@ -3177,6 +3244,12 @@ class Inverter(BatteryCurve):
         else:
             new_end = None
 
+        # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
+        if new_start_time and new_end_time:
+            new_start_time, new_end_time = self.snap_window("export", new_start_time, new_end_time)
+            new_start = new_start_time.strftime(TIME_FORMAT_HMS)
+            new_end = new_end_time.strftime(TIME_FORMAT_HMS)
+
         # If the inverter doesn't have a discharge enable time then use midnight-midnight as an alternative disable
         # GE Mode is a special case of timed discharge which we control at the time of export
         if not self.inv_has_discharge_enable_time and not self.inv_has_ge_inverter_mode and not force_export:
@@ -3756,6 +3829,9 @@ class Inverter(BatteryCurve):
         # Apply clock skew
         charge_start_time += timedelta(seconds=self.base.inverter_clock_skew_start * 60)
         charge_end_time += timedelta(seconds=self.base.inverter_clock_skew_end * 60)
+
+        # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
+        charge_start_time, charge_end_time = self.snap_window("charge", charge_start_time, charge_end_time)
 
         # Convert to string
         new_start = charge_start_time.strftime(TIME_FORMAT_HMS)
