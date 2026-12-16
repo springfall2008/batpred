@@ -340,6 +340,25 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     _install(my_predbat, _export(25))
     samples = inv.find_rate_grid_samples(True)
     failed |= _check("t7c a grid_power sensor with no history is the same", samples == {}, samples)
+
+    # A sensor HAHistory has found has no history reads as [[]] (a read that found nothing), which gives {} not None
+    my_predbat, inv = _make()
+    _install(my_predbat, _export(25))
+    installed = my_predbat.ha_interface.get_history
+
+    def empty_grid(entity_id, now=None, days=30):
+        """sensor.grid_power has no history."""
+        if entity_id == "sensor.grid_power":
+            return [[]]
+        return installed(entity_id, now=now, days=days)
+
+    my_predbat.ha_interface.get_history = empty_grid
+    inv.curve_scan_coverage = {"grid_discharge": "2000-01-01"}
+    reads = _count_reads(my_predbat)
+    samples = inv.find_rate_grid_samples(True)
+    failed |= _check("t7c empty grid_power history: no evidence", samples == {}, samples)
+    failed |= _check("t7c empty grid_power history: no battery history read", reads == ["sensor.grid_power"], reads)
+    failed |= _check("t7c empty grid_power history: coverage cleared", inv.curve_scan_coverage.get("grid_discharge") is None, inv.curve_scan_coverage)
     my_predbat, inv = _make()
     inv.export_limit = 2000 / 60000
     _install(my_predbat, _export(25, grid=2000))

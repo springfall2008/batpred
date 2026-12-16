@@ -27,7 +27,7 @@ from const import (
     EXPORT_LIMIT_DEFAULT_W,
     MINUTE_WATT,
 )
-from utils import average_temperature_minutes, battery_temperature_entities, dp0, dp2, dp4, is_entity_id, minute_data, minute_data_state
+from utils import average_temperature_minutes, battery_temperature_entities, dp2, dp4, is_entity_id, minute_data, minute_data_state
 
 
 def charge_day(now_utc, minutes_ago, local_tz=None):
@@ -248,7 +248,7 @@ class BatteryCurve:
             "inverters": len(fleet),
         }
 
-    def find_export_limited_minutes(self, min_len, max_power_scaled, export_limit_w=None, days=None, grid_power=None):
+    def find_export_limited_minutes(self, min_len, grid_power, export_limit_w=None):
         """
         Find the minutes of history where the export limit, not the battery, held back a discharge.
 
@@ -260,27 +260,16 @@ class BatteryCurve:
 
         Args:
             min_len: minutes of history being searched
-            max_power_scaled: the rate in W a minute must reach to count as full rate
+            grid_power: the grid_power history (load_grid_power_minutes()); required, as find_rate_grid_samples() gathers
+                no discharge evidence without it
             export_limit_w: the (combined) export limit in W; this inverter's own when not given
-            days: how many days of grid_power history to read when grid_power is not given
-            grid_power: the grid_power history (load_grid_power_minutes()) when the caller has already read it
 
         Returns:
-            A set of minute indexes (minutes before now): empty when no export limit is set, or when there is no
-            grid_power history and the limit is above the full rate (so it cannot be what held the battery back).
-            None when the limit is below the full rate and there is no grid_power history to tell the minutes apart,
-            as the discharge curve cannot then be learned safely.
+            A set of minute indexes (minutes before now), empty when no export limit is set.
         """
         if export_limit_w is None:
             export_limit_w = self.export_limit * MINUTE_WATT
         if export_limit_w >= EXPORT_LIMIT_DEFAULT_W:
-            return set()
-        if grid_power is None:
-            grid_power = self.load_grid_power_minutes(days)
-        if grid_power is None:
-            if export_limit_w < max_power_scaled:
-                self.log("Info: Inverter {} Cannot find battery discharge rate grid evidence, export_limit {}W is below the discharge rate and there is no grid_power history to tell which exports it limited".format(self.id, dp0(export_limit_w)))
-                return None
             return set()
         threshold = export_limit_w * BATTERY_POWER_CURVE_EXPORT_LIMIT_MARGIN
         limited = set()
@@ -409,9 +398,10 @@ class BatteryCurve:
         if discharge:
             # A forced export the inverter ignored (the battery only covering the house) looks like a slow battery, and only the
             # grid export can tell them apart. Check for it before the battery history read, and return no evidence rather than
-            # None (missing history), so a site without grid_power history is scanned daily, not every hour over the full window
+            # None (missing history), so a site without grid_power history is scanned daily, not every hour over the full window.
+            # {} (a sensor whose history read found nothing) is the same: no evidence
             grid_power = self.load_grid_power_minutes(days)
-            if grid_power is None:
+            if not grid_power:
                 self.log("Info: Inverter {} Cannot gather {} evidence, grid_power has no history to tell a forced export from the battery covering the house".format(self.id, purpose))
                 # No coverage, as for an export cap of 0: a site that loses its grid_power history keeps the stored days
                 self.record_curve_scan_coverage("grid_discharge", 0)
@@ -446,9 +436,7 @@ class BatteryCurve:
         if grid_power is not None:
             min_len = min(min_len, len(grid_power))
         if discharge:
-            limited = self.find_export_limited_minutes(min_len, min_rate, history.get("export_limit_w"), days=days, grid_power=grid_power)
-            if limited is None:
-                return None
+            limited = self.find_export_limited_minutes(min_len, grid_power, history.get("export_limit_w"))
         battery_loss = self.base.battery_loss if self.base.battery_loss > 0 else 1.0
         scaling = self.base.battery_rate_max_scaling_discharge if discharge else self.base.battery_rate_max_scaling
         scaling = scaling if scaling > 0 else 1.0
