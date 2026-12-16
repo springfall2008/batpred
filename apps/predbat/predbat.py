@@ -29,7 +29,7 @@ import time
 import threading
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.2"
+THIS_VERSION = "v10.0.3"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -79,6 +79,8 @@ else:
     print("Running in compiled mode; skipping local file checks and auto-update.")
 
 from const import (
+    CAR_CHARGING_NOW_RESPONSE,
+    CAR_CHARGING_PLANNED_RESPONSE,
     COMPONENT_ERROR_STATUS_PREFIX,
     COMPONENT_ERROR_STATUS_SUFFIX,
     REPEAT_FULL_LOG_SECONDS,
@@ -372,6 +374,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.validate_config_next_retry_time = None
         self.ha_interface = None
         self.num_cars = 0
+        # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
+        self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
+        self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
+        # Per-car charging reading from the last fetch cycle; empty until the first one, which the web UI can poll before
+        self.car_charging_now_state = []
         self.fatal_error = False
         self.components = None
         self.CONFIG_ITEMS = copy.deepcopy(CONFIG_ITEMS)
@@ -2352,7 +2359,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
                                 if spec.get("modify", False):
                                     prefix = sensor.split(".")[0]
-                                    if prefix not in ["switch", "select", "input_number", "number", "time", "input_number", "input_datetime"]:
+                                    if prefix not in ["switch", "input_boolean", "select", "input_select", "number", "input_number", "time", "input_datetime"]:
                                         if sensor.startswith(("sensor.predbat_", "sensor.{}_".format(self.prefix))):
                                             # We can ignore predbat generated sensors as they are control placeholders,
                                             # named with this instance's prefix (#5242)

@@ -52,7 +52,7 @@ pred_bat:
   #  - 'http://homeassistant.local:6346'
 
   # Set this to False to configure the inverter in this file yourself instead - Predbat still publishes
-  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml/ for the settings.
+  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml-inverter/ for the settings.
   #givtcp_automatic: False
 
   # The daily energy totals are configured from GivTCP as well. Only set one of these to use a different
@@ -226,6 +226,12 @@ pred_bat:
 
   # Defines the number of cars modelled by the system, set to 0 for no car
   num_cars: 1
+
+  # Optional display names on Overview, in the same order as the car settings.
+  # Use an empty string to keep the default label for an individual car.
+  #car_names:
+  #  - 'Family car'
+  #  - ''
 
   # car_charging_planned is set to a sensor which when positive indicates the car will charged in the upcoming low rate slots
   # This should not be needed if you use Intelligent Octopus slots which will take priority if enabled

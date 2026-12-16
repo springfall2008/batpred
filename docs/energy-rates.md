@@ -357,7 +357,7 @@ Configuring the Octopus rates URL is an expert feature as Octopus change the ava
 
 ## Kraken integration for EDF or Eon.Next
 
-If you are a customer or EDF or Eon.Next, you can use the [Kraken component](components.md#kraken-energy-kraken) to auto-discover your energy rates.
+If you are a customer or EDF or Eon.Next, you can use the [Kraken component](components-energy.md#kraken-energy-kraken) to auto-discover your energy rates.
 
 The following entries are required for the Kraken component in `apps.yaml`:
 
@@ -371,7 +371,7 @@ The following entries are required for the Kraken component in `apps.yaml`:
   kraken_password: !secret kraken_password
 ```
 
-Full details of what to configure are given in the [component documentation](components.md#kraken-energy-kraken)
+Full details of what to configure are given in the [component documentation](components-energy.md#kraken-energy-kraken)
 
 As with Octopus, Predbat reads your half-hourly billing every few hours and shows it on the [History view](web-interface.md#plan-view) and in `sensor.predbat_billing`.
 E.ON Next publishes each half hour as a single charge rather than split into rate buckets.
@@ -763,7 +763,7 @@ If you sign up to the Axle VPP service (currently only available for Fox, GivEne
 
 You should sign up for the Axle 'Events Only' service, not 'Full Control' which provides a service similar to Predbat (except not as good of course !)
 
-Once signed up to Axle, Predbat's [Axle Energy VPP component](https://springfall2008.github.io/batpred/components/#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
+Once signed up to Axle, Predbat's [Axle Energy VPP component](https://springfall2008.github.io/batpred/components-energy/#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
 
 During an Axle export event, **axle_pence_per_kwh** is added to both your export rate and your import rate for the event period. This reflects that importing (charging) instead of exporting during the event carries the same opportunity cost as missing out on the payment, so Predbat will not plan to charge cheaply through an event just because your normal import rate happens to be low at that time.
 
