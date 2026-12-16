@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from pytz import timezone
 
-from charge_completion import apply_charge_completion, charge_completion_score, restore_charge_completion
+from charge_completion import apply_charge_completion, charge_completion_score, charge_completion_threshold, restore_charge_completion
 from const import EXPORT_MODE_TARGET, PV_SCENARIO_NOMINAL
 from tests.test_infra import prime_flat_prediction, reset_inverter, reset_rates, update_rates_export, update_rates_import
 from utils import find_charge_rate, pack_export_limit
@@ -102,15 +102,15 @@ def test_charge_completion_margins(plan):
 
 def test_charge_completion_fallback(plan):
     """Retain the normal schedule when there is too little time, power or cheap energy."""
-    for rates, initial_soc, target, power, start, achievable in (
-        ([window(1770, 1800)], 15.0, 17.4, 7.5, 1770, True),
-        ([window(1695, 1800)], 12.0, 17.4, 1.5, 1725, False),
-        ([window(1320, 1710, 19.0), window(1710, 1800, 7.0)], 8.0, 17.4, 7.5, 1710, True),
+    for rates, initial_soc, target, power, start, achievable, reason in (
+        ([window(1770, 1800)], 15.0, 17.4, 7.5, 1770, True, "period_shorter_than_margin"),
+        ([window(1695, 1800)], 12.0, 17.4, 1.5, 1725, False, "no_feasible_cost_neutral_schedule"),
+        ([window(1320, 1710, 19.0), window(1710, 1800, 7.0)], 8.0, 17.4, 7.5, 1710, True, "no_feasible_cost_neutral_schedule"),
     ):
         base = setup_charge_completion(plan, [window(start, NIGHT_END, rates[-1]["average"])], [target], rates=rates, initial_soc=initial_soc, power=power)
         original = charge_completion_score(plan, base[0], base[1])
         misses = apply_charge_completion(plan, 60, base)
-        assert len(misses) == 1 and misses[0]["target_kwh"] == target
+        assert len(misses) == 1 and misses[0]["target_kwh"] == target and misses[0]["reason"] == reason, misses
         assert plan.charge_window_best == base[1], plan.charge_window_best
         assert plan.charge_limit_best == base[0]
         nominal = charge_completion_score(plan, plan.charge_limit_best, plan.charge_window_best)
@@ -152,6 +152,33 @@ def test_charge_completion_low_power(plan):
     # margin describes the same deadline and must not subtract another hour.
     requested, _ = find_charge_rate(1680, 15.0, adjusted, 17.4, max_rate, 17.4, [], True, 60, 0, 1.0, 0.97, None)
     assert 0 < requested < max_rate
+
+
+def test_charge_completion_clipped_prediction(plan):
+    """Keep the deadline only on charge windows whose original bounds survive prediction."""
+    base = setup_charge_completion(plan, [window(1560, NIGHT_END)], [17.4], low_power=True)
+    timed = dict(base[1][0], charge_complete_by=1740)
+    export = window(1680, 1710)
+    with patch.object(plan.prediction, "find_charge_window_optimised", wraps=plan.prediction.find_charge_window_optimised) as lookup:
+        plan.prediction.run_prediction(base[0], [timed], [], [], PV_SCENARIO_NOMINAL, plan.end_record, save="charge_completion")
+        assert lookup.call_args_list[0].args[0][0]["charge_complete_by"] == 1740
+        lookup.reset_mock()
+        plan.prediction.run_prediction(base[0], [timed], [export], [pack_export_limit(EXPORT_MODE_TARGET, 10)], PV_SCENARIO_NOMINAL, plan.end_record, save="charge_completion")
+        clipped = lookup.call_args_list[0].args[0]
+        assert [(part["start"], part["end"]) for part in clipped] == [(1560, 1680), (1710, NIGHT_END)], clipped
+        assert all("charge_complete_by" not in part for part in clipped), clipped
+
+
+def test_charge_completion_combined_refinement(plan):
+    """Apply a deadline to a late selected charge inside one merged low-rate tariff window."""
+    base = setup_charge_completion(plan, [window(1620, NIGHT_END)], [17.4], low_power=True, price_step=15)
+    plan.low_rates_tariff, _, _ = plan.rate_scan_window(plan.rate_import, 5, 8.0, False)
+    assert plan.combine_charge_slots and len(plan.low_rates_tariff) == 1
+    _, _, _, ordinary = charge_completion_score(plan, base[0], base[1])
+    assert ordinary[1740 - plan.minutes_now] < 17.4
+    assert apply_charge_completion(plan, 60, base) == []
+    assert plan.charge_window_best[0]["charge_complete_by"] == 1740
+    assert_held(plan, 17.4, 1740)
 
 
 def test_charge_completion_replan(plan):
@@ -265,12 +292,18 @@ def test_charge_completion_full_overnight(plan):
         ordinary = charge_completion_score(plan, plan.charge_limit_best, plan.charge_window_best)
         if not combine:
             assert ordinary[3][deadline - plan.minutes_now] < capacity
+        original_window = plan.charge_window_best[0].copy()
 
         plan.expose_config("charge_completion_margin", 60)
         plan.calculate_plan(publish=False)
         assert plan.charge_limit_best == [target], plan.charge_limit_best
         adjusted = plan.charge_window_best[0]
-        assert adjusted.get("charge_complete_by", deadline) == deadline and adjusted["end"] == NIGHT_END, adjusted
+        assert adjusted["end"] == NIGHT_END, adjusted
+        threshold = charge_completion_threshold(plan, target)
+        if min(ordinary[3][minute - plan.minutes_now] for minute in range(deadline, NIGHT_END + 1, 5)) < threshold:
+            assert adjusted["charge_complete_by"] == deadline, adjusted
+        else:
+            assert adjusted == original_window, adjusted
         forecast = plan.prediction.run_prediction(plan.charge_limit_best, plan.charge_window_best, [], [], PV_SCENARIO_NOMINAL, plan.end_record, save="best")
         minimum_soc = min(forecast[11][minute - plan.minutes_now] for minute in range(deadline, NIGHT_END + 1, 5))
         assert minimum_soc >= (target - 0.02 if solar_kw else target), (minimum_soc, adjusted)
@@ -328,6 +361,8 @@ def run_charge_completion_tests(_plan):
         test_charge_completion_fallback,
         test_charge_completion_interruptions,
         test_charge_completion_low_power,
+        test_charge_completion_clipped_prediction,
+        test_charge_completion_combined_refinement,
         test_charge_completion_replan,
         test_charge_completion_clock_change,
         test_charge_completion_profitable_peak,

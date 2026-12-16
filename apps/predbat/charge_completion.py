@@ -178,6 +178,8 @@ def apply_charge_completion(plan, margin, preclip, hold=None):
         elif charge_completion_min_soc(plan, soc, deadline, end) >= threshold:
             # The normal schedule already provides the requested time at the target.
             continue
+        elif end - start < margin:
+            reason = "period_shorter_than_margin"
         elif deadline <= cutover:
             reason = "deadline_before_available_charge"
         else:

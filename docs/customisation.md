@@ -577,7 +577,8 @@ It evaluates candidates at the actual tariff prices. Manual overrides and active
 eligible period remain in the economic plan. Predbat keeps the normal schedule if the model cannot meet the requested margin at
 the normal cost. It also keeps the normal schedule when the remaining period crosses a daylight-saving transition. The log and
 `predbat.charge_completion_missed` Home Assistant entity show the missed periods, requested targets and deadlines. A margin of
-zero uses the ordinary economic schedule.
+zero uses the ordinary economic schedule. The reason `period_shorter_than_margin` identifies periods that cannot accommodate
+the requested time even if the whole eligible period is available.
 
 With **switch.predbat_set_charge_low_power** enabled, the existing charge-rate calculation aims for the earlier of the two relevant
 deadlines. The completion margin is measured from the end of the low-rate period, and the low-power margin from the end of its charge
