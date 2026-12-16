@@ -652,6 +652,8 @@ function App() {
                   updating={updating || updateRequested}
                   lastUpdated={planFreshness === 'unavailable' ? null : planData.plan.timestamp ?? null}
                   configOk={statusData.config_ok}
+                  lastStarted={statusData.last_started}
+                  now={freshnessNow}
 
                   active={statusData.active}
                   readOnly={statusData.read_only}
