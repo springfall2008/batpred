@@ -615,6 +615,7 @@ The comparison uses the loss-adjusted rates shown in brackets in the plan's debu
 against export x battery discharge loss x inverter loss - **metric_battery_cycle**, so a slot where import is only a little cheaper than export is not blocked.
 Exporting energy charged overnight into a peak, where import costs more than export pays, is still allowed, and surplus solar is still exported once the battery is full.
 Manual export slots are not affected. The blocked periods are logged as "Export blocked where import is cheaper than export after losses". Off by default.
+The switch only has an effect in the 'Control charge & discharge' mode, the one where Predbat plans export windows itself; export windows set on the inverter by other means are not filtered.
 
 If you have **switch.predbat_inverter_hybrid** set to Off then if **switch.predbat_inverter_soc_reset** (_expert mode_) is set to On then the
 target SoC % will be reset to 100% outside of a charge window. This may be required for the AIO inverter to ensure it charges from solar. The default for

@@ -2001,7 +2001,7 @@ class Output:
                 rate_str_import = "%02.02f" % (rate_value_import)
 
             if plan_debug:
-                rate_str_import += " (%02.02f)" % (rate_value_import / self.battery_loss / self.inverter_loss + self.metric_battery_cycle)
+                rate_str_import += " (%02.02f)" % (self.loss_adjusted_import_rate(rate_value_import))
 
             if charge_window_n >= 0:
                 rate_str_import = "<b>" + rate_str_import + "</b>"
@@ -2014,7 +2014,7 @@ class Output:
                 rate_str_export = "%02.02f" % (rate_value_export)
 
             if plan_debug:
-                rate_str_export += " (%02.02f)" % (rate_value_export * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle)
+                rate_str_export += " (%02.02f)" % (self.loss_adjusted_export_rate(rate_value_export))
 
             if export_window_n >= 0:
                 rate_str_export = "<b>" + rate_str_export + "</b>"
