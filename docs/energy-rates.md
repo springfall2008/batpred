@@ -300,7 +300,7 @@ Once a Power Down event has been identified, regardless of whether you have join
 - what a plan credit for the event would be when ignoring the baseline (`plan_assumed_pence`: the event rate on every kWh exported, with no baseline),
 - the difference to that plan credit taking account of the baseline energy (`correction_pence`).
 
-Once a Power Down event is joined, `next_expected_reward_pence` is the expected reward for the next joined event. As Octopus only pays for the energy beyond the baseline in each half hour, the expected reward is usually well below `plan_assumed_pence`.
+Once a Power Down event is joined, `next_expected_reward_pence` is the expected reward for the next joined event. To read the next event's expected reward from a dashboard without searching `events`, `next_event_expected_reward_pence` is the expected reward for the next event whether or not you have joined it, and `next_event_joined` is true or false to say which. Until you join, the plan has no reason to beat the baseline for the event, so its expected reward is the one for a plan made without the event's rate and is usually low or zero; it rises once you join and the plan responds. As Octopus only pays for the energy beyond the baseline in each half hour, the expected reward is usually well below `plan_assumed_pence`.
 
 Events from the Octopus Energy integration, which only lists Power Down events there, show `event_type` as `TURN_DOWN`.
 

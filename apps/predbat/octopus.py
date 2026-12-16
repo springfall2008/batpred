@@ -6674,7 +6674,9 @@ class Octopus:
 
         The state is the next session's total baseline (kWh net import). The events attribute lists every
         upcoming session with its per-half-hour baseline and, once a plan has been made, the plan's predicted
-        net import and the expected reward; next_expected_reward_pence is the next joined session's reward.
+        net import and the expected reward; next_expected_reward_pence is the next joined session's reward, and
+        next_event_expected_reward_pence the next session's whether or not it is joined (next_event_joined says which),
+        so a dashboard doesn't have to search the events list.
         """
         sessions = self.saving_session_baselines or []
         next_reward = None
@@ -6682,6 +6684,8 @@ class Octopus:
             if session.get("joined"):
                 next_reward = session.get("expected_reward_pence")
                 break
+        # Sessions are sorted earliest first, so the first is the next one (possibly already under way)
+        next_event = sessions[0] if sessions else {}
         # Home Assistant rejects a null state (the entity is never created), so publish "unknown" until there is a baseline
         state = "unknown"
         if sessions and sessions[0]["baseline"] is not None:
@@ -6695,6 +6699,8 @@ class Octopus:
                 "icon": "mdi:transmission-tower-export",
                 "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
                 "next_expected_reward_pence": next_reward,
+                "next_event_expected_reward_pence": next_event.get("expected_reward_pence"),
+                "next_event_joined": next_event.get("joined"),
                 # Published with their units in the names; the in-memory sessions keep the short ones
                 "events": [{SAVING_SESSION_PUBLISHED_NAMES.get(key, key): value for key, value in session.items()} for session in sessions],
                 # Only meaningful once choose_saving_session_plan() has compared the two plans; otherwise unset

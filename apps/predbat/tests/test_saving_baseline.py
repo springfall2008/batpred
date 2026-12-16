@@ -1459,6 +1459,75 @@ def _test_saving_sessions_configured(my_predbat):
     return failed
 
 
+def _test_saving_next_event(my_predbat):
+    """
+    The sensor's next_event_expected_reward_pence and next_event_joined describe the next event whether or not it is
+    joined (#2090), so a dashboard needn't search the events list, while next_expected_reward_pence stays the next
+    joined event's.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = ("saving_baseline", "saving_session_baselines", "saving_plan_unpriced", "saving_plan_comparison", "rate_export_max", "import_kwh_time_best", "export_kwh_time_best")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    try:
+        base = my_predbat.now_utc.replace(minute=0, second=0, microsecond=0)
+        start_a, start_b = base + timedelta(hours=3), base + timedelta(hours=5)
+
+        def session(start, joined):
+            """A Power Down at 80 Octopoints per kWh (10p) with a -1 kWh baseline."""
+            return {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "joined": joined, "event_type": "TURN_DOWN", "octopoints_per_kwh": 80, "baseline": [-1.0, -1.0]}
+
+        def attributes():
+            """The published sensor attributes."""
+            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".octopus_event_baseline")
+            return item if isinstance(item, dict) else {}
+
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_plan_unpriced = set()
+        my_predbat.rate_export_max = 15.0
+        minutes = int((start_b + timedelta(hours=2) - my_predbat.now_utc).total_seconds() // 60)
+        # The plan exports 4 kWh in each half hour of the first event only, so it beats that baseline by 3 kWh a half hour
+        # (60p over the hour) and does nothing in the second
+        my_predbat.import_kwh_time_best = _plan_series(my_predbat.now_utc, lambda at: 0.0, minutes)
+        my_predbat.export_kwh_time_best = _plan_series(my_predbat.now_utc, lambda at: (4.0 / 6) if start_a <= at < start_a + timedelta(hours=1) else 0.0, minutes)
+
+        # An unjoined event first, then a joined one: the next event is the unjoined one
+        my_predbat.saving_session_baselines = [session(start_a, False), session(start_b, True)]
+        my_predbat.update_saving_session_reward()
+        attrs = attributes()
+        failed |= _check(attrs.get("next_event_joined") is False, "next event is not joined: {}".format(attrs.get("next_event_joined")))
+        failed |= _check(attrs.get("next_event_expected_reward_pence") == 60, "next event's reward should be 60p though unjoined, got {}".format(attrs.get("next_event_expected_reward_pence")))
+        failed |= _check(attrs.get("next_expected_reward_pence") == 0, "next joined event's reward should be 0p, got {}".format(attrs.get("next_expected_reward_pence")))
+        failed |= _check((attrs.get("events") or [{}])[0].get("expected_reward_pence") == 60, "the unjoined event should carry its reward in events: {}".format(attrs.get("events")))
+
+        # Joining it makes both views agree
+        my_predbat.saving_session_baselines = [session(start_a, True), session(start_b, True)]
+        my_predbat.update_saving_session_reward()
+        attrs = attributes()
+        failed |= _check(attrs.get("next_event_joined") is True and attrs.get("next_event_expected_reward_pence") == 60 and attrs.get("next_expected_reward_pence") == 60, "joined next event: {}".format(attrs))
+
+        # Only an unjoined event: nothing joined, but the next event still has its reward
+        my_predbat.saving_session_baselines = [session(start_a, False)]
+        my_predbat.update_saving_session_reward()
+        attrs = attributes()
+        failed |= _check(attrs.get("next_expected_reward_pence") is None and attrs.get("next_event_expected_reward_pence") == 60 and attrs.get("next_event_joined") is False, "unjoined only: {}".format(attrs))
+
+        # No events: both unset
+        my_predbat.saving_session_baselines = []
+        my_predbat.publish_saving_session_baseline()
+        attrs = attributes()
+        failed |= _check(attrs.get("next_event_expected_reward_pence") is None and attrs.get("next_event_joined") is None, "no events: {}".format(attrs))
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+    return failed
+
+
 def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
@@ -1482,6 +1551,7 @@ def run_saving_baseline_tests(my_predbat):
         _test_saving_review_round3,
         _test_saving_review_round4,
         _test_saving_review_round5,
+        _test_saving_next_event,
     ):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
