@@ -193,9 +193,8 @@
   color: var(--color-text-muted);
 }
 
-.status-control-description.is-error {
+.status-card-detail strong.is-error {
   color: var(--color-danger);
-  font-weight: 700;
 }
 
 .status-card-select {
