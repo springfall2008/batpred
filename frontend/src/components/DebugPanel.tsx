@@ -90,7 +90,8 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
       setRestartMessage(
         error instanceof Error ? `Restart failed: ${error.message}` : 'Restart failed.'
       )
-
+    } finally {
+      // Nothing reloads the page after a restart, so free the button on success too, or it stays dead
       setRestarting(false)
     }
   }

@@ -56,3 +56,32 @@ test('raw API data is not stringified while its sections are closed', () => {
   assert.match(source, /onToggle=\{\(event\) => setApiDataOpen\(event\.currentTarget\.open\)\}/)
   assert.match(source, /\{apiDataOpen && \(/)
 })
+
+test('the panel frees its Restart button after a successful restart, as well as after a failure', async () => {
+  let states = [], cursor = 0
+  const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
+  let outcome = Promise.resolve('Restart initiated. Predbat will restart shortly.')
+  const panelModule = { exports: {} }
+  vm.runInNewContext(compiled, {
+    module: panelModule, exports: panelModule.exports,
+    window: { confirm: () => true },
+    console: { error() {} },
+    require(specifier) {
+      if (specifier === 'react') return react
+      if (specifier === '../utils/restart') return { requestRestart: () => outcome }
+      return specifier.endsWith('.css') ? {} : require(specifier)
+    }
+  })
+  const Panel = panelModule.exports.default
+  const props = { planData: {}, statusData: {}, powerFlowData: null }
+  const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+  const restartButton = () => { cursor = 0; return nodes(Panel(props)).find(node => node.props?.className === 'debug-restart-button') }
+
+  await restartButton().props.onClick()
+  assert.equal(restartButton().props.disabled, false)
+
+  outcome = Promise.reject(new Error('boom'))
+  outcome.catch(() => {})
+  await restartButton().props.onClick()
+  assert.equal(restartButton().props.disabled, false)
+})
