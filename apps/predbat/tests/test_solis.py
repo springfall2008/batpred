@@ -24,7 +24,7 @@ from solis import SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, SOLIS_CID_BATTERY_RECOVE
 from solis import SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT, SOLIS_CID_DISCHARGE_CURRENT, SOLIS_CID_DISCHARGE_TIME
 from solis import SOLIS_CID_POWER_LIMIT, SOLIS_BIT_BACKUP_MODE
 from solis import SOLIS_READ_ENDPOINT, SOLIS_READ_BATCH_ENDPOINT, SOLIS_CONTROL_ENDPOINT, SOLIS_INVERTER_LIST_ENDPOINT, SOLIS_INVERTER_DETAIL_ENDPOINT
-from solis import get_solis_mode_enum, compute_solis_mode_value
+from solis import get_solis_mode_enum, compute_solis_mode_value, parse_cid_int, parse_cid_number, cid_value_matches
 from solis import ENUM_OTHER, ENUM_SELF_USE, ENUM_SELF_USE_NO_GRID_CHARGING, ENUM_FEED_IN_PRIORITY, ENUM_FEED_IN_PRIORITY_NO_GRID_CHARGING, ENUM_SELF_USE_HOLD
 from solis import SOLIS_BIT_SELF_USE, SOLIS_BIT_FEED_IN_PRIORITY, SOLIS_BIT_OFF_GRID
 from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES
@@ -2534,6 +2534,9 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_set_storage_mode_unknown_mode())
         failed |= asyncio.run(test_set_storage_mode_if_needed_changes())
         failed |= asyncio.run(test_set_storage_mode_if_needed_no_changes())
+        failed |= test_parse_cid_number_is_strict()
+        failed |= asyncio.run(test_storage_mode_is_not_written_from_an_unreadable_mode())
+        failed |= asyncio.run(test_junk_soc_limit_and_current_reads_are_not_used())
         failed |= asyncio.run(test_set_storage_mode_if_needed_all_modes())
         failed |= asyncio.run(test_compute_solis_mode_value_can_drop_the_tou_bit())
         failed |= asyncio.run(test_storage_mode_drops_the_tou_bit_on_tou_v2_firmware())
@@ -7316,6 +7319,85 @@ async def test_set_storage_mode_if_needed_changes():
     assert call["value"] == "51", f"Expected value '51' (Self-Use + Battery Reserve), got {call['value']}"
 
     print("PASSED: set_storage_mode_if_needed writes when mode changes")
+    return False
+
+
+# A control register read from a datalogger that is not on the remote-control platform (issue #5190):
+# Python's int()/float() read it as 123456789000 because they accept digit separators
+SOLIS_JUNK_READ = "1234567890_00"
+
+
+def test_parse_cid_number_is_strict():
+    """Issue #5190: only a plain decimal number is a register value, and a range check rejects the rest"""
+    print("\n=== Test: CID values parse strictly ===")
+    assert parse_cid_int(SOLIS_JUNK_READ) is None, parse_cid_int(SOLIS_JUNK_READ)
+    assert parse_cid_number(SOLIS_JUNK_READ, default=10.0) == 10.0
+    for junk in ("1_0", "1e5", "nan", "inf", "0x10", "", " ", "12a", None, True, float("nan")):
+        assert parse_cid_number(junk) is None, (junk, parse_cid_number(junk))
+    assert parse_cid_number("35") == 35.0
+    assert parse_cid_number(" 35.5 ") == 35.5
+    assert parse_cid_number("-3") == -3.0
+    assert parse_cid_number(51) == 51.0
+    assert parse_cid_int("51.0") == 51
+    assert parse_cid_int("101", minimum=0, maximum=100) is None
+    assert parse_cid_int("-1", default=7, minimum=0, maximum=100) == 7
+    assert parse_cid_int("100", minimum=0, maximum=100) == 100
+    assert cid_value_matches("35.0", 35)
+    assert not cid_value_matches(SOLIS_JUNK_READ, 123456788999)
+    assert not cid_value_matches(SOLIS_JUNK_READ, 123456789000)
+    print("PASSED: CID values parse strictly")
+    return False
+
+
+async def test_storage_mode_is_not_written_from_an_unreadable_mode():
+    """Issue #5190: a storage mode is built on the bits read back, so a junk read must not lead to a CID 636 write"""
+    print("\n=== Test: storage mode not written from an unreadable mode ===")
+    api = MockSolisAPI()
+    inverter_sn = "519001"
+    api.inverter_sn = [inverter_sn]
+    api.cached_values[inverter_sn] = {SOLIS_CID_STORAGE_MODE: SOLIS_JUNK_READ}
+
+    await api.set_storage_mode_if_needed(inverter_sn, "Self-Use")
+    for field in ("battery_reserve", "allow_grid_charging", "time_of_use"):
+        await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_{field}", "turn_on")
+
+    assert api.read_and_write_cid_calls == [], f"nothing may be written from a junk mode read, got {api.read_and_write_cid_calls}"
+    refused = [m for m in api.log_messages if "current storage mode can't be read" in m]
+    assert len(refused) == 4, f"each refused write should be logged, got {api.log_messages}"
+
+    # The display still shows a mode, the one assumed before the register is read
+    assert api.get_current_solis_mode_value(inverter_sn) == 1 << SOLIS_BIT_SELF_USE
+
+    # A readable mode is still written
+    api.cached_values[inverter_sn] = {SOLIS_CID_STORAGE_MODE: "1"}
+    await api.set_storage_mode_if_needed(inverter_sn, "Self-Use")
+    assert [call["value"] for call in api.read_and_write_cid_calls] == ["51"], api.read_and_write_cid_calls
+    print("PASSED: storage mode not written from an unreadable mode")
+    return False
+
+
+async def test_junk_soc_limit_and_current_reads_are_not_used():
+    """Issue #5190: a junk SOC limit is published as unknown and decoded as its default, a junk max current is not used"""
+    print("\n=== Test: junk SOC limit and current reads are not used ===")
+    api = MockSolisAPI()
+    inverter_sn = "519002"
+    api.inverter_sn = [inverter_sn]
+    api.cached_values[inverter_sn] = {
+        SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC: SOLIS_JUNK_READ,
+        SOLIS_CID_BATTERY_RESERVE_SOC: "20",
+        SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT: SOLIS_JUNK_READ,
+        SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT: "50",
+    }
+
+    api.publish_soc_limit(inverter_sn, SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC, "over_discharge_soc", "Battery Over Discharge SOC", "mdi:battery-50")
+    api.publish_soc_limit(inverter_sn, SOLIS_CID_BATTERY_RESERVE_SOC, "reserve_soc", "Battery Reserve SOC", "mdi:battery-50")
+    assert api.dashboard_items[f"number.predbat_solis_{inverter_sn}_over_discharge_soc"]["state"] is None
+    assert api.dashboard_items[f"number.predbat_solis_{inverter_sn}_reserve_soc"]["state"] == "20"
+
+    api._calculate_max_currents(inverter_sn)
+    assert api.max_charge_current[inverter_sn] == 100.0, api.max_charge_current[inverter_sn]
+    assert api.max_discharge_current[inverter_sn] == 50.0, api.max_discharge_current[inverter_sn]
+    print("PASSED: junk SOC limit and current reads are not used")
     return False
 
 

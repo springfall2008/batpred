@@ -263,6 +263,7 @@ SOLIS_BIT_BACKUP_MODE = 4  # Battery reserve/backup mode
 SOLIS_BIT_GRID_CHARGING = 5  # Allow grid charging
 SOLIS_BIT_FEED_IN_PRIORITY = 6  # Feed-in priority mode
 SOLIS_BIT_PEAK_SHAVING = 11  # Peak-shaving mode
+SOLIS_STORAGE_MODE_MAX = 0xFFFF  # CID 636 is a 16-bit register of mode bits
 
 # Battery SOC limit numbers the component publishes: (CID, entity field, friendly name, icon)
 SOLIS_SOC_LIMITS = [
@@ -334,22 +335,53 @@ def solis_machine_hybrid(machine):
     return None
 
 
-def parse_cid_int(value, default=None):
-    """Convert a CID register value to an int, returning default when it is missing or not numeric.
+# A register value as SolisCloud sends it: a plain decimal number. Python's int() and float() also accept
+# digit separators, so a junk read such as "1234567890_00" (seen from a datalogger that is not on the
+# remote-control platform, issue #5190) would otherwise parse as 123456789000.
+SOLIS_CID_NUMBER_PATTERN = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
-    Register reads arrive as strings and are None when a poll has not populated the cache yet,
-    so callers that need to compare them numerically go through here rather than guessing a value.
+
+def parse_cid_number(value, default=None, minimum=None, maximum=None):
+    """Convert a CID register value to a float, returning default when it is missing, not a plain number or out of range.
 
     Args:
         value: Raw register value, usually a string
         default: Value to return when the conversion is not possible
+        minimum: Lowest value accepted, or None
+        maximum: Highest value accepted, or None
+
+    Returns: The value as a float, or default
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str) and SOLIS_CID_NUMBER_PATTERN.match(value):
+        number = float(value)
+    else:
+        return default
+    if not math.isfinite(number) or (minimum is not None and number < minimum) or (maximum is not None and number > maximum):
+        return default
+    return number
+
+
+def parse_cid_int(value, default=None, minimum=None, maximum=None):
+    """Convert a CID register value to an int, returning default when it is missing, not numeric or out of range.
+
+    Register reads arrive as strings and are None when a poll has not populated the cache yet,
+    so callers that need to compare them numerically go through here rather than guessing a value.
+    Only a plain decimal number counts (see parse_cid_number).
+
+    Args:
+        value: Raw register value, usually a string
+        default: Value to return when the conversion is not possible
+        minimum: Lowest value accepted, or None
+        maximum: Highest value accepted, or None
 
     Returns: The value as an int, or default
     """
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return default
+    number = parse_cid_number(value, minimum=minimum, maximum=maximum)
+    return default if number is None else int(number)
 
 def time_in_window(current_time, start_time, end_time):
     """True when a "HH:MM" time falls inside a slot window, including one that wraps midnight.
@@ -483,10 +515,10 @@ def cid_value_matches(read_back, value):
     Returns: True when the two are the same register value
     """
     if isinstance(value, (int, float)):
-        try:
-            return float(read_back) == float(value)
-        except (ValueError, TypeError):
-            pass  # Fall back to string comparison if float conversion fails
+        read_back_number = parse_cid_number(read_back)
+        if read_back_number is not None:
+            return read_back_number == float(value)
+        # Not a plain number: fall back to string comparison
     return str(read_back) == str(value)
 
 
@@ -1454,7 +1486,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         # value means we cannot tell where the floor is and the target is left alone
         recovery_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_RECOVERY_SOC))
         # The inverter will not accept a recovery SOC at or below the over-discharge SOC
-        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
+        over_discharge_soc = parse_cid_int(values.get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC), minimum=0, maximum=100)
 
         recovery_reading = recovery_soc
         if recovery_soc is not None and (recovery_soc > 100 or (over_discharge_soc is not None and recovery_soc <= over_discharge_soc)):
@@ -2150,8 +2182,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         if "charge_current" in slot_data:
                             current_cid = SOLIS_CID_CHARGE_CURRENT[slot - 1]
                             new_current = min(self.parallel_slot_current(inverter_sn, slot, "charge", slot_data['charge_current']), max_charge_current_amps)
-                            cached_current = float(self.cached_values.get(inverter_sn, {}).get(current_cid, max_charge_current_amps))
-                            if round(cached_current, 1) != round(new_current, 1):
+                            # A read that is not a plain number says nothing about the slot's current, so it is written
+                            cached_current = parse_cid_number(self.cached_values.get(inverter_sn, {}).get(current_cid, max_charge_current_amps))
+                            if cached_current is None or round(cached_current, 1) != round(new_current, 1):
                                 result = await self.read_and_write_cid(inverter_sn, current_cid, new_current, field_description=f"charge slot {slot} current")
                                 success &= result
 
@@ -2192,8 +2225,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         if "discharge_current" in slot_data:
                             current_cid = SOLIS_CID_DISCHARGE_CURRENT[slot - 1]
                             new_current = min(self.parallel_slot_current(inverter_sn, slot, "discharge", slot_data['discharge_current']), max_discharge_current_amps)
-                            cached_current = float(self.cached_values.get(inverter_sn, {}).get(current_cid, max_discharge_current_amps))
-                            if round(cached_current, 1) != round(new_current, 1):
+                            # A read that is not a plain number says nothing about the slot's current, so it is written
+                            cached_current = parse_cid_number(self.cached_values.get(inverter_sn, {}).get(current_cid, max_discharge_current_amps))
+                            if cached_current is None or round(cached_current, 1) != round(new_current, 1):
                                 result = await self.read_and_write_cid(inverter_sn, current_cid, new_current, field_description=f"discharge slot {slot} current")
                                 success &= result
 
@@ -2387,14 +2421,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         global_charge_soc = self.cached_values.get(inverter_sn, {}).get(SOLIS_CID_BATTERY_FORCE_CHARGE_SOC)
         global_discharge_soc = self.cached_values.get(inverter_sn, {}).get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC)
         self.log("Solis API: Decode time windows, global_charge_soc={}, global_discharge_soc={}".format(global_charge_soc, global_discharge_soc))  # Debug log
-        try:
-            global_charge_soc = float(global_charge_soc)
-        except (ValueError, TypeError):
-            global_charge_soc = 100.0
-        try:
-            global_discharge_soc = float(global_discharge_soc)
-        except (ValueError, TypeError):
-            global_discharge_soc = 10.0
+        global_charge_soc = parse_cid_number(global_charge_soc, 100.0, minimum=0, maximum=100)
+        global_discharge_soc = parse_cid_number(global_discharge_soc, 10.0, minimum=0, maximum=100)
 
         self.log("Solis API: Decode time windows, global_charge_soc={}, global_discharge_soc={}".format(global_charge_soc, global_discharge_soc))  # Debug log
 
@@ -3324,7 +3352,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     ratings["battery_capacity_ah"] = capacity_ah * pack_count
                     ratings["battery_pack_count"] = pack_count
             if drives_it:
-                min_soc = parse_cid_int(self.cached_values.get(sn, {}).get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC))
+                min_soc = parse_cid_int(self.cached_values.get(sn, {}).get(SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC), minimum=0, maximum=100)
                 if min_soc is not None:
                     ratings["battery_min_soc"] = min_soc
                 export_limit = self._discovery_export_limit(sn)
@@ -3398,24 +3426,20 @@ class SolisAPI(ComponentBase, OAuthMixin):
         max_charge = 100.0  # Default fallback
         max_charge_current_str = values.get(SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT)
         if max_charge_current_str:
-            try:
-                per_battery_max = float(max_charge_current_str)
+            per_battery_max = parse_cid_number(max_charge_current_str, minimum=0)
+            if per_battery_max is not None:
                 max_charge = float(per_battery_max * battery_count)
-            except (ValueError, TypeError):
-                # On error the default 100A will be used
-                pass
+            # Otherwise the default 100A is used
         self.max_charge_current[inverter_sn] = max_charge
 
         # Calculate max discharge current
         max_discharge = 100.0  # Default fallback
         max_discharge_current_str = values.get(SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT)
         if max_discharge_current_str:
-            try:
-                per_battery_max = float(max_discharge_current_str)
+            per_battery_max = parse_cid_number(max_discharge_current_str, minimum=0)
+            if per_battery_max is not None:
                 max_discharge = float(per_battery_max * battery_count)
-            except (ValueError, TypeError):
-                # On error the default 100A will be used
-                pass
+            # Otherwise the default 100A is used
         self.max_discharge_current[inverter_sn] = max_discharge
 
         # Name the inputs: the product alone cannot tell a 100A register on one pack from 50A on two,
@@ -4343,9 +4367,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
             # Convert amps to watts for display
             max_charge_power_watts = None
             if max_charge_current_amps is not None:
-                try:
-                    max_charge_power_watts = int(float(max_charge_current_amps) * self.get_nominal_voltage(inverter_sn))
-                except (ValueError, TypeError):
+                max_charge_current_number = parse_cid_number(max_charge_current_amps, minimum=0)
+                if max_charge_current_number is not None:
+                    max_charge_power_watts = int(max_charge_current_number * self.get_nominal_voltage(inverter_sn))
+                else:
                     self.log("Warn: Failed to convert max charge current to watts for {}: {}".format(inverter_sn, max_charge_current_amps))  # Debug log
 
             self.dashboard_item(
@@ -4369,9 +4394,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
             # Convert amps to watts for display
             max_discharge_power_watts = None
             if max_discharge_current_amps is not None:
-                try:
-                    max_discharge_power_watts = int(float(max_discharge_current_amps) * self.get_nominal_voltage(inverter_sn))
-                except (ValueError, TypeError):
+                max_discharge_current_number = parse_cid_number(max_discharge_current_amps, minimum=0)
+                if max_discharge_current_number is not None:
+                    max_discharge_power_watts = int(max_discharge_current_number * self.get_nominal_voltage(inverter_sn))
+                else:
                     self.log("Warn: Failed to convert max discharge current to watts for {}: {}".format(inverter_sn, max_discharge_current_amps))  # Debug log
 
             self.dashboard_item(
@@ -4530,14 +4556,27 @@ class SolisAPI(ComponentBase, OAuthMixin):
             value *= 1000.0
         return value
 
-    def get_current_solis_mode_value(self, inverter_sn):
-        """Get the current solis mode value"""
-        value = self.cached_values.get(inverter_sn, {}).get(SOLIS_CID_STORAGE_MODE, 1<<SOLIS_BIT_SELF_USE)
-        try:
-            return int(value)
-        except (ValueError, TypeError):
+    def get_current_solis_mode_value(self, inverter_sn, unreadable=1 << SOLIS_BIT_SELF_USE):
+        """Get the current solis mode value (CID 636).
+
+        Self-Use is assumed until the register has been read. A read that is not a plain number in the register's
+        range gives unreadable instead: a caller about to write a mode derived from the current one passes None,
+        so it doesn't write one built on a junk value (issue #5190).
+
+        Args:
+            inverter_sn: Inverter serial number
+            unreadable: Value to return when the register was read but could not be parsed
+
+        Returns: The mode bits as an int, or unreadable
+        """
+        value = self.cached_values.get(inverter_sn, {}).get(SOLIS_CID_STORAGE_MODE)
+        if value is None:
+            return 1 << SOLIS_BIT_SELF_USE
+        mode_value = parse_cid_int(value, minimum=0, maximum=SOLIS_STORAGE_MODE_MAX)
+        if mode_value is None:
             self.log(f"Warn: Failed to parse storage mode value for {inverter_sn}: {value}")
-            return 1<<SOLIS_BIT_SELF_USE
+            return unreadable
+        return mode_value
 
     # ==================== Control Methods ====================
 
@@ -4550,7 +4589,11 @@ class SolisAPI(ComponentBase, OAuthMixin):
             if mode_enum is None:
                 self.log(f"Error: Unknown storage mode '{mode}' for {inverter_sn}")
                 return
-            cached_mode = self.get_current_solis_mode_value(inverter_sn)
+            cached_mode = self.get_current_solis_mode_value(inverter_sn, unreadable=None)
+            if cached_mode is None:
+                # The other bits of the register are kept as read, so a mode can't be built from a junk read
+                self.log(f"Warn: Solis API not setting storage mode {mode} on {inverter_sn}, the current storage mode can't be read")
+                return
             # TOU V2 firmware dropped bit 1 from the mode table, so asking for it there only
             # produces a write that reads back without it (issues #4707, #4774)
             # Keep the Battery Reserve bit on so the Battery Reserve SOC - Predbat's reserve - is honoured as a discharge
@@ -4657,9 +4700,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
         """
         prefix = self.base.get_arg("prefix", "predbat")
         inverter_name = self.inverter_details.get(inverter_sn, {}).get("inverterName", inverter_sn)
+        value = self.cached_values.get(inverter_sn, {}).get(cid, None)
+        if value is not None and parse_cid_number(value, minimum=0, maximum=100) is None:
+            # Not a percentage: publish it as unknown rather than pass the junk on (issue #5190)
+            value = None
         self.dashboard_item(
             f"number.{prefix}_solis_{inverter_sn.lower()}_{name}",
-            state=self.cached_values.get(inverter_sn, {}).get(cid, None),
+            state=value,
             attributes={
                 "friendly_name": f"Solis {inverter_name} {friendly}",
                 "unit_of_measurement": "%",
@@ -5106,7 +5153,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 if inverter_sn not in self.cached_values:
                     self.cached_values[inverter_sn] = {}
 
-                current_mode = self.get_current_solis_mode_value(inverter_sn)
+                current_mode = self.get_current_solis_mode_value(inverter_sn, unreadable=None)
+                if current_mode is None:
+                    self.log(f"Warn: Solis API: not changing {field} on {inverter_sn}, the current storage mode can't be read")
+                    return
 
                 # Calculate new value
                 if service == "turn_on":
@@ -5132,7 +5182,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 if inverter_sn not in self.cached_values:
                     self.cached_values[inverter_sn] = {}
 
-                current_mode = self.get_current_solis_mode_value(inverter_sn)
+                current_mode = self.get_current_solis_mode_value(inverter_sn, unreadable=None)
+                if current_mode is None:
+                    self.log(f"Warn: Solis API: not changing {field} on {inverter_sn}, the current storage mode can't be read")
+                    return
 
                 # Calculate new value
                 if service == "turn_on":
@@ -5158,7 +5211,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 if inverter_sn not in self.cached_values:
                     self.cached_values[inverter_sn] = {}
 
-                current_mode = self.get_current_solis_mode_value(inverter_sn)
+                current_mode = self.get_current_solis_mode_value(inverter_sn, unreadable=None)
+                if current_mode is None:
+                    self.log(f"Warn: Solis API: not changing {field} on {inverter_sn}, the current storage mode can't be read")
+                    return
 
                 # Calculate new value
                 if service == "turn_on":
