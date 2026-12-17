@@ -1945,7 +1945,15 @@ def test_web_page_handlers(my_predbat):
             failed = True
 
         # html_dash_post: every control the legacy dashboard posts, then the raiser path
+        # debug_enable is an expert-mode config item, no longer a dashboard control, so a posted value is ignored
         form = {"mode": "Control filled", "debug_enable": "on", "set_read_only": "off", "active": "on", "unknown": "x"}
+        dash_writes = []
+
+        async def _record_write(entity_id, state, attributes=None):
+            """Record each entity the dashboard POST writes."""
+            dash_writes.append(entity_id)
+
+        web_iface.set_state_external = _record_write
         try:
             asyncio.run(web_iface.html_dash_post(_FakeRequest(form=form)))
             print("  ERROR: html_dash_post should redirect back to the dashboard")
@@ -1954,6 +1962,12 @@ def test_web_page_handlers(my_predbat):
             pass
         except Exception as e:
             print(f"  ERROR: html_dash_post raised {type(e).__name__}: {e}")
+            failed = True
+        finally:
+            del web_iface.__dict__["set_state_external"]
+        expected_writes = [f"select.{web_iface.prefix}_mode", f"switch.{web_iface.prefix}_set_read_only", f"switch.{web_iface.prefix}_active"]
+        if dash_writes != expected_writes:
+            print(f"  ERROR: html_dash_post should write only {expected_writes}, wrote {dash_writes}")
             failed = True
 
         async def _raiser(entity_id, state, attributes=None):
@@ -2002,6 +2016,9 @@ def test_web_page_handlers(my_predbat):
                 print(f"  ERROR: get_status_html raised {type(e).__name__}: {e}")
                 failed = True
                 continue
+            if "debug_enable" in text or "Debug Enable" in text:
+                print("  ERROR: the classic status table should no longer carry the debug_enable switch")
+                failed = True
             if status_text in ("Warn: task6 status",) and "Warn:" not in text:
                 print("  ERROR: a Warn status should render on the status page")
                 failed = True
