@@ -616,7 +616,6 @@ function App() {
                 yesterday={planData.yesterday}
                 baseline={planData.baseline}
                 overrides={planData.overrides}
-                debugEnabled={statusData.debug_enable}
                 onOverrideSubmitted={() => {
                   fetchStatus().catch(() => {
                     /*

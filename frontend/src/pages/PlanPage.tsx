@@ -19,7 +19,6 @@ type PlanPageProps = {
   yesterday: Plan | null
   baseline: Plan | null
   overrides: PlanOverrides
-  debugEnabled: boolean
   onOverrideSubmitted: () => void
 }
 
@@ -44,13 +43,12 @@ export default function PlanPage({
   yesterday,
   baseline,
   overrides,
-  debugEnabled,
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
   const selectedPlan = selectPlanView(view, plan, yesterday, baseline)
   const historical = view !== 'plan'
-  const showPlanDebug = shouldShowPlanDebug(view, plan, debugEnabled)
+  const showPlanDebug = shouldShowPlanDebug(view, plan)
 
   return (
     <div className="plan-page">
