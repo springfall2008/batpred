@@ -24,7 +24,6 @@ type DebugPanelProps = {
   planData: PlanData
   statusData: PredbatStatus
   powerFlowData: PowerFlowData | null
-  onDebugChange: (value: boolean) => void
 }
 
 function DebugJson({ title, data }: { title: string; data: unknown }) {
@@ -40,7 +39,7 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
   )
 }
 
-export default function DebugPanel({ planData, statusData, powerFlowData, onDebugChange }: DebugPanelProps) {
+export default function DebugPanel({ planData, statusData, powerFlowData }: DebugPanelProps) {
   const [restarting, setRestarting] = useState(false)
 
   const [restartMessage, setRestartMessage] = useState<string | null>(null)
@@ -105,31 +104,6 @@ export default function DebugPanel({ planData, statusData, powerFlowData, onDebu
       </div>
 
       <div className="debug-panel-content">
-        {/*
-         * Debug logging. The tools below work without it, so it no longer decides whether this panel shows.
-         */}
-        <div className="debug-action-row">
-          <div className="debug-action-icon">
-            <FontAwesomeIcon icon={faBug} />
-          </div>
-
-          <div className="debug-action-description">
-            <strong>Debug logging</strong>
-
-            <span>Verbose logs and a debug file every cycle. Only turn this on when asked to.</span>
-          </div>
-
-          <label className="toggle-switch">
-            <input
-              type="checkbox"
-              aria-label="Debug"
-              checked={statusData.debug_enable}
-              onChange={(event) => onDebugChange(event.target.checked)}
-            />
-            <span className="toggle-slider" />
-          </label>
-        </div>
-
         {/*
          * apps.yaml
          */}

@@ -683,7 +683,6 @@ function App() {
                   planData={planData}
                   statusData={statusData}
                   powerFlowData={powerFlowData}
-                  onDebugChange={(value) => updateControl('debug_enable', value)}
                 />
               </>
             )}
