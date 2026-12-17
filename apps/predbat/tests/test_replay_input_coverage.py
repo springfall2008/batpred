@@ -25,7 +25,9 @@ Each entry is (kind, detail):
   the log is not followed (a known gap shared by every config entry).
 - static: set at start-up or from the inverter's fixed capabilities; detail says why it does not change, or why a
   change does not move the plan. An apps.yaml value that fetch_config_options re-reads each cycle is not static:
-  get_arg resolves any entity id, so one pointed at a sensor changes during a log. It goes on the scalars line.
+  get_arg resolves any entity id, so one pointed at a sensor changes during a log. It goes on the scalars line,
+  unless following it would also need something the replay does not redo (forecast_minutes also resizes the
+  fetched forecasts), in which case it is a gap.
 - callable: a method of the base, not data.
 - gap: changes during a log, and the replay neither logs nor rebuilds it. detail says when that matters. The test
   passes with these but prints them, so the list of known gaps lives here and stays current.
@@ -140,7 +142,7 @@ REPLAY_INPUTS = {
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
     # Known gaps: change during a log, neither logged nor rebuilt
-    "forecast_minutes": ("gap", "forecast_hours changed during the log (an API override): re-read each cycle, and it also resizes the fetched forecasts through forecast_days"),
+    "forecast_minutes": ("gap", "forecast_hours changed during the log (an API override, or a sensor it points at): re-read each cycle, and it also resizes the fetched forecasts through forecast_days"),
     "battery_temperature_prediction": ("gap", "every run where a temperature forecast is configured (PR #6243 adds a line)"),
     "io_confirmed_credit": ("gap", "Intelligent Octopus dispatches (PR #6638 rebuilds it)"),
     "rate_gas": ("gap", "gas rates that change during the log (iBoost gas comparison)"),

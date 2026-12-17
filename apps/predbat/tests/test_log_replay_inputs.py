@@ -510,9 +510,12 @@ def test_logging_never_raises(my_predbat):
     lines = capture(my_predbat, my_predbat.log_replay_pv_forecast) + capture(my_predbat, my_predbat.log_replay_load_forecast)
     lines += capture(my_predbat, my_predbat.log_replay_rates) + capture(my_predbat, my_predbat.log_replay_state) + capture(my_predbat, my_predbat.log_replay_cars)
     lines += capture(my_predbat, my_predbat.log_replay_inverter) + capture(my_predbat, my_predbat.log_replay_rate_sessions) + capture(my_predbat, my_predbat.log_replay_dispatch_minutes)
-    lines += capture(my_predbat, my_predbat.log_replay_scalars)
-    if len(lines) != 9 or not all(line.startswith("Warn:") for line in lines):
-        print("ERROR: expected nine warnings, got {}".format(lines))
+    if len(lines) != 8 or not all(line.startswith("Warn:") for line in lines):
+        print("ERROR: expected eight warnings, got {}".format(lines))
+        return 1
+    scalars = capture(my_predbat, my_predbat.log_replay_scalars)
+    if len(scalars) != 1 or not scalars[0].startswith("Warn: Unable to log the scalars state for replay"):
+        print("ERROR: expected one scalars warning, got {}".format(scalars))
         return 1
     return 0
 
