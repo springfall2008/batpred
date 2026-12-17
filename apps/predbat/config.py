@@ -1422,10 +1422,11 @@ CONFIG_ITEMS = [
     },
     {
         "name": "debug_enable",
-        "friendly_name": "Debug Enable",
-        "description": "Enables detailed Predbat diagnostic logging and debug output; intended for troubleshooting rather than normal operation.",
+        "friendly_name": "Developer Debug Mode",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Not needed to report a problem; turns itself off after 2 hours.",
         "type": "switch",
         "icon": "mdi:bug-outline",
+        "enable": "expert_mode",
         "default": False,
     },
     {

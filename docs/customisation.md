@@ -1078,7 +1078,7 @@ You can download all three files with debug mode off.
 
 ### Developer debug mode
 
-**switch.predbat_debug_enable** is a developer tool; you do not need it to report a problem, so leave it Off (the default). With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
+**switch.predbat_debug_enable** (_expert mode_), shown as **Developer Debug Mode**, is a developer tool; you do not need it to report a problem, so leave it Off (the default). It is not on the web interface's dashboard; set it from the configuration page or Home Assistant. With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
 
 **switch.predbat_plan_debug** (_expert mode_) when turned On adds some extra debug to the Predbat HTML plan - see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan) for more details. Off by default.
 
