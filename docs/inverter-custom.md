@@ -149,6 +149,17 @@ If however, you want the service to be called on each Predbat run then you shoul
       repeat: True
 ```
 
+With more than one inverter, each inverter keeps its own record of what it last called, so a service is called once per inverter, even when the calls are identical (e.g. a stop for each inverter).
+If one script controls every inverter, give it a per-inverter value so it only changes the inverter that is calling it: a list in the template is resolved per inverter, e.g.
+
+```yaml
+  charge_stop_service:
+    - service: script.my_charge_stop
+      inverter_id:
+        - "0"
+        - "1"
+```
+
 #### charge_start_service
 
 Called to start a charge
