@@ -436,6 +436,8 @@ The **Debug** panel is always shown at the foot of the Dashboard. It has downloa
 
 The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
 
+The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
+
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 
 ### Read the Dashboard Power Flow diagram

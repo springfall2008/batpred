@@ -33,11 +33,13 @@ test('debug history downloads recent snapshots from the registered backend route
   }
 })
 
-test('debug panel has no Debug switch and the dashboard shows it whatever the switch says', () => {
-  // switch.predbat_debug_enable is an expert-mode config item now, not a dashboard control
-  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable: true }, powerFlowData: null }))
-  assert.doesNotMatch(html, /type="checkbox"/)
-  assert.doesNotMatch(html, /Debug logging/)
+test('debug panel has no Debug switch, and the dashboard always shows the panel', () => {
+  // switch.predbat_debug_enable is a developer tool, not a dashboard control
+  for (const debug_enable of [true, false]) {
+    const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null }))
+    assert.doesNotMatch(html, /type="checkbox"/)
+    assert.doesNotMatch(html, /Debug logging/)
+  }
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(app, /\n\s*<DebugPanel\n/)
   assert.doesNotMatch(app, /debug_enable\s*&&/)
