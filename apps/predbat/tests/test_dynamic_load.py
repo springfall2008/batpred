@@ -122,6 +122,7 @@ def test_dynamic_load_high_load_baseline(my_predbat):
         "car_charging_hold",
         "car_charging_energy",
         "load_last_period",
+        "load_last_period_excluded",
         "load_last_status",
         "metric_dynamic_load_adjust",
         "dynamic_load_baseline",
@@ -279,6 +280,25 @@ def _run_dynamic_load_high_load_baseline(my_predbat):
     if next_slot_value is None or abs(next_slot_value - expected_residual) > 0.001:
         print(f"ERROR: Expected lagging-sensor next-slot baseline to be {expected_residual}, got {next_slot_value}")
         failed = True
+
+    # Test 8: The forecast leaves the load_exclude_energy loads out (#6769), so the baseline carried
+    # into both slots must too: subtracted once, and converted from kW to kWh per PREDICT_STEP.
+    print("Test 8: load_exclude_energy share is left out of the baseline")
+    my_predbat.load_last_period = 7.2  # 1.5kW of it is an excluded load such as a heat pump
+    my_predbat.load_last_period_excluded = 1.5
+    my_predbat.load_last_status = "high"
+    my_predbat.car_energy_reported_load = False
+    my_predbat.car_charging_energy = {}
+    my_predbat.car_charging_slots = [[], [], [], []]
+
+    my_predbat.dynamic_load()
+
+    expected_excluded = 0.475  # (7.2kW - 1.5kW) / 60 * 5min
+    for minute_absolute in extended_interval_minutes:
+        value = my_predbat.dynamic_load_baseline.get(minute_absolute)
+        if value is None or abs(value - expected_excluded) > 0.001:
+            print(f"ERROR: Expected baseline at {minute_absolute} to leave out the excluded load, {expected_excluded}, got {value}")
+            failed = True
 
     if not failed:
         print("*** Dynamic load high load baseline test PASSED")
