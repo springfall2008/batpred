@@ -62,18 +62,9 @@ SAVED = (
     "battery_rate_max_charge",
     "battery_rate_max_discharge",
     "battery_temperature",
-    "battery_rate_min",
-    "battery_rate_max_export",
-    "battery_rate_max_charge_dc",
-    "export_limit",
-    "inverter_limit",
-    "metric_standing_charge",
     "iboost_next",
     "carbon_today_sofar",
-    "pv_ac_limit",
-    "inverter_freeze_export_discharge_rate",
-    "inverter_can_charge_during_export",
-)
+) + REPLAY_SCALAR_FIELDS
 
 
 def capture(my_predbat, function):
@@ -470,16 +461,19 @@ def test_inverter_logged_on_change(my_predbat):
 
 
 def test_scalars_logged_on_change(my_predbat):
-    """The single numbers with no line of their own are logged as one dict that reads back exactly, only on a change."""
+    """The single values with no line of their own are logged as one dict that reads back exactly, only on a change."""
     my_predbat.replay_scalars_text = None
     values = {name: 0.1 * (index + 1) / 3.0 for index, name in enumerate(REPLAY_SCALAR_FIELDS)}
+    # A flag must come back as a bool, not a number or a string
+    values["inverter_can_charge_during_export"] = False
     for name, value in values.items():
         setattr(my_predbat, name, value)
     lines = capture(my_predbat, my_predbat.log_replay_scalars)
     if len(lines) != 1 or not lines[0].startswith("Replay input: scalars changed {"):
         print("ERROR: expected one scalars line, got {}".format(lines))
         return 1
-    if ast.literal_eval(lines[0].split("scalars changed ", 1)[1]) != values:
+    read_back = ast.literal_eval(lines[0].split("scalars changed ", 1)[1])
+    if read_back != values or read_back["inverter_can_charge_during_export"] is not False:
         print("ERROR: scalars line does not read back exactly: {}".format(lines[0]))
         return 1
     if capture(my_predbat, my_predbat.log_replay_scalars):

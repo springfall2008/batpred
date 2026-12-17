@@ -19,13 +19,13 @@ Each entry is (kind, detail):
   or the field tuple (REPLAY_INVERTER_FIELDS / REPLAY_CAR_FIELDS / REPLAY_SCALAR_FIELDS) that must hold it. A
   second check logs a distinctive value for each, parses the log and applies the run as the replay does, and
   fails unless the replay ends up holding that value - logging an input is no use if the replay never reads it.
-  A new single number is closed as a gap by adding it to REPLAY_SCALAR_FIELDS.
+  A new single value is closed as a gap by adding it to REPLAY_SCALAR_FIELDS.
 - rebuilt: the replay derives it from logged inputs. detail names the replay_forward function that does.
 - config: a CONFIG_ITEMS setting. The replay keeps the yaml's value for the whole log, so a setting changed during
   the log is not followed (a known gap shared by every config entry).
-- static: set at start-up or from the inverter's fixed capabilities; detail says why it does not change. An
-  apps.yaml-only value is static here too: get_arg resolves any entity id, so one pointed at a sensor would change
-  during a log, but the documented use is a plain value.
+- static: set at start-up or from the inverter's fixed capabilities; detail says why it does not change, or why a
+  change does not move the plan. An apps.yaml value that fetch_config_options re-reads each cycle is not static:
+  get_arg resolves any entity id, so one pointed at a sensor changes during a log. It goes on the scalars line.
 - callable: a method of the base, not data.
 - gap: changes during a log, and the replay neither logs nor rebuilds it. detail says when that matters. The test
   passes with these but prints them, so the list of known gaps lives here and stays current.
@@ -135,8 +135,8 @@ REPLAY_INPUTS = {
     "prediction_cache_enable": ("static", "always True outside tests"),
     "inverter_support_feedin_first": ("static", "the inverter type's capability"),
     "inverter_reserve_full_only_above_80": ("static", "the inverter type's capability"),
-    "num_cars": ("static", "apps.yaml value"),
-    "prediction_kernel_enable": ("static", "apps.yaml value"),
+    "num_cars": ("static", "a count of cars, re-read each cycle but fixed in practice; the per-car lists are sized from it"),
+    "prediction_kernel_enable": ("static", "the kernel and the Python model give the same plan (parity tests), so switching does not move it"),
     "log": ("callable", None),
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
