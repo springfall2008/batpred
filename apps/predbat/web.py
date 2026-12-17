@@ -1565,7 +1565,6 @@ class WebInterface(ComponentBase):
             text += "<h2>Loading please wait...</h2>"
             return text
 
-        debug_enable, ignore = self.get_ha_config("debug_enable", None)
         read_only, ignore = self.get_ha_config("set_read_only", None)
         mode, ignore = self.get_ha_config("mode", None)
 
@@ -1622,13 +1621,6 @@ class WebInterface(ComponentBase):
         text += "</select></form></td></tr>\n"
 
         text += "<tr><td>SoC</td><td>{}</td></tr>\n".format(self.get_battery_status_icon())
-
-        # Editable Debug Enable field
-        text += "<tr><td>Debug Enable</td><td>"
-        text += f'<form style="display: inline;" method="post" action="./dash">'
-        toggle_class = "toggle-switch active" if debug_enable else "toggle-switch"
-        text += f'<button class="{toggle_class}" type="button" onclick="toggleSwitch(this, \'debug_enable\')"></button>'
-        text += "</form></td></tr>\n"
 
         # Editable Set Read Only field
         text += "<tr><td>Set Read Only</td><td>"
@@ -4217,7 +4209,7 @@ chart.render();
                     # Update mode - it's a select type
                     entity_id = f"select.{self.prefix}_{key}"
                     await self.set_state_external(entity_id, value)
-                elif key in ["debug_enable", "set_read_only", "active"]:
+                elif key in ["set_read_only", "active"]:
                     # Update switches - convert to boolean
                     entity_id = f"switch.{self.prefix}_{key}"
                     bool_value = value == "on"
