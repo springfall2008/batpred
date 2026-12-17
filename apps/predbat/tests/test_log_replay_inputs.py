@@ -70,6 +70,9 @@ SAVED = (
     "metric_standing_charge",
     "iboost_next",
     "carbon_today_sofar",
+    "pv_ac_limit",
+    "inverter_freeze_export_discharge_rate",
+    "inverter_can_charge_during_export",
 )
 
 

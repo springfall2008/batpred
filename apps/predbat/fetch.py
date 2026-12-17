@@ -118,7 +118,7 @@ REPLAY_INVERTER_FIELDS = (
     "battery_rate_max_discharge",
 )
 # Single numbers the prediction reads that move during a log but have no line of their own: the inverters' other rate
-# limits (summed from the inverters each run) and limits apps.yaml may point at a sensor. Closing a replay gap for
+# limits (summed from the inverters each run) and apps.yaml settings re-read each cycle that may point at a sensor. Closing a replay gap for
 # another such number is adding its name here (see tests/test_replay_input_coverage.py). A total that moves most
 # cycles, such as a "so far today" counter, goes on the state line in log_replay_state instead
 REPLAY_SCALAR_FIELDS = (
@@ -128,6 +128,9 @@ REPLAY_SCALAR_FIELDS = (
     "export_limit",
     "inverter_limit",
     "metric_standing_charge",
+    "pv_ac_limit",
+    "inverter_freeze_export_discharge_rate",
+    "inverter_can_charge_during_export",
 )
 
 
