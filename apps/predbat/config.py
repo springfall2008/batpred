@@ -1417,7 +1417,7 @@ CONFIG_ITEMS = [
     {
         "name": "debug_enable",
         "friendly_name": "Developer Debug Mode",
-        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Not needed to report a problem; turns itself off after 2 hours.",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Only available in expert mode, not needed to report a problem, and turns itself off automatically.",
         "type": "switch",
         "icon": "mdi:bug-outline",
         "enable": "expert_mode",
