@@ -18,11 +18,24 @@ function load(path, context = {}) {
 
 const pluginPages = load('../src/utils/pluginPages.ts')
 
-test('the fragment request keeps the page query so the plugin handler sees its own parameters', () => {
-  assert.equal(pluginPages.pluginFragmentUrl('?id=example_page&month=3'), '../api/plugin_page?id=example_page&month=3')
-  assert.equal(pluginPages.pluginFragmentUrl(''), '../api/plugin_page')
-  // The modern page sits one level under /ui/, so the API resolves beside /ui/, not inside it.
-  assert.equal(new URL(pluginPages.pluginFragmentUrl('?id=a'), 'https://example.test/base/ui/plugin?id=a').pathname, '/base/api/plugin_page')
+test('Predbat API URLs preserve ingress roots and normalize leading and trailing slashes', () => {
+  for (const [base, route, expected] of [
+    ['/', 'route', '/api/route'],
+    ['/', '/route', '/api/route'],
+    ['/api/hassio_ingress/abc/', '/route', '/api/hassio_ingress/abc/api/route'],
+    ['/api/hassio_ingress/abc', '///route', '/api/hassio_ingress/abc/api/route'],
+  ]) assert.equal(pluginPages.predbatApiUrl(base, route), expected)
+})
+
+test('the modern shell derives the Predbat root with and without ingress', () => {
+  assert.equal(pluginPages.predbatWebRoot('/ui/plugin'), '/')
+  assert.equal(pluginPages.predbatWebRoot('/api/hassio_ingress/abc/ui/plugin'), '/api/hassio_ingress/abc/')
+  assert.equal(pluginPages.predbatWebRoot('/api/hassio_ingress/abc/ui/'), '/api/hassio_ingress/abc/')
+})
+
+test('the fragment request uses the canonical API route and preserves query parameters', () => {
+  assert.equal(pluginPages.pluginFragmentUrl('?id=example_page&month=3', '/'), '/api/plugin_page?id=example_page&month=3')
+  assert.equal(pluginPages.pluginFragmentUrl('', '/api/hassio_ingress/abc/'), '/api/hassio_ingress/abc/api/plugin_page')
 })
 
 /** Minimal stand-in for the DOM nodes activatePluginScripts touches. */
@@ -34,6 +47,12 @@ function fakeScript(attributes, text) {
     replaceWith(node) { this.replacedWith = node },
   }
 }
+
+test('PluginPage installs the API helper before activating fragment scripts', () => {
+  const source = fs.readFileSync(new URL('../src/pages/PluginPage.tsx', import.meta.url), 'utf8')
+  assert.ok(source.indexOf('window.predbat =') < source.indexOf('activatePluginScripts(container)'))
+  assert.match(source, /predbatApiUrl\(base, route\)/)
+})
 
 test('scripts in a plugin fragment are recreated so the browser runs them, in order', () => {
   const inline = fakeScript({ type: 'module', 'data-plugin': 'x' }, 'window.ran = true')
