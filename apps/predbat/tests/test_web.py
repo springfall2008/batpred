@@ -1677,6 +1677,9 @@ def test_web_api_handlers(my_predbat):
         if response.status != 200 or "status" not in payload or not isinstance(payload.get("status_notify"), bool):
             print(f"  ERROR: the status API should return 200 with status and status_notify fields, got {response.status} {payload}")
             failed = True
+        if "debug_enable" in payload:
+            print("  ERROR: the status API should no longer report debug_enable, which the modern interface does not read")
+            failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):
             """Raise for every argument, to exercise the status route's error guard."""

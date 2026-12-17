@@ -3077,8 +3077,6 @@ chart.render();
             mode = self.get_arg("mode", "")
 
             # Dashboard controls
-            debug_enable = self.get_arg("debug_enable", False)
-
             read_only = self.get_arg("set_read_only", False)
 
             status_notify = self.get_arg("set_status_notify", True)
@@ -3110,7 +3108,6 @@ chart.render();
                 "update_available": update_available,
                 # Predbat configuration
                 "mode": mode,
-                "debug_enable": debug_enable,
                 "read_only": read_only,
                 "status_notify": status_notify,
                 "active": predbat_active,
