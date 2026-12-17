@@ -505,11 +505,14 @@ def test_logging_never_raises(my_predbat):
     my_predbat.rate_import_saving_minutes = {"bad", 1}
     my_predbat.replay_dispatch_signature = None
     my_predbat.io_adjusted = {"bad": True, 1: True}
+    my_predbat.replay_scalars_text = None
+    my_predbat.export_limit = object()
     lines = capture(my_predbat, my_predbat.log_replay_pv_forecast) + capture(my_predbat, my_predbat.log_replay_load_forecast)
     lines += capture(my_predbat, my_predbat.log_replay_rates) + capture(my_predbat, my_predbat.log_replay_state) + capture(my_predbat, my_predbat.log_replay_cars)
     lines += capture(my_predbat, my_predbat.log_replay_inverter) + capture(my_predbat, my_predbat.log_replay_rate_sessions) + capture(my_predbat, my_predbat.log_replay_dispatch_minutes)
-    if len(lines) != 8 or not all(line.startswith("Warn:") for line in lines):
-        print("ERROR: expected eight warnings, got {}".format(lines))
+    lines += capture(my_predbat, my_predbat.log_replay_scalars)
+    if len(lines) != 9 or not all(line.startswith("Warn:") for line in lines):
+        print("ERROR: expected nine warnings, got {}".format(lines))
         return 1
     return 0
 

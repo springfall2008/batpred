@@ -130,7 +130,6 @@ REPLAY_INPUTS = {
     "set_read_only": ("config", None),
     "set_reserve_enable": ("config", None),
     # Fixed for the life of the process
-    "forecast_minutes": ("static", "forecast_hours, set once at start-up"),
     "plan_interval_minutes": ("static", "read from apps.yaml at start-up"),
     "prediction_cache_enable": ("static", "always True outside tests"),
     "inverter_support_feedin_first": ("static", "the inverter type's capability"),
@@ -141,6 +140,7 @@ REPLAY_INPUTS = {
     "time_abs_str": ("callable", None),
     "rate_grids": ("callable", None),
     # Known gaps: change during a log, neither logged nor rebuilt
+    "forecast_minutes": ("gap", "forecast_hours changed during the log (an API override): re-read each cycle, and it also resizes the fetched forecasts through forecast_days"),
     "battery_temperature_prediction": ("gap", "every run where a temperature forecast is configured (PR #6243 adds a line)"),
     "io_confirmed_credit": ("gap", "Intelligent Octopus dispatches (PR #6638 rebuilds it)"),
     "rate_gas": ("gap", "gas rates that change during the log (iBoost gas comparison)"),
