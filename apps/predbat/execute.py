@@ -25,6 +25,7 @@ from const import (
     EXPORT_MODE_TARGET,
     EXPORT_MODE_FREEZE,
     EXPORT_MODE_IDLE,
+    GRID_RETURN_MINUTES,
     GRID_STATUS_OFF_GRID,
     CHARGE_STATE_PRECEDENCE,
     EXPORT_STATE_PRECEDENCE,
@@ -47,6 +48,7 @@ from battery_rate_grid import rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
+from control_ledger import is_reading
 import time
 from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
@@ -734,12 +736,13 @@ class Execute:
             inverter.adjust_force_export(False)
             inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
 
-    def is_off_grid(self):
+    def read_off_grid(self):
         """
-        True when the optional grid_status entity reports that the house is running without the grid.
+        Read the optional grid_status entity.
 
-        A missing, unknown or unavailable reading counts as on-grid, so a sensor that drops out never
-        stops Predbat following its plan.
+        Returns:
+        - bool: True when it reports the house is running without the grid, False when it reports anything else,
+          or None when it has no reading or is not configured
         """
 
         def normalise(state):
@@ -749,10 +752,32 @@ class Execute:
             return str(state).strip().lower().replace(" ", "_").replace("-", "_")
 
         grid_status = self.get_arg("grid_status", default=None)
-        if grid_status is None:
-            return False
+        if not is_reading(grid_status):
+            return None
         off_grid_states = self.get_arg("grid_status_off_grid", default=GRID_STATUS_OFF_GRID, indirect=False)
         return normalise(grid_status) in [normalise(state) for state in off_grid_states]
+
+    def update_grid_down(self):
+        """
+        Update grid_down from the grid_status entity, once per plan run.
+
+        Only a reading starts or ends an outage. The inverter's own link can drop with the grid, and going back
+        to the plan then could stop the battery charging from solar or supplying the house. The grid must also
+        have been back for GRID_RETURN_MINUTES, so a supply that comes and goes does not switch modes each time.
+        """
+        off_grid = self.read_off_grid()
+        if off_grid:
+            self.grid_down = True
+            self.grid_back_since = None
+        elif self.grid_down and off_grid is None and self.get_arg("grid_status", default=None, indirect=False):
+            # The grid may have gone again since it was last seen back
+            self.grid_back_since = None
+        elif self.grid_down:
+            self.grid_back_since = self.grid_back_since or self.now_utc_real
+            if self.now_utc_real - self.grid_back_since >= timedelta(minutes=GRID_RETURN_MINUTES):
+                self.log("Info: The grid is back, executing the plan again")
+                self.grid_down = False
+                self.grid_back_since = None
 
     def set_full_rates(self, inverter, directions=("charge", "discharge")):
         """
@@ -904,10 +929,16 @@ class Execute:
 
         # With the grid down the plan is kept and still recalculated, but not executed. Read-only mode and
         # calibration both win: in either Predbat is not the one driving the inverter.
-        self.off_grid = not self.set_read_only and not calibrating and self.is_off_grid()
+        self.update_grid_down()
+        self.off_grid = self.grid_down and not self.set_read_only and not calibrating
         if self.off_grid:
-            self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it returns")
+            self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it has been back for {} minutes".format(GRID_RETURN_MINUTES))
             self.hold_demand_off_grid()
+            if self.read_off_grid() is None:
+                # If the entity never comes back the plan is not executed until Predbat restarts, so make that visible
+                message = "Warn: No reading from grid_status {} since the grid went down, staying in demand".format(self.get_arg("grid_status", default=None, indirect=False))
+                self.log(message)
+                self.record_status(message, had_errors=True)
 
         # Skipped entirely while an inverter calibrates or the grid is down
         for inverter in [] if calibrating or self.off_grid else self.inverters:
@@ -2145,7 +2176,7 @@ class Execute:
             self.inverter_rate_intent = {}
             return
         # Likewise when the grid has just gone down. The intent is kept, as the next plan run uses it to undo the holds
-        if self.is_off_grid():
+        if self.grid_down or self.read_off_grid():
             return
         intent = {inverter_id: dict(value) for inverter_id, value in self.inverter_rate_intent.items()}
 

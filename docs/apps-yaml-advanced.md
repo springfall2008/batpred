@@ -484,12 +484,18 @@ and with nowhere to export to your solar is then cut back to the house load.
 The default is `off_grid`, `off_grid_auto`, `off_grid_manual` and `islanded`. For a binary sensor that is on while the grid is down, use `"on"`.
 
 While the grid is down Predbat keeps updating the plan but does not execute it. It holds every inverter in Demand at full charge and discharge rates,
-and adds [Off-grid] to the Predbat status. It goes back to the plan once the grid returns. If the entity is unknown or unavailable Predbat carries on as normal.
+and adds [Off-grid] to the Predbat status. It goes back to the plan at the first update after the grid has been back for 5 minutes.
+
+If the entity is unknown or unavailable Predbat carries on as it was. With the grid up it keeps to the plan. If the entity drops out during an outage, Predbat stays in Demand
+and shows a warning in its status until the entity reports again. If it never does, restart Predbat to go back to the plan.
+For the same reason, a restart during an outage goes back to the plan until the entity reports that the grid is down.
+
 Nothing is changed in read-only mode. In Monitor and Control SOC only modes your own settings are left alone, apart from ending a hold that Predbat is making itself when the grid goes down.
 
 Some things to be aware of:
 
-- This does not stop your car charger or iBoost, so check that they do not drain the battery during an outage.
+- A car charger that Predbat controls is kept off while the grid is down. To charge from spare solar, turn off its control switch and start the charge yourself.
+- A charger driven by Octopus or by your own automation is not stopped, and nor is iBoost, so check that they do not drain the battery during an outage.
 - On an inverter without a reserve setting, such as Sigenergy, Predbat normally stops the battery at your reserve. It does not while the grid is down, so the battery can run down to the inverter's own cut-off.
 - Predbat has to complete its update to do this. If it stops with an error, for example because it cannot read the inverter, the inverter is left as it was.
 

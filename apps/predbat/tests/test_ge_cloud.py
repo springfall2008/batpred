@@ -166,6 +166,8 @@ class MockGECloudDirect(GECloudDirect):
                 self.num_cars = 0
                 # As reset() leaves it: no Axle VPP event is forcing read only
                 self.set_read_only_axle = False
+                # As reset() leaves it: the grid is up
+                self.grid_down = False
                 # What the user actually wrote in apps.yaml, which set_arg_auto uses to decide
                 # whether auto-discovery may replace a setting
                 self.args_from_apps_yaml = {}

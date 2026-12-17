@@ -797,7 +797,12 @@ class GatewayMQTT(ComponentBase):
         self._ev_windows = parse_car_plan_windows(planned, now, self.local_tz)
 
     def _should_ev_charge_now(self):
-        """Return True if the current local time falls inside any planned charge window."""
+        """Return True if the current local time falls inside any planned charge window, and the grid is up.
+
+        With the grid down the car would be charged from the house battery.
+        """
+        if self.base.grid_down:
+            return False
         return in_car_plan_window(self._ev_windows, datetime.datetime.now(self.local_tz))
 
     def _ev_charger_status(self, cp_id):

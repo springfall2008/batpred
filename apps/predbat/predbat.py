@@ -401,6 +401,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_monitor = ControlMonitor()
         self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
+        # The grid is down by the last grid_status reading, or has only just come back, and when it was first seen back
+        self.grid_down = False
+        self.grid_back_since = None
         # True while the last execute_plan() held demand because the grid was down
         self.off_grid = False
         self.inverter_needs_reset_force = ""

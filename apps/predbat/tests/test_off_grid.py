@@ -10,6 +10,8 @@
 
 """Tests for holding the inverters in demand while grid_status reports the grid is down (#6828)."""
 
+from datetime import timedelta
+
 from config import APPS_SCHEMA
 from const import EXPORT_LIMIT_IDLE, EXPORT_MODE_FREEZE, EXPORT_MODE_TARGET
 from tests.test_execute import ActiveTestInverter, run_execute_test
@@ -68,6 +70,15 @@ def set_plan(my_predbat, charge_limit=None, export_limit=None, freeze_export_dur
     my_predbat.set_freeze_export_during_demand = freeze_export_during_demand
 
 
+def grid_returned(my_predbat):
+    """
+    Put the grid back, long enough ago for the plan to be executed again.
+    """
+    set_grid(my_predbat, "on_grid")
+    my_predbat.grid_down = False
+    my_predbat.grid_back_since = None
+
+
 def execute(my_predbat, name, expected):
     """
     Execute the plan and check the status it reports.
@@ -104,8 +115,8 @@ def check_grid_states(my_predbat):
         ("islanded", None, True),
         ("on_grid", None, False),
         ("on", None, False),
-        ("unknown", None, False),
-        ("unavailable", None, False),
+        ("unknown", None, None),
+        ("unavailable", None, None),
         ("on", ["on"], True),
         ("off", ["on"], False),
         ("EPS Mode", ["eps mode"], True),
@@ -113,16 +124,16 @@ def check_grid_states(my_predbat):
         # Setting the list replaces the defaults
         ("off_grid", ["eps mode"], False),
         # An entity with no reading and a setting left blank are not a match for each other
-        (None, [None], False),
+        (None, [None], None),
     ]
     for state, off_grid_states, expected in cases:
         set_grid(my_predbat, state, off_grid_states)
-        if my_predbat.is_off_grid() != expected:
+        if my_predbat.read_off_grid() is not expected:
             print("ERROR: grid_status {!r} with off-grid states {} should give {}".format(state, off_grid_states, expected))
             failed = True
     del my_predbat.args["grid_status"]
-    if my_predbat.is_off_grid():
-        print("ERROR: no grid_status configured should count as on-grid")
+    if my_predbat.read_off_grid() is not None:
+        print("ERROR: no grid_status configured should have no reading")
         failed = True
     for item in ["grid_status", "grid_status_off_grid"]:
         if item not in APPS_SCHEMA:
@@ -138,7 +149,7 @@ def check_modes_held_and_resumed(my_predbat, label):
     failed = False
     for mode, plan in MODES.items():
         name = "{} ({})".format(mode, label)
-        set_grid(my_predbat, "on_grid")
+        grid_returned(my_predbat)
         set_plan(my_predbat, **plan)
         failed |= execute(my_predbat, name, mode)
         if not not_in_demand(my_predbat):
@@ -153,7 +164,7 @@ def check_modes_held_and_resumed(my_predbat, label):
             failed = True
 
         # The plan itself is untouched, so it picks up where it should be
-        set_grid(my_predbat, "on_grid")
+        grid_returned(my_predbat)
         failed |= execute(my_predbat, name + " grid back", mode)
     return failed
 
@@ -213,7 +224,7 @@ def check_other_modes(my_predbat):
 
         # Predbat's own freeze is undone, though the mode does not control the rates. It holds only the charge, through
         # both the rate and the pause where there is one, so the user's discharge rate stays as it is
-        set_grid(my_predbat, "on_grid")
+        grid_returned(my_predbat)
         set_plan(my_predbat, freeze_export_during_demand=True)
         failed |= execute(my_predbat, name + " freeze", "Demand [Freeze exporting]")
         failed |= check_writes(name + " after a freeze", "Demand [Off-grid]", released=target + ["charge_rate"] + (["pause_discharge"] if my_predbat.inverters[0].inv_has_timed_pause else []))
@@ -262,11 +273,12 @@ def check_poll_between_runs(my_predbat):
     """
     failed = False
     my_predbat.balance_inverters_enable = True
-    for state, written in [("on_grid", True), ("off_grid", False)]:
-        set_grid(my_predbat, "on_grid")
+    for grid_down, state, written in [(False, "on_grid", True), (False, "off_grid", False), (True, "unavailable", False)]:
+        grid_returned(my_predbat)
         set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
         my_predbat.execute_plan()
         mark_settings(my_predbat)
+        my_predbat.grid_down = grid_down
         set_grid(my_predbat, state)
         my_predbat.rebalance_inverter_rates()
         rates = [inverter.charge_rate for inverter in my_predbat.inverters]
@@ -298,6 +310,7 @@ def check_plan_not_passed_on(my_predbat):
     my_predbat.plugin_system = HookRecorder()
     set_plan(my_predbat, charge_limit=10, export_limit=0)
     for state, count in [("on_grid", 1), ("off_grid", 0), ("on_grid", 1)]:
+        grid_returned(my_predbat)
         set_grid(my_predbat, state)
         my_predbat.execute_plan()
         my_predbat.notify_plan_executed()
@@ -307,6 +320,66 @@ def check_plan_not_passed_on(my_predbat):
             print("ERROR: with grid_status {} {} should pass on {} of each window and limit, got {}".format(state, hook_name, count, counts))
             failed = True
     my_predbat.plugin_system = saved
+    return failed
+
+
+def check_outage_timeline(my_predbat):
+    """
+    Only a reading starts or ends an outage, and the plan waits until the grid has been back for 5 minutes.
+    """
+    failed = False
+    start = my_predbat.now_utc
+    set_plan(my_predbat, export_limit=pack_export_limit(EXPORT_MODE_FREEZE))
+    grid_returned(my_predbat)
+    up, down = "Freeze exporting", "Demand [Off-grid]"
+    # Minutes from the start, grid_status, the status to expect and whether a warning is shown with it
+    timeline = [
+        (0, "unavailable", up, False),
+        (5, "off_grid", down, False),
+        (10, "unavailable", down, True),
+        (15, None, down, True),
+        (20, "on_grid", down, False),
+        (24, "on_grid", down, False),
+        # Down again before the 5 minutes are up, so the wait starts again
+        (25, "off_grid", down, False),
+        (30, "on_grid", down, False),
+        (34, "on_grid", down, False),
+        (35, "on_grid", up, False),
+        (40, "unknown", up, False),
+        # A reading missing during the wait starts it again, as the grid may have gone again unseen
+        (45, "off_grid", down, False),
+        (50, "on_grid", down, False),
+        (55, "unavailable", down, True),
+        (60, "on_grid", down, False),
+        (65, "on_grid", up, False),
+    ]
+    for minutes, state, status, warned in timeline:
+        name = "timeline {} minutes, {}".format(minutes, state)
+        my_predbat.now_utc_real = start + timedelta(minutes=minutes)
+        my_predbat.had_errors = False
+        set_grid(my_predbat, state)
+        failed |= execute(my_predbat, name, status)
+        if my_predbat.had_errors != warned:
+            print("ERROR: {}: warning shown should be {}".format(name, warned))
+            failed = True
+
+    # An outage is remembered through read-only, and ends if grid_status is taken out of apps.yaml
+    set_grid(my_predbat, "off_grid")
+    my_predbat.set_read_only = True
+    failed |= execute(my_predbat, "outage starts in read-only", "Read-Only")
+    my_predbat.had_errors = False
+    set_grid(my_predbat, "unavailable")
+    failed |= execute(my_predbat, "sensor drops out in read-only", "Read-Only")
+    if my_predbat.had_errors:
+        print("ERROR: read-only is not following the plan anyway, so should not warn about grid_status")
+        failed = True
+    my_predbat.set_read_only = False
+    failed |= execute(my_predbat, "read-only turned off", down)
+    del my_predbat.args["grid_status"]
+    my_predbat.execute_plan()
+    my_predbat.now_utc_real += timedelta(minutes=5)
+    failed |= execute(my_predbat, "grid_status removed", up)
+    my_predbat.had_errors = False
     return failed
 
 
@@ -325,7 +398,7 @@ def test_off_grid(my_predbat):
         for inverter in my_predbat.inverters:
             # These inverters stop charging or discharging through the rate, so a freeze leaves a rate at 0 to undo
             inverter.inv_charge_discharge_with_rate = True
-        set_grid(my_predbat, "on_grid")
+        grid_returned(my_predbat)
         # Sets up the fleet and Predbat's own totals
         failed |= run_execute_test(my_predbat, "off_grid_setup", soc_kw=5, reserve=1, has_timed_pause=has_timed_pause, set_charge_window=True, set_export_window=True, assert_status="Demand", assert_reserve=0)
         failed |= check_modes_held_and_resumed(my_predbat, label)
@@ -333,4 +406,5 @@ def test_off_grid(my_predbat):
     failed |= check_battery_target(my_predbat)
     failed |= check_poll_between_runs(my_predbat)
     failed |= check_plan_not_passed_on(my_predbat)
+    failed |= check_outage_timeline(my_predbat)
     return failed
