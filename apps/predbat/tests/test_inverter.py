@@ -3231,7 +3231,7 @@ def test_call_adjust_charge_immediate(test_name, my_predbat, ha, inv, dummy_item
         # whatever the previous sub-test happened to send - mirrors the discharge-domain reset in
         # test_call_adjust_export_immediate(), and is needed now the freeze fallback collapses onto
         # the same charge_stop call other sub-tests make (batpred#4424/#4432).
-        my_predbat.last_service_hash.pop("charge", None)
+        my_predbat.last_service_hash.pop(inv.service_hash_key("charge"), None)
 
     print("**** Running Test: {} ****".format(test_name))
 
@@ -3329,8 +3329,8 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
             inv.soc_percent = soc_percent
             inv.inv_has_target_soc = native_target
             my_predbat.args["charge_freeze_service"] = "charge_freeze" if has_freeze else None
-            my_predbat.last_service_hash.pop("charge", None)
-            my_predbat.last_service_hash.pop("discharge", None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("charge"), None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("discharge"), None)
             ha.service_store = []
             inv.adjust_charge_immediate(target, freeze=freeze)
             expected = []
@@ -3357,8 +3357,8 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
         for native_target in [True, False]:
             print("**** Running Test: charge_target_100_rounding_crossing native={} ****".format(native_target))
             inv.inv_has_target_soc = native_target
-            my_predbat.last_service_hash.pop("charge", None)
-            my_predbat.last_service_hash.pop("discharge", None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("charge"), None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("discharge"), None)
             inv.soc_percent = 99
             inv.adjust_charge_immediate(100)
             ha.service_store = []
@@ -3375,8 +3375,8 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
         inv.inv_has_solis_energy_control = original_solis_control
         dummy_items["number.charge_rate"] = original_rate
         ha.service_store_enable = False
-        my_predbat.last_service_hash.pop("charge", None)
-        my_predbat.last_service_hash.pop("discharge", None)
+        my_predbat.last_service_hash.pop(inv.service_hash_key("charge"), None)
+        my_predbat.last_service_hash.pop(inv.service_hash_key("discharge"), None)
     return failed
 
 
@@ -3392,7 +3392,7 @@ def test_call_adjust_export_immediate(test_name, my_predbat, ha, inv, dummy_item
         # Also drop discharge-domain dedup memory so this call is judged fresh rather than
         # against whatever the previous sub-test happened to send - needed now that several
         # target_soc values collapse onto the same discharge_stop call (batpred#4464 fix).
-        my_predbat.last_service_hash.pop("discharge", None)
+        my_predbat.last_service_hash.pop(inv.service_hash_key("discharge"), None)
 
     print("**** Running Test: {} ****".format(test_name))
 
@@ -3602,7 +3602,7 @@ def test_call_service_template_retry(test_name, my_predbat, inv):
         if not ha.get_service_store():
             print("ERROR: the first call was never dispatched")
             failed = True
-        if "charge" in my_predbat.last_service_hash:
+        if inv.service_hash_key("charge") in my_predbat.last_service_hash:
             print("ERROR: a rejected call was recorded as done - the next cycle will skip it")
             failed = True
         inv.call_service_template("retry_test", data, domain="charge")
@@ -3625,7 +3625,7 @@ def test_call_service_template_retry(test_name, my_predbat, inv):
         print("Test: a later rejection drops the earlier record rather than leaving it stale")
         ha.service_store_fail = {service_call}
         inv.call_service_template("retry_test", {"test": "other"}, domain="charge")
-        if "charge" in my_predbat.last_service_hash:
+        if inv.service_hash_key("charge") in my_predbat.last_service_hash:
             print("ERROR: the hash from the previous accepted call survived a rejection")
             failed = True
     finally:
@@ -3634,6 +3634,71 @@ def test_call_service_template_retry(test_name, my_predbat, inv):
         ha.get_service_store()
         ha.service_store_enable = False
         my_predbat.last_service_hash = {}
+
+    return failed
+
+
+def test_call_service_template_per_inverter(test_name, my_predbat, inv):
+    """Each inverter's "previously called" record is its own, not shared with the other inverters (#5627).
+
+    The record used to be kept per domain on the shared Predbat object, so each inverter was judged
+    against whatever the previous inverter had just sent. Two inverters needing different calls
+    overwrote each other's record and both were re-sent every cycle, and a stop already sent by one
+    inverter made another inverter's identical stop be skipped, leaving it force charging.
+    """
+    failed = False
+    print("**** Running Test: {} ****".format(test_name))
+
+    ha = my_predbat.ha_interface
+    ha.service_store_enable = True
+    # A second inverter on the same Predbat; call_service_template() only reads its id, base and log
+    inv1 = copy.copy(inv)
+    inv1.id = 1
+    saved_args = {key: my_predbat.args.get(key) for key in ["charge_start_service", "charge_freeze_service", "charge_stop_service"]}
+    my_predbat.args.update({"charge_start_service": "charge_start", "charge_freeze_service": "charge_freeze", "charge_stop_service": "charge_stop"})
+    data_start = {"device_id": "", "target_soc": 100, "power": 2500}
+    data_freeze = {"device_id": "", "target_soc": 100, "power": 375}
+    data_stop = {"device_id": ""}
+
+    try:
+        print("Test: inverters needing different calls are not re-sent every cycle")
+        my_predbat.last_service_hash = {}
+        ha.get_service_store()
+        for cycle in range(3):
+            inv.call_service_template("charge_start_service", data_start, domain="charge")
+            inv1.call_service_template("charge_freeze_service", data_freeze, domain="charge")
+            result = ha.get_service_store()
+            expected = [["charge_start", data_start], ["charge_freeze", data_freeze]] if cycle == 0 else []
+            if result != expected:
+                print("ERROR: cycle {} expected {} got {}".format(cycle, expected, result))
+                failed = True
+
+        print("Test: a stop already sent by another inverter does not skip this inverter's stop")
+        my_predbat.last_service_hash = {}
+        ha.get_service_store()
+        inv.call_service_template("charge_start_service", data_start, domain="charge")
+        inv1.call_service_template("charge_stop_service", data_stop, domain="charge")
+        ha.get_service_store()
+        inv.call_service_template("charge_stop_service", data_stop, domain="charge")
+        result = ha.get_service_store()
+        if result != [["charge_stop", data_stop]]:
+            print("ERROR: inverter 0's stop was not sent after inverter 1 stopped - it is left force charging, got {}".format(result))
+            failed = True
+        # Once sent, inverter 0's own repeat of the stop is still deduplicated
+        inv.call_service_template("charge_stop_service", data_stop, domain="charge")
+        result = ha.get_service_store()
+        if result:
+            print("ERROR: inverter 0's repeated stop was re-sent, got {}".format(result))
+            failed = True
+    finally:
+        ha.get_service_store()
+        ha.service_store_enable = False
+        my_predbat.last_service_hash = {}
+        for key, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
 
     return failed
 
@@ -7487,6 +7552,7 @@ def run_inverter_tests(my_predbat_dummy):
         return failed
 
     failed |= test_call_service_template_retry("test_service_retry", my_predbat, inv)
+    failed |= test_call_service_template_per_inverter("test_service_per_inverter", my_predbat, inv)
     failed |= test_call_service_template("test_service_simple1", my_predbat, inv, service_name="test_service", domain="charge", data={"test": "data"}, extra_data={"extra": "data"})
     failed |= test_call_service_template("test_service_simple2", my_predbat, inv, service_name="test_service", domain="charge", data={"test": "data"}, extra_data={"extra": "data"}, clear=False, repeat=True)
     failed |= test_call_service_template("test_service_simple3", my_predbat, inv, service_name="test_service", domain="discharge", data={"test": "data"}, extra_data={"extra": "data"}, clear=False)

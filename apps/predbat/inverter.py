@@ -3516,6 +3516,10 @@ class Inverter(BatteryCurve):
         new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
         return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
+    def service_hash_key(self, domain):
+        """Key of this inverter's "previously called" service record for a domain (charge/discharge)."""
+        return "{}_{}".format(self.id, domain)
+
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
         Call a service template with data
@@ -3529,7 +3533,11 @@ class Inverter(BatteryCurve):
         if not isinstance(service_list, list):
             service_list = [service_list]
 
-        hash_index = domain
+        # Each inverter keeps its own record per domain. A record shared by every inverter judged this
+        # inverter against whatever the previous inverter had just sent: divergent start/freeze calls
+        # overwrote each other and were re-sent every cycle, and an identical stop already sent by
+        # another inverter skipped this inverter's stop, leaving it force charging (#5627).
+        hash_index = self.service_hash_key(domain)
         last_service_hash = self.base.last_service_hash.get(hash_index, "")
         this_service_hash = hash(str(service) + "_" + str(data) + "_" + str(extra_data))
         service_repeat = last_service_hash == this_service_hash
