@@ -3139,7 +3139,6 @@ chart.render();
 
         Supported controls:
         - mode
-        - debug_enable
         - set_read_only
         - set_status_notify
         - active
@@ -3160,7 +3159,7 @@ chart.render();
                 await self.set_state_external(entity_id, value)
 
             # The remaining dashboard controls are Home Assistant switches.
-            elif control in ["debug_enable", "set_read_only", "set_status_notify", "active"]:
+            elif control in ["set_read_only", "set_status_notify", "active"]:
                 if not isinstance(value, bool):
                     return web.json_response({"result": "error", "error": "Switch value must be boolean"}, status=400)
 

@@ -33,18 +33,20 @@ test('debug history downloads recent snapshots from the registered backend route
   }
 })
 
-test('debug panel carries the Debug switch and the dashboard shows it whatever the switch says', () => {
-  const render = (debug_enable) => renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null, onDebugChange() {} }))
-  assert.match(render(true), /<input type="checkbox" aria-label="Debug" checked=""/)
-  assert.doesNotMatch(render(false), /aria-label="Debug" checked/)
+test('debug panel has no Debug switch and the dashboard shows it whatever the switch says', () => {
+  // switch.predbat_debug_enable is an expert-mode config item now, not a dashboard control
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable: true }, powerFlowData: null }))
+  assert.doesNotMatch(html, /type="checkbox"/)
+  assert.doesNotMatch(html, /Debug logging/)
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(app, /\n\s*<DebugPanel\n/)
   assert.doesNotMatch(app, /debug_enable\s*&&/)
+  assert.doesNotMatch(app, /updateControl\('debug_enable'/)
 })
 
 test('raw API data is not stringified while its sections are closed', () => {
   const planData = { toJSON() { throw new Error('plan data was stringified while closed') } }
-  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: { debug_enable: false }, powerFlowData: null, onDebugChange() {} }))
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: { debug_enable: false }, powerFlowData: null }))
   assert.match(html, /Plan API/)
   assert.doesNotMatch(html, /<pre>/)
 })

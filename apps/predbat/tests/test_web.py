@@ -1647,11 +1647,11 @@ def test_web_api_handlers(my_predbat):
         for body, status in (
             ({"control": "mode", "value": "Control filled"}, 200),
             ({"control": "mode", "value": 5}, 400),
-            ({"control": "debug_enable", "value": True}, 200),
+            ({"control": "debug_enable", "value": True}, 400),
             ({"control": "set_read_only", "value": False}, 200),
             ({"control": "set_status_notify", "value": False}, 200),
             ({"control": "active", "value": True}, 200),
-            ({"control": "debug_enable", "value": "on"}, 400),
+            ({"control": "set_read_only", "value": "on"}, 400),
             ({"control": "bogus", "value": 1}, 400),
         ):
             response = asyncio.run(web_iface.html_api_dashboard_control(_FakeRequest(body=body)))

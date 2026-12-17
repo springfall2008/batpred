@@ -434,7 +434,7 @@ To restart Predbat, open the **System** menu and select **Restart Predbat**. Pre
 
 The **Debug** panel is always shown at the foot of the Dashboard. It has downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history, and a **Restart Predbat** button. None of these need debug mode.
 
-The **Debug logging** switch at the top of the panel is `switch.predbat_debug_enable`. It's a developer tool, so leave it off unless you're asked to turn it on (see [Developer debug mode](customisation.md#developer-debug-mode)).
+The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 
