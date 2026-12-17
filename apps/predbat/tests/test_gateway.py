@@ -7481,6 +7481,7 @@ class TestEvControl:
         gw.base = MagicMock()
         gw.base.components = _legacy_harness(gw)
         gw.base.set_read_only = False
+        gw.base.grid_down = False
         gw.published = []
 
         async def fake_publish_raw(topic, payload, **kwargs):
@@ -7568,6 +7569,24 @@ class TestEvControl:
         gw._ev_windows = [(start, end)]
 
         assert gw._should_ev_charge_now() is False
+
+    def test_grid_down_stops_session_in_window(self):
+        """With the grid down a session inside a planned window is stopped, and started again once the grid is back."""
+        gw = self._make_gateway()
+        self._in_window(gw)
+        self._set_charger(gw, session_active=True, status="Charging")
+        self._apply(gw)
+        assert self._actions(gw) == [], self._actions(gw)
+
+        gw.base.grid_down = True
+        self._apply(gw)
+        stopped = self._actions(gw)
+        assert len(stopped) == 1 and "stop" in stopped[0].lower(), stopped
+
+        gw.base.grid_down = False
+        self._set_charger(gw, session_active=False, status="Preparing")
+        self._apply(gw)
+        assert "start" in self._actions(gw)[-1].lower(), self._actions(gw)
 
     def test_should_charge_now_no_windows(self):
         """_should_ev_charge_now returns False when there are no windows."""

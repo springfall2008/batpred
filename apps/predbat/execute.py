@@ -25,6 +25,8 @@ from const import (
     EXPORT_MODE_TARGET,
     EXPORT_MODE_FREEZE,
     EXPORT_MODE_IDLE,
+    GRID_RETURN_MINUTES,
+    GRID_STATUS_OFF_GRID,
     CHARGE_STATE_PRECEDENCE,
     EXPORT_STATE_PRECEDENCE,
     RUN_STATE_DEMAND,
@@ -46,6 +48,7 @@ from battery_rate_grid import rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
+from control_ledger import is_reading
 import time
 from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
@@ -733,6 +736,92 @@ class Execute:
             inverter.adjust_force_export(False)
             inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
 
+    def read_off_grid(self):
+        """
+        Read the optional grid_status entity.
+
+        Returns:
+        - bool: True when it reports the house is running without the grid, False when it reports anything else,
+          or None when it has no reading or is not configured
+        """
+
+        def normalise(state):
+            """
+            Ignore case, and whether words are separated by spaces, hyphens or underscores.
+            """
+            return str(state).strip().lower().replace(" ", "_").replace("-", "_")
+
+        grid_status = self.get_arg("grid_status", default=None)
+        if not is_reading(grid_status):
+            return None
+        off_grid_states = self.get_arg("grid_status_off_grid", default=GRID_STATUS_OFF_GRID, indirect=False)
+        return normalise(grid_status) in [normalise(state) for state in off_grid_states]
+
+    def update_grid_down(self):
+        """
+        Update grid_down from the grid_status entity, once per plan run.
+
+        Only a reading starts or ends an outage. The inverter's own link can drop with the grid, and going back
+        to the plan then could stop the battery charging from solar or supplying the house. The grid must also
+        have been back for GRID_RETURN_MINUTES, so a supply that comes and goes does not switch modes each time.
+        """
+        off_grid = self.read_off_grid()
+        if off_grid:
+            self.grid_down = True
+            self.grid_back_since = None
+        elif self.grid_down and off_grid is None and self.get_arg("grid_status", default=None, indirect=False):
+            # The grid may have gone again since it was last seen back
+            self.grid_back_since = None
+        elif self.grid_down:
+            self.grid_back_since = self.grid_back_since or self.now_utc_real
+            if self.now_utc_real - self.grid_back_since >= timedelta(minutes=GRID_RETURN_MINUTES):
+                self.log("Info: The grid is back, executing the plan again")
+                self.grid_down = False
+                self.grid_back_since = None
+
+    def set_full_rates(self, inverter, directions=("charge", "discharge")):
+        """
+        Let the battery charge and/or discharge at full rate.
+        """
+        # A 0 A current hold must not survive into the rate writes below (#5972)
+        inverter.release_current_holds(directions)
+        if "charge" in directions:
+            inverter.adjust_charge_rate(inverter.battery_rate_max_charge * MINUTE_WATT)
+        if "discharge" in directions:
+            inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
+
+    def hold_demand_off_grid(self):
+        """
+        Put every inverter in demand at full rates for this cycle instead of executing the plan.
+
+        With the grid down there is nothing to import from or export to. A freeze export would stop the
+        battery charging from solar that now has nowhere else to go, and a hold or freeze charge could
+        stop it supplying the house.
+
+        In Monitor and Control SOC only the rates and pause are the user's own, so only what the last cycle
+        held there itself is released, e.g. for set_freeze_export_during_demand or balancing.
+        """
+        controls_windows = self.set_charge_window or self.set_export_window
+        for inverter in self.inverters:
+            held = self.inverter_rate_intent.get(inverter.id, {})
+            balanced = self.inverter_balance_overridden.get(inverter.id, ())
+            self.set_full_rates(inverter, [direction for direction in ("charge", "discharge") if controls_windows or direction in balanced or held.get(direction + "_rate") is not None])
+            if controls_windows or held.get("pause_charge") or held.get("pause_discharge"):
+                inverter.adjust_pause_mode()
+            if self.set_soc_enable:
+                # Without a charge enable switch the target is always live, and can be a floor for the discharge too. As in
+                # demand with the grid up, it is then only raised to 100% on an AC coupled inverter that needs it for solar
+                solar_needs_target = not self.inverter_hybrid and self.inverter_soc_reset
+                inverter.adjust_battery_target(100.0 if inverter.inv_has_target_soc and (inverter.inv_has_charge_enable_time or solar_needs_target) else 0, False)
+            if controls_windows and self.set_reserve_enable:
+                inverter.adjust_reserve(0)
+            if self.set_charge_window:
+                inverter.disable_charge_window()
+                inverter.adjust_charge_immediate(0)
+            if self.set_export_window:
+                inverter.adjust_force_export(False)
+                inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+
     def execute_plan(self):
         # Per-inverter detail segments, assembled into the status text after the headline status is
         # resolved - see build_status_extra() for why they can't be concatenated inline.
@@ -817,10 +906,7 @@ class Execute:
             calibrating_ids = ", ".join(str(inverter.id) for inverter in calibrating)
             self.log("Inverter(s) {} in calibration mode, not executing plan and enabling charge/discharge at full rate.".format(calibrating_ids))
             for inverter in self.inverters:
-                # Calibration runs at full rate, so a 0 A current hold must not survive into the writes below (#5972)
-                inverter.release_current_holds()
-                inverter.adjust_charge_rate(inverter.battery_rate_max_charge * MINUTE_WATT)
-                inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
+                self.set_full_rates(inverter)
                 inverter.adjust_battery_target(100.0, False)
                 inverter.adjust_reserve(0)
                 # Cancel a charge or export the other inverters were left with by the last cycle, as
@@ -841,8 +927,21 @@ class Execute:
             # party, so ownership is dropped after the writes rather than before them.
             self.clear_control_ledger("inverter(s) {} calibrating, so the firmware is driving the settings".format(calibrating_ids))
 
-        # Skipped entirely while an inverter calibrates
-        for inverter in [] if calibrating else self.inverters:
+        # With the grid down the plan is kept and still recalculated, but not executed. Read-only mode and
+        # calibration both win: in either Predbat is not the one driving the inverter.
+        self.update_grid_down()
+        self.off_grid = self.grid_down and not self.set_read_only and not calibrating
+        if self.off_grid:
+            self.log("Info: The grid is down, not executing the plan and leaving the inverters in demand until it has been back for {} minutes".format(GRID_RETURN_MINUTES))
+            self.hold_demand_off_grid()
+            if self.read_off_grid() is None:
+                # If the entity never comes back the plan is not executed until Predbat restarts, so make that visible
+                message = "Warn: No reading from grid_status {} since the grid went down, staying in demand".format(self.get_arg("grid_status", default=None, indirect=False))
+                self.log(message)
+                self.record_status(message, had_errors=True)
+
+        # Skipped entirely while an inverter calibrates or the grid is down
+        for inverter in [] if calibrating or self.off_grid else self.inverters:
             # Read-only mode
             if self.set_read_only:
                 if self.set_read_only_axle:
@@ -1608,7 +1707,7 @@ class Execute:
 
         # Single point at which rates reach the hardware. Runs after the loop so a balancer can see
         # the whole fleet before anything is written. Inverters that were skipped by the read-only
-        # branch (continue), or skipped while an inverter calibrates, recorded no intent and are not written.
+        # branch (continue), or skipped while an inverter calibrates or the grid is down, recorded no intent and are not written.
         self.apply_rate_intent(intent)
 
         # Now the rates are set, start or stop each inverter through its services, in the order the loop chose
@@ -1646,6 +1745,8 @@ class Execute:
             status += " [Manual SoC]"
         if in_manual_soc_max:
             status += " [Manual SoC Max]"
+        if self.off_grid:
+            status += " [Off-grid]"
 
         return status, status_extra
 
@@ -2073,6 +2174,9 @@ class Execute:
         if any(inverter.in_calibration for inverter in self.inverters):
             self.log("Balance: an inverter is calibrating, discarding the stored rate intent")
             self.inverter_rate_intent = {}
+            return
+        # Likewise when the grid has just gone down. The intent is kept, as the next plan run uses it to undo the holds
+        if self.grid_down or self.read_off_grid():
             return
         intent = {inverter_id: dict(value) for inverter_id, value in self.inverter_rate_intent.items()}
 

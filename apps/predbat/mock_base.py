@@ -71,6 +71,8 @@ class MockBase:
         self.car_charging_guest = {}
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
+        # As reset() leaves it: the grid is up
+        self.grid_down = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)
         self.load_reading_at = {}
         self.currency_symbols = "£p"

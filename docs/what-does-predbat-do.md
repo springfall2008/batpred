@@ -125,6 +125,9 @@ but is set to prevent discharging into the car (requires **switch.predbat_car_ch
 
 - **[Alert]** will be appended to the Predbat status if an [Alert is active](apps-yaml-advanced.md#weather-alert-system).
 
+- **[Off-grid]** will be appended to the Predbat status while the [grid is down](apps-yaml-advanced.md#grid-outages).
+The plan is still produced and updated, but the inverter is held in Demand until the grid has been back for 5 minutes.
+
 - **Calibration** - The inverter is calibrating the batteries.
 On GivEnergy systems the battery state of charge (SoC) level has to be calibrated by performing a full battery discharge and then a full charge
 so that the voltage levels associated with empty and full SoC can be determined.
