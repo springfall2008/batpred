@@ -970,6 +970,38 @@ for more accurate predictions.
 
 The iboost energy sensor should reset to zero each day so if your source sensor doesn't, then its recommended to wrap it in a utility meter and configure Predbat to use the utility meter.
 
+## Excluding other loads
+
+- **load_exclude_energy** - Loads other than your EV charger that Predbat should take out of your historical house load, so that its load forecast leaves them out.
+Give each load a name of your choosing and a daily incrementing kWh sensor for it: the same kind of sensor **car_charging_energy** needs,
+which [increments through the day and resets to zero only at midnight](car-charging.md#filtering-car-charging-energy-from-house-load).
+
+Use it for a load whose history does not predict when it will next run, or that something else already forecasts:
+a heat pump whose load [Predheat](predheat.md#exclude-heat-pump-load) or **load_forecast** adds, a hot water tank you sometimes heat on gas and sometimes on electricity, a kiln.
+Predbat removes these loads whatever **switch.predbat_car_charging_hold** is set to, and applies them to the [ML load forecast](load-ml.md) too.
+Dynamic load adjustment also leaves them out when it checks whether the last five minutes' load was high enough to raise the forecast.
+**predbat.load_energy_last_period** still shows the measured load, with the share these loads took in its **excluded** attribute.
+
+```yaml
+  load_exclude_energy:
+    heat_pump: sensor.ashp_energy_today
+    hot_water: sensor.mixergy_ID_energy
+```
+
+List each sensor in only one place. A sensor also in **car_charging_energy** or **iboost_energy_today** is removed once, through that setting while it is in use, and Predbat logs a note. For a solar diverter, use **iboost_energy_today** instead.
+
+### Do I need to set load_exclude_energy?
+
+- **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.
+    - If one of Predbat's charger integrations sets **car_charging_energy** for you (myenergi, Wallbox, Hypervolt, GivEnergy EV chargers, AlphaESS or a GivEnergy Gateway OCPP charger), it replaces your whole list
+      with its own chargers, so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
+      (Ohme leaves a list you set alone.)
+    - Otherwise they are still removed for now, but only while **switch.predbat_car_charging_hold** is On, and Predbat logs a message when the list is longer than **num_cars**.
+      With more than one car, an entry in a car's place in the list is also read as that car's charger when Predbat [tracks the car's charge itself](car-charging.md#predbat-led-charging),
+      so a heat pump there would be counted as charging the car.
+- **car_charging_energy only lists your EV chargers, or is set for you**: there is nothing to do.
+- **You don't want to exclude any loads**: there is nothing to do.
+
 ## apps.yaml: forecasts and rates
 
 <a id="solar-forecast"></a>
