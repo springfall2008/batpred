@@ -322,6 +322,79 @@ actions:
 - **load_power** and **grid_power** need one entry per inverter, but if you use one whole-house sensor for them (e.g. a separate energy meter such as an IAMMETER), set the second inverter's entry to `0`. Pointing both entries at the same sensor makes Predbat count the house load twice. **pv_power** and **pv_today** stay per inverter
 - Users have found charge balancing works poorly on Gen2, as it drops the charge rate of the fuller inverter to 0 during a charge. Turn **switch.predbat_balance_inverters_charge** and **switch.predbat_balance_inverters_crosscharge** off and leave **switch.predbat_balance_inverters_discharge** on
 
+**A Gen2 inverter alongside a Gen4+ inverter:**
+
+Predbat can control a Gen4+ inverter through the remote control script and a Gen2 (timed charge) inverter through the helpers at the same time, but the two templates need merging by hand.
+This has only been tried by one user so far, with an X1 Gen3 as the timed charge inverter, so watch what both inverters do for the first few charges and exports. Thanks @C-G-White for the testing.
+In this example inverter 0 is the Gen4+ and inverter 1 is the Gen2:
+
+- Give **inverter_type** and **inverter** one entry per inverter. A single **inverter** definition is applied to both inverters, whatever their type. Copy all of the settings for each one from its own template:
+
+```yaml
+  num_inverters: 2
+  inverter_type:
+    - "SOLAX"
+    - "SX2"
+  inverter:
+    - name: "Solax Gen4+ (Modbus Power Control)"
+      # ... the rest of the inverter: settings from solax_sx4.yaml
+    - name: "SolaX Gen2 Hybrid"
+      # ... the rest of the inverter: settings from solax_gen2.yaml
+```
+
+- The Gen4+ inverter has no charge or discharge enable control, but still needs an entry in these lists. Use the placeholder entities that Predbat creates for it (the first time you start Predbat it may warn that they have no value, as it has not created them yet), and leave its entry in the current lists empty:
+
+```yaml
+  scheduled_charge_enable:
+    - sensor.predbat_solax_0_scheduled_charge_enable
+    - input_boolean.predbat_solax_charge_enable
+  scheduled_discharge_enable:
+    - sensor.predbat_solax_0_scheduled_discharge_enable
+    - input_boolean.predbat_solax_discharge_enable
+  timed_charge_current:
+    - null
+    - number.solax_2_battery_charge_max_current
+  timed_discharge_current:
+    - null
+    - number.solax_2_battery_discharge_max_current
+```
+
+- Predbat calls the charge, discharge and freeze services for every inverter, including the Gen2 one, so without a change the Gen2 inverter's power and stop commands are sent to the Gen4+ inverter as well.
+  Any setting of a service can be a list with one value per inverter, so send a different **operation** for the Gen2 inverter. Change all of the services in the same way, and set **repeat** on each of them:
+
+```yaml
+  charge_start_service:
+    - service: script.solax_remote_control
+      power: "{power}"
+      operation:
+        - "Force Charge"
+        - "Ignore"
+      repeat: true
+
+  charge_stop_service: # used also as discharge_stop_service
+    - service: script.solax_remote_control
+      operation:
+        - "Disabled"
+        - "Ignore"
+      repeat: true
+```
+
+  Then make the remote control script do nothing for the Gen2 inverter, by adding this as the first step of its `sequence:`
+
+```yaml
+  - condition: template
+    value_template: "{{ operation | default('Disabled') != 'Ignore' }}"
+```
+
+  **repeat** matters here: Predbat normally skips a service call that is the same as the last one, but it doesn't keep a separate record for each inverter (see [issue #5627](https://github.com/springfall2008/batpred/issues/5627)).
+  Without it, if the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is skipped and it carries on charging
+
+- Turn **switch.predbat_balance_inverters_charge**, **switch.predbat_balance_inverters_discharge** and **switch.predbat_balance_inverters_crosscharge** off. Predbat can only send the Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold that inverter's battery to balance the two
+- Predbat may log a warning that **charge_rate** and **discharge_rate** element None is not a valid entity_id. Only the Gen2 inverter needs these, so you can ignore it
+
+**Meter placement with two SolaX inverters:** check that neither inverter's AC supply goes through the other inverter's grid meter.
+If it does, the inverter with that meter sees the other one charging as house load and discharges its battery to cover it, moving energy from one battery to the other.
+
 Notes:
 
 - **Forced export needs the inverter's grid export setting enabled.** In "Force Time Use" the discharge slot only discharges the battery to cover the house load unless grid export is also enabled on the inverter. If it isn't, Predbat in "Control charge & discharge" mode will only ever discharge to the house, never export
