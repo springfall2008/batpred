@@ -294,11 +294,31 @@ def _run_dynamic_load_high_load_baseline(my_predbat):
     my_predbat.dynamic_load()
 
     expected_excluded = 0.475  # (7.2kW - 1.5kW) / 60 * 5min
+    if set(my_predbat.dynamic_load_baseline.keys()) != set(extended_interval_minutes):
+        print(f"ERROR: Expected baseline keys {extended_interval_minutes} with an excluded load, got {sorted(my_predbat.dynamic_load_baseline.keys())}")
+        failed = True
     for minute_absolute in extended_interval_minutes:
         value = my_predbat.dynamic_load_baseline.get(minute_absolute)
         if value is None or abs(value - expected_excluded) > 0.001:
             print(f"ERROR: Expected baseline at {minute_absolute} to leave out the excluded load, {expected_excluded}, got {value}")
             failed = True
+
+    # Test 9: Measured car energy comes off the net figure, so the excluded load is not carried
+    # back in when the car is also inside the CT clamp.
+    print("Test 9: Measured car energy and the load_exclude_energy share are both left out")
+    my_predbat.load_last_status = "high"
+    my_predbat.car_energy_reported_load = True
+    my_predbat.car_charging_hold = True
+    my_predbat.car_charging_energy = {0: 0.25}  # 0.25kWh measured in the latest 5-minute period
+
+    my_predbat.dynamic_load()
+
+    expected_residual = 0.225  # (7.2kW - 1.5kW) / 60 * 5min - 0.25kWh
+    next_slot_value = my_predbat.dynamic_load_baseline.get(minutes_end_slot)
+    if next_slot_value is None or abs(next_slot_value - expected_residual) > 0.001:
+        print(f"ERROR: Expected next-slot baseline less car energy and excluded load to be {expected_residual}, got {next_slot_value}")
+        failed = True
+    my_predbat.load_last_period_excluded = 0
 
     if not failed:
         print("*** Dynamic load high load baseline test PASSED")
