@@ -48,7 +48,11 @@ test('debug panel has no Debug switch, and the dashboard always shows the panel'
 
 test('raw API data is not stringified while its sections are closed', () => {
   const planData = { toJSON() { throw new Error('plan data was stringified while closed') } }
-  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: { debug_enable: false }, powerFlowData: null }))
-  assert.match(html, /Plan API/)
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: {}, powerFlowData: null }))
+  assert.match(html, /Raw API data/)
   assert.doesNotMatch(html, /<pre>/)
+  // The sub-sections mount only while Raw API data is open, so collapsing it unmounts one left expanded inside
+  assert.doesNotMatch(html, /Plan API/)
+  assert.match(source, /onToggle=\{\(event\) => setApiDataOpen\(event\.currentTarget\.open\)\}/)
+  assert.match(source, /\{apiDataOpen && \(/)
 })

@@ -44,6 +44,10 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
 
   const [restartMessage, setRestartMessage] = useState<string | null>(null)
 
+  // Mount the raw API sections only while this outer section is open: collapsing it then unmounts them, so a
+  // sub-section left expanded inside is not turned into JSON again on every dashboard refresh while hidden.
+  const [apiDataOpen, setApiDataOpen] = useState(false)
+
   /*
    * Download either the live in-memory apps.yaml or the
    * apps.yaml file from disk.
@@ -258,7 +262,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
          * This isn't part of the old dashboard but is useful
          * for development, so keep it as a secondary section.
          */}
-        <details className="debug-api-data">
+        <details className="debug-api-data" onToggle={(event) => setApiDataOpen(event.currentTarget.open)}>
           <summary className="debug-api-summary">
             <div className="debug-api-summary-label">
               <FontAwesomeIcon icon={faDatabase} />
@@ -268,13 +272,15 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <FontAwesomeIcon icon={faChevronDown} className="debug-api-chevron" />
           </summary>
 
-          <div className="debug-api-data-content">
-            <DebugJson title="Status API" data={statusData} />
+          {apiDataOpen && (
+            <div className="debug-api-data-content">
+              <DebugJson title="Status API" data={statusData} />
 
-            <DebugJson title="Plan API" data={planData} />
+              <DebugJson title="Plan API" data={planData} />
 
-            <DebugJson title="Power Flow API" data={powerFlowData} />
-          </div>
+              <DebugJson title="Power Flow API" data={powerFlowData} />
+            </div>
+          )}
         </details>
       </div>
     </section>
