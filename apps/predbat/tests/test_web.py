@@ -1680,6 +1680,17 @@ def test_web_api_handlers(my_predbat):
         if "debug_enable" in payload:
             print("  ERROR: the status API should no longer report debug_enable, which the modern interface does not read")
             failed = True
+        # status_notify follows set_status_notify, which the test infra sets False; then stub it True
+        if payload.get("status_notify") is not False:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (False), got {payload.get('status_notify')!r}")
+            failed = True
+        original_get_arg = web_iface.get_arg
+        web_iface.get_arg = lambda arg, default=None, **kwargs: True if arg == "set_status_notify" else original_get_arg(arg, default, **kwargs)
+        payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+        del web_iface.__dict__["get_arg"]
+        if payload.get("status_notify") is not True:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
+            failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):
             """Raise for every argument, to exercise the status route's error guard."""
