@@ -186,6 +186,69 @@ See [Hypervolt Charger](components-chargers.md#hypervolt-charger-hypervolt) for 
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
 
+### Assigning one Hypervolt to a different car
+
+For a single Hypervolt Home 3 Pro on Car 1 and a separate EDF SmartFlex car on Car 0, add this to the Predbat section of `apps.yaml`, alongside your existing Hypervolt credentials:
+
+```yaml
+  num_cars: 2
+  hypervolt_automatic: true
+  hypervolt_control: true
+  hypervolt_car_index: 1
+```
+
+The index is zero-based and must be within Predbat's supported car range. Omit it to keep the default charger order. With an explicit index, Predbat wires the Hypervolt sensors at that index, preserves other cars' entries, and uses the same index for starts, stops and holds for slots cancelled for export. Leave the assigned car's charger sensor entries empty for automatic setup. Predbat keeps an explicit `car_charging_energy`, `car_charging_now` or `car_charging_power` sensor for that car. You can use a separate CT clamp for live power, reporting in W or kW. The CT reading contributes to displayed charging power, while Hypervolt control follows the assigned car's plan.
+
+An explicit assignment requires one Hypervolt on the account and an unclaimed car index. Predbat logs a warning and suspends automatic Hypervolt commands if the index is invalid, another charger or supplier schedule already uses it, or more than one Hypervolt is found. Predbat retries hand-back for a charger it held, including when that charger returns to the account. Releasing a Hypervolt can start charging. For a supplier-controlled charger, Predbat waits for an active dispatch that the plan has not cancelled for export. If Predbat cannot determine which car or supplier owns the charger, it keeps the stop until that conflict is resolved. After wiring the sensors, Predbat waits for a fresh plan before following it.
+
+With `hypervolt_car_index` set, **read-only mode sends no charger commands**. This includes manual switch, current and mode changes through Predbat. Those requests are discarded. An existing pause or export hold can remain in place until writes are enabled and a safe release is possible. Read-only mode will not stop a charge already in progress.
+
+After an initial assignment, a restart or a change of binding, Predbat requests a new plan. Only a calculation that started with the current binding can enable planned charging. This also applies when the previous and new plans display the same five-minute timestamp.
+
+With an idle planner and healthy components, allow up to 15 seconds for the planning callback and up to 60 seconds after calculation for the next Hypervolt control check. Add the time spent calculating and running the components. This is independent of `calculate_plan_every`. A busy planner, failed calculation, stale telemetry or an unresolved conflict can delay control further. A stop request does not confirm that charging has stopped.
+
+If a stop times out, Predbat keeps its record across restarts. An unconfirmed stop restored after interruption needs [manual recovery](#hypervolt-recovery-after-interruption). After a temporary conflict clears, the same charger can retry a due stop once a fresh plan is available. If a plan becomes invalid, Predbat can still stop a session it was controlling at the end of the last accepted window. It cannot start a new session from that cached plan.
+
+Keep the EDF dispatch sensor assigned to Car 0. Enable smart charging for Car 1 and set its maximum price, target and ready time as usual. Predbat can then plan Car 1 into eligible discounted windows, including EDF dispatch windows where the tariff applies to the household. Check with EDF that charging the second car during a dispatch receives that price.
+
+### Hypervolt manual pauses
+
+With either car order or an explicit index, turning off Predbat's Hypervolt **charging switch** records a pause for that charger. A plan, supplier hand-back or export hold cannot automatically resume it. A lost reply can leave this protection in place even if charging never stopped. Check actual power independently.
+
+The charging switch shows Hypervolt's last reported permission. Its attributes and the charger's status sensor show:
+
+- `release_state` is the reported permission (`default` allows charging and `released` means paused). It does not measure power.
+- `manual_pause_active` means Predbat remembers your pause and blocks automatic resume. It can be true even with the switch on. It is unknown while ownership loads. `manual_pause_recovery` gives the action for this charger.
+- `manual_command_error` explains a rejected or unconfirmed action until a successful manual command or component restart. Read-only mode and unloaded ownership block both switch actions. If Predbat cannot save a new pause, it does not send it. Check the charger immediately and use its own controls if necessary. Predbat does not retry a rejected switch action.
+- `ownership_storage` normally reads `ready`. Wait for `loading` or `save_pending` to clear before restarting. In particular, an acknowledged resume can still be waiting for a save. Predbat retries the save. With `memory_only`, protection cannot survive a restart.
+
+**To resume**, first make sure charging now is safe. In Home Assistant, open **Developer tools → Actions**, choose `switch.turn_on` and target the same `switch.predbat_hypervolt_<id>_charging`, even if it already shows on. This can start charging immediately. Only an acknowledged turn-on through this switch clears the recorded pause. Check that `manual_pause_active` is false and storage is ready.
+
+Resuming in the Hypervolt app, unplugging or waiting does not clear this record. If Hypervolt reports permission outside a slot, Predbat may stop the charger again and the next slot can be missed. Power updates alone cannot confirm permission. Predbat cannot identify every action taken in the Hypervolt app.
+
+### Hypervolt recovery after interruption
+
+Predbat saves a stop request before sending it. A pending stop needs a positive reply and a fresh observation of the pause before Predbat can confirm its own stop. A confirmed, saved stop can resume under the usual plan and hand-back rules.
+
+If saving the stop is interrupted, Predbat checks permission and saves again before retrying. A pause reported before the retry cannot confirm that Predbat stopped the charger. For an ordinary planned stop, this can require manual recovery even without a restart. Ending an export hold cannot undo a user pause on the strength of an interrupted save.
+
+If a stop may have reached the charger and the reply is lost, Predbat immediately blocks automatic resumption on that charger. This applies during the same session and after a restart, including stops for export. Seeing a paused charger cannot tell Predbat who paused it. Restarting before confirmation can also leave an uncertain record, even if the request never left Predbat. A definite refusal or disconnection before sending creates no new right to resume.
+
+A user pause saved during shutdown can still require a stop after restart. Predbat waits for a fresh permission report and a safe opportunity to finish it. Check independent power readings while waiting. If storage failed, check the actual charger and resolve the fault before relying on recovery.
+
+Check the individual charging switch or status sensor in Home Assistant.
+
+- `automatic_stop_pending` means Predbat is waiting for confirmation. `automatic_stop_confirmed` describes a recorded ordinary stop.
+- `ownership_uncertain` and `automatic_release_blocked` mean automatic resumption is blocked for this charger. A charging opportunity may be missed. An eligible stop can still protect against actual charging outside a planned window.
+- `recovery_required` and `recovery_instructions` explain when you need to act. `recovery_in_progress` covers the manual request and storage update. Check `manual_command_error` for any failure.
+- `manual_stop_pending` records an unfinished user pause. A newer pause cancels an older unsent resume. If a resume was already sent, check actual power while the pause is processed.
+
+**Only when ready to charge**, check the connected car, the tariff and any supplier control. Use **Developer tools → Actions → switch.turn_on** on that charger's own `switch.predbat_hypervolt_<id>_charging`, even when it shows on. **Charging may start immediately.** Wait for acknowledgement and check that `ownership_uncertain` and `manual_pause_active` are false, storage is ready and power is as expected. After a save error check charger permission and restore storage before retrying. A deliberate switch pause can instead establish a known manual pause.
+
+Before upgrading, check the physical charger, the last command and its acknowledgement. An older version may have saved an ambiguous pause as confirmed. Predbat cannot reconstruct that history from the record. With an explicit car index use read-only mode during the check. For older positional setups account for any automatic hand-back even in read-only mode. Disabling automatic control alone can trigger hand-back. Keep a backup and avoid editing or restoring an old ownership record.
+
+Waiting, restarting, reconnecting, a new plan or a change from the Hypervolt app cannot clear uncertainty. Use one controller. Leave an unavailable charger's record in place. Before returning to an older version, resolve outstanding holds and uncertainty on the current version and check actual permission. An older version may release a protected pause.
+
 ## myenergi Zappi direct integration
 
 Predbat can talk directly to your Zappi through your myenergi account. For the hub serial and API key connection, add to `apps.yaml`:
@@ -323,7 +386,7 @@ Because Predbat works from what the charger reports rather than from what it las
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. By default, the first charger follows Car 0 and subsequent chargers follow in order. A [single Hypervolt](#assigning-one-hypervolt-to-a-different-car) can use an explicit car index.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
@@ -357,11 +420,11 @@ Wherever Predbat drives the charger with **switch.predbat_octopus_intelligent_ch
 
 ### Restarts and charger control
 
-For the GivEnergy, myenergi, Ohme, Wallbox and Hypervolt chargers, Predbat saves which chargers it has stopped, alongside the control switch. After a restart it still knows, so turning on read only mode, turning the control switch off, turning on guest charging or turning the charger's control setting off in `apps.yaml` lets them charge again. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. A stop is saved before it is sent, so one whose reply was lost is released like any other. With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
+For the GivEnergy, myenergi, Ohme, Wallbox and Hypervolt chargers, Predbat saves which chargers it has stopped, alongside the control switch. Turning off control or enabling guest charging requests a hand-back. Read-only mode normally does the same. For [an explicitly assigned Hypervolt](#assigning-one-hypervolt-to-a-different-car), read-only blocks all charger writes, including hand-back. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. For Hypervolt, a lost stop reply blocks automatic release until [manual recovery](#hypervolt-recovery-after-interruption). With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
 
 ### Guest charging
 
-While Predbat drives a charger it holds it off outside the planned windows, so a visitor's car would not charge. Turn on the charger's guest charging switch - `switch.predbat_gecloud_guest_charging`, `switch.predbat_myenergi_guest_charging`, `switch.predbat_ohme_guest_charging` or `switch.predbat_hypervolt_guest_charging` or `switch.predbat_wallbox_guest_charging` - and Predbat hands the charger back, as it does for read only mode. Choose how the guest charges (boost, solar only and so on) on the charger itself.
+While Predbat drives a charger it holds it off outside the planned windows, so a visitor's car would not charge. Turn on the charger's guest charging switch - `switch.predbat_gecloud_guest_charging`, `switch.predbat_myenergi_guest_charging`, `switch.predbat_ohme_guest_charging` or `switch.predbat_hypervolt_guest_charging` or `switch.predbat_wallbox_guest_charging` - to request hand-back. An explicitly assigned Hypervolt cannot be handed back while read-only mode is on. Choose how the guest charges (boost, solar only and so on) on the charger itself.
 
 Guest charging turns itself off when a car plugged in after you switched it on is unplugged, or after 12 hours. Unplugging a car that was already on the charger - your own, making way for the guest - does not end it, so if the guest plugged in before you switched it on, it runs until the 12 hours are up or you switch it off. It is not remembered across a restart, which puts Predbat back in charge.
 

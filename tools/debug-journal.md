@@ -359,6 +359,13 @@ Grep for the named symbol rather than trusting a line number.
 
 ### Hypervolt (`hypervolt.py`)
 
+- **Cancellation before a STOP goes out.** Interrupt the save at the lock, before writing or before returning. Check for a second wait in cleanup with a dirty ledger. A pending marker may already be on disk but cannot identify who paused a charger. Verify the marker again at the retry, and inspect the switch after an app pause. For export, end the hold before any retry and check for an unwanted release. See `test_hypervolt_cancelled_stop_preparation`.
+- **Repeat STOP before settlement.** Resume in the app after a confirmed stop while the planner is busy. Inspect the file at the next STOP, before its reply. A refusal must undo only the marker that attempt added. See `test_hypervolt_repeat_stop_ownership`.
+- **A fresh permission cannot identify the writer.** Lose a STOP reply, then observe a pause before settlement and after two boots. Check `ownership_uncertain` in all three cases, including export. Compare with a positive reply and observed pause before restart. See `test_hypervolt_lost_reply_round_trip`.
+- **A user pause can arrive during a resume or shutdown.** Check every save of `manual_stop_due`, then reconstruct the component and inspect its first eligible command. Verify charging separately with a power reading. A saved pause alone cannot stop the car.
+- **Explicit car assignment after charger removal.** The account list is authoritative. The positional car order and transport state can retain old IDs. Hand-back is owed to the original hardware ID, and a removed charger can only be handed back if it appears on the account again. (PR #6716)
+- **An explicit Hypervolt hand-back can start charging.** The hardware stop record identifies the car at the time Predbat stopped it. For supplier-owned hardware, wait for an uncancelled dispatch and honour the persisted export hold deadline even if the plan sensor is absent after a restart. An unclassified supplier or conflicting car indices keep the release pending. (PR #6716 remediation)
+
 - V3 `get.session` pushes carry no `session` key, and `watt_hours` drops to 0 when charging stops (Home 3 Pro, fw 4009); `apply_session` resets `session_energy_kwh` when `watt_hours` falls, without which `car_manual_soc_track` missed charges. Since #6285 a restart mid-session publishes `unavailable`, not 0, until a `watt_hours` message arrives — a 0 there is a recorded change on a `total_increasing` sensor and the return counts as new energy (see *Minute data*).
 
 ### Charger control (`car_charger_control.py`, shared mixin)

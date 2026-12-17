@@ -369,7 +369,7 @@ For each charger, with `<id>` being the Hypervolt charger id:
 | `binary_sensor.predbat_hypervolt_<id>_connected` | On while a car is plugged in. A charger that has not yet reported its cable since Predbat started shows on while charging and `unavailable` otherwise |
 | `binary_sensor.predbat_hypervolt_<id>_plugged` | The cable alone: on or off from the charger's report, `unavailable` until it has reported |
 | `binary_sensor.predbat_hypervolt_<id>_charging` | On while the car is charging |
-| `switch.predbat_hypervolt_<id>_charging` | Turn off to stop charging, on to let the charger charge again. With Predbat-led charging on, Predbat sets it from its plan within a minute |
+| `switch.predbat_hypervolt_<id>_charging` | Turn off to stop charging, on to let the charger charge again. The switch shows reported permission. See [manual pauses and recovery](ev-chargers.md#hypervolt-manual-pauses) for its attributes and those of the status sensor |
 | `number.predbat_hypervolt_<id>_max_charging_current` | Maximum charging current, 6 to 32 A |
 | `select.predbat_hypervolt_<id>_charge_mode` | Charge mode: `boost`, `eco` or `super_eco`, plus `super_eco_battery_safe` on chargers that offer it |
 
@@ -381,17 +381,17 @@ Hypervolt 2.0 chargers on older firmware cannot report a car that is plugged in 
 
 ### Automatic configuration (hypervolt)
 
-With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept. For a single charger, set `hypervolt_car_index` to assign it to a different car for automatic setup, control and export cancellation. See the [Hypervolt car assignment example](ev-chargers.md#assigning-one-hypervolt-to-a-different-car).
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 
 ### Predbat-led charging (hypervolt)
 
-Set `hypervolt_control: True` to let Predbat stop and start each charger from its own car charging plan. It needs `hypervolt_automatic`. While it is active Predbat publishes `switch.predbat_hypervolt_control`, which you can turn off to hand the chargers back at any time; read only mode does the same.
+Set `hypervolt_control: True` to let Predbat stop and start each charger from its own car charging plan. It needs `hypervolt_automatic`. While it is active Predbat publishes `switch.predbat_hypervolt_control`, which you can turn off to hand back stops it owns. With `hypervolt_car_index` set, read-only mode blocks charger writes and leaves outstanding hand-backs pending until you leave read-only mode. Positional control continues to hand chargers back in read-only mode.
 
-- Inside a planned car charging slot, a stopped charger is let charge again.
-- Outside a slot, a charger with a car plugged in is stopped, whether or not the car has started charging, so a car plugged in outside a slot is stopped within a minute.
-- When control is released, every charger Predbat stopped is let charge again, which hands it back to its own charge mode and schedule. A charger Predbat stopped is also let charge again when the car is unplugged, so the next car is not held.
+- Inside a planned car charging slot, Predbat can allow charging again unless a pause recorded through the charging switch is active.
+- Outside a slot, Predbat stops a connected charger once the assignment, plan and charger state allow control.
+- When control is released, Predbat hands back its stops once it is safe to do so. A supplier-controlled Hypervolt with an explicit index needs an eligible dispatch. A charger Predbat stopped is also let charge again when the car is unplugged, so the next car is not held.
 - `switch.predbat_hypervolt_guest_charging` hands the chargers back so a visitor's car can charge - see [Guest charging](ev-chargers.md#guest-charging).
 - Keep the Hypervolt app closed while Predbat is in control. Opening it re-applies the charger's settings and can stop or start a charge, which Predbat then puts back.
 - A charger Predbat has stopped reads as connected until it reports otherwise, so its car keeps its plan and is started in the next slot.
@@ -399,12 +399,12 @@ Set `hypervolt_control: True` to let Predbat stop and start each charger from it
 Things to know:
 
 - Put the charger in `boost` mode and turn off any schedule in the Hypervolt app. A schedule makes the charger wait for its own times even inside a Predbat slot, and the Eco modes only charge from spare solar.
-- While Predbat-led charging is on, Predbat follows its plan over the charge switch: it lets a stopped charger charge inside a planned slot even if you stopped it yourself, and stops a car you started outside a slot within a minute. Turn `switch.predbat_hypervolt_control` off first if you want to stop or start the charger by hand.
+- With `hypervolt_car_index` set, Predbat resumes only stops it owns. In either mode, use the individual charging switch to pause and resume. The control switch does not clear a recorded manual pause.
 - Some cars go to sleep when charging is stopped and do not wake when it is allowed again. If yours does, Predbat-led charging will not suit it.
 
 ### Holding a charger off for an export (hypervolt)
 
-With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. For an explicit assignment, read-only mode defers both pause and hand-back. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
 
 ### Configuration Options (hypervolt)
 
@@ -413,6 +413,7 @@ With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a 
 | `username` | String | Yes | - | `hypervolt_username` | Your Hypervolt account email address |
 | `password` | String | Yes | - | `hypervolt_password` | Your Hypervolt account password |
 | `automatic` | Boolean | No | `True` | `hypervolt_automatic` | Register the chargers with Predbat as cars |
-| `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic`; released by read only mode |
+| `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic` |
+| `hypervolt_car_index` | Integer | No | Omitted (charger order from Car 0) | `hypervolt_car_index` | Assign a single Hypervolt to a zero-based car index. Requires `hypervolt_automatic`. For example, `hypervolt_car_index: 1` uses Car 1 |
 
 ---

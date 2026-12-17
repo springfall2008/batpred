@@ -442,6 +442,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.plan_last_updated_minutes = 0
         self.plan_version = 0
         self.plan_version_content = None
+        # Session only. A restored plan cannot confirm a new charger binding.
+        self.charger_binding_version = 0
+        self.planned_charger_binding_version = 0
         self.plan_save_pending = False
         self.plugin_system = None
         self.calculate_plan_every = 5
@@ -656,6 +659,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # does not cover octopus_intelligent_slot: Octopus goes on wiring its dispatch sensor there
         # as the record of completed dispatches, and Ohme adds octopus_intelligent_planned_slot (#5413).
         self.car_slot_owner = None
+        self.charger_auto_wired_sensors = {}
         # Cars a charger component is force-holding off: car_n -> end of the hold (UTC, aware). Empty when none
         self.car_force_hold_until = {}
         # Cars whose slots Predbat planned this cycle (plan_car_charging), so an export may cancel them
@@ -1525,7 +1529,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         if plan_at is not None and (plan_at.tzinfo is None or plan_at.utcoffset() is None):
             raise ValueError("plan_once: plan_at must be a timezone-aware datetime, got naive {}".format(plan_at))
 
-        recompute = False
+        # Capture before fetching inputs. A binding changed during this run still needs its
+        # own calculation, even if the scheduled callback consumes the replan request first.
+        binding_version = self.charger_binding_version
+        recompute = binding_version != self.planned_charger_binding_version
         self.reset_run_status()
 
         self.update_time(now=plan_at)
@@ -1598,6 +1605,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Publish rate data
         self.publish_rate_and_threshold()
         self.publish_rate_overrides()
+        if recompute and self.plan_valid:
+            self.planned_charger_binding_version = binding_version
 
         return {
             "recomputed": recompute,

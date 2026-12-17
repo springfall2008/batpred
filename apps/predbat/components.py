@@ -368,6 +368,7 @@ COMPONENT_LIST = {
             "password": {"required": True, "secret": True, "config": "hypervolt_password"},
             "automatic": {"required": False, "config": "hypervolt_automatic", "default": True},
             "hypervolt_control": {"required": False, "config": "hypervolt_control", "default": False},
+            "hypervolt_car_index": {"required": False, "config": "hypervolt_car_index"},
         },
         "phase": 1,
         "can_restart": True,

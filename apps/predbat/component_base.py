@@ -365,9 +365,17 @@ class ComponentBase(ABC):
     def apps_yaml_value(self, arg):
         """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.
 
-        None when apps.yaml does not set it. Read only.
+        None before configuration has loaded or when apps.yaml does not set it. Read only.
         """
-        return self.base.args_from_apps_yaml.get(arg)
+        return (_base_override(self, "args_from_apps_yaml") or {}).get(arg)
+
+    def charger_auto_wiring(self):
+        """Remember this component's automatic charger sensor wiring across component restarts."""
+        return self.base.charger_auto_wired_sensors.setdefault(self.component_name, {})
+
+    def prediction_in_progress(self):
+        """Whether Predbat is currently updating its plan or the inputs to it."""
+        return self.base.prediction_started
 
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
         """
