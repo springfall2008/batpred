@@ -466,6 +466,43 @@ Predbat records details of any weather alerts in the entity **sensor.predbat_ale
 
 ![image](https://github.com/user-attachments/assets/4d1e0a59-c6f8-4fb1-9c89-51aedfa77755)
 
+## Grid outages
+
+If your inverter can run the house while the grid is down, set **grid_status** so that Predbat knows when that is happening.
+Without it, Predbat carries on with its plan during an outage. A planned Freeze Export, for example, stops the battery from charging,
+and with nowhere to export to your solar is then cut back to the house load.
+
+```yaml
+  grid_status: sensor.my_inverter_grid_status
+  grid_status_off_grid:
+    - off_grid_auto
+    - off_grid_manual
+```
+
+- **grid_status** - An entity that reports whether the house is connected to the grid.
+- **grid_status_off_grid** - Optional list of the states that mean the grid is down. Upper and lower case, spaces, hyphens and underscores are treated the same.
+The default is `off_grid`, `off_grid_auto`, `off_grid_manual` and `islanded`. For a binary sensor that is on while the grid is down, use `"on"`.
+
+While the grid is down Predbat keeps updating the plan but does not execute it. It holds every inverter in Demand at full charge and discharge rates,
+and adds [Off-grid] to the Predbat status. It goes back to the plan once the grid returns. If the entity is unknown or unavailable Predbat carries on as normal.
+Nothing is changed in read-only mode. In Monitor and Control SOC only modes your own settings are left alone, apart from ending a hold that Predbat is making itself when the grid goes down.
+
+Some things to be aware of:
+
+- This does not stop your car charger or iBoost, so check that they do not drain the battery during an outage.
+- On an inverter without a reserve setting, such as Sigenergy, Predbat normally stops the battery at your reserve. It does not while the grid is down, so the battery can run down to the inverter's own cut-off.
+- Predbat has to complete its update to do this. If it stops with an error, for example because it cannot read the inverter, the inverter is left as it was.
+
+Predbat checks the entity each time it runs, so add it to the [watch list](#watch-list-automatically-start-predbat-execution) to react straight away rather than at the next 5-minute update:
+
+```yaml
+  watch_list:
+    - '{grid_status}'
+```
+
+Check that the entity really does change in an outage, as some integrations keep reporting on-grid.
+This setting only deals with an outage once it has started. To keep charge in the battery beforehand see the [weather alert system](#weather-alert-system).
+
 ## Triggers
 
 - **export_triggers** - The export trigger feature is useful to help trigger your own automation based on Predbat predicting in the plan
