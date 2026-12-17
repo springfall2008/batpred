@@ -297,7 +297,7 @@ def parse_log(path):
                     run[store] = pending[store]
             pending = {}
             kept.append(run)
-    # Every run re-applies the last scalars line, so nothing a replayed plan writes to one of them carries into the next
+    # A guard: every run re-applies the last scalars line, so if a replayed plan ever writes one of them it cannot carry over
     scalars = None
     for run in kept:
         if run.get("scalars") is not None:
@@ -1225,8 +1225,8 @@ def apply_logged_state(my_predbat, state):
     # The iBoost energy so far today, which the prediction's iBoost model starts from
     if state.get("iboost_today") is not None:
         my_predbat.iboost_today = state["iboost_today"]
-    # The iBoost sensor's total as the plan reads it (the measured iboost_today reaches it only after the plan), and the
-    # carbon so far today: both move most cycles, so they ride on this every-cycle line
+    # The iBoost total the plan starts from (the sensor's reading when one is configured, otherwise the last plan's own
+    # projection), and the carbon so far today: both move most cycles, so they ride on this every-cycle line
     if state.get("iboost_next") is not None:
         my_predbat.iboost_next = state["iboost_next"]
     if state.get("carbon_today") is not None:
