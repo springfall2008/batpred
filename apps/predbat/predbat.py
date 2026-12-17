@@ -703,6 +703,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.dynamic_load_car_confirmed_periods = {}
         self.dynamic_load_car_saved = {}
         self.dynamic_load_car_sensors = {}
+        # When the component that publishes a car_charging_now entity last had its reading from the charger, in seconds since the epoch (ComponentBase.note_car_charging_now_read())
+        self.car_charging_now_read_at = {}
         self.dynamic_load_car_effective = {}
         self.dynamic_load_car_stripped = 0
         self.octopus_feed_covered = set()

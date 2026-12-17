@@ -532,6 +532,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         self.chargers = {}
         self.charger_ids = []
         self.stale_ids = set()
+        self.read_at = {}  # charger id -> when its status was last read, in seconds since the epoch
         self.queued_events = []
         self.skip_cycles = 0
         self.backoff_cycles = 0
@@ -734,6 +735,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             key = str(charger_id)
             try:
                 chargers[key] = normalise_charger(charger_id, await self.transport.get_status(charger_id))
+                self.read_at[key] = time.time()
             except WallboxApiError as exc:
                 self.log("Warn: wallbox: could not read charger {}: {}".format(charger_id, exc))
                 # Keep the last record so the charger keeps its place in the car order,
@@ -797,6 +799,9 @@ class WallboxAPI(ComponentBase, CarChargerControl):
 
             self.dashboard_item("sensor.{}_status".format(prefix), state=charger.status, attributes=status_attributes, app="wallbox")
             self.dashboard_item("sensor.{}_power".format(prefix), state=charger.power_w, attributes=self.charger_attributes(charger, "power"), app="wallbox")
+            if charger.charger_id in self.read_at:
+                # A charger that could not be read keeps the time of its last good read, so its power counts as that old
+                self.note_car_charging_now_read("sensor.{}_power".format(prefix), self.read_at[charger.charger_id])
             self.dashboard_item("sensor.{}_session_energy".format(prefix), state=charger.session_energy_kwh, attributes=self.charger_attributes(charger, "session_energy"), app="wallbox")
             self.dashboard_item("binary_sensor.{}_connected".format(prefix), state="on" if charger.connected else "off", attributes=self.charger_attributes(charger, "connected"), app="wallbox")
             self.dashboard_item("binary_sensor.{}_plugged".format(prefix), state=plugged_state(charger), attributes=self.charger_attributes(charger, "plugged"), app="wallbox")

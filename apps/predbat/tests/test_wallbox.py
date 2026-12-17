@@ -713,10 +713,14 @@ def test_component_one_charger_failing_does_not_blank_the_other():
     run_async(component.run(0, True))
     component.transport.errors[("get_status", 202)] = WallboxApiError("HTTP 500")
     component.transport.statuses[101] = _status(status_id=178, power=0)
+    component.read_at = {"101": 1.0, "202": 1.0}
 
     assert run_async(component.run(120, False)) is True
     assert component.base.entities["sensor.predbat_wallbox_101_status"]["state"] == "Paused"
     assert component.stale_ids == {"202"}
+    # The charger read again has its power noted as of now, the one that failed as of its last good read (#6532)
+    read_at = component.base.car_charging_now_read_at
+    assert read_at["sensor.predbat_wallbox_101_power"] > 1.0 and read_at["sensor.predbat_wallbox_202_power"] == 1.0, read_at
     assert [charger.charger_id for charger in component.ordered_chargers()] == ["101", "202"], "Charger N must stay car N"
     assert _logged(component, "could not read charger 202")
 

@@ -317,6 +317,15 @@ class ComponentBase(ABC):
         """
         return self.base.set_arg(arg, value)
 
+    def note_car_charging_now_read(self, entity_id, read_at):
+        """
+        Note when this component last had the reading it publishes as entity_id, a car_charging_now sensor, from the charger
+        (read_at, seconds since the epoch). The Octopus Intelligent cap record then takes a "not charging" reading as
+        showing the charger as it was then, rather than allowing OCTOPUS_CAP_LAG_MINUTES for it to be late (#6532). Kept
+        on the base, not as an entity attribute, so it costs no Home Assistant write while the reading does not change.
+        """
+        self.base.car_charging_now_read_at[entity_id] = read_at
+
     def set_arg_auto(self, arg, value, overwrite=True):
         """
         Like set_arg(), but for auto-discovery code (typically automatic_config()) binding an

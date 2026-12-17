@@ -294,6 +294,10 @@ SMART_CONTROL_PENDING_SECONDS = 300  # How long a Smart Control change Octopus a
 OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the car was seen charging (dispatch_too_short())
 OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
+# A car_charging_now sensor whose component notes the time it last had the reading from the charger
+# (ComponentBase.note_car_charging_now_read()) is taken as showing the charger as it was then, less this for the charger
+# passing a change on (#6532)
+OCTOPUS_CAP_SOURCE_DELAY_SECONDS = 60
 OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
@@ -4356,6 +4360,30 @@ class Octopus:
                 return None
         return True
 
+    def car_charging_now_reading_time(self, car_n):
+        """
+        When car_n's car_charging_now reading was taken from the charger, in seconds since the epoch, as the component that
+        publishes the sensor noted it (ComponentBase.note_car_charging_now_read()), or None for any other sensor.
+        """
+        return self.car_charging_now_read_at.get(self.dynamic_load_car_sensors.get(car_n))
+
+    def octopus_cap_lag_seconds(self, now_ts):
+        """
+        How long before now_ts the cars' car_charging_now readings showed them as they were: a "not charging" reading is
+        evidence only up to then. A sensor whose component noted when it last had the reading from the charger
+        (car_charging_now_reading_time()) is that old, plus OCTOPUS_CAP_SOURCE_DELAY_SECONDS, so a charger read every
+        minute loses about 2 minutes at a charge start and one whose readings have stopped loses more (#6532). Any other
+        sensor, and a car with dispatches but no sensor, is taken as OCTOPUS_CAP_LAG_MINUTES late. The oldest car is used.
+        """
+        default = OCTOPUS_CAP_LAG_MINUTES * 60
+        lags = []
+        for car_n in self.dynamic_load_car_sensors:
+            taken = self.car_charging_now_reading_time(car_n)
+            lags.append(default if taken is None else max(now_ts - taken, 0) + OCTOPUS_CAP_SOURCE_DELAY_SECONDS)
+        if not lags or any(car_n not in self.dynamic_load_car_sensors for car_n in self.octopus_cap_cars()):
+            lags.append(default)
+        return max(lags)
+
     def octopus_cap_record(self, now, save=True):
         """
         Add a reading taken at now (see octopus_cap_reading()) to octopus_cap_runs, the stretches of time no car was charging
@@ -4365,9 +4393,9 @@ class Octopus:
         it. Two "not charging" readings at most OCTOPUS_CAP_BRIDGE_MINUTES apart are one stretch, which bridges the poll
         being skipped while the plan is calculated. Anything longer - Predbat restarting or stopped, a charging reading, or no
         evidence - ends the stretch, so a minute nothing was known about counts. A reading that is not "not charging" also
-        takes OCTOPUS_CAP_LAG_MINUTES off the end of the stretch before it, as a charger's sensor can report a charge late,
-        and so does a gap: a charge that started just before it and was reported late could no longer cut it, as after a
-        restart (octopus_cap_load()).
+        cuts the stretch before it back to the time the last reading showed the cars as they were (octopus_cap_lag_seconds()),
+        as a charger's sensor can report a charge late, and so does a gap: a charge that started just before it and was
+        reported late could no longer cut it, as after a restart (octopus_cap_load()).
 
         With save True the record is written to storage when a stretch is cut, and on each cycle (save "cycle") when it has
         changed, so a restart keeps it (see octopus_cap_load()). A new or longer stretch can wait for the cycle, as losing
@@ -4382,11 +4410,14 @@ class Octopus:
         bridged = last is not None and now_ts - last[0] <= OCTOPUS_CAP_BRIDGE_MINUTES * 60
         cut = False
         trim_from = None
-        if not reading:
-            trim_from = now_ts - OCTOPUS_CAP_LAG_MINUTES * 60
-        if last is not None and not bridged:
-            # The lag comes off the stretch the gap ended, measured from the last reading before it (#6252 review)
-            trim_from = last[0] - OCTOPUS_CAP_LAG_MINUTES * 60 if trim_from is None else min(trim_from, last[0] - OCTOPUS_CAP_LAG_MINUTES * 60)
+        lag = self.octopus_cap_lag_seconds(now_ts)
+        # The last reading showed the cars as they were this long before it was taken
+        known_to = last[0] - last[2] if last is not None else now_ts - lag
+        if not reading or (last is not None and not bridged):
+            # A charge, no evidence, or a gap: the stretch only holds up to what the last reading before it showed, as the
+            # charge may have started just after that and been reported late, and that reading can be minutes back when
+            # the poll waited for the plan (#6252 review, #6532)
+            trim_from = known_to
         if trim_from is not None:
             kept = []
             for start, end in runs:
@@ -4404,7 +4435,7 @@ class Octopus:
                 runs.append([now_ts, now_ts])
         oldest = now_ts - OCTOPUS_CAP_KEEP_DAYS * 24 * 60 * 60
         self.octopus_cap_runs = [run for run in runs if run[1] >= oldest]
-        self.octopus_cap_last = (now_ts, reading)
+        self.octopus_cap_last = (now_ts, reading, lag)
         if save and (cut or save == "cycle"):
             self.octopus_cap_save()
 
@@ -4433,7 +4464,8 @@ class Octopus:
         """
         Restore octopus_cap_runs, saved by octopus_cap_save(), at start up. The latest reading is not restored, so the first
         reading after a restart starts a new stretch: the time Predbat was not running is not known. The last
-        OCTOPUS_CAP_LAG_MINUTES of the latest stretch are taken off too, as a charge reported late can no longer cut them.
+        OCTOPUS_CAP_LAG_MINUTES of the latest stretch are taken off too, as a charge reported late can no longer cut them:
+        the full allowance, as the cars' sensors are not known until the first cycle (dynamic_load_car_refresh_sensors()).
         """
         storage = self.components.get_component("storage") if self.components else None
         if not storage:
@@ -4479,9 +4511,9 @@ class Octopus:
 
         Octopus counts the time the car actually charged towards the daily cap, but reports its completed dispatches in
         whole half hours, so a half hour the car charged for two minutes of would otherwise use thirty (#6252). A minute
-        is only idle when it lies wholly inside a stretch of the record, and not within OCTOPUS_CAP_LAG_MINUTES of now, as
-        a late charging reading may still cut the stretch. Nothing before midday yesterday (the earliest start of the
-        current midday-to-midday period) is needed.
+        is only idle when it lies wholly inside a stretch of the record, and not after the time the latest reading showed
+        the cars as they were (octopus_cap_lag_seconds()), as a late charging reading may still cut the stretch. Nothing
+        before midday yesterday (the earliest start of the current midday-to-midday period) is needed.
         """
         cars = self.octopus_cap_cars() if self.num_cars and self.octopus_cap_counts() else []
         if not cars:
@@ -4501,7 +4533,8 @@ class Octopus:
 
         midnight_ts = self.midnight_utc.timestamp()
         cutoff = midnight_ts - 12 * 60 * 60
-        settled = self.now_utc_real.timestamp() - OCTOPUS_CAP_LAG_MINUTES * 60
+        last = self.octopus_cap_last
+        settled = min(self.now_utc_real.timestamp(), last[0]) - last[2] if last is not None else self.now_utc_real.timestamp() - OCTOPUS_CAP_LAG_MINUTES * 60
         idle = set()
         for start, end in self.octopus_cap_runs:
             start, end = max(start, cutoff), min(end, settled)

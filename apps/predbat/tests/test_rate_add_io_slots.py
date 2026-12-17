@@ -875,10 +875,12 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         "octopus_cap_idle_reason",
         "octopus_cap_published",
         "dynamic_load_car_sensors",
+        "car_charging_now_read_at",
         "midnight_utc",
         "components",
     )
     saved = {key: getattr(my_predbat, key) for key in keys}
+    my_predbat.car_charging_now_read_at = {}
     saved_slot_max = my_predbat.args.get("octopus_slot_max")
     my_predbat.num_cars = 1
     my_predbat.car_charging_soc = [0.0]
@@ -914,10 +916,10 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
 
         return reading
 
-    def load(*cars, slot_cars=None, slot_max=1, sensors=None, first=-720, skip=(), restart_at=None):
+    def load(*cars, slot_cars=None, slot_max=1, sensors=None, first=-720, skip=(), restart_at=None, read=()):
         """
         Feed the record a reading every minute from first to now, skipping the minutes in skip, with each car's reading
-        from its function in cars (see spans()), then load the idle minutes. Every car has dispatches, or only those in
+        from its function in cars (see spans()), and, for each function in read, when car n's component last read its charger (in minutes), then load the idle minutes. Every car has dispatches, or only those in
         slot_cars, and a sensor, or only those in sensors; octopus_slot_max is slot_max. At restart_at the record is saved
         and loaded again, as a restart does
         """
@@ -928,6 +930,7 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         my_predbat.octopus_cap_runs = []
         my_predbat.octopus_cap_saved = None
         my_predbat.octopus_cap_last = None
+        my_predbat.car_charging_now_read_at = {}
         for minute in range(first, minutes_now + 1):
             if minute in skip:
                 continue
@@ -938,6 +941,8 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
                 my_predbat.octopus_cap_load()
             for car_n, reading in enumerate(cars):
                 live[car_n] = reading(minute)
+            for car_n, read_minute in enumerate(read):
+                my_predbat.car_charging_now_read_at["binary_sensor.car_charging_{}".format(car_n)] = (midnight_utc + timedelta(minutes=read_minute(minute))).timestamp()
             my_predbat.octopus_cap_record(midnight_utc + timedelta(minutes=minute), save=bool(my_predbat.components))
         my_predbat.octopus_cap_idle = my_predbat.octopus_cap_idle_load()
         my_predbat.octopus_cap_idle_midnight = my_predbat.midnight_utc
@@ -962,11 +967,11 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
     try:
         # A completed half hour, 08:00-08:30, the car charged the first 10 minutes of: it uses 10 minutes of a 30-minute
         # cap, so the 20 minutes planned at 10:30 still fit and only the 10 at 11:00 are over the cap. The 10 minutes
-        # before the charge count too, as a charger can report a charge late
+        # before the reading ahead of the charge count too, as a charger can report a charge late
         slots = [dispatch((8, 0), (8, 30)), dispatch((10, 30), (10, 50)), dispatch((11, 0), (11, 10))]
         print("\n**** Cap actual charging: a completed half hour charged for 10 minutes ****")
         load(spans((480, 490)))
-        failed |= check_idle("cap_actual_ten_minutes", list(range(-720, 470)) + list(range(490, settled)), list(range(470, 490)) + list(range(settled, minutes_now + 30)))
+        failed |= check_idle("cap_actual_ten_minutes", list(range(-720, 469)) + list(range(490, settled)), list(range(469, 490)) + list(range(settled, minutes_now + 30)))
         failed |= run_cap_minutes_case("cap_actual_ten_minutes", my_predbat, slots, 1, rates_for((480, 510, 4.0), (630, 660, 4.0), (660, 690, 10.0)), [(630, 650, 4), (660, 670, 10)])
         # ...and the published sensor shows 10 minutes used and the 20 planned at 10:30, which leaves nothing
         my_predbat.octopus_slots = [slots]
@@ -1015,7 +1020,7 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         # before either
         print("\n**** Cap actual charging: no evidence ****")
         load(spans((480, 490), unknown=[(540, 550)]), first=300)
-        failed |= check_idle("cap_actual_unknown", list(range(300, 470)) + list(range(490, 530)) + list(range(550, settled)), list(range(-720, 300)) + list(range(470, 490)) + list(range(530, 550)))
+        failed |= check_idle("cap_actual_unknown", list(range(300, 469)) + list(range(490, 529)) + list(range(550, settled)), list(range(-720, 300)) + list(range(469, 490)) + list(range(529, 550)))
 
         # A gap in the readings of up to 5 minutes (the poll skipped while the plan is calculated) is bridged; a longer
         # one (HA unreachable, a long cycle) counts, as the car may have charged in it, and so do the 10 minutes before
@@ -1050,7 +1055,7 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         my_predbat.components = type("Components", (), {"get_component": lambda self, name: fake_storage if name == "storage" else None})()
         try:
             load(spans((480, 490)), restart_at=520)
-            failed |= check_idle("cap_actual_restart", list(range(-720, 470)) + list(range(490, 509)) + list(range(520, settled)), list(range(470, 490)) + list(range(509, 520)))
+            failed |= check_idle("cap_actual_restart", list(range(-720, 469)) + list(range(490, 509)) + list(range(520, settled)), list(range(469, 490)) + list(range(509, 520)))
             if not store.get(("predbat", "octopus_cap")):
                 print("ERROR: cap_actual_restart: the record was not saved")
                 failed = True
@@ -1094,9 +1099,9 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         # the dispatched car is on
         print("\n**** Cap actual charging: two cars ****")
         load(spans((480, 490)), spans((490, 500)))
-        failed |= check_idle("cap_actual_two_cars", list(range(-720, 470)) + list(range(500, settled)), range(470, 500))
+        failed |= check_idle("cap_actual_two_cars", list(range(-720, 469)) + list(range(500, settled)), range(469, 500))
         load(spans((480, 490)), spans((490, 500)), slot_cars=[0])
-        failed |= check_idle("cap_actual_two_cars_one_iog", list(range(-720, 470)) + list(range(500, settled)), range(470, 500))
+        failed |= check_idle("cap_actual_two_cars_one_iog", list(range(-720, 469)) + list(range(500, settled)), range(469, 500))
         # ...a car with dispatches but no sensor could be charging in any minute
         load(spans((480, 490)), spans(), sensors=[0])
         failed |= check_none("cap_actual_two_cars_no_sensor")
@@ -1107,7 +1112,33 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         failed |= check_none("cap_actual_late_car_no_sensor")
         # ...but a car with no dispatches and no sensor does not stop the saving
         load(spans((480, 490)), spans(), slot_cars=[0], sensors=[0])
-        failed |= check_idle("cap_actual_other_car_no_sensor", list(range(-720, 470)) + list(range(490, settled)), range(470, 490))
+        failed |= check_idle("cap_actual_other_car_no_sensor", list(range(-720, 469)) + list(range(490, settled)), range(469, 490))
+
+        # A sensor whose component noted it read the charger a minute before each reading (note_car_charging_now_read())
+        # shows the charger as it was 2 minutes back, with a minute for the charger passing a change on: only 2 minutes are
+        # cut before a charge start, and only the last 2 are unsettled, rather than 10 (#6532)
+        print("\n**** Cap actual charging: a sensor read a minute before ****")
+        fast_settled = minutes_now - 2
+        load(spans((480, 490)), read=[lambda minute: minute - 1])
+        failed |= check_idle("cap_actual_read", list(range(-720, 477)) + list(range(490, fast_settled)), list(range(477, 490)) + list(range(fast_settled, minutes_now + 30)))
+        # ...two charge starts, the second after a 7-minute pause, as on the night in #6532: each loses 2 minutes, not 10
+        load(spans((480, 490), (497, 505)), read=[lambda minute: minute - 1])
+        failed |= check_idle("cap_actual_read_restart", list(range(490, 494)) + list(range(505, fast_settled)), list(range(477, 490)) + list(range(494, 505)))
+        # ...a charge the sensor shows from 07:57, read only at 08:01 as the poll waited for the plan, is cut from what the
+        # reading before it (07:56) showed
+        load(spans((477, 490)), skip=range(477, 481), read=[lambda minute: minute - 1])
+        failed |= check_idle("cap_actual_read_poll_paused", list(range(-720, 474)) + list(range(490, fast_settled)), range(474, 490))
+        # ...and so is a longer gap in the readings
+        load(spans(), skip=range(400, 410), read=[lambda minute: minute - 1])
+        failed |= check_idle("cap_actual_read_gap", list(range(-720, 397)) + list(range(410, fast_settled)), range(397, 410))
+        # ...but readings the component last had from the charger at 07:30 show nothing after 07:29, however often they
+        # are read, so a charge at 08:00 cuts back to then, more than 10 minutes
+        load(spans((480, 490)), read=[lambda minute: min(minute - 1, 450)])
+        failed |= check_idle("cap_actual_read_stalled", list(range(-720, 449)), range(449, 490))
+        # ...and with a second car on a sensor no component reads, every charge start cuts 10 minutes, as that car may
+        # already be charging unreported, and the latest 10 minutes stay unsettled
+        load(spans((480, 490)), spans(), read=[lambda minute: minute - 1])
+        failed |= check_idle("cap_actual_read_and_unread", list(range(-720, 469)) + list(range(490, settled)), list(range(469, 490)) + list(range(settled, minutes_now)))
 
         # The 15 second poll adds a reading on the real clock, and nothing before the first cycle has set midnight_utc
         print("\n**** Cap actual charging: the poll ****")
@@ -1151,13 +1182,13 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
             else:
                 my_predbat.args["intelligent_dispatch_billing"] = saved_billing
 
-        # A completed hour, 08:00-09:00, charged 08:00-08:20 and 08:40-08:55, against a 30-minute cap: the pause, but for
-        # the 10 minutes before the second charge, still fits while the budget lasts, the budget runs out at 08:40, and
-        # both half hours stay cheap as the car charged in each inside it. The car is billed at peak for 08:40-08:55, the
-        # minutes it charged beyond the cap (not the idle 08:55-09:00), and the plan after is over it
+        # A completed hour, 08:00-09:00, charged 08:00-08:20 and 08:41-08:55, against a 30-minute cap: the pause, but for
+        # the 10 minutes before the reading ahead of the second charge (08:30-08:40), still fits while the budget lasts, the
+        # budget runs out at 08:40, and both half hours stay cheap as the car charged in each inside it. The car is billed at
+        # peak from 08:40, counted as charging from then, to 08:55 (not the idle 08:55-09:00), and the plan after is over it
         print("\n**** Cap actual charging: the budget runs out inside a completed dispatch ****")
         slots = [dispatch((8, 0), (9, 0)), dispatch((10, 30), (10, 50))]
-        load(spans((480, 500), (520, 535)))
+        load(spans((480, 500), (521, 535)))
         failed |= run_cap_minutes_case("cap_actual_runs_out", my_predbat, slots, 1, rates_for((480, 540, 4.0), (630, 660, 10.0)), [(630, 650, 10)])
         over_cap = sorted(minute for minute in my_predbat.octopus_over_cap_minutes(0, slots) if minute < minutes_now)
         if over_cap != list(range(520, 535)):

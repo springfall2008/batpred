@@ -1646,6 +1646,7 @@ class MockOhmeBase:
         # As reset() leaves them: no car force-held off by a charger, no guest's car
         self.car_force_hold_until = {}
         self.car_charging_guest = {}
+        self.car_charging_now_read_at = {}
 
     def load_previous_value_from_ha(self, entity, attribute=None):
         """Return whatever the test staged for this entity/attribute"""
@@ -1670,6 +1671,7 @@ class MockOhmeAPI(OhmeAPI):
         self.log_messages = []
         self.dashboard_items = {}
         self.queued_events = []
+        self.session_read_at = None
         self.ohme_automatic = False
         self.ohme_automatic_octopus_intelligent = None
         self.ohme_control = False
@@ -3428,9 +3430,12 @@ def _test_ohme_publish_data(my_predbat=None):
     # Set energy and battery directly (these are normally set in async_get_charge_session)
     api.client.energy = 15000.0  # Energy in Wh
     api.client.battery = 75  # Battery percent
+    api.session_read_at = 1000.0
 
     # Call publish_data
     run_async(api.publish_data())
+    # The power is noted as of the session read it came with, for the IOG cap record (#6532)
+    assert api.base.car_charging_now_read_at == {POWER_WATTS_ENTITY: 1000.0}, api.base.car_charging_now_read_at
 
     # Verify all expected entities were published
     expected_entities = [

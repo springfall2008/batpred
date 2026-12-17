@@ -1552,6 +1552,9 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
             prefix = self.entity_prefix(device)
             self.dashboard_item("sensor.{}_status".format(prefix), state=device.status, attributes=myenergi_attribute_table["status"], app="myenergi")
             self.dashboard_item("sensor.{}_power".format(prefix), state=device.power_w, attributes=myenergi_attribute_table["power"], app="myenergi")
+            if device.device_id in self.device_last_seen:
+                # A device carried over from an earlier poll keeps that poll's time, so its power counts as that old
+                self.note_car_charging_now_read("sensor.{}_power".format(prefix), self.device_last_seen[device.device_id])
             self.dashboard_item("sensor.{}_session_energy".format(prefix), state=device.session_energy_kwh, attributes=myenergi_attribute_table["session_energy"], app="myenergi")
             self.dashboard_item("switch.{}_boost".format(prefix), state="on" if device.boost_active else "off", attributes=myenergi_attribute_table["boost"], app="myenergi")
 

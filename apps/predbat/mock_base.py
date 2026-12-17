@@ -69,6 +69,8 @@ class MockBase:
         # As reset() leaves them: no car force-held off by a charger, and none a guest's (see car_charger_control.py)
         self.car_force_hold_until = {}
         self.car_charging_guest = {}
+        # As reset() leaves it: no charger component has noted when it read its car_charging_now sensor (note_car_charging_now_read())
+        self.car_charging_now_read_at = {}
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)

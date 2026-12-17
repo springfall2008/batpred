@@ -1230,6 +1230,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
 
             self.dashboard_item("sensor.{}_status".format(prefix), state=status_text(charger), attributes=status_attributes, app="hypervolt")
             self.dashboard_item("sensor.{}_power".format(prefix), state=charger.power_w, attributes=self.charger_attributes(charger, "power"), app="hypervolt")
+            # The power is as of the charger's last message, which a quiet charger is probed for
+            self.note_car_charging_now_read("sensor.{}_power".format(prefix), charger.last_message)
             # Unavailable rather than 0 until the session's energy is known: a 0 then the real total reads as a counter reset and double-counts
             session_energy = charger.session_energy_kwh if charger.session_energy_kwh is not None else "unavailable"
             self.dashboard_item("sensor.{}_session_energy".format(prefix), state=session_energy, attributes=self.charger_attributes(charger, "session_energy"), app="hypervolt")

@@ -243,6 +243,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.password = password
         self.client = OhmeApiClient(email, password, self.log, self.http_session)
         self.queued_events = []
+        self.session_read_at = None  # when the charge session, and the power with it, was last read, in seconds since the epoch
         self.ohme_automatic = ohme_automatic
         # Tri-state: True/False force the Intelligent wiring on or off, None auto-detects it
         self.ohme_automatic_octopus_intelligent = ohme_automatic_octopus_intelligent
@@ -333,6 +334,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
 
         if poll:
             await self.client.async_get_charge_session()
+            self.session_read_at = time.time()
             await self.publish_data()
 
         if first and self.client.serial and self.ohme_automatic:
@@ -1164,6 +1166,8 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # Publish power data
         if power:
             self.dashboard_item(POWER_WATTS_ENTITY, state=power.watts, attributes=ohme_attribute_table.get("power_watts", {}), app="ohme")
+            if self.session_read_at is not None:
+                self.note_car_charging_now_read(POWER_WATTS_ENTITY, self.session_read_at)
             self.dashboard_item(entity_name_sensor + "_power_amps", state=power.amps, attributes=ohme_attribute_table.get("power_amps", {}), app="ohme")
             self.dashboard_item(entity_name_sensor + "_power_volts", state=power.volts, attributes=ohme_attribute_table.get("power_volts", {}), app="ohme")
             # self.dashboard_item(entity_name_sensor + "_ct_amps", state=power.ct_amps, attributes=ohme_attribute_table.get("ct_amps", {}), app="ohme")

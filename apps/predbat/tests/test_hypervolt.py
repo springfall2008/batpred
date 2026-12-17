@@ -1560,6 +1560,9 @@ def test_automatic_config_two_chargers():
     first, second = sorted([V3_ID, OTHER_ID], key=int)
     for key, kind, suffix in (("car_charging_energy", "sensor", "session_energy"), ("car_charging_planned", "binary_sensor", "connected"), ("car_charging_plugged", "binary_sensor", "plugged"), ("car_charging_power", "sensor", "power"), ("car_charging_now", "sensor", "power")):
         assert args[key] == ["{}.predbat_hypervolt_{}_{}".format(kind, first, suffix), "{}.predbat_hypervolt_{}_{}".format(kind, second, suffix)], (key, args[key])
+    # Each power sensor is noted as of its charger's last message, for the IOG cap record (#6532)
+    read_at = {"sensor.predbat_hypervolt_{}_power".format(charger.charger_id): charger.last_message for charger in component.ordered_chargers()}
+    assert component.base.car_charging_now_read_at == read_at, component.base.car_charging_now_read_at
     assert args["num_cars"] == 2
     assert "car_charging_soc" not in args
     print("  ✓ Automatic configuration wires per-car lists")
