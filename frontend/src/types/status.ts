@@ -22,8 +22,8 @@ export type PredbatStatus = {
   update_available: boolean
 
   mode: string
-  debug_enable: boolean
   read_only: boolean
+  status_notify: boolean
   active: boolean
   chat_enabled: boolean
   plugin_pages?: PluginPageSummary[]

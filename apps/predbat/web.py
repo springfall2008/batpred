@@ -3077,9 +3077,9 @@ chart.render();
             mode = self.get_arg("mode", "")
 
             # Dashboard controls
-            debug_enable = self.get_arg("debug_enable", False)
-
             read_only = self.get_arg("set_read_only", False)
+
+            status_notify = self.get_arg("set_status_notify", True)
 
             predbat_active, _ = self.get_ha_config("active", None)
 
@@ -3108,8 +3108,8 @@ chart.render();
                 "update_available": update_available,
                 # Predbat configuration
                 "mode": mode,
-                "debug_enable": debug_enable,
                 "read_only": read_only,
+                "status_notify": status_notify,
                 "active": predbat_active,
                 "chat_enabled": self.chat_enabled(),
                 "plugin_pages": self.plugin_page_summaries(),
@@ -3136,8 +3136,8 @@ chart.render();
 
         Supported controls:
         - mode
-        - debug_enable
         - set_read_only
+        - set_status_notify
         - active
         """
         try:
@@ -3156,7 +3156,7 @@ chart.render();
                 await self.set_state_external(entity_id, value)
 
             # The remaining dashboard controls are Home Assistant switches.
-            elif control in ["debug_enable", "set_read_only", "active"]:
+            elif control in ["set_read_only", "set_status_notify", "active"]:
                 if not isinstance(value, bool):
                     return web.json_response({"result": "error", "error": "Switch value must be boolean"}, status=400)
 

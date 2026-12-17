@@ -276,6 +276,15 @@
   }
 }
 
+.navigation-item-button {
+  width: 100%;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .navigation-item.is-active {
   background: var(--color-charge);
   color: var(--color-semantic-contrast);

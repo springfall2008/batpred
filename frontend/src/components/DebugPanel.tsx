@@ -16,6 +16,7 @@ import {
 import type { PlanData } from '../types/plan'
 import type { PredbatStatus } from '../types/status'
 import type { PowerFlowData } from '../types/powerFlow'
+import { requestRestart } from '../utils/restart'
 
 import './DebugPanel.css'
 
@@ -26,11 +27,14 @@ type DebugPanelProps = {
 }
 
 function DebugJson({ title, data }: { title: string; data: unknown }) {
+  // The panel is always on the dashboard, so only stringify the data while someone has this section open.
+  const [open, setOpen] = useState(false)
+
   return (
-    <details className="debug-panel-section">
+    <details className="debug-panel-section" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{title}</summary>
 
-      <pre>{JSON.stringify(data, null, 2)}</pre>
+      {open && <pre>{JSON.stringify(data, null, 2)}</pre>}
     </details>
   )
 }
@@ -39,6 +43,10 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
   const [restarting, setRestarting] = useState(false)
 
   const [restartMessage, setRestartMessage] = useState<string | null>(null)
+
+  // Mount the raw API sections only while this outer section is open: collapsing it then unmounts them, so a
+  // sub-section left expanded inside is not turned into JSON again on every dashboard refresh while hidden.
+  const [apiDataOpen, setApiDataOpen] = useState(false)
 
   /*
    * Download either the live in-memory apps.yaml or the
@@ -75,28 +83,15 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
     setRestartMessage(null)
 
     try {
-      const response = await fetch('../api/restart', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      })
-
-      const result = await response.json()
-
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      setRestartMessage('Restart initiated. Predbat will restart shortly.')
+      setRestartMessage(await requestRestart())
     } catch (error) {
       console.error('Unable to restart Predbat:', error)
 
       setRestartMessage(
         error instanceof Error ? `Restart failed: ${error.message}` : 'Restart failed.'
       )
-
+    } finally {
+      // Nothing reloads the page after a restart, so free the button on success too, or it stays dead
       setRestarting(false)
     }
   }
@@ -268,7 +263,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
          * This isn't part of the old dashboard but is useful
          * for development, so keep it as a secondary section.
          */}
-        <details className="debug-api-data">
+        <details className="debug-api-data" onToggle={(event) => setApiDataOpen(event.currentTarget.open)}>
           <summary className="debug-api-summary">
             <div className="debug-api-summary-label">
               <FontAwesomeIcon icon={faDatabase} />
@@ -278,13 +273,15 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <FontAwesomeIcon icon={faChevronDown} className="debug-api-chevron" />
           </summary>
 
-          <div className="debug-api-data-content">
-            <DebugJson title="Status API" data={statusData} />
+          {apiDataOpen && (
+            <div className="debug-api-data-content">
+              <DebugJson title="Status API" data={statusData} />
 
-            <DebugJson title="Plan API" data={planData} />
+              <DebugJson title="Plan API" data={planData} />
 
-            <DebugJson title="Power Flow API" data={powerFlowData} />
-          </div>
+              <DebugJson title="Power Flow API" data={powerFlowData} />
+            </div>
+          )}
         </details>
       </div>
     </section>

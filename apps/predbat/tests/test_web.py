@@ -1647,10 +1647,11 @@ def test_web_api_handlers(my_predbat):
         for body, status in (
             ({"control": "mode", "value": "Control filled"}, 200),
             ({"control": "mode", "value": 5}, 400),
-            ({"control": "debug_enable", "value": True}, 200),
+            ({"control": "debug_enable", "value": True}, 400),
             ({"control": "set_read_only", "value": False}, 200),
+            ({"control": "set_status_notify", "value": False}, 200),
             ({"control": "active", "value": True}, 200),
-            ({"control": "debug_enable", "value": "on"}, 400),
+            ({"control": "set_read_only", "value": "on"}, 400),
             ({"control": "bogus", "value": 1}, 400),
         ):
             response = asyncio.run(web_iface.html_api_dashboard_control(_FakeRequest(body=body)))
@@ -1673,8 +1674,22 @@ def test_web_api_handlers(my_predbat):
         # html_api_get_status: the healthy payload, then a raising get_arg for the 500 path
         response = asyncio.run(web_iface.html_api_get_status(_FakeRequest()))
         payload = json.loads(response.text)
-        if response.status != 200 or "status" not in payload:
-            print(f"  ERROR: the status API should return 200 with a status field, got {response.status} {payload}")
+        if response.status != 200 or "status" not in payload or not isinstance(payload.get("status_notify"), bool):
+            print(f"  ERROR: the status API should return 200 with status and status_notify fields, got {response.status} {payload}")
+            failed = True
+        if "debug_enable" in payload:
+            print("  ERROR: the status API should no longer report debug_enable, which the modern interface does not read")
+            failed = True
+        # status_notify follows set_status_notify, which the test infra sets False; then stub it True
+        if payload.get("status_notify") is not False:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (False), got {payload.get('status_notify')!r}")
+            failed = True
+        original_get_arg = web_iface.get_arg
+        web_iface.get_arg = lambda arg, default=None, **kwargs: True if arg == "set_status_notify" else original_get_arg(arg, default, **kwargs)
+        payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+        del web_iface.__dict__["get_arg"]
+        if payload.get("status_notify") is not True:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
             failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):

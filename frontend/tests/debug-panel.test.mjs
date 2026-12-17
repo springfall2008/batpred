@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 const module = { exports: {} }
 vm.runInNewContext(compiled, {
   module, exports: module.exports,
-  require(specifier) { return specifier.endsWith('.css') ? {} : require(specifier) }
+  require(specifier) { return specifier.endsWith('.css') || specifier === '../utils/restart' ? {} : require(specifier) }
 })
 
 test('debug history downloads recent snapshots from the registered backend route', () => {
@@ -31,4 +31,57 @@ test('debug history downloads recent snapshots from the registered backend route
     assert.ok(url.pathname.endsWith('/debug_history_download_recent'))
     assert.ok(backend.includes('app.router.add_get("/debug_history_download_recent", self.html_debug_history_download_recent)'))
   }
+})
+
+test('debug panel has no Debug switch, and the dashboard always shows the panel', () => {
+  // switch.predbat_debug_enable is a developer tool, not a dashboard control
+  for (const debug_enable of [true, false]) {
+    const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null }))
+    assert.doesNotMatch(html, /type="checkbox"/)
+    assert.doesNotMatch(html, /Debug logging/)
+  }
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /\n\s*<DebugPanel\n/)
+  assert.doesNotMatch(app, /debug_enable\s*&&/)
+  assert.doesNotMatch(app, /updateControl\('debug_enable'/)
+})
+
+test('raw API data is not stringified while its sections are closed', () => {
+  const planData = { toJSON() { throw new Error('plan data was stringified while closed') } }
+  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: {}, powerFlowData: null }))
+  assert.match(html, /Raw API data/)
+  assert.doesNotMatch(html, /<pre>/)
+  // The sub-sections mount only while Raw API data is open, so collapsing it unmounts one left expanded inside
+  assert.doesNotMatch(html, /Plan API/)
+  assert.match(source, /onToggle=\{\(event\) => setApiDataOpen\(event\.currentTarget\.open\)\}/)
+  assert.match(source, /\{apiDataOpen && \(/)
+})
+
+test('the panel frees its Restart button after a successful restart, as well as after a failure', async () => {
+  let states = [], cursor = 0
+  const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
+  let outcome = Promise.resolve('Restart initiated. Predbat will restart shortly.')
+  const panelModule = { exports: {} }
+  vm.runInNewContext(compiled, {
+    module: panelModule, exports: panelModule.exports,
+    window: { confirm: () => true },
+    console: { error() {} },
+    require(specifier) {
+      if (specifier === 'react') return react
+      if (specifier === '../utils/restart') return { requestRestart: () => outcome }
+      return specifier.endsWith('.css') ? {} : require(specifier)
+    }
+  })
+  const Panel = panelModule.exports.default
+  const props = { planData: {}, statusData: {}, powerFlowData: null }
+  const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+  const restartButton = () => { cursor = 0; return nodes(Panel(props)).find(node => node.props?.className === 'debug-restart-button') }
+
+  await restartButton().props.onClick()
+  assert.equal(restartButton().props.disabled, false)
+
+  outcome = Promise.reject(new Error('boom'))
+  outcome.catch(() => {})
+  await restartButton().props.onClick()
+  assert.equal(restartButton().props.disabled, false)
 })
