@@ -118,8 +118,9 @@ REPLAY_INVERTER_FIELDS = (
     "battery_rate_max_discharge",
 )
 # Single numbers the prediction reads that move during a log but have no line of their own: the inverters' other rate
-# limits (summed from the inverters each run), limits apps.yaml may point at a sensor, and the day's iBoost and carbon
-# totals. Closing a replay gap for another such number is adding its name here (see tests/test_replay_input_coverage.py)
+# limits (summed from the inverters each run) and limits apps.yaml may point at a sensor. Closing a replay gap for
+# another such number is adding its name here (see tests/test_replay_input_coverage.py). A total that moves most
+# cycles, such as a "so far today" counter, goes on the state line in log_replay_state instead
 REPLAY_SCALAR_FIELDS = (
     "battery_rate_min",
     "battery_rate_max_export",
@@ -127,8 +128,6 @@ REPLAY_SCALAR_FIELDS = (
     "export_limit",
     "inverter_limit",
     "metric_standing_charge",
-    "iboost_next",
-    "carbon_today_sofar",
 )
 
 
@@ -1514,7 +1513,7 @@ class Fetch:
                 return None if value is None else repr(float(value))
 
             self.log(
-                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
+                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} iboost_next {} carbon_today {} load_forecast_only {}".format(
                     exact(self.soc_kw),
                     exact(self.soc_max),
                     exact(self.load_inday_adjustment),
@@ -1527,6 +1526,8 @@ class Fetch:
                     exact(self.discharge_rate_now),
                     exact(self.battery_temperature),
                     exact(self.iboost_today),
+                    exact(self.iboost_next),
+                    exact(self.carbon_today_sofar),
                     exact(self.load_forecast_only),
                 )
             )

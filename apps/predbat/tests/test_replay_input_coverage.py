@@ -77,8 +77,8 @@ REPLAY_INPUTS = {
     "export_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
     "inverter_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
     "metric_standing_charge": ("logged", "REPLAY_SCALAR_FIELDS"),
-    "iboost_next": ("logged", "REPLAY_SCALAR_FIELDS"),
-    "carbon_today_sofar": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "iboost_next": ("logged", "log_replay_state"),
+    "carbon_today_sofar": ("logged", "log_replay_state"),
     # Derived by the replay from logged inputs
     "minutes_now": ("rebuilt", "apply_run"),
     "midnight_utc": ("rebuilt", "roll_over_midnight"),
