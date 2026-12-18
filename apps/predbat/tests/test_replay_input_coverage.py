@@ -353,6 +353,51 @@ def test_scalars_held_between_lines():
     return 0
 
 
+# The Fetch helpers every logger goes through, not loggers the main loop calls itself
+REPLAY_LOGGER_HELPERS = ("log_replay_changed", "log_replay_fields")
+# The loggers plan_once calls every cycle, just before it plans
+PLAN_ONCE_LOGGERS = ("log_replay_state", "log_replay_inverter", "log_replay_scalars")
+
+
+def live_replay_logger_calls():
+    """Return {logger name: [file:function that calls it]} for every self.log_replay_* call in Predbat's own source,
+    outside the tests and outside the loggers themselves."""
+    folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    calls = {}
+    for filename in sorted(os.listdir(folder)):
+        if not filename.endswith(".py"):
+            continue
+        with open(os.path.join(folder, filename)) as handle:
+            tree = ast.parse(handle.read())
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.name.startswith("log_replay_"):
+                continue
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "self" and node.func.attr.startswith("log_replay_"):
+                    calls.setdefault(node.func.attr, []).append("{}:{}".format(filename, function.name))
+    return calls
+
+
+def test_loggers_are_called():
+    """Every "Replay input:" logger is called from Predbat's own code, and plan_once calls the every-cycle ones.
+
+    The other tests call the loggers directly, so without this a logger whose call was removed from the main loop
+    would still pass them while the live log silently stopped carrying its line.
+    """
+    failed = 0
+    calls = live_replay_logger_calls()
+    loggers = [name for name in dir(Fetch) if name.startswith("log_replay_") and name not in REPLAY_LOGGER_HELPERS]
+    for name in loggers:
+        if not calls.get(name):
+            print("ERROR: Fetch.{} is never called from Predbat's own code, so the live log never carries its line".format(name))
+            failed = 1
+    for name in PLAN_ONCE_LOGGERS:
+        if "predbat.py:plan_once" not in calls.get(name, []):
+            print("ERROR: PredBat.plan_once no longer calls self.{}(), so its line is not written every cycle".format(name))
+            failed = 1
+    return failed
+
+
 def run_replay_input_coverage_tests(my_predbat):
     """Run the replay input coverage tripwire and the logged-inputs round trip."""
     print("**** Running replay input coverage tests ****")
@@ -361,4 +406,5 @@ def run_replay_input_coverage_tests(my_predbat):
     failed += test_tripwire_fires()
     failed += test_logged_inputs_reach_the_replay(my_predbat)
     failed += test_scalars_held_between_lines()
+    failed += test_loggers_are_called()
     return failed
