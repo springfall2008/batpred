@@ -9,6 +9,28 @@
 # pylint: disable=attribute-defined-outside-init
 
 from tests.test_infra import reset_rates, reset_inverter, simple_scenario, reset_rates2
+from prediction import tariff_import_saving_rates
+
+
+def check_tariff_import_saving_rates():
+    """tariff_import_saving_rates() removes a session's reward, keeps a cheaper session, and falls back to rate_max (GH#6841)"""
+    rate_import = {0: 110.0, 5: 0.0, 10: 110.0, 15: 20.0}
+    saving_minutes = {0, 5, 10}
+    pre_saving = {0: 12.0, 5: 25.0}
+    expected = {0: 12.0, 5: 0.0, 10: 40.0}
+    got = tariff_import_saving_rates(rate_import, saving_minutes, pre_saving, 40.0)
+    if got != expected:
+        print("ERROR: tariff_import_saving_rates gave {} expected {}".format(got, expected))
+        return True
+    # A debug dump from before the pre-session snapshot: every session minute is capped at rate_max
+    got = tariff_import_saving_rates(rate_import, saving_minutes, None, 40.0)
+    if got != {0: 40.0, 5: 0.0, 10: 40.0}:
+        print("ERROR: tariff_import_saving_rates without a pre-session snapshot gave {}".format(got))
+        return True
+    if tariff_import_saving_rates(rate_import, set(), pre_saving, 40.0) != {} or tariff_import_saving_rates(rate_import, None, None, 40.0) != {}:
+        print("ERROR: tariff_import_saving_rates without session minutes should be empty")
+        return True
+    return False
 
 
 def run_model_tests(my_predbat, prediction_kernel=False):
@@ -1515,18 +1537,29 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         assert_keep=0,
         calculate_export_on_pv=False,
     )
-    # A paid export event (GH#6841): export pays 100p against a 10p import tariff. The PV is priced as if
-    # re-imported, so the penalty's rate is capped at the tariff's highest import rate (rate_max = 10p),
-    # 24 * 0.5 * 10 * 5 = 600p. Uncapped it was 24 * 0.5 * 100 * 5 = 6000p, scaling with the event reward.
-    # An Axle export event boosts the import side too (load_axle_slot), so the import minutes are raised to
-    # 110p after rate_scan, leaving rate_import_tariff_max at 10p: pricing at the same-minute import rate
-    # instead of rate_max would give 24 * 0.5 * 100 * 5 = 6000p and fail. The plan only exports, so the boosted
-    # import rate is never paid.
+    # The PV is priced as if re-imported: the export rate capped at the tariff's own import rate at that minute,
+    # without any saving/free/Axle session (GH#6841). Both scenarios set rate_import_tariff_max to a 40p peak
+    # that none of the forecast minutes reaches (an evening peak elsewhere), so a cap at the 48-hour maximum
+    # gives a different keep from the per-minute rate.
+    failed |= check_tariff_import_saving_rates()
+    saved_saving_minutes = my_predbat.rate_import_saving_minutes
+    saved_pre_saving = my_predbat.rate_import_pre_saving
+    tariff_peak_rate = 40.0
+    # A paid export event: export pays 100p against a 10p tariff. An Axle export event boosts the import side
+    # too (load_axle_slot), so every minute is a session minute whose live import rate is 110p and whose
+    # pre-session tariff rate is 10p: 24 * 0.5 * 10 * 5 = 600p. Uncapped it was 24 * 0.5 * 100 * 5 = 6000p,
+    # scaling with the event reward; the same-minute live import rate also gives 6000p, and the 40p tariff
+    # maximum gives 2400p.
     event_export_rate = 100.0
     event_import_rate = 110.0
     reset_rates(my_predbat, import_rate, event_export_rate)
+    my_predbat.rate_import_tariff_max = tariff_peak_rate
+    my_predbat.rate_import_saving_minutes = set()
+    my_predbat.rate_import_pre_saving = {}
     for minute in range(my_predbat.forecast_minutes + my_predbat.minutes_now):
         my_predbat.rate_import[minute] = event_import_rate
+        my_predbat.rate_import_saving_minutes.add(minute)
+        my_predbat.rate_import_pre_saving[minute] = import_rate
     failed |= simple_scenario(
         "battery_discharge_pv_no_export_on_pv_event",
         my_predbat,
@@ -1540,6 +1573,29 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         assert_keep=24 * 0.5 * min(event_export_rate, import_rate) * 5,
         calculate_export_on_pv=False,
     )
+    # No event, but the import rate at the PV minutes (4p) is below a flat export rate (15p): the penalty prices
+    # the PV at the 4p it would cost to re-import, 24 * 0.5 * 4 * 5 = 240p, not at the export rate (900p).
+    cheap_import_rate = 4.0
+    flat_export_rate = 15.0
+    reset_rates(my_predbat, cheap_import_rate, flat_export_rate)
+    my_predbat.rate_import_tariff_max = tariff_peak_rate
+    my_predbat.rate_import_saving_minutes = set()
+    my_predbat.rate_import_pre_saving = {}
+    failed |= simple_scenario(
+        "battery_discharge_pv_no_export_on_pv_cheap_import",
+        my_predbat,
+        0,
+        0.5,
+        assert_final_metric=-flat_export_rate * 24 * 1.5,
+        assert_final_soc=100 - 24,
+        with_battery=True,
+        discharge=0,
+        battery_soc=100,
+        assert_keep=24 * 0.5 * min(flat_export_rate, cheap_import_rate) * 5,
+        calculate_export_on_pv=False,
+    )
+    my_predbat.rate_import_saving_minutes = saved_saving_minutes
+    my_predbat.rate_import_pre_saving = saved_pre_saving
     reset_rates(my_predbat, import_rate, export_rate)
     if failed:
         return failed
