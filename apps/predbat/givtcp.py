@@ -959,7 +959,7 @@ class GivTCPComponent(ComponentBase):
                 if export_limit is not None:
                     if not export_limit:
                         export_limit = int(EXPORT_LIMIT_DEFAULT_W)
-                        if n not in self.export_limit_zero_noted and "export_limit" not in (getattr(self.base, "args_from_apps_yaml", None) or {}):
+                        if n not in self.export_limit_zero_noted and self.apps_yaml_value("export_limit") is None:
                             self.export_limit_zero_noted.add(n)
                             self.log("Info: GivTCP: inverter {} reports an export limit of 0, which Predbat reads as no limit; if your site may not export, set export_limit: 0 in apps.yaml".format(n))
                     self.dashboard_item(self._entity_id("sensor", n, "export_limit"), state=export_limit, attributes=self._attributes(n, "export_limit"), app="givtcp")
