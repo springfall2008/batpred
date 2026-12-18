@@ -343,7 +343,9 @@ class LoadMLComponent(ComponentBase):
             # Fetch load sensor history
             self.log("ML Component: Fetching {} days of load history from {}".format(days_to_fetch, self.ml_load_sensor))
 
-            load_minutes, load_minutes_age = self.base.minute_data_load(self.now_utc, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
+            # The main loop can advance the clock during the history reads. Identify warnings against the load series' own minute zero.
+            load_time = self.now_utc
+            load_minutes, load_minutes_age = self.base.minute_data_load(load_time, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
             if not load_minutes:
                 self.log("Warn: ML Component: Failed to convert load history to minute data")
                 return None, 0, 0, None, None, None, None
@@ -355,7 +357,7 @@ class LoadMLComponent(ComponentBase):
                 # clean_incrementing_reverse would distort fluctuating power readings into an
                 # ever-growing cumulative series, inflating fill_load_from_power gap-fills.
                 load_power_data, load_minutes_age = self.base.minute_data_load(self.now_utc, "load_power", days_to_fetch, required_unit="W", load_scaling=1.0, interpolate=True, pad=False, clean_increment=False)
-                load_minutes = self.base.fill_load_from_power(load_minutes, load_power_data)
+                load_minutes = self.base.fill_load_from_power(load_minutes, load_power_data, load_time=load_time)
 
             # Subtract iBoost/diverter energy as the standard load forecast does (get_filtered_load_window),
             # whether or not Predbat controls the diverter. Done before the car step so the car threshold test

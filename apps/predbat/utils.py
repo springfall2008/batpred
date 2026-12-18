@@ -500,6 +500,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",

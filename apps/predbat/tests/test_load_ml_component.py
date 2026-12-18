@@ -67,7 +67,7 @@ def _make_base(config_root=None, **args):
     base.minute_data_import_export = MagicMock(return_value=None)
     base.fetch_pv_forecast = MagicMock(return_value=({}, {}, {}))
     base.car_rate_capped = MagicMock(side_effect=lambda car_n, rate: rate)
-    base.fill_load_from_power = MagicMock(side_effect=lambda load, power: load)
+    base.fill_load_from_power = MagicMock(side_effect=lambda load, power, **kwargs: load)
     return base
 
 
@@ -252,6 +252,21 @@ def _test_fetch_load_data_variants():
     assert age == 7
     assert load_now >= 0
     assert any("Car charging hold False, car energy reported load False" in message for message in base.log_messages)
+
+    # A prediction tick during the power read must not shift the time of the gap reported by ML.
+    base = _make_base(load_today=["sensor.load_today"], load_power=["sensor.load_power"])
+    load_time = base.now_utc
+
+    def history(now, name, *args, **kwargs):
+        """Advance the shared clock after the load series has been anchored."""
+        if name == "load_power":
+            base.now_utc = load_time + timedelta(minutes=5)
+        return load_minutes, 7
+
+    base.minute_data_load = history
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
+    _run_async(component._fetch_load_data())
+    base.fill_load_from_power.assert_called_once_with(load_minutes, load_minutes, load_time=load_time)
 
     # A configured PV sensor adds a historical PV channel
     base = _make_base(load_today=["sensor.load_today"], pv_today=["sensor.pv_today"])
