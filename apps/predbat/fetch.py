@@ -547,7 +547,37 @@ class Fetch:
             divisor = math.gcd(divisor, gap)
         return divisor / 10000.0
 
-    def fill_load_from_power(self, load_minutes, load_power_data):
+    def new_load_power_runs(self, now, filled_runs, flat_starts, covered, max_minute):
+        """Report a flat run once, even when prediction, comparison and Load ML read different history windows."""
+        # Minute zero is now. The largest index is the chronological start, stable even as the run grows.
+        # Use elapsed minutes so the two occurrences of a local time at the autumn clock change stay distinct.
+        minute_now = int(now.timestamp() // 60)
+        current = {minute_now - run[1]: run for run in filled_runs}
+        with self.load_power_warn_lock:
+            warned = self.load_power_warned
+            # Keep a run outside a shorter read until it ages out of the widest window that saw it.
+            # Missing power or a flat padded history alone cannot show that the counter recovered.
+            # Only a rewind of the live clock makes a start future-dated. An ML read can finish late.
+            live_minute = int(self.now_utc.timestamp() // 60)
+            for start, (window, last_seen) in list(warned.items()):
+                age = minute_now - start
+                resolved = last_seen is not None and minute_now >= last_seen and age < covered and age not in flat_starts
+                if start not in current and (start > live_minute or age >= window or resolved):
+                    del warned[start]
+
+            new_runs = [run for start, run in current.items() if start not in warned]
+            for start in current:
+                # A partial sum can have its own onset. Until a complete read confirms it,
+                # absence from the full sum cannot prove recovery. Let it age out instead.
+                window, last_seen = warned.get(start, (0, None))
+                if last_seen is not None:
+                    last_seen = max(minute_now, last_seen)
+                elif covered:
+                    last_seen = minute_now
+                warned[start] = (max(max_minute, window), last_seen)
+        return new_runs
+
+    def fill_load_from_power(self, load_minutes, load_power_data, *, load_time=None):
         """
         This function helps to deal with load sensors which don't increment very often leading to poor quality load data
         For example if its in kWh units then it might take many hours to increment.
@@ -572,6 +602,8 @@ class Fetch:
             self.log("Warn: No power data provided to fill_load_from_power")
             return load_minutes
 
+        now = load_time or self.now_utc
+
         # Create a copy to avoid modifying the original
         new_load_minutes = load_minutes.copy()
 
@@ -589,6 +621,7 @@ class Fetch:
         # Preprocessing: Fill periods of zero load where power data exists
         # Find zero-load periods by looking for consecutive minutes with the same value (or 0)
         zero_periods = []
+        flat_starts = set()
         period_start = None
         last_value = None
 
@@ -612,6 +645,8 @@ class Fetch:
                         period_length = minute - period_start
                         # Only consider it zero load if it exceeds the gap_size threshold
                         if period_length >= gap_size:
+                            # Remember the oldest reading even when power is missing, to avoid re-arming a warning.
+                            flat_starts.add(minute)
                             # Check if there's power data in this period
                             has_power = any(load_power_data.get(m, 0) > 0 for m in range(period_start, minute))
                             if has_power and (last_value == 0 or last_value == new_load_minutes.get(minute, 0)):
@@ -623,7 +658,14 @@ class Fetch:
         # widening below can't walk a closed run into it, so it is never filled here. That is deliberate: the history starts at 0,
         # so a flat run there can't tell a counter that didn't exist yet from one that stalled, and is left for the history and gap fillers
 
+        # Only a complete scan can clear a warning. Exclude any unclosed run at the oldest edge.
+        covered = period_start if period_start is not None else max_minute
+        if len(load_minutes) <= max_minute or getattr(load_minutes, "missing_load_sensor", False):
+            covered = 0
+
         # Fill zero periods with integrated power data
+        filled_runs = []
+        quantum = 0
         if zero_periods:
             # Work on the whole flat run: detection leaves out the minutes at either edge that still hold the
             # plateau value, and filling inside them alone would let the series step backwards
@@ -641,7 +683,6 @@ class Fetch:
             # power's energy on top as well counts it twice (#5855). Only a flat run holding well over a step's
             # worth of power has lost readings.
             quantum = self.load_counter_quantum(load_minutes, max_minute)
-            filled_runs = []
             lift_after = {}
             for period_start, period_end, base_value in flat_runs:
                 # The value at a minute is the reading at that time, so the energy up to it is the power of the
@@ -707,12 +748,13 @@ class Fetch:
                     if lift_total:
                         new_load_minutes[minute] = new_load_minutes.get(minute, 0) + lift_total
 
-            if filled_runs:
-                self.log("Warn: Found {} periods of zero load with power data, filling using power integration (load sensor steps {} kWh)".format(len(filled_runs), dp4(quantum)))
-                # Print the first 5 periods for debugging
-                for period_start, period_end, base_value, added in filled_runs[:5]:
-                    start_timestamp = self.now_utc - timedelta(minutes=period_start)
-                    self.log("Zero load period starting at {} ({} minutes) for {} minutes with base value {}, {} kWh added from load_power".format(start_timestamp.strftime(TIME_FORMAT), period_start, period_end - period_start + 1, base_value, dp4(added)))
+        new_runs = self.new_load_power_runs(now, filled_runs, flat_starts, covered, max_minute)
+        if new_runs:
+            self.log("Warn: Found {} periods of zero load with power data, filling using power integration (load sensor steps {} kWh)".format(len(new_runs), dp4(quantum)))
+            # Print the first 5 periods for debugging
+            for period_start, period_end, base_value, added in new_runs[:5]:
+                start_timestamp = now - timedelta(minutes=period_start)
+                self.log("Zero load period starting at {} ({} minutes) for {} minutes with base value {}, {} kWh added from load_power".format(start_timestamp.strftime(TIME_FORMAT), period_start, period_end - period_start + 1, base_value, dp4(added)))
 
         # Process in 30-minute periods
         period_length = 30
@@ -859,6 +901,9 @@ class Fetch:
             load_minutes_age = min(max(load_minutes_age, history_age), self.max_days_previous)
 
         self.log("Filled load_today before its history starts {} minutes ago with {}kWh from {} history, data now goes back {} days".format(gap_start, dp2(added), entity_id, load_minutes_age))
+        # With no load sensors available, backfill created a new array with no marker to copy.
+        if not load_minutes:
+            data.missing_load_sensor = True
         return data, load_minutes_age
 
     def clock_change_minutes_today(self):
@@ -1150,6 +1195,7 @@ class Fetch:
 
         load_minutes = {}
         age_days = None
+        missing_load_sensor = False
         for entity_id in entity_ids:
             if (not entity_id) or ("." not in entity_id):
                 # Invalid entity ID, might be a fixed value
@@ -1187,6 +1233,7 @@ class Fetch:
                     can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
                 )
             else:
+                missing_load_sensor = True
                 if history is None:
                     # Only record as a failure if it was None (not just empty but failure)
                     self.log("Warn: Failure to fetch history for {}".format(entity_id))
@@ -1199,6 +1246,9 @@ class Fetch:
         if load_minutes:
             size = (max_days_previous * 24 * 60 + 2) if pad else (max(load_minutes.keys()) + 2)
             load_minutes = MinuteArray(load_minutes, size)
+            if missing_load_sensor and entity_name == "load_today":
+                # Even a partial sum is dense. Keep this warning-only marker on the read, not the instance.
+                load_minutes.missing_load_sensor = True
         return load_minutes, age_days
 
     def log_replay_changed(self, attribute, signature_of, build, what):
