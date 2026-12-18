@@ -901,8 +901,8 @@ class Fetch:
             load_minutes_age = min(max(load_minutes_age, history_age), self.max_days_previous)
 
         self.log("Filled load_today before its history starts {} minutes ago with {}kWh from {} history, data now goes back {} days".format(gap_start, dp2(added), entity_id, load_minutes_age))
-        # Backfill copies the series and cannot restore a missing member of the load sum.
-        if not load_minutes or getattr(load_minutes, "missing_load_sensor", False):
+        # With no load sensors available, backfill created a new array with no marker to copy.
+        if not load_minutes:
             data.missing_load_sensor = True
         return data, load_minutes_age
 

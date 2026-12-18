@@ -776,17 +776,21 @@ def test_load_warning_partial_sensors():
         fetch.get_history_wrapper = history
         fetch.max_days_previous = 4
         fetch.prefix = "predbat"
+        fetch.local_tz = timezone.utc
         counts = []
         # Both meters confirm the partial onset, recover, then show the hold again either side of a read with only backfill.
         for i, missing in enumerate(views + [[], [], [], sensors, []]):
             aligned, clean = i >= 6, i == 7
             fetch.now_utc = now + timedelta(minutes=5 * i)
             fetch.log_messages.clear()
-            load, age = fetch.minute_data_load(fetch.now_utc, "load_today", 4, required_unit="kWh", interpolate=True, pad=i >= 2)
-            assert bool(load) == (missing != sensors)
-            if i >= 2:
-                load, age = fetch.fill_load_from_history(load, age)
-                assert age == 4 and load[0] > load[1440], "Expected measured backfill"
+            if i < 2:
+                load, _ = fetch.minute_data_load(fetch.now_utc, "load_today", 4, required_unit="kWh", interpolate=True, pad=False)
+            else:
+                fetch.minutes_now = fetch.now_utc.hour * 60 + fetch.now_utc.minute
+                fetch.fetch_load_today()
+                # Copying a partial sum or backfill alone must not turn it into evidence of recovery.
+                load = fetch.load_minutes.copy()
+                assert fetch.load_minutes_age == 4 and load[0] > load[1440], "Expected measured backfill"
             fetch.fill_load_from_power(load, dict.fromkeys(range(1441), 600))
             assert sum("Unable to fetch history for sensor." in line for line in fetch.log_messages) == len(missing)
             counts.append(sum(line.startswith("Warn: Found") for line in fetch.log_messages))

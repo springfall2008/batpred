@@ -121,33 +121,35 @@ If this is your situation, create a template sensor in Home Assistant that combi
 
 You may see a message such as `Warn: Found 1 periods of zero load with power data, filling using power integration`.
 
-With **load_power_fill_enable** enabled (the default), Predbat checks the history for stretches where the house energy counter stayed flat while **load_power** recorded consumption.
-The counter can be above zero. The threshold is **load_filter_threshold**, which defaults to **plan_interval_minutes** (normally 30 minutes).
+**You can normally leave the default settings alone.** This warning is expected if your **load_today** energy counter updates infrequently or in large steps.
+For example, a counter that moves in 0.1 kWh steps can stay flat for 30 to 40 minutes at low load, even while **load_power** shows that the house is using electricity.
+With **load_power_fill_enable** enabled (the default), Predbat automatically reconstructs the load history on each read.
 
-Predbat works out the size of your counter's steps (for example 0.1 kWh) from its history, and treats a flat stretch in one of two ways:
+If you have just set up a counter, its history can show a long stretch of `0.0` before it started recording.
+Predbat can fill older days from its own recorded load history where available. As the counter builds up enough history for **days_previous**, the earlier stretch drops out of the prediction window.
 
-- If the power sensor shows no more than about two steps' worth of energy over it, the counter is just waiting for its next step, which holds that energy. Predbat spreads that step back over the stretch in the shape of the power sensor, so the history shows the load when it happened rather than in one jump. The counter decides how much energy was used, the power sensor only when, as power sensors are often off calibration or miss a constant load the counter includes.
-- If the power sensor shows much more than that, readings were lost (or the power sensor reads more than about twice the real load). Whatever the counter made up afterwards is spread back over the stretch, and only what it never made up is filled from the power sensor.
+If the counter stays flat while you are using electricity, check that **load_today** and **load_power** are updating in Home Assistant.
+Predbat normally reports a stretch only once, even during a long outage, so a quiet log does not guarantee that a sensor has recovered.
 
-Predbat still fills the history on each read. Predictions, tariff comparisons and Load ML can all find these stretches.
-The warning counts newly filled stretches and lists up to five. Each distinct start can trigger a warning, even when the total number of stretches stays the same.
-A coarse counter can therefore produce several warnings a day.
+The counter can be above zero when it stops changing. The threshold for a gap is **load_filter_threshold**, which defaults to **plan_interval_minutes** (normally 30 minutes).
 
-For example, a counter that moves in 0.1 kWh steps can stay flat for 30 to 40 minutes at low load. Each of those stretches has a different start.
-Predbat normally reports a stretch only once, even if it keeps growing during a long outage. If the counter appears stuck, check **load_today** in Home Assistant.
+Predbat estimates the size of the counter's steps from its history. When the counter starts moving again, Predbat compares the energy measured by **load_power** during the gap with that step size.
+
+- For up to about two steps' worth of energy, Predbat spreads the next step back over the gap. The counter determines how much energy was used and the power readings show when it was used. This avoids counting the same energy twice.
+- For a larger gap, Predbat allows for any energy the counter caught up with afterwards and uses **load_power** to estimate the shortfall. A power sensor that reads more than about twice the actual load can make readings look lost.
+
+If the stretch continues to the present, Predbat uses **load_power** to estimate consumption since the last step.
+
+Predictions, tariff comparisons and Load ML can all find these stretches. The warning counts newly reported stretches and lists up to five.
+A coarse counter can produce several warnings a day as each new stretch starts.
 The detail line labelled `Zero load period starting at` shows the **more recent end** of the stretch. Use its duration to look back through the history.
 
-A complete history showing recovery allows the same gap to be reported again.
-Different lengths of history can also make a gap appear to have cleared. For a meter that resets daily, rounding can shift the start by a minute between prediction and Load ML, so the warning can repeat.
+A warning can repeat after a restart or if a gap clears and returns.
+For a meter that resets daily, rounding can also shift the apparent start by a minute between prediction and Load ML when they read different lengths of history.
 
-A missing meter in a sum can change the apparent start. Predbat remembers a start seen only in a partial sum until it ages out or the full sum confirms it.
-Backfill alone cannot confirm recovery when all meters are missing. Restarting Predbat clears this memory.
-
-To reduce these warnings further, increase **load_filter_threshold** or set `load_power_fill_enable: false` in `apps.yaml`.
+If you still want fewer warnings, you can increase **load_filter_threshold** or set `load_power_fill_enable: false` in `apps.yaml`.
 Both options change the reconstructed load history and may leave genuine gaps unfilled.
 See [load filtering in apps.yaml](apps-yaml.md#load-filtering).
-
-Before the #5855 fix, this fill also added the power sensor's energy on top of the counter's step, so each stretch was counted twice and a coarse counter's history could read up to about twice the real load.
 
 ## I have a second solar array that Predbat doesn't manage as an inverter - how do I include its generation?
 
