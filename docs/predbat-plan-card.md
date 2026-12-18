@@ -269,3 +269,26 @@ See the [PV Card Preview repository](https://github.com/pacemaker82/PV-Card-Prev
 
 Install it as a custom repository (Dashboard) with the link `https://github.com/mimikm/Predbat-Card`:
 on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+
+## Predbat Visual Timeline Card
+
+[Predbat Visual Timeline Card](https://github.com/peterbuch4/predbat-visual-timeline) is an independent community card that brings a version of the web interface's plan timeline to your Home Assistant dashboard:
+
+- Overview tiles for battery SoC, cost today, an optional savings sensor, and the next charge and export windows
+- Colour-coded plan timeline of charge, hold, demand, export and freeze slots, with Octopus Power Down / Power Up and Axle VPP events marked
+- Predicted SoC chart, current import and export planning rates, upcoming actions and an expandable detailed plan
+
+![Predbat Visual Timeline Card](images/predbat-visual-timeline.png)
+
+It reads the plan from `predbat.plan_html`, so it needs no extra template sensors or recorder changes, and it is read-only: it doesn't control Predbat or your inverter.
+It currently formats times, money and rates for the UK (Europe/London time, £ and p/kWh).
+
+Install it as a custom repository (Dashboard) with the link `https://github.com/peterbuch4/predbat-visual-timeline`:
+on Home Assistant 2026.11 or newer use **Add from link** in the [Marketplace](install.md#hacs-and-the-marketplace), or on 2026.10 or older add it to HACS as a custom repository.
+Then add the **Predbat Visual Timeline** card to your dashboard (in a Sections view, use a wide section), or add it in YAML:
+
+```yaml
+type: custom:predbat-visual-timeline
+```
+
+See the card's repository for its optional settings (your own battery SoC, battery capacity and savings sensors) and troubleshooting.
