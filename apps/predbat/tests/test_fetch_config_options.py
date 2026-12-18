@@ -496,6 +496,110 @@ def test_fetch_config_options(my_predbat):
 
     print("✓ car_charging_rate list test passed")
 
+    # Test 17: car_charging_plan_time and car_charging_plan_max_price are per car (GH#6428): car 0 reads
+    # the base item, further cars their own _1, _2... item, and only the first num_cars cars get one
+    print("\n*** Test 17: car_charging_plan_time / car_charging_plan_max_price are per car ***")
+
+    plan_names = ["car_charging_plan_time", "car_charging_plan_max_price"]
+    plan_item_names = [name + postfix for name in plan_names for postfix in [""] + ["_{}".format(car_n) for car_n in range(1, 8)]]
+    plan_items = [item for item in my_predbat.CONFIG_ITEMS if item["name"] in plan_item_names]
+    assert len(plan_items) == len(plan_item_names), "car_charging_plan_time/max_price should have an item per supported car, found {}".format(sorted(item["name"] for item in plan_items))
+    plan_by_name = {item["name"]: item for item in plan_items}
+    original_plan_defaults = [item.get("default") for item in plan_items]
+    original_plan_values = [item.get("value") for item in plan_items]
+    original_args = my_predbat.args
+    original_num_cars = my_predbat.num_cars
+    original_history_loader = my_predbat.load_previous_value_from_ha
+    plan_entities = ["{}.{}_{}".format(item["type"], my_predbat.prefix, item["name"]) for item in plan_items]
+
+    def fresh_plan_history(entity, attribute=None):
+        """
+        Hide any stored plan time/max price entity state, so the items behave as freshly enabled ones
+        """
+        if entity in plan_entities:
+            return None
+        return original_history_loader(entity, attribute=attribute)
+
+    def load_car_plan(plan_args, num_cars=2, saved_values=None):
+        """
+        Load the config with the given car plan args on freshly enabled items, and return the per-car (plan times, max prices)
+
+        saved_values gives items a value they already hold, as an entity carried over from before the upgrade would
+        """
+        my_predbat.args = original_args.copy()
+        my_predbat.args["num_cars"] = num_cars
+        for name in plan_item_names:
+            my_predbat.args.pop(name, None)
+        my_predbat.args.update(plan_args)
+        for item, default in zip(plan_items, original_plan_defaults):
+            item["default"] = default
+            item["value"] = None
+        for name, value in (saved_values or {}).items():
+            plan_by_name[name]["value"] = value
+        my_predbat.load_user_config()
+        my_predbat.num_cars = num_cars
+        my_predbat.get_car_charging_planned()
+        return my_predbat.car_charging_plan_time, my_predbat.car_charging_plan_max_price
+
+    my_predbat.load_previous_value_from_ha = fresh_plan_history
+    try:
+        # Each car has its own key
+        plan_times, max_prices = load_car_plan({"car_charging_plan_time": "06:00:00", "car_charging_plan_time_1": "09:30:00", "car_charging_plan_max_price": 10, "car_charging_plan_max_price_1": 25})
+        assert plan_times == ["06:00:00", "09:30:00"], "each car should take its own plan time, got {}".format(plan_times)
+        assert max_prices == [10, 25], "each car should take its own max price, got {}".format(max_prices)
+
+        # One list on the base name is split across the cars
+        plan_times, max_prices = load_car_plan({"car_charging_plan_time": ["05:30:00", "08:00:00"], "car_charging_plan_max_price": [12, 18]})
+        assert plan_times == ["05:30:00", "08:00:00"], "car_charging_plan_time list should be split per car, got {}".format(plan_times)
+        assert max_prices == [12, 18], "car_charging_plan_max_price list should be split per car, got {}".format(max_prices)
+
+        # A scalar on the base item was every car's setting before the per-car items, so a new car 1 item starts from it
+        plan_times, max_prices = load_car_plan({"car_charging_plan_time": "06:00:00", "car_charging_plan_max_price": 10})
+        assert plan_times == ["06:00:00", "06:00:00"], "a new car 1 plan time should start from car 0's, got {}".format(plan_times)
+        assert max_prices == [10, 10], "a new car 1 max price should start from car 0's, got {}".format(max_prices)
+
+        # Upgrade: the shared entity already holds the user's value, and the new car 1 entities start from it (review of PR #6432)
+        plan_times, max_prices = load_car_plan({}, saved_values={"car_charging_plan_time": "05:00:00", "car_charging_plan_max_price": 15})
+        assert plan_times == ["05:00:00", "05:00:00"], "on upgrade car 1 should keep the shared 05:00 ready time, not move to 07:00, got {}".format(plan_times)
+        assert max_prices == [15, 15], "on upgrade car 1 should keep the shared 15p cap, not become uncapped, got {}".format(max_prices)
+
+        # Once car 1 has its own value it is not re-seeded from car 0
+        plan_times, max_prices = load_car_plan({}, saved_values={"car_charging_plan_time": "05:00:00", "car_charging_plan_time_1": "08:00:00", "car_charging_plan_max_price": 15, "car_charging_plan_max_price_1": 0})
+        assert plan_times == ["05:00:00", "08:00:00"], "car 1's own saved plan time should win over car 0's, got {}".format(plan_times)
+        assert max_prices == [15, 0], "car 1's own saved max price should win over car 0's, got {}".format(max_prices)
+
+        # A fresh install with nothing set gives every car the item default
+        plan_times, max_prices = load_car_plan({})
+        assert plan_times == ["07:00:00", "07:00:00"], "a fresh install should start every car at 07:00, got {}".format(plan_times)
+        assert max_prices == [0, 0], "a fresh install should start every car with no max price, got {}".format(max_prices)
+
+        # Back to car 0 06:00 / 10p for the next check
+        load_car_plan({"car_charging_plan_time": "06:00:00", "car_charging_plan_max_price": 10})
+
+        # Changing car 1's entity does not move car 0
+        my_predbat.expose_config("car_charging_plan_time_1", "10:00:00")
+        my_predbat.expose_config("car_charging_plan_max_price_1", 30)
+        my_predbat.get_car_charging_planned()
+        assert my_predbat.car_charging_plan_time == ["06:00:00", "10:00:00"], "car 1 plan time change should not move car 0, got {}".format(my_predbat.car_charging_plan_time)
+        assert my_predbat.car_charging_plan_max_price == [10, 30], "car 1 max price change should not move car 0, got {}".format(my_predbat.car_charging_plan_max_price)
+
+        # Only the first num_cars cars get a plan time and max price entity
+        load_car_plan({}, num_cars=2)
+        for name in plan_names:
+            enabled = [my_predbat.user_config_item_enabled(plan_by_name[name + postfix]) for postfix in ["", "_1", "_2", "_7"]]
+            assert enabled == [True, True, False, False], "{} entities should only be enabled for the 2 configured cars, got {}".format(name, enabled)
+    finally:
+        my_predbat.load_previous_value_from_ha = original_history_loader
+        my_predbat.args = original_args
+        for item, default, value in zip(plan_items, original_plan_defaults, original_plan_values):
+            item["default"] = default
+            item["value"] = value
+        my_predbat.num_cars = original_num_cars
+        my_predbat.load_user_config()
+        my_predbat.fetch_config_options()
+
+    print("✓ per-car plan time and max price test passed")
+
     print("\n**** All fetch_config_options tests passed! ****")
     return False
 
