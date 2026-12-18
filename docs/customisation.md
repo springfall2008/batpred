@@ -386,6 +386,7 @@ The default of 24 hours is the recommended value (to match energy rate cycles). 
 
 **switch.predbat_calculate_export_on_pv** (_expert mode_) When turned On (the default), Predbat will consider forced battery export slots even during periods of predicted solar production.
 When turned Off, any forced export that occurs while solar power is being generated will be scored against `metric_keep` (as if that solar energy had to be re-imported), making those export slots far less attractive to the optimiser.
+The solar energy is priced at the export rate, capped at your tariff's own highest import rate (re-importing can never cost more than that), so a paid export event such as an Axle VPP event or a saving session does not make the penalty grow with the event's reward.
 This prevents Predbat from planning unnecessary forced exports during sunny periods, since the PV output would be exported anyway without requiring the battery to discharge.
 
 **switch.predbat_set_discharge_during_charge** - When turned On the battery may discharge to cover the house during a charge slot while it is above the slot's target. When turned Off, discharge is disabled during charge slots, which is useful for multi-inverter setups to avoid cross-charging when batteries are out of balance. Default is On.

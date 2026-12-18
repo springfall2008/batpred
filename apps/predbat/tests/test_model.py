@@ -1515,6 +1515,25 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         assert_keep=0,
         calculate_export_on_pv=False,
     )
+    # A paid export event (GH#6841): export pays 100p against a 10p import tariff. The PV is priced as if
+    # re-imported, so the penalty's rate is capped at the tariff's highest import rate (rate_max = 10p),
+    # 24 * 0.5 * 10 * 5 = 600p. Uncapped it was 24 * 0.5 * 100 * 5 = 6000p, scaling with the event reward.
+    event_export_rate = 100.0
+    reset_rates(my_predbat, import_rate, event_export_rate)
+    failed |= simple_scenario(
+        "battery_discharge_pv_no_export_on_pv_event",
+        my_predbat,
+        0,
+        0.5,
+        assert_final_metric=-event_export_rate * 24 * 1.5,
+        assert_final_soc=100 - 24,
+        with_battery=True,
+        discharge=0,
+        battery_soc=100,
+        assert_keep=24 * 0.5 * min(event_export_rate, import_rate) * 5,
+        calculate_export_on_pv=False,
+    )
+    reset_rates(my_predbat, import_rate, export_rate)
     if failed:
         return failed
 

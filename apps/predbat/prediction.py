@@ -1214,9 +1214,13 @@ class Prediction(PredictionBatch):
                         battery_draw = max(battery_draw - over_limit * inverter_loss, 0)
 
                 # If the configuration is to not calculate export on PV then score
-                # against this forced export to prevent it from appearing in the plan
+                # against this forced export to prevent it from appearing in the plan.
+                # The PV is priced as if it had to be re-imported, which can never cost more than the tariff's
+                # own highest import rate (rate_max, without event rewards), so the export rate is capped there.
+                # Uncapped, a paid export event (Axle, saving session) made the penalty grow with the reward and
+                # froze the battery for exactly the minutes PV was forecast during the event (GH#6841).
                 if not calculate_export_on_pv and battery_draw > 0:
-                    metric_keep += pv_ac * export_rate * 5  # Give a strong incentive to use PV in this case
+                    metric_keep += pv_ac * min(export_rate, self.rate_max) * 5  # Give a strong incentive to use PV in this case
 
                 if battery_draw < 0:
                     battery_state = "f/"

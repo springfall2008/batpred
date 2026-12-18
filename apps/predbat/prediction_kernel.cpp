@@ -93,7 +93,10 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 28: with calculate_export_on_pv off, the forced-export-on-PV penalty prices the PV at the export
+// rate capped at rate_max (the tariff's own highest import rate), not the uncapped export rate (GH#6841).
+// 26 and 27 are skipped because open PRs already claim them.
+#define PK_PARITY_REVISION 28
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -1468,9 +1471,10 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 }
             }
 
-            // Score against forced export from PV - prediction.py:891-894
+            // Score against forced export from PV, priced at the export rate capped at the tariff's own
+            // highest import rate so a paid export event does not scale the penalty (GH#6841)
             if (!c->calculate_export_on_pv && battery_draw > 0) {
-                metric_keep += pv_ac * export_rate * 5;
+                metric_keep += pv_ac * std::min(export_rate, c->rate_max) * 5;
             }
 
             // Once force discharge starts the four hour rule is disabled - prediction.py:901-902
