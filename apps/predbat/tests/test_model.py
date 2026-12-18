@@ -1518,8 +1518,15 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     # A paid export event (GH#6841): export pays 100p against a 10p import tariff. The PV is priced as if
     # re-imported, so the penalty's rate is capped at the tariff's highest import rate (rate_max = 10p),
     # 24 * 0.5 * 10 * 5 = 600p. Uncapped it was 24 * 0.5 * 100 * 5 = 6000p, scaling with the event reward.
+    # An Axle export event boosts the import side too (load_axle_slot), so the import minutes are raised to
+    # 110p after rate_scan, leaving rate_import_tariff_max at 10p: pricing at the same-minute import rate
+    # instead of rate_max would give 24 * 0.5 * 100 * 5 = 6000p and fail. The plan only exports, so the boosted
+    # import rate is never paid.
     event_export_rate = 100.0
+    event_import_rate = 110.0
     reset_rates(my_predbat, import_rate, event_export_rate)
+    for minute in range(my_predbat.forecast_minutes + my_predbat.minutes_now):
+        my_predbat.rate_import[minute] = event_import_rate
     failed |= simple_scenario(
         "battery_discharge_pv_no_export_on_pv_event",
         my_predbat,
