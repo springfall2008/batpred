@@ -386,8 +386,12 @@ In this example inverter 0 is the Gen4+ and inverter 1 is the Gen2:
     value_template: "{{ operation | default('Disabled') != 'Ignore' }}"
 ```
 
-  **repeat** matters here: Predbat normally skips a service call that is the same as the last one, but it doesn't keep a separate record for each inverter (see [issue #5627](https://github.com/springfall2008/batpred/issues/5627)).
+  **repeat** matters here: Predbat normally skips a service call that is the same as the last one, but it doesn't keep a separate record for each inverter (see [Github issue 5627](https://github.com/springfall2008/batpred/issues/5627)).
   Without it, if the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is skipped and it carries on charging
+  **repeat** is needed on Predbat releases that don't yet include the fix for [issue 5627](https://github.com/springfall2008/batpred/issues/5627) ([PR 6835](https://github.com/springfall2008/batpred/pull/6835)).
+  Predbat skips a service call that is the same as the last one, and on those releases it keeps one record shared by all the inverters.
+  If the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is then skipped and it carries on charging.
+  Releases with the fix keep a record for each inverter, so **repeat** is no longer needed, but leaving it on does no harm
 
 - Turn **switch.predbat_balance_inverters_charge**, **switch.predbat_balance_inverters_discharge** and **switch.predbat_balance_inverters_crosscharge** off. Predbat can only send the Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold that inverter's battery to balance the two
 - Predbat may log a warning that **charge_rate** and **discharge_rate** element None is not a valid entity_id. Only the Gen2 inverter needs these, so you can ignore it
