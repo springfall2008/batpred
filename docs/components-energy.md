@@ -171,11 +171,13 @@ Sign up with my referral code here: <https://vpp.axle.energy/landing/grid?ref=R-
 
 *Please note you are not allowed to be on Octoplus at the same time, so contact Octopus if you need to be removed from this scheme.*
 
-Select control my battery for 'Events Only'.
+In the Axle app, choose 'Self Despatch' (recommended) or 'Events Only' for how Axle controls your battery, not 'Optimiser'. See [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event).
 
 ### When to enable (axle)
 
 - You're enrolled in Axle Energy's VPP program and want Predbat to be aware of the scheduled events and plan for them.
+
+See [Axle VPP](energy-rates.md#axle-vpp) for which batteries Axle supports, how events are priced, and whether Predbat or Axle should control your inverter during an event.
 
 ### Important notes (axle)
 
@@ -198,7 +200,7 @@ Select control my battery for 'Events Only'.
 | `api_key` | String | Yes, unless in managed mode | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
 | `pence_per_kwh` | Integer | No | 100 | `axle_pence_per_kwh` | Payment rate in pence per kWh for VPP events |
 | `automatic` | Bool | No | true | `axle_automatic` | When enabled use the default Axle event entity name (**binary_sensor.predbat_axle_event**) |
-| `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events |
+| `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events. Only needed if Axle controls your inverter itself; see [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event) |
 | `managed_mode` | Bool | No | false | `axle_managed_mode` | Managed mode, for sites that Axle manages through a partner such as Predbat.com: events are read from the site's price curve using partner credentials instead of your own API key. Self-hosted users with an API key should leave this off |
 | `site_id`, `partner_username`, `partner_password` | String | Managed mode only | - | `axle_site_id`, `axle_partner_username`, `axle_partner_password` | The Axle site and partner login used in managed mode. These are supplied by the partner, not something you get from the Axle VPP portal. Sensitive: keep them in `secrets.yaml` |
 | `api_base_url` | String | No | `https://api.axle.energy` | `axle_api_base_url` | Address of the Axle API. Leave at the default |
