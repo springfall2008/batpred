@@ -307,7 +307,7 @@ recorder:
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
       - predbat.inverter_register_writes
-      - predbat.load_ml_stats
+      - sensor.predbat_load_ml_stats
       - predbat.load_power
       - predbat.load_energy_actual
       - predbat.load_energy_predicted
