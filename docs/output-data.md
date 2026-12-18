@@ -411,7 +411,8 @@ The following sensors are used in the in-day adjustment chart - see [creating th
 to the predicted load (based on historical data), dampened according to input_number.predbat_metric_inday_adjust_damping.
 `results` attribute contain the 5-minute slot forecasts to the end of the plan for charting, `today` attribute contains the total predicted today (same as the entity state), `today_so_far` the cumulative actual load energy consumed so far today, and `today_remaining` the remaining load energy predicted for today.
 - predbat.load_energy_predicted - Total predicted kWh of house load to end of today, `results` attribute of predicted load in 5-minute slots from midnight today to the end of the plan for charting and `today`, `today_so_far` and `today_remaining` that are similar to predbat.load_energy_adjusted.<BR>
-**NB:** If you are using the [LoadML](load-ml.md) engine for your load prediction instead of days_previous, then be aware that the entity value and attributes of predbat.load_energy_predicted are not populated correctly. Use predbat.load_energy_adjusted instead until this is fixed.
+If you are using the [LoadML](load-ml.md) engine for your load prediction, Load ML only forecasts from 'now' onwards, so for the part of today that has already passed Predbat uses the predictions Load ML made at the time, read from the history of `sensor.predbat_load_ml_stats`.
+That sensor's history must be kept in the Home Assistant recorder for predbat.load_energy_predicted's state and its `today`, `today_so_far` and `results` attributes to cover the whole day.
 - predbat.load_inday_adjustment - the % in-day adjustment factor used to adjust Predbat's predicted load by the actual load today.
 After midnight when insufficient data is available, this blends yesterday's final adjustment factor with today's developing factor:
     - **0-3 hours**: Uses 100% of yesterday's adjustment factor
