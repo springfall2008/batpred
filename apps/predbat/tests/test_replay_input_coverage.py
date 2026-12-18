@@ -44,6 +44,7 @@ import tempfile
 
 from config import CONFIG_ITEMS
 from fetch import Fetch, REPLAY_CAR_FIELDS, REPLAY_INVERTER_FIELDS, REPLAY_SCALAR_FIELDS
+from plan import Plan
 import tests.replay_forward as replay_forward
 from tests.replay_forward import apply_run, parse_log
 
@@ -359,27 +360,62 @@ REPLAY_LOGGER_HELPERS = ("log_replay_changed", "log_replay_fields")
 PLAN_ONCE_LOGGERS = ("log_replay_state", "log_replay_inverter", "log_replay_scalars")
 
 
+# Files in apps/predbat that are test harness or offline tools, not the live system
+NOT_LIVE_FILES = ("unit_test.py", "mock_base.py")
+
+
+class ReplayLoggerCalls(ast.NodeVisitor):
+    """Collect self.log_replay_* and self.base.log_replay_* calls, skipping the loggers' own bodies, nested defs included."""
+
+    def __init__(self, filename):
+        """Start an empty collection for filename."""
+        self.filename = filename
+        self.function = None
+        self.calls = {}
+
+    def visit_function(self, node):
+        """Skip a logger's whole body; record calls in any other function under its own name."""
+        if node.name.startswith("log_replay_"):
+            return
+        outer, self.function = self.function, node.name
+        self.generic_visit(node)
+        self.function = outer
+
+    visit_FunctionDef = visit_function
+    visit_AsyncFunctionDef = visit_function
+
+    def visit_Call(self, node):
+        """Record a call to a replay logger on self or self.base."""
+        func = node.func
+        if self.function and isinstance(func, ast.Attribute) and func.attr.startswith("log_replay_"):
+            receiver = func.value
+            if (isinstance(receiver, ast.Name) and receiver.id == "self") or (isinstance(receiver, ast.Attribute) and receiver.attr == "base"):
+                self.calls.setdefault(func.attr, []).append("{}:{}".format(self.filename, self.function))
+        self.generic_visit(node)
+
+
 def live_replay_logger_calls():
-    """Return {logger name: [file:function that calls it]} for every self.log_replay_* call in Predbat's own source,
-    outside the tests and outside the loggers themselves."""
+    """Return {logger name: [file:function that calls it]} for every replay logger call in Predbat's own source.
+
+    This finds that a call exists, not that the main loop reaches it: most sit behind a save or publish flag, and
+    plan_once is the one path pinned below.
+    """
     folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     calls = {}
     for filename in sorted(os.listdir(folder)):
-        if not filename.endswith(".py"):
+        if not filename.endswith(".py") or filename in NOT_LIVE_FILES:
             continue
-        with open(os.path.join(folder, filename)) as handle:
-            tree = ast.parse(handle.read())
-        for function in ast.walk(tree):
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.name.startswith("log_replay_"):
-                continue
-            for node in ast.walk(function):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "self" and node.func.attr.startswith("log_replay_"):
-                    calls.setdefault(node.func.attr, []).append("{}:{}".format(filename, function.name))
+        with open(os.path.join(folder, filename), encoding="utf-8") as handle:
+            visitor = ReplayLoggerCalls(filename)
+            visitor.visit(ast.parse(handle.read()))
+        for name, callers in visitor.calls.items():
+            calls.setdefault(name, []).extend(callers)
     return calls
 
 
 def test_loggers_are_called():
-    """Every "Replay input:" logger is called from Predbat's own code, and plan_once calls the every-cycle ones.
+    """Every replay logger has a caller in Predbat's own code, plan_once calls the every-cycle ones, and
+    calculate_plan still writes the load divergence line it logs inline.
 
     The other tests call the loggers directly, so without this a logger whose call was removed from the main loop
     would still pass them while the live log silently stopped carrying its line.
@@ -395,6 +431,9 @@ def test_loggers_are_called():
         if "predbat.py:plan_once" not in calls.get(name, []):
             print("ERROR: PredBat.plan_once no longer calls self.{}(), so its line is not written every cycle".format(name))
             failed = 1
+    if "Replay input: load divergence" not in inspect.getsource(Plan.calculate_plan):
+        print("ERROR: Plan.calculate_plan no longer logs the 'Replay input: load divergence' line the replay reads")
+        failed = 1
     return failed
 
 
