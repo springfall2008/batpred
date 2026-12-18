@@ -1042,6 +1042,9 @@ The SoC target percentage will be that configured in **input_number.predbat_manu
 
 For example, if you want the battery to be at 100% by 05:30, select that time slot. Predbat will plan charging so the battery reaches the target SoC by that time.
 
+The target applies for the whole of the slot you select, not just its end: 23:30=100 means the battery should be at 100% from 23:30 until 00:00, so Predbat finishes charging by 23:30 and then holds the battery there for the rest of the slot.
+If you want the battery full at the end of a cheap window, select the last slot inside the window, not the first slot after it: selecting the first slot after the window also asks for 100% through that slot, which can make Predbat hold the battery at the higher rate there.
+
 The target is weighed as a cost rather than enforced as a hard limit: for a 30-minute slot, missing it costs about five times what importing the shortfall would cost at that slot's import rate.
 That rate is taken as at least 1 (1p or 1c - your currency's 1/100 unit) per kWh, so a target that falls in a free or negative-price slot still counts; the same applies to a [weather alert](apps-yaml-advanced.md#weather-alert-system) SoC target.
 A high **metric_battery_cycle**, or a shortfall that could only be charged in dearer slots before a very cheap target slot, can still outweigh it - if your plan misses a target, add a [manual charge](#manual-control) slot before the target time.
