@@ -436,6 +436,7 @@ from tests.test_givtcp_component import test_givtcp_component
 from tests.test_debug_yaml_scope import run_debug_yaml_scope_tests
 from tests.test_debug_yaml_series_writer import test_debug_yaml_series_writer
 from tests.test_log_replay_inputs import run_log_replay_inputs_tests
+from tests.test_replay_input_coverage import run_replay_input_coverage_tests
 from tests.test_replay_roundtrip import run_replay_roundtrip_tests, run_replay_roundtrip_day_tests, run_replay_pv_outcome_tests
 from tests.test_memory_release import run_memory_release_tests
 from tests.test_inverter_write_poll import run_inverter_write_poll_tests
@@ -1162,6 +1163,7 @@ def main():
         ("replay_pv_outcome", run_replay_pv_outcome_tests, "Closed-loop replay fed the yaml's PV10/PV50/PV90 forecast instead of the logged PV (--replay_pv_outcome)", False),
         ("replay_roundtrip_day", run_replay_roundtrip_day_tests, "Round trip: a recorded day of real load and PV through midnight, then a replay of its log must match line for line", True),
         ("log_replay_inputs", run_log_replay_inputs_tests, "Replay-input log lines (forecasts, rates, plan state, cars, inverter)", False),
+        ("replay_input_coverage", run_replay_input_coverage_tests, "Every prediction input is logged for the forward replay, rebuilt by it, a setting, or a recorded gap", False),
         ("memory_release", run_memory_release_tests, "glibc malloc_trim()/arena cap helper tests", False),
         ("inverter_write_poll", run_inverter_write_poll_tests, "Inverter write-and-poll timing tests", False),
         ("givtcp_rest", run_givtcp_rest_tests, "GivTCP REST client write/retry/transport tests", False),
