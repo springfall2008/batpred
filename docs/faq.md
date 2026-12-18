@@ -307,7 +307,6 @@ recorder:
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
       - predbat.inverter_register_writes
-      - sensor.predbat_load_ml_stats
       - predbat.load_power
       - predbat.load_energy_actual
       - predbat.load_energy_predicted
@@ -335,6 +334,7 @@ recorder:
       - predheat.heating_energy
       - predheat.internal_temperature
       - predheat.target_temperature
+      - sensor.predbat_load_ml_stats
       # The history of these entities is used by Predbat's Compare tab (list the actual entity IDs from Developer Tools > States, filter "predbat.compare_tariff")
       - predbat.compare_tariff_current
       - predbat.compare_tariff_<name1>
