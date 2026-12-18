@@ -324,8 +324,14 @@ def test_component_releases_after_saving_a_training(my_predbat=None):
             component.last_train_time = None
             component.initial_training_done = True
             asyncio.run(component._do_training(is_initial=False))
-            if predictor.training_state_released != with_file:
-                print("ERROR: with{} a model file the training state was {}released".format("" if with_file else "out", "" if predictor.training_state_released else "not "))
+            # _do_training trains a clone and swaps it in on success, so the model that was saved
+            # (and may be released) is the component's new predictor, not the one passed in
+            trained = component.predictor
+            if trained is predictor:
+                print("ERROR: a successful training should have swapped in its trained clone")
+                failed += 1
+            if trained.training_state_released != with_file:
+                print("ERROR: with{} a model file the training state was {}released".format("" if with_file else "out", "" if trained.training_state_released else "not "))
                 failed += 1
     if not failed:
         print("✓ the training state is released after a saved training, and kept when there is no model file")
