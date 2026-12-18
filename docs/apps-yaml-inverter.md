@@ -1204,9 +1204,12 @@ your **battery_temperature_charge_curve**'s coldest rate. Only the last 24 hours
 sensor costs at most a day of temperature trend.
 
 **export_limit** is also left to you if you set it. Predbat publishes the inverter's own export limit
-as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`, which is 0 for a
-zero-export site) and points **export_limit** at it only when `apps.yaml` does not set one. If your
-`apps.yaml` value differs from what the inverter reports, the log says so once - delete the
+as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`) and points
+**export_limit** at it only when `apps.yaml` does not set one. An `Export_Limit` of 0 is published as
+99999 W (no limit), because inverters reading 0 there still export. Before this was fixed it was read
+as a zero-export limit, so if your site really may not export, set `export_limit: 0` in `apps.yaml`;
+until you set one, the log says so after each restart. If your `apps.yaml` value differs from a
+non-zero limit the inverter reports, the log says so once - delete the
 `export_limit` line to use the inverter's figure instead. GivTCP v2 and three-phase inverters do not
 report an export limit, so for those keep setting it by hand. If only some of your inverters report
 one, Predbat leaves **export_limit** entirely to `apps.yaml` (deleting it would make every inverter
