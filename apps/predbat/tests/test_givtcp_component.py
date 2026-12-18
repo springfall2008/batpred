@@ -8,6 +8,7 @@ apps.yaml entity keys at them via automatic_config().
 
 import copy
 import json
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 from unittest.mock import AsyncMock, MagicMock
@@ -15,7 +16,8 @@ from unittest.mock import AsyncMock, MagicMock
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
-from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
+from storage import StorageLocalFiles
+from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_EMS_DEFAULT_RATE_W, GIVTCP_EMS_HELD_RATES, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
 def _rest_data_blob(
@@ -3985,6 +3987,372 @@ def _test_record_from_real_gateway_capture(my_predbat=None):
     return 0
 
 
+# A real GivEnergy EMS /readData capture (GivTCP 3.7.0, two AC3s behind it, #6497), serials replaced
+EMS_FIXTURE = "cases/rest_v3_ems.json"
+
+
+def _ems_blob():
+    """The EMS capture as GivTCP returned it."""
+    with open(EMS_FIXTURE, "r") as handle:
+        return json.load(handle)
+
+
+def _settled_ems_load_state():
+    """An ems_load_step() state for an EMS read earlier today, before any counter had counted: no reset in progress."""
+    from givenergy_ems import EMS_COUNTER_NAMES
+
+    return {"latched": dict.fromkeys(EMS_COUNTER_NAMES, 0.0), "day": datetime.now().date(), "reset_from": None, "reset_since": None}
+
+
+def _ac3_blob(serial):
+    """A battery inverter's own GivTCP snapshot, as an AC3 behind the EMS would answer on its own endpoint."""
+    blob = _rest_data_blob(version="3.7.0")
+    blob["raw"] = {"invertor": {"serial_number": serial}}
+    return blob
+
+
+def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
+    """
+    An EMS endpoint publishes its own slots and the site's readings, not an inverter's controls (#6497).
+
+    The capture's charge slot 1 (04:00-07:00, target 100) and export slot 1 become the charge and export windows; its
+    discharge slot 1 is not Predbat's, so is not published (#6693); Remaining_Battery_Wh the SoC; the site Power block the four powers, with the
+    grid meter's import-positive reading turned into Predbat's export-positive grid_power; and load_today, which the
+    EMS does not report, the energy balance of its daily counters: 31.8 - 0.1 + 0.4 + 5.8 - 16.7 = 21.2 kWh.
+    """
+    base, component = _rest_from_fixture(EMS_FIXTURE)
+    rest = component.rest[0]
+    assert rest.is_ems(), rest.inverter_type()
+    assert rest.ems_battery_serials() == ["CE0000G001", "CE0000G002"], rest.ems_battery_serials()
+    _mark_discovered(component)
+    # Already running before this read: a first read in the hour after midnight holds load_today at 0 (ems_load_step()),
+    # and publish_data() reads the wall clock, so a fresh start would fail this between 00:00 and 01:00
+    component.ems_load_state[0] = _settled_ems_load_state()
+    run_async(component.publish_data())
+
+    expected = {
+        "select.predbat_givtcp_0_charge_start_time": "04:00:00",
+        "select.predbat_givtcp_0_charge_end_time": "07:00:00",
+        "number.predbat_givtcp_0_charge_limit": 100.0,
+        "select.predbat_givtcp_0_export_start_time": "00:00:00",
+        "select.predbat_givtcp_0_export_end_time": "00:00:00",
+        "sensor.predbat_givtcp_0_soc_kw": 11.998,
+        "sensor.predbat_givtcp_0_battery_power": 3132.0,
+        "sensor.predbat_givtcp_0_pv_power": 277.0,
+        "sensor.predbat_givtcp_0_grid_power": 75.0,
+        "sensor.predbat_givtcp_0_load_power": 3334.0,
+        "sensor.predbat_givtcp_0_import_today": 31.8,
+        "sensor.predbat_givtcp_0_export_today": 0.1,
+        "sensor.predbat_givtcp_0_pv_today": 0.4,
+        "sensor.predbat_givtcp_0_load_today": 21.2,
+        "sensor.predbat_givtcp_0_export_limit": 6000.0,
+        "sensor.predbat_givtcp_0_serial_number": "EMS0000001",
+    }
+    for entity, value in expected.items():
+        assert entity in base.entities, "{} not published; published {}".format(entity, sorted(base.entities))
+        state = base.entities[entity]["state"]
+        if isinstance(value, float):
+            assert abs(float(state) - value) < 1e-6, "{} is {}, expected {}".format(entity, state, value)
+        else:
+            assert state == value, "{} is {}, expected {}".format(entity, state, value)
+
+    # The reserve is the EMS discharge slot 1's target (7 in the capture). Its minimum is lowered by battery_min_soc as an
+    # inverter's is, but read at the EMS's Predbat slot, so only once discovery has given it one
+    reserve = base.entities["number.predbat_givtcp_0_reserve"]
+    assert reserve["state"] == 7.0 and reserve["attributes"]["min"] == 4, reserve
+    base.args["battery_min_soc"] = 0
+    run_async(component.publish_data())
+    assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 4, "no slot yet, so no battery_min_soc"
+    slot_map = component.discovery_slot_map
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.publish_data())
+    assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 0, base.entities["number.predbat_givtcp_0_reserve"]
+    component.discovery_slot_map = slot_map
+    # GivTCP before 3.6.12 cannot write the EMS discharge target: the reserve is still the EMS's own entity, held by the
+    # component and never sent, and the user is warned once that hold and Freeze Charge will not take effect
+    base2, older = _rest_from_fixture(EMS_FIXTURE)
+    older.rest[0].inverter.rest_data["Stats"]["GivTCP_Version"] = "3.6.11"
+    older.rest[0].set_ems_discharge_target = AsyncMock(return_value=True)
+    logged = []
+    older.log = logged.append
+    _mark_discovered(older)
+    older.ems_load_state[0] = _settled_ems_load_state()
+    run_async(older.publish_data())
+    assert base2.entities["number.predbat_givtcp_0_reserve"]["state"] == 7.0, base2.entities.get("number.predbat_givtcp_0_reserve")
+    run_async(older.number_event("number.predbat_givtcp_0_reserve", 30))
+    run_async(older.publish_data())
+    assert not older.rest[0].set_ems_discharge_target.called, "a reserve write sent to a GivTCP that cannot make it"
+    assert base2.entities["number.predbat_givtcp_0_reserve"]["state"] == 30.0, base2.entities["number.predbat_givtcp_0_reserve"]
+    warned = [line for line in logged if "3.6.12" in line]
+    assert len(warned) == 1 and warned[0].startswith("Warn:"), logged
+    # The rates are held by the component, starting at the cap: with no battery_rate_max, no max attribute, so
+    # Inverter falls back to its own default
+    for control in GIVTCP_EMS_HELD_RATES:
+        entity = base.entities["number.predbat_givtcp_0_{}".format(control)]
+        assert entity["state"] == GIVTCP_EMS_DEFAULT_RATE_W and "max" not in entity["attributes"], entity
+    # battery_rate_max is read at the EMS's Predbat slot, so not before discovery gives it one; then the rates start at
+    # it and it caps them, as Inverter reads the battery's rate from that max
+    base.args["battery_rate_max"] = 6000  # MockBase.get_arg ignores index, so a scalar
+    run_async(component.publish_data())
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == GIVTCP_EMS_DEFAULT_RATE_W, "no slot yet, so no battery_rate_max"
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.publish_data())
+    for control in GIVTCP_EMS_HELD_RATES:
+        entity = base.entities["number.predbat_givtcp_0_{}".format(control)]
+        assert entity["state"] == 6000.0 and entity["attributes"]["max"] == 6000.0, entity
+
+    # An inverter's other controls do not exist on an EMS, its discharge slot is not Predbat's export window, and the EMS
+    # discharge slot is not Predbat's idle window either (it spans the day, #6693)
+    for entity in ("select.predbat_givtcp_0_inverter_mode", "select.predbat_givtcp_0_discharge_start_time", "sensor.predbat_givtcp_0_battery_calibration", "select.predbat_givtcp_0_idle_start_time"):
+        assert entity not in base.entities, "{} published for an EMS".format(entity)
+
+    # The powers balance in Predbat's signs: load = battery + PV - grid (grid positive exporting)
+    power = {key: float(base.entities["sensor.predbat_givtcp_0_{}".format(key)]["state"]) for key in ("battery_power", "pv_power", "grid_power", "load_power")}
+    assert abs(power["battery_power"] + power["pv_power"] - power["grid_power"] - power["load_power"]) < 1e-6, power
+    print("PASS: an EMS publishes its own slots and the site's readings")
+    return 0
+
+
+class _StorageOnly:
+    """Stand-in for base.components that serves only the storage component, as ComponentBase.storage looks it up."""
+
+    def __init__(self, storage):
+        """Hold the storage to serve."""
+        self.storage = storage
+
+    def get_component(self, name):
+        """The storage for "storage", nothing for any other component."""
+        return self.storage if name == "storage" else None
+
+
+def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
+    """
+    The derived load_today reads 0 while the EMS's daily counters reset one by one around midnight, never a jump (#6497).
+
+    A balance taken while the charge counter has reset and the import counter has not would add a day's import to
+    load_today's history; a counter falling in the afternoon is noise and is held at its day's highest.
+    """
+    # Imported here so a missing helper fails this test alone rather than the whole module
+    from givenergy_ems import ems_load_step
+
+    day = datetime(2026, 12, 7, 23, 50, tzinfo=timezone.utc)
+    counters = {"import": 31.8, "export": 0.1, "solar": 0.4, "discharge": 5.8, "charge": 16.7}
+    state, load = ems_load_step(None, counters, day)
+    assert abs(load - 21.2) < 1e-6, load
+
+    # Charge resets first, just after midnight: the balance would jump to 37.9, so the load reads 0
+    split = dict(counters, charge=0.0)
+    state, load = ems_load_step(state, split, day + timedelta(minutes=12))
+    assert load == 0.0 and state["reset_from"] is not None, (load, state)
+    # The rest follow a poll later: the new day starts from the fresh counters
+    fresh = {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}
+    state, load = ems_load_step(state, fresh, day + timedelta(minutes=13))
+    assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
+
+    # A first read in the hour after midnight may be the split itself: it holds at 0, as a reset would, until the
+    # counters have all reset or the hour is over - rather than latching yesterday's import beside today's charge
+    after_midnight = datetime(2026, 12, 8, 0, 2, tzinfo=timezone.utc)
+    state, load = ems_load_step(None, split, after_midnight)
+    assert load == 0.0 and state["reset_from"] is not None, (load, state)
+    state, load = ems_load_step(state, fresh, after_midnight + timedelta(minutes=1))
+    assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
+    state, load = ems_load_step(None, split, after_midnight)
+    state, load = ems_load_step(state, split, datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc))
+    assert state["reset_from"] is None and abs(load - 37.9) < 1e-6, "the hold ends with the hour after midnight, got {}".format(load)
+    # Counters that have all reset are today's, so a first read just after midnight takes them as they are
+    state, load = ems_load_step(None, fresh, after_midnight)
+    assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
+
+    # A counter falling in the afternoon is not a reset: the day's highest is kept
+    noon = datetime(2026, 12, 7, 14, 0, tzinfo=timezone.utc)
+    state, load = ems_load_step(None, counters, noon)
+    state, load = ems_load_step(state, dict(counters, **{"import": 2.0}), noon + timedelta(minutes=1))
+    assert abs(load - 21.2) < 1e-6 and state["reset_from"] is None, (load, state)
+
+    # A restart part-way through the reset: the hold is kept in storage, so the new process carries on at 0 rather than
+    # latching the partly reset counters' balance (37.9) as today's load, which history would count as an increase
+    with tempfile.TemporaryDirectory() as tmpdir:
+        storage = StorageLocalFiles(tmpdir, print)
+
+        def fresh():
+            """A newly started component whose base serves this storage, as a restart would build it."""
+            base, component = _make_component()
+            base.components = _StorageOnly(storage)
+            return component
+
+        component = fresh()
+        assert abs(run_async(component.ems_load_update(0, counters, day)) - 21.2) < 1e-6
+        assert run_async(component.ems_load_update(0, split, day + timedelta(minutes=12))) == 0.0
+        assert "0" in run_async(storage.load("givtcp", "ems_load_reset")), "a reset in progress is kept in storage"
+
+        component = fresh()
+        load = run_async(component.ems_load_update(0, split, day + timedelta(minutes=13)))
+        assert load == 0.0, "after a restart mid-reset load_today must not rise to {}".format(load)
+        load = run_async(component.ems_load_update(0, {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}, day + timedelta(minutes=14)))
+        assert abs(load - 0.3) < 1e-6, "the restored reset completes as it would have, got {}".format(load)
+        assert run_async(storage.load("givtcp", "ems_load_reset")) == {}, "a completed reset is cleared from storage"
+
+        # A reset kept from long ago has run its window: a restart takes the counters as they are
+        run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": counters, "reset_since": day.isoformat()}}, format="json"))
+        component = fresh()
+        load = run_async(component.ems_load_update(0, split, day + timedelta(hours=3)))
+        assert abs(load - 37.9) < 1e-6, "a stale reset in storage is ignored, got {}".format(load)
+
+        # Nothing usable in storage: the counters are taken as they are
+        run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": "bad", "reset_since": "bad"}}, format="json"))
+        component = fresh()
+        assert abs(run_async(component.ems_load_update(0, counters, day)) - 21.2) < 1e-6
+    print("PASS: the EMS load_today holds through a split midnight reset")
+    return 0
+
+
+def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
+    """
+    Through the real coordinator, an EMS with its two AC3s' own endpoints listed too configures one GEE inverter (#6497).
+
+    The EMS record carries the AC3s' serials, so their direct records stand by behind it rather than becoming two more
+    Predbat inverters driven against the EMS. Every window and the charge target point at the EMS's own entities,
+    the export window at its export slot, and nothing at all at the AC3 endpoints'.
+    """
+    base, component = _make_component(coordinator=True, rest_urls=["http://givtcp:8099/REST1", "http://givtcp:8099/REST2", "http://givtcp:8099/REST3"])
+    component.rest[0].read_data = AsyncMock(return_value=_ems_blob())
+    component.rest[1].read_data = AsyncMock(return_value=_ac3_blob("CE0000G001"))
+    component.rest[2].read_data = AsyncMock(return_value=_ac3_blob("CE0000G002"))
+    # An apps.yaml from the GivTCP template before #6651 binds these to the battery inverter's own entities
+    template = {
+        "charge_limit_enable": ["switch.givtcp_ce0000g001_enable_charge_target"],
+        "discharge_target_soc": ["number.givtcp_ce0000g001_battery_discharge_target_soc"],
+        "reserve": ["number.givtcp_ce0000g001_battery_power_reserve"],
+        "charge_rate": ["number.givtcp_ce0000g001_battery_charge_rate"],
+        "discharge_rate": ["number.givtcp_ce0000g001_battery_discharge_rate"],
+        "soc_max": ["sensor.givtcp_ce0000g001_battery_capacity_kwh"],
+    }
+    base.args_from_apps_yaml = copy.deepcopy(template)
+    base.args.update(copy.deepcopy(template))
+
+    assert run_async(component.run(seconds=0, first=True)) is True
+    assert base.args["num_inverters"] == 1, base.args.get("num_inverters")
+    assert base.args["inverter_type"] == ["GEE"], base.args.get("inverter_type")
+    # The EMS has no charge-target enable or discharge target, so those are cleared rather than left writing the
+    # inverter behind it (GIVTCP_EMS_RESET_SETTINGS); its reserve is the EMS discharge target and its rates are held
+    for setting in ("charge_limit_enable", "discharge_target_soc"):
+        assert not base.args.get(setting), "{} still bound behind the EMS: {}".format(setting, base.args.get(setting))
+    for setting in ("reserve",) + GIVTCP_EMS_HELD_RATES:
+        assert base.args.get(setting) == ["number.predbat_givtcp_0_{}".format(setting)], "{} is {}".format(setting, base.args.get(setting))
+    # soc_max is the user's to give, so it is kept, but the old template's battery inverter capacity sensor is warned
+    # about - through check_automatic_config(), which logs it but returns only differences from the old configuration
+    assert base.args.get("soc_max") == template["soc_max"], base.args.get("soc_max")
+    logged = []
+    component.log = logged.append
+    component.automatic_check_logged.clear()  # the coordinator's pass in run() already logged it once
+    assert not any("soc_max" in line for line in component.check_automatic_config([])), "the soc_max warning is not a configuration difference"
+    soc_max_lines = [line for line in logged if "soc_max" in line]
+    assert len(soc_max_lines) == 1 and soc_max_lines[0].startswith("Warn:") and "CE0000G001" in soc_max_lines[0], logged
+    # A figure, or the user's own total named after an inverter, is not flagged
+    for value in (12.0, "sensor.givtcp_ce0000g001_total_battery_capacity_kwh"):
+        base.args["soc_max"] = [value]
+        assert component._check_ems_soc_max() == [], "soc_max {} flagged".format(value)
+    expected = {
+        "charge_start_time": "select.predbat_givtcp_0_charge_start_time",
+        "charge_end_time": "select.predbat_givtcp_0_charge_end_time",
+        "charge_limit": "number.predbat_givtcp_0_charge_limit",
+        "discharge_start_time": "select.predbat_givtcp_0_export_start_time",
+        "discharge_end_time": "select.predbat_givtcp_0_export_end_time",
+        "soc_kw": "sensor.predbat_givtcp_0_soc_kw",
+        "battery_power": "sensor.predbat_givtcp_0_battery_power",
+        "grid_power": "sensor.predbat_givtcp_0_grid_power",
+        "load_today": "sensor.predbat_givtcp_0_load_today",
+    }
+    for setting, entity in expected.items():
+        assert base.args.get(setting) == [entity], "{} is {}, expected [{}]".format(setting, base.args.get(setting), entity)
+    leaked = {key: value for key, value in base.args.items() if "givtcp_1_" in str(value) or "givtcp_2_" in str(value)}
+    assert not leaked, "the AC3 endpoints behind the EMS must drive nothing: {}".format(leaked)
+    standby = sorted(entry.get("device_id") for entry in component.discovery_standby())
+    assert standby == ["givtcp:CE0000G001", "givtcp:CE0000G002"], standby
+
+    record = [record for record in validated_inverters(component.build_discovery()) if record.get("composition") == "ems"][0]
+    assert record["device_id"] == "givtcp:EMS0000001" and record["inverter_type"] == "GEE" and record["hybrid"] is False, record
+    assert record["serials"] == ["CE0000G001", "CE0000G002"], record.get("serials")
+    # The record rebuilds the GEE row but for two facts about an EMS: its clock sensor is ISO formatted, and its SoC is
+    # Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage. The EMS discharge target as its reserve and the
+    # held rates give it the row's reserve and power rate control
+    assert_definition_complete(record, GivTCPComponent.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format", "soc_units"))
+    print("PASS: an EMS drives the plant as one GEE inverter, its AC3s on standby")
+    return 0
+
+
+def test_ems_writes_reach_the_ems_slots(my_predbat=None):
+    """
+    Each EMS control writes its own EMS slot or target, keeping the other end of the window; the reserve writes the
+    EMS discharge target; the rates are held by the component; and an inverter control is refused (#6497).
+
+    The charge window goes to the EMS charge slot 1, the export window to the export slot 1, and the charge limit to the
+    EMS charge target; never to an inverter's charge or discharge slot. Before the endpoint has been read (a component
+    restart), whether it is an EMS is unknown, so every write is refused.
+    """
+    base, component = _rest_from_fixture(EMS_FIXTURE)
+    rest = component.rest[0]
+    for name in ("set_ems_charge_slot1", "set_ems_export_slot1", "set_ems_charge_target", "set_ems_discharge_target", "set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate", "set_reserve"):
+        setattr(rest, name, AsyncMock(return_value=True))
+
+    run_async(component.select_event("select.predbat_givtcp_0_charge_start_time", "05:00:00"))
+    run_async(component.select_event("select.predbat_givtcp_0_export_start_time", "16:00:00"))
+    run_async(component.number_event("number.predbat_givtcp_0_charge_limit", 80))
+    run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 1500))
+    run_async(component.number_event("number.predbat_givtcp_0_reserve", 20))
+    run_async(component.select_event("select.predbat_givtcp_0_inverter_mode", "Eco"))
+
+    rest.set_ems_charge_slot1.assert_called_once_with("05:00:00", "07:00:00")
+    rest.set_ems_export_slot1.assert_called_once_with("16:00:00", "00:00:00")
+    rest.set_ems_charge_target.assert_called_once_with(80)
+    rest.set_ems_discharge_target.assert_called_once_with(20)
+    for name in ("set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate", "set_reserve"):
+        assert not getattr(rest, name).called, "{} called for an EMS".format(name)
+    # The rate the EMS lacks is held and published back, so Predbat's write-and-poll sees it land; above the cap it is capped
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 1500.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    # Before a cap is known nothing is capped, so the write reads back as made; with one, a write above it is capped
+    run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 9999))
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 9999.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    base.args["battery_rate_max"] = 6000  # MockBase.get_arg ignores index, so a scalar
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 9999))
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 6000.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    assert "select.predbat_givtcp_0_inverter_mode" not in base.entities, "an inverter control the EMS lacks is still refused"
+
+    # After a restart nothing has been read: is_ems() cannot tell, so an inverter write would reach the EMS
+    rest.inverter.rest_data = None
+    rest.set_charge_target.reset_mock()
+    rest.set_ems_charge_target.reset_mock()
+    run_async(component.number_event("number.predbat_givtcp_0_charge_limit", 70))
+    assert not rest.set_charge_target.called and not rest.set_ems_charge_target.called, "a write before the first read must be refused"
+    print("PASS: EMS writes reach the EMS slots and target")
+    return 0
+
+
+def test_ems_is_not_compared_with_the_previous_configuration(my_predbat=None):
+    """The checker leaves an EMS out: the previous automatic configuration drove it as a GE inverter (#6497). Other endpoints are still compared."""
+    base, component = _rest_from_fixture(EMS_FIXTURE)
+    _mark_discovered(component)
+    run_async(component.publish_data())
+    component.discovery_slot_map = lambda: {}
+    component.discovery_standby = lambda: []
+    assert component.check_automatic_config([]) == [], "an EMS must raise no difference warnings"
+
+    # Only the EMS is left out: an ordinary inverter on another endpoint is still compared, so one discovery gave no
+    # slot is still reported
+    base, component = _make_component(rest_urls=["http://givtcp:8099/REST1", "http://givtcp:8099/REST2"])
+    component.rest[0].inverter.rest_data = _ems_blob()
+    component.rest[1].inverter.rest_data = _rest_data_blob(version="3.7.0")
+    _mark_discovered(component)
+    run_async(component.publish_data())
+    component.discovery_slot_map = lambda: {}
+    component.discovery_standby = lambda: []
+    warnings = component.check_automatic_config([])
+    assert len(warnings) == 1 and "inverter 1" in warnings[0], "the inverter beside the EMS must still be compared: {}".format(warnings)
+    print("PASS: an EMS is not compared with the previous automatic configuration")
+    return 0
+
+
 def test_givtcp_component(my_predbat=None):
     """
     ======================================================================
@@ -4154,6 +4522,11 @@ def test_givtcp_component(my_predbat=None):
         ("temperature_history_first_endpoint", test_battery_temperature_history_from_the_first_answering_endpoint, "history from the first answering endpoint, handed back on lapse"),
         ("discovery_temperature_history", test_build_discovery_temperature_history_on_the_first_record_only, "site-wide temperature history on the first record only"),
         ("discovery_temperature_mixed_fleet", test_build_discovery_temperature_history_mixed_fleet, "temperature history follows battery_temperature per device in a mixed fleet"),
+        ("ems_publish", test_ems_publishes_its_schedule_and_site_readings, "EMS publishes its own slots and the site's readings (#6497)"),
+        ("ems_load_reset", test_ems_load_today_holds_through_a_split_midnight_reset, "EMS load_today holds through a split midnight reset"),
+        ("ems_coordinator", test_ems_drives_the_plant_as_one_gee_inverter, "EMS drives the plant as one GEE inverter, AC3s on standby"),
+        ("ems_writes", test_ems_writes_reach_the_ems_slots, "EMS writes reach the EMS slots and target"),
+        ("ems_checker", test_ems_is_not_compared_with_the_previous_configuration, "EMS not compared with the previous configuration"),
     ]
 
     sub_tests.append(("client_on_event_loop", test_client_calls_run_on_the_event_loop, "client calls awaited on the event loop, component sessions"))
