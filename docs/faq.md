@@ -143,7 +143,8 @@ Different lengths of history can also make a gap appear to have cleared. For a m
 A missing meter in a sum can change the apparent start. Predbat remembers a start seen only in a partial sum until it ages out or the full sum confirms it.
 Backfill alone cannot confirm recovery when all meters are missing. Restarting Predbat clears this memory.
 
-Increasing **load_filter_threshold** or disabling **load_power_fill_enable** also changes the reconstructed history and can leave genuine gaps unfilled.
+To reduce these warnings further, increase **load_filter_threshold** or set `load_power_fill_enable: false` in `apps.yaml`.
+Both options change the reconstructed load history and may leave genuine gaps unfilled.
 See [load filtering in apps.yaml](apps-yaml.md#load-filtering).
 
 Before the #5855 fix, this fill also added the power sensor's energy on top of the counter's step, so each stretch was counted twice and a coarse counter's history could read up to about twice the real load.

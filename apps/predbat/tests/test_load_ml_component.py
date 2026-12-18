@@ -24,11 +24,13 @@ import os
 import shutil
 import tempfile
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import numpy as np
 
 from const import TIME_FORMAT, PREDICT_STEP
+from fetch import Fetch
 from load_ml_component import LoadMLComponent, DATABASE_VERSION
 from load_predictor import MODEL_VERSION, FEATURE_Z_LIMIT, LOOKBACK_STEPS, OUTPUT_STEPS, HIDDEN_SIZES
 from mock_base import MockBase
@@ -253,20 +255,29 @@ def _test_fetch_load_data_variants():
     assert load_now >= 0
     assert any("Car charging hold False, car energy reported load False" in message for message in base.log_messages)
 
-    # A prediction tick during the power read must not shift the time of the gap reported by ML.
+    # A prediction tick during the load read must not shift the power peak or the warning by five minutes.
     base = _make_base(load_today=["sensor.load_today"], load_power=["sensor.load_power"])
-    load_time = base.now_utc
+    load_time = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    base.now_utc = load_time
 
-    def history(now, name, *args, **kwargs):
-        """Advance the shared clock after the load series has been anchored."""
-        if name == "load_power":
+    def history(entity_id, days):
+        """Advance the shared clock before ML requests power, keeping the sensor timestamps fixed."""
+        if entity_id == "sensor.load_today":
             base.now_utc = load_time + timedelta(minutes=5)
-        return load_minutes, 7
+            unit, samples = "kWh", [(1440, 0), (0, 12)]
+        else:
+            unit, samples = "W", [(1440, 300), (15, 300), (10, 1800), (5, 300), (0, 300)]
+        return [[{"state": str(value), "last_updated": (load_time - timedelta(minutes=ago)).isoformat(), "attributes": {"unit_of_measurement": unit}} for ago, value in samples]]
 
-    base.minute_data_load = history
-    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
+    base.get_history_wrapper = history
+    base.minute_data_load = partial(Fetch.minute_data_load, base)
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=1)
     _run_async(component._fetch_load_data())
-    base.fill_load_from_power.assert_called_once_with(load_minutes, load_minutes, load_time=load_time)
+    base.fill_load_from_power.assert_called_once()
+    assert base.fill_load_from_power.call_args.kwargs["load_time"] == load_time
+    power = base.fill_load_from_power.call_args.args[1]
+    readings = [power[5], power[10], power[15]]
+    assert readings == [300, 1800, 300], readings
 
     # A configured PV sensor adds a historical PV channel
     base = _make_base(load_today=["sensor.load_today"], pv_today=["sensor.pv_today"])
