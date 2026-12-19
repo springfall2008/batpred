@@ -677,29 +677,34 @@ class Execute:
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
 
-    def untapered_charge_rate(self, inverter):
+    def charge_taper_fraction(self, inverter):
         """
-        The charge power, in W, this inverter's battery could take now were it not for the charge curve's fall-off with SoC.
+        How far the charge curve's fall-off with SoC has cut this inverter's battery's charge rate: the curve's ceiling at
+        this SoC as a fraction of its ceiling at the curve's peak, both for the battery's temperature.
 
-        expected_battery_rates() caps the written rate by the charge curve at this SoC and temperature; this caps it by
-        the same curve's peak at this temperature instead, so a cold battery's cap is kept but the taper as it fills is
-        not. The control-failure monitor compares the two to tell a charge deep in the SoC taper, where the curve is only
-        an estimate, from one a cold battery caps at every SoC (#6817).
+        Both ceilings are taken at the battery's rated rate, not the rate written, so the fraction depends on the curve
+        alone: a site writing less than the curve's peak (an inverter or fuse limit, a multi-inverter balance, low-power
+        charging) gets the same fraction as one writing the full rate. A cold battery capped at every SoC has the same
+        ceiling at this SoC as at the peak, so its fraction stays 1. The control-failure monitor uses it to tell a charge
+        deep in the SoC taper, where the curve is only an estimate, from one the curve does not cut (#6817).
 
         Args:
             inverter: the Inverter, with requested_charge_w as last written
 
         Returns:
-            The written charge rate capped by the curve's peak, or None where no rate was written
+            The fraction (0 to 1), or None where no charge rate was written or the curve allows nothing at its peak
         """
-        charge_w = inverter.requested_charge_w
-        if charge_w is None:
+        if inverter.requested_charge_w is None:
             return None
-        charge_curve = rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge)
+        rated = inverter.battery_rate_max_charge
+        charge_curve = rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=rated)
         # Every SoC at the curve's peak; the rated rate and absolute temperature cap that follow are kept as they are
         peak_curve = (max(charge_curve[:COLUMNS]),) * COLUMNS + tuple(charge_curve[COLUMNS:])
-        curve_w = MINUTE_WATT * get_charge_rate_curve(inverter.soc_kw, charge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_charge, peak_curve, 0)
-        return int(round(min(charge_w, curve_w)))
+        at_soc = get_charge_rate_curve(inverter.soc_kw, rated, inverter.soc_max, rated, charge_curve, 0)
+        at_peak = get_charge_rate_curve(inverter.soc_kw, rated, inverter.soc_max, rated, peak_curve, 0)
+        if at_peak <= 0:
+            return None
+        return at_soc / at_peak
 
     def observe_control_failures(self, now=None):
         """
@@ -728,8 +733,8 @@ class Execute:
             if inverter.id not in monitor.tracking or not getattr(inverter, "battery_power_valid", True):
                 continue
             charge_w, discharge_w = self.expected_battery_rates(inverter)
-            # The rate at the curve's peak as well as at this SoC, so a charge deep in the battery's SoC taper is judged on whether it charges at all (#6817)
-            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, untapered_charge_w=self.untapered_charge_rate(inverter))
+            # How far the curve has cut the charge rate at this SoC, so a charge deep in the battery's SoC taper is judged on whether it charges at all (#6817)
+            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, charge_taper_fraction=self.charge_taper_fraction(inverter))
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 
