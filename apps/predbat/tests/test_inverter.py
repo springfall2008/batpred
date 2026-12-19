@@ -7545,14 +7545,19 @@ def run_inverter_tests(my_predbat_dummy):
             "explicit_none": None,
             "unresolved": "{__predbat_missing_service_arg_regression__}",
         },
-        expected_result=[["funny", {
-            "boolean_false": False,
-            "integer_zero": 0,
-            "float_zero": 0.0,
-            "empty_string": "",
-            "empty_dict": {},
-            "boolean_true": True,
-        }]],
+        expected_result=[
+            [
+                "funny",
+                {
+                    "boolean_false": False,
+                    "integer_zero": 0,
+                    "float_zero": 0.0,
+                    "empty_string": "",
+                    "empty_dict": {},
+                    "boolean_true": True,
+                },
+            ]
+        ],
         clear=True,
         twice=False,
     )
