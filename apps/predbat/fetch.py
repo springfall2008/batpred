@@ -1793,6 +1793,11 @@ class Fetch:
             rate_gas, self.rate_gas_replicated = self.rate_replicate(rate_gas, is_import=False, is_gas=False)
             self.rate_gas = PackedRates.pack(rate_gas)
             self.rate_scan_gas(self.rate_gas, print=True)
+        elif self.rate_gas:
+            # The gas setting has gone since the last fetch (e.g. the Octopus gas agreement ended, GH#6493): drop the old rates
+            self.log("Gas rates are no longer configured, clearing them")
+            self.rate_gas = {}
+            self.rate_gas_min = self.rate_gas_max = self.rate_gas_average = self.rate_gas_min_minute = self.rate_gas_max_minute = 0
 
         # Carbon intensity data
         if self.carbon_enable and ("carbon_intensity" in self.args):
