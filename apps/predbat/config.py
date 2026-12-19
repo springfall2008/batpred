@@ -1001,6 +1001,12 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "octopus_intelligent_ignore_unplugged",
         "friendly_name": "Ignore Intelligent slots when car is unplugged",
         "description": "Ignores Intelligent Octopus charging slots when Predbat knows the car is not connected.",
