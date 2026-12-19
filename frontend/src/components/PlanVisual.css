@@ -629,7 +629,8 @@
 
 .plan-timeline-now span {
   position: absolute;
-  top: -17px;
+  /* Below the SOC chart, so it doesn't cover the time labels at the top */
+  bottom: -8px;
   left: 4px;
   padding: 0.05rem 0.22rem;
   border-radius: 3px;
