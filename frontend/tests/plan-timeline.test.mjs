@@ -117,6 +117,8 @@ test('timeline events total solar generation across their plan slots', () => {
   }, 30 * 60 * 1000)
 
   assert.equal(events[0].solarGeneration, 0.8)
+  // A plan from a Predbat that does not publish export_kwh hides the export summary rather than showing zero
+  assert.equal(events[0].exportedKwh, null)
 })
 
 test('export events total grid export, income and battery cycle cost per slot', () => {

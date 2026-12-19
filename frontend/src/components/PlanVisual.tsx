@@ -62,8 +62,8 @@ type TimelineEvent = {
 
   solarGeneration: number
 
-  // Grid export over the event and what it earns, in the major currency unit
-  exportedKwh: number
+  // Grid export over the event and what it earns, in the major currency unit; null when the plan has no export_kwh
+  exportedKwh: number | null
   exportIncome: number
   batteryCycleCost: number
 
@@ -502,7 +502,9 @@ function buildTimelineEvents(
     const solarGeneration = eventRows.reduce((total, row) => total + (row.pv_forecast ?? 0), 0)
 
     // Each slot's export is paid at that slot's rate; rates are in the minor unit
-    const exportedKwh = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+    const exportedKwh = eventRows.some((row) => row.export_kwh !== undefined)
+      ? eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+      : null
 
     const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
 
@@ -1118,14 +1120,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               </div>
             )}
 
-            {activeEvent.target !== null && (
-              <div>
-                <span>Target</span>
-
-                <strong>{activeEvent.target}%</strong>
-              </div>
-            )}
-
             <div>
               <span>Import</span>
 
@@ -1156,7 +1150,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               </div>
             )}
 
-            {(activeEvent.action === 'export' || activeEvent.action === 'freeze-export') && activeEvent.exportedKwh > 0 && (
+            {(activeEvent.action === 'export' || activeEvent.action === 'freeze-export') && activeEvent.exportedKwh !== null && (
               <>
                 <div>
                   <span>Exported</span>
