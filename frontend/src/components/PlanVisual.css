@@ -635,6 +635,7 @@
   /* Below the SOC chart, so it doesn't cover the time labels at the top */
   bottom: -8px;
   left: 0;
+  transform: translateX(-50%);
   padding: 0.05rem 0.22rem;
   border-radius: 3px;
   background: var(--color-text);
