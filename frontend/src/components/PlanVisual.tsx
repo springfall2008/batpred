@@ -508,10 +508,13 @@ function buildTimelineEvents(
 
     const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
 
-    // Wear only on battery energy that reached the grid: not discharge that fed the house, nor solar exported directly
-    const batteryDischarged = Math.max(0, -eventRows.reduce((total, row) => total + (row.soc_change ?? 0), 0))
+    // Wear only on battery energy that reached the grid, slot by slot: not discharge that fed the house, nor solar
+    // exported directly. A freeze export never sends the battery to the grid, so its drop all went to the house
+    const batteryExported = currentAction === 'freeze-export'
+      ? 0
+      : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
 
-    const batteryCycleCost = (Math.min(exportedKwh ?? 0, batteryDischarged) * (plan.metric_battery_cycle ?? 0)) / 100
+    const batteryCycleCost = (batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
 
     /*
      * Use the first reason as the event explanation.

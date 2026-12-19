@@ -155,6 +155,37 @@ test('export events total grid export, income and battery cycle cost per slot', 
   assert.ok(Math.abs(events[0].batteryCycleCost - 0.1535) < 1e-9)
 })
 
+test('freeze export events charge no battery cycle cost for battery energy that fed the house', () => {
+  const row = (time, export_kwh, soc_change) => ({
+    time,
+    state: 'FrzExp',
+    state_target: '60',
+    soc_percent: 60,
+    soc_change,
+    import_rate: 20,
+    export_rate: 15,
+    export_kwh,
+    pv_forecast: 1,
+    car_charging: 0,
+    carbon_change: 0,
+    reasons: []
+  })
+
+  const events = module.exports.buildTimelineEvents({
+    rows: [
+      row('2026-10-11T16:00:00+01:00', 0.8, 0),
+      row('2026-10-11T16:30:00+01:00', 0, -0.5)
+    ],
+    currency_symbols: ['£', 'p'],
+    reason_templates: {},
+    metric_battery_cycle: 5
+  }, 30 * 60 * 1000)
+
+  assert.equal(events[0].action, 'freeze-export')
+  assert.ok(Math.abs(events[0].exportedKwh - 0.8) < 1e-9)
+  assert.equal(events[0].batteryCycleCost, 0)
+})
+
 test('timeline identifies a demand row held for a charging car', () => {
   const row = (time, reasons = []) => ({
     time,
