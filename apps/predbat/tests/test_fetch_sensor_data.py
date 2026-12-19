@@ -534,6 +534,12 @@ def _test_gas_and_carbon(my_predbat):
     failed = _check(failed, watched["rate_gas"] and watched["rate_gas"].get(0) == 7.0, "the gas rate should reach minute 0, got {!r}".format(watched["rate_gas"].get(0) if watched["rate_gas"] else None))
     ha.dummy_items.pop("sensor.octopus_gas", None)
 
+    # Gas no longer configured (e.g. the Octopus gas agreement ended, GH#6493): the old rates are dropped, not kept
+    stale_gas = {"rate_gas": {0: 9.9, 30: 9.9}, "rate_gas_min": 9.9, "rate_gas_max": 9.9, "rate_gas_average": 9.9}
+    _replans, watched = _run_fetch(my_predbat, args=load_args, save=False, patches=stale_gas, watch=("rate_gas", "rate_gas_max", "rate_gas_average"))
+    failed = _check(failed, watched["rate_gas"] == {}, "gas rates should be cleared once gas is no longer configured, got {!r}".format(watched["rate_gas"]))
+    failed = _check(failed, watched["rate_gas_max"] == 0 and watched["rate_gas_average"] == 0, "gas rate stats should be cleared, got max {!r} average {!r}".format(watched["rate_gas_max"], watched["rate_gas_average"]))
+
     # Carbon intensity: with carbon enabled and the entity configured, the forecast is read
     ha.dummy_items["sensor.carbon_forecast"] = {"state": "on", "forecast": [{"intensity": 150.0, "from": _iso(my_predbat, hours=12), "to": _iso(my_predbat, hours=13)}, {"intensity": 250.0, "from": _iso(my_predbat, hours=13), "to": _iso(my_predbat, hours=14)}]}
     _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True}, watch=("carbon_intensity",))

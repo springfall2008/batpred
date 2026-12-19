@@ -1001,6 +1001,12 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "octopus_intelligent_ignore_unplugged",
         "friendly_name": "Ignore Intelligent slots when car is unplugged",
         "description": "Ignores Intelligent Octopus charging slots when Predbat knows the car is not connected.",
@@ -3190,6 +3196,10 @@ APPS_SCHEMA = {
         "sensor_type": "float",
         "transient_ok": True,
         "description": "Home Assistant energy entity for each EV charger, used for today's charging total on Overview.",
+    },
+    "load_exclude_energy": {
+        "type": "dict",
+        "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
     "car_charging_status": {
