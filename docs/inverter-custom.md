@@ -387,6 +387,7 @@ The value must be a number of minutes that divides an hour evenly: 1, 2, 3, 4, 5
 
 Predbat rounds the start of a window up and its end down onto that step, so the inverter never charges or exports outside the planned window: an export planned for 20:55 - 21:31 is written as 21:00 - 21:30. The planned target SoC is not changed.
 A window that does not contain a whole step starting on that grid is written with the same start and end time and with scheduled charge or export turned off, so it does not run although the plan still shows it.
+For such an export Predbat also does not start an immediate export (for example a **discharge_start_service**): the inverter stays in Demand mode until the next window it can write.
 Length alone does not decide this: with a 30-minute step a 45-minute charge planned for 02:05 - 02:50 holds no whole 30-minute step from :00 or :30, so it is written as 02:30 - 02:30. With a 15-minute step the 5 and 10 minute export windows Predbat often plans never run.
 To stop Predbat planning those short exports in the first place, set **min_export_minutes** (above) in the same `inverter` block, for example to 15. That does not prevent every collapse: a 20-minute export from 20:50 to 21:10 still holds no whole 15-minute step from :00, :15, :30 or :45.
 Predbat logs a warning, once per window, when this happens. The step is applied only when the times are written, so the plan itself does not know about it.

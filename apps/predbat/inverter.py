@@ -527,6 +527,18 @@ class Inverter(BatteryCurve):
         self.time_snap_warned.pop(key, None)
         return value
 
+    def export_window_collapses(self, start_time, end_time):
+        """Return True when discharge_time_snap leaves no whole step in this export window once the clock skew is added, so adjust_force_export() writes it as no export (GH#4947)."""
+        step = self.inv_discharge_time_snap
+        if step <= 1 or start_time is None or end_time is None:
+            return False
+        start_time = start_time + timedelta(minutes=self.base.inverter_clock_skew_discharge_start)
+        end_time = end_time + timedelta(minutes=self.base.inverter_clock_skew_discharge_end)
+        if start_time == end_time:
+            return False
+        new_start, new_end = snap_window_times(start_time, end_time, step)
+        return new_start is not None and new_start == new_end
+
     def snap_window(self, kind, start_time, end_time):
         """
         Snap a charge or export window onto the minute step the inverter accepts its times on (GH#4947).

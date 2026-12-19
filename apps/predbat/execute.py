@@ -1274,7 +1274,13 @@ class Execute:
                         if safe_rate < export_rate:
                             export_cap = inverter.limit_export_rate(safe_rate)
                             self.log("Inverter {} export reduced from {}W to {}W near the target SoC".format(inverter.id, dp0(export_rate), export_cap))
-                    if target_export and export_cap != 0:
+                    # A window discharge_time_snap collapses is written as no export, so do not start an immediate export for it
+                    # either: that would put a discharge_start_service inverter into forced export with no window (GH#4947)
+                    window_collapses = getattr(inverter, "export_window_collapses", None)
+                    export_collapsed = target_export and export_cap != 0 and window_collapses is not None and window_collapses(discharge_start_time, discharge_end_time)
+                    if export_collapsed:
+                        self.log("Inverter {} export window {} - {} holds no whole step the inverter accepts, so it stays in Demand rather than exporting".format(inverter.id, discharge_start_time, discharge_end_time))
+                    if target_export and export_cap != 0 and not export_collapsed:
                         discharge_rate = min(export_rate, export_cap) if export_cap is not None else export_rate
                         rate_owner = "export"
                         if export_cap is None:
@@ -1334,7 +1340,8 @@ class Execute:
                                 target = export_target_percent_or_zero(self.export_limits_best[0])
                             status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, inverter.soc_percent)))  # append multi-inverter target SoC's together
                             self.isExporting_Target = inverter.soc_percent
-                            self.log("Export Hold (Demand mode) as export is now at/below target or freeze only is set - current SoC {}kWh and target {}kWh".format(self.soc_kw, discharge_soc))
+                            if not export_collapsed:
+                                self.log("Export Hold (Demand mode) as export is now at/below target or freeze only is set - current SoC {}kWh and target {}kWh".format(self.soc_kw, discharge_soc))
                 else:
                     if (self.minutes_now < minutes_end) and ((minutes_start - self.minutes_now) <= self.set_window_minutes) and (export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET):
                         # We can't schedule freeze export only full export

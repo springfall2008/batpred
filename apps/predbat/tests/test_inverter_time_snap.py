@@ -260,6 +260,53 @@ def test_snap_collapse_warns_once(my_predbat):
     return failed
 
 
+def test_snap_export_collapse_check(my_predbat):
+    """
+    export_window_collapses() agrees with the collapse adjust_force_export() applies, clock skew included, so execute_plan()
+    can skip the immediate export for a window written as no export (GH#4947).
+    """
+    failed = False
+    print("Test: inverter_time_snap export collapse check")
+    midnight = my_predbat.midnight_utc
+    saved_skews = (my_predbat.inverter_clock_skew_discharge_start, my_predbat.inverter_clock_skew_discharge_end)
+    cases = [
+        # (step, skew start, skew end, start minute, end minute, collapses)
+        (15, 0, 0, 21 * 60, 21 * 60 + 10, True),
+        (15, 0, 0, 20 * 60 + 50, 21 * 60 + 1, True),
+        (15, 0, 0, 20 * 60 + 55, 21 * 60 + 31, False),
+        (15, 0, 0, 20 * 60 + 58, 21 * 60 + 13, True),
+        # The skew moves the window onto the grid the inverter's clock uses: 21:00-21:15 there
+        (15, 2, 2, 20 * 60 + 58, 21 * 60 + 13, False),
+        # An empty planned window is not a collapse the step caused
+        (15, 0, 0, 21 * 60, 21 * 60, False),
+        (1, 0, 0, 21 * 60, 21 * 60 + 10, False),
+    ]
+    try:
+        for step, skew_start, skew_end, start_minute, end_minute, expected in cases:
+            my_predbat.inverter_clock_skew_discharge_start = skew_start
+            my_predbat.inverter_clock_skew_discharge_end = skew_end
+            inv = make_snap_inverter(my_predbat, {"discharge_time_snap": step} if step > 1 else {})
+            lines = []
+            inv.log = lambda message, *args, **kwargs: lines.append(message)
+            start = midnight + timedelta(minutes=start_minute)
+            end = midnight + timedelta(minutes=end_minute)
+            got = inv.export_window_collapses(start, end)
+            if got != expected:
+                print("ERROR: inverter_time_snap: export_window_collapses({}, {}) step {} skew {}/{} should be {}, got {}".format(start, end, step, skew_start, skew_end, expected, got))
+                failed = True
+            inv.adjust_force_export(True, start, end)
+            turned_off = any("export window collapsed" in line for line in lines)
+            if turned_off != expected:
+                print("ERROR: inverter_time_snap: adjust_force_export({}, {}) step {} skew {}/{} turned export off {}, export_window_collapses() said {}".format(start, end, step, skew_start, skew_end, turned_off, got))
+                failed = True
+        if inv.export_window_collapses(None, None):
+            print("ERROR: inverter_time_snap: export_window_collapses() with no times should be False")
+            failed = True
+    finally:
+        my_predbat.inverter_clock_skew_discharge_start, my_predbat.inverter_clock_skew_discharge_end = saved_skews
+    return failed
+
+
 def test_snap_control_monitor():
     """
     The control-failure monitor judges the window as written, not as planned: with a 15-minute step a charge planned
@@ -430,6 +477,7 @@ def run_inverter_time_snap_tests(my_predbat_dummy):
         my_predbat = make_predbat()
         failed |= test_snap_writes(my_predbat)
         failed |= test_snap_collapse_warns_once(my_predbat)
+        failed |= test_snap_export_collapse_check(my_predbat)
         failed |= test_snap_validation(my_predbat)
     finally:
         # The custom type is written into the module-level INVERTER_DEF, so take it out again
