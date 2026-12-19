@@ -55,6 +55,17 @@ class FindCheckboxTests(unittest.TestCase):
         body = "- [x] I ran the tests\n" + terms.CHECKBOX_LINE
         self.assertIs(terms.find_checkbox(body), False)
 
+    def test_ticked_note_about_clause_8_does_not_count(self):
+        """A ticked item that mentions clause 8 without the consent statement does not accept the terms."""
+        for note in ("- [x] I have read clause 8 of the Predbat licence", "- [x] Updated the docs for clause 8 of the Predbat licence"):
+            with self.subTest(note=note):
+                self.assertIs(terms.find_checkbox(note + "\n" + terms.CHECKBOX_LINE), False)
+                self.assertIsNone(terms.find_checkbox(note))
+
+    def test_spacing_and_case_do_not_matter(self):
+        """A box whose line was re-wrapped or re-cased still counts."""
+        self.assertTrue(terms.find_checkbox(TICKED.replace(" this contribution", "  This   contribution")))
+
     def test_box_in_html_comment_does_not_count(self):
         """A ticked box hidden in an HTML comment is ignored."""
         self.assertIsNone(terms.find_checkbox("<!--\n" + TICKED + "\n-->\nSome description"))
@@ -202,6 +213,133 @@ class WorkflowTests(unittest.TestCase):
     def test_least_privilege(self):
         """The token can write statuses and nothing else."""
         self.assertEqual(self.workflow["permissions"], {"contents": "read", "pull-requests": "read", "statuses": "write"})
+
+
+# Stands in for `gh api` in the workflow's script: serves the PR from $FAKE_STATE, records status posts,
+# and fails the next N status posts when told to, standing in for an API error
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+
+path = os.environ["FAKE_STATE"]
+st = json.load(open(path))
+args = sys.argv[2:]
+endpoint, fields = args[0], {}
+for i, a in enumerate(args):
+    if a in ("-f", "-F"):
+        key, _, value = args[i + 1].partition("=")
+        fields[key] = value
+st["calls"].append(endpoint)
+if endpoint == "repos/" + os.environ["GH_REPO"] + "/pulls/" + os.environ["PR_NUMBER"]:
+    print(json.dumps(st["pr"]))
+elif endpoint.startswith("repos/" + os.environ["GH_REPO"] + "/statuses/"):
+    if st["fail_status"] > 0:
+        st["fail_status"] -= 1
+        json.dump(st, open(path, "w"))
+        sys.exit("fake gh: HTTP 502")
+    if len(fields.get("description", "")) > 140:
+        sys.exit("fake gh: HTTP 422 description is too long")
+    st["statuses"].append(dict(fields, sha=endpoint.rsplit("/", 1)[1]))
+    print("{}")
+else:
+    sys.exit("fake gh: unhandled " + endpoint)
+json.dump(st, open(path, "w"))
+"""
+
+
+class WorkflowScriptTests(unittest.TestCase):
+    """Run the workflow's shell script exactly as written, under bash, against a fake gh.
+
+    The workflow only ever runs from main, so it cannot be tried on a PR before merging; these
+    tests are the pre-merge check that it reads the PR and records the status on the head commit.
+    Needs bash and jq on PATH, as the GitHub runner has.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        """Extract the script from the workflow and write the fake gh and a no-op sleep."""
+        workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.script = workflow["jobs"]["evaluate"]["steps"][-1]["run"]
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.bin_dir = Path(cls.tmp.name) / "bin"
+        cls.bin_dir.mkdir()
+        (cls.bin_dir / "gh").write_text(FAKE_GH)
+        (cls.bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+        for tool in ("gh", "sleep"):
+            (cls.bin_dir / tool).chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the temporary directory."""
+        cls.tmp.cleanup()
+
+    def run_workflow(self, pull, fail_status=0):
+        """Run the script once for `pull` and return the fake GitHub's state and the script's output."""
+        runner_temp = Path(self.tmp.name) / "runner"
+        runner_temp.mkdir(exist_ok=True)
+        path = Path(self.tmp.name) / "state.json"
+        path.write_text(json.dumps({"pr": pull, "statuses": [], "calls": [], "fail_status": fail_status}))
+        env = dict(
+            os.environ,
+            PATH=f"{self.bin_dir}:{os.environ['PATH']}",
+            FAKE_STATE=str(path),
+            RUNNER_TEMP=str(runner_temp),
+            GITHUB_REPOSITORY_OWNER=OWNER,
+            GH_REPO=f"{OWNER}/batpred",
+            PR_NUMBER="7",
+            TERMS_URL="https://github.com/springfall2008/batpred/blob/main/License.md",
+        )
+        # The runner's default shell for a run step is bash -e, run from the checkout's root
+        result = subprocess.run(["bash", "-e", "-c", self.script], cwd=REPO, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = json.loads(path.read_text())
+        state["output"] = result.stdout
+        return state
+
+    def only_status(self, state):
+        """Return the one status the run recorded, checking it is the contribution-terms status on the head commit."""
+        self.assertEqual(len(state["statuses"]), 1, state)
+        status = state["statuses"][0]
+        self.assertEqual(status["sha"], state["pr"]["head"]["sha"])
+        self.assertEqual(status["context"], "contribution-terms")
+        return status
+
+    def test_ticked_box_records_success_on_the_head_commit(self):
+        """A ticked box records a success contribution-terms status on the PR's head commit."""
+        state = self.run_workflow(pr(TICKED))
+        self.assertIn(f"repos/{OWNER}/batpred/pulls/7", state["calls"])
+        status = self.only_status(state)
+        self.assertEqual(status["sha"], "abc123")
+        self.assertEqual(status["context"], "contribution-terms")
+        self.assertEqual(status["state"], "success")
+        self.assertEqual(status["target_url"], "https://github.com/springfall2008/batpred/blob/main/License.md")
+
+    def test_unticked_box_records_pending(self):
+        """An unticked box records a pending status telling the contributor to tick it."""
+        status = self.only_status(self.run_workflow(pr(terms.CHECKBOX_LINE)))
+        self.assertEqual(status["state"], "pending")
+        self.assertIn("Tick", status["description"])
+
+    def test_owner_records_success(self):
+        """A PR opened by the owner records success with no box."""
+        self.assertEqual(self.only_status(self.run_workflow(pr("No box", login=OWNER)))["state"], "success")
+
+    def test_failed_status_post_is_retried(self):
+        """A status post that fails once is retried and recorded."""
+        self.assertEqual(self.only_status(self.run_workflow(pr(TICKED), fail_status=1))["state"], "success")
+
+    def test_status_post_failing_twice_warns_without_failing(self):
+        """A status post that fails twice leaves a warning and does not fail the job."""
+        state = self.run_workflow(pr(TICKED), fail_status=2)
+        self.assertEqual(state["statuses"], [])
+        self.assertIn("::warning::", state["output"])
+
+    def test_shell_syntax_in_the_description_is_not_run(self):
+        """A description full of shell syntax is never executed by the workflow's shell."""
+        marker = Path(self.tmp.name) / "pwned"
+        body = f'$(touch {marker}) `touch {marker}` "; touch {marker} #\n' + TICKED
+        status = self.only_status(self.run_workflow(pr(body)))
+        self.assertEqual(status["state"], "success")
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

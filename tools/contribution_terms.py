@@ -17,9 +17,10 @@ import json
 import re
 import sys
 
-# The words that identify the contribution terms checkbox. The PR template and
-# docs/developing.md carry the full line; only this part has to match
-TERMS_PHRASE = "clause 8 of the Predbat licence"
+# The words that identify the contribution terms checkbox: the consent statement itself, so a
+# ticked note that only mentions clause 8 does not count. The PR template and docs/developing.md
+# carry the full line; only this part has to match, ignoring case and spacing
+TERMS_PHRASE = "I agree that this contribution is made under clause 8 of the Predbat licence"
 
 # The full checkbox line, as the PR template has it, for a PR opened without the template
 CHECKBOX_LINE = "- [ ] I agree that this contribution is made under clause 8 of the Predbat licence (License.md), and that it is my own work or I have the right to submit it."
@@ -30,6 +31,11 @@ MAX_DESCRIPTION = 140
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # A Markdown task list item: "- [x] text" or "* [X] text", optionally indented
 TASK_ITEM = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*)$")
+
+
+def normalise(text):
+    """Return `text` in lower case with runs of whitespace collapsed to one space."""
+    return " ".join(text.lower().split())
 
 
 def find_checkbox(body):
@@ -43,7 +49,7 @@ def find_checkbox(body):
     found = None
     for line in HTML_COMMENT.sub("", body).splitlines():
         match = TASK_ITEM.match(line)
-        if not match or TERMS_PHRASE.lower() not in match.group(2).lower():
+        if not match or normalise(TERMS_PHRASE) not in normalise(match.group(2)):
             continue
         if match.group(1) in "xX":
             return True

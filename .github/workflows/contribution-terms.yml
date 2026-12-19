@@ -18,6 +18,11 @@ name: contribution terms
 # pull_request_target so fork PRs get a token that can write the status. The checkout is main's copy of
 # the script, never the PR's code, and the PR description is untrusted input that only the script reads,
 # from a file - it never passes through the shell.
+#
+# GitHub only runs pull_request_target workflows on this repo that are on the include list of the repo's
+# Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
+# Policies); an unlisted one ends in startup_failure and records nothing. Add this file to that list
+# before main's ruleset requires contribution-terms, or every PR waits for a status that never comes.
 on:
   pull_request_target:
     types:
