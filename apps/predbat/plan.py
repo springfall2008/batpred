@@ -20,6 +20,7 @@ call to the C++ prediction kernel, which is where the threading now lives.
 
 from datetime import datetime, timedelta, timezone
 from const import (
+    CAR_CHARGING_NOW_POWER_W,
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
     DYNAMIC_LOAD_CAR_CONFIRM_MINUTES,
@@ -248,9 +249,24 @@ class Plan:
         self.dashboard_item(
             self.prefix + ".load_energy_last_period",
             state=dp3(self.load_last_period),
-            attributes={"friendly_name": "Last period load", "state_class": "measurement", "unit_of_measurement": "kW", "icon": "mdi:home-lightning-bolt", "status": self.load_last_status},
+            attributes={
+                "friendly_name": "Last period load",
+                "state_class": "measurement",
+                "unit_of_measurement": "kW",
+                "icon": "mdi:home-lightning-bolt",
+                "status": self.load_last_status,
+                "excluded": dp3(self.load_last_period_excluded),
+            },
         )
-        self.log("Dynamic load last period {:.2f}kW, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(self.load_last_period, self.load_last_status, threshold_battery, dp1(threshold_car)))
+        self.log(
+            "Dynamic load last period {:.2f}kW{}, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(
+                self.load_last_period,
+                " (of which {:.2f}kW is load_exclude_energy)".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "",
+                self.load_last_status,
+                threshold_battery,
+                dp1(threshold_car),
+            )
+        )
 
         self.dynamic_load_baseline = {}
 
@@ -260,7 +276,8 @@ class Plan:
         # incrementing kWh series, so sum its per-minute increments over the same period as
         # load_last_period. If the sensor has no current increment, retain the planned-slot fallback
         # below for a charger whose energy sensor is lagging.
-        load_last_period_energy = self.load_last_period / 60 * PREDICT_STEP
+        # The forecast leaves the load_exclude_energy loads out, so the baseline does too
+        load_last_period_energy = (self.load_last_period - self.load_last_period_excluded) / 60 * PREDICT_STEP
         # Planned car energy is also an upper-bound estimate for a sensor that has not caught up
         # yet. Calculate it over the same trailing period as load_last_period, including partial
         # slot overlaps, then convert the per-minute kW values to kWh.
@@ -384,17 +401,38 @@ class Plan:
 
         previous is the last status, from dynamic_load(): an unconfirmed reading leaves a "low" or "baseline"
         status as it was, so a counter step is not a status change and does not force a re-plan.
+
+        The "high" test leaves out the load_exclude_energy loads: a high status sets a floor on a forecast that leaves
+        them out. The live reading that confirms it is only a check against a counter step, and is an instant, not
+        a 5-minute average like the excluded share, so it is compared as measured. The "low" test, which the car
+        check reads, keeps the measured load (see Fetch.load_last_period_exclude()).
         """
         threshold_battery = self.battery_rate_max_discharge * MINUTE_WATT / 1000
-        if self.load_last_period >= threshold_battery:
+        load_for_forecast = self.load_last_period - self.load_last_period_excluded
+        if load_for_forecast >= threshold_battery:
             _, live_load = self.dynamic_load_car_live_load()
             if live_load is not None and live_load < threshold_battery * 0.9:
-                self.log("Dynamic load last period {:.2f}kW is high but live load {:.2f}kW does not confirm it".format(self.load_last_period, live_load))
+                self.log("Dynamic load last period {:.2f}kW{} is high but live load {:.2f}kW does not confirm it".format(load_for_forecast, " (less load_exclude_energy)" if self.load_last_period_excluded > 0 else "", live_load))
                 return previous if previous in ("low", "baseline") else "baseline"
             return "high"
         if (self.load_last_period < (threshold_battery * 0.9)) and (self.load_last_period < self.dynamic_load_car_low_kw()):
             return "low"
         return "baseline"
+
+    def dynamic_load_car_confirm_charging(self):
+        """
+        Whether the load over the last PREDICT_STEP confirms a car is charging (#6769).
+
+        With car_charging_energy set, that is the car energy alone: the house load also holds a cooker, a hot tub or
+        a heat pump, none of which is a car charging. As the car's own reading, it needs only the car_charging_now
+        power (CAR_CHARGING_NOW_POWER_W), not car_charging_threshold, which is set to tell a car from house load and
+        is above what some cars draw. Without it the house load stands in at car_charging_threshold, less the
+        load_exclude_energy loads the user has said are not a car.
+        """
+        if self.car_charging_energy:
+            car_kw = sum(self.get_from_incrementing(self.car_charging_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+            return car_kw >= CAR_CHARGING_NOW_POWER_W / 1000
+        return self.load_last_period - self.load_last_period_excluded >= self.car_charging_threshold_kw()
 
     def dynamic_load_car_low_kw(self):
         """
@@ -922,9 +960,11 @@ class Plan:
                 # hot tub also gives; keeping the cheap rate needs load at the car's own charging rate.
                 # A charge seen to start in this half hour is not one that stopped before it, so that confirms
                 # in the first minutes too - otherwise a dispatch over by then could never confirm (GH#6354)
+                # Only car load confirms (#6769): with car_charging_energy set, its own energy is all that is looked
+                # at; without it, the house load less the loads the user has named as not a car (load_exclude_energy)
                 if car_n in self.dynamic_load_car_sensors or self.dynamic_load_any_car_charging_now():
                     seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES or self.dynamic_load_car_fresh_start(minute, dispatch_end) else None
-                elif self.load_last_period >= self.car_charging_threshold_kw():
+                elif self.dynamic_load_car_confirm_charging():
                     seen_minute = self.minutes_now - 1
                 else:
                     seen_minute = None

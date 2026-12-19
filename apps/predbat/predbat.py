@@ -656,6 +656,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_threshold = 99
         self.car_charging_energy = {}
         self.car_charging_energy_warned = False
+        # The last car_charging_energy_check() message logged, so it is logged again only when it changes
+        self.car_charging_energy_check_logged = None
+        # Other loads (load_exclude_energy) taken out of the load history, summed; load_exclude_subtract is
+        # turned off where the real load is wanted, as car_charging_hold and iboost_energy_subtract are
+        self.load_exclude_energy = {}
+        self.load_exclude_subtract = True
+        self.load_exclude_warned = set()
+        self.load_last_period_excluded = 0
         # The record of the time no car charged in (octopus_cap_record()), as last saved, and its latest reading
         self.octopus_cap_runs = []
         self.octopus_cap_saved = None
@@ -2612,6 +2620,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # copy of apps.yaml can never carry a real secret regardless of how it's later dumped.
         self.args_from_apps_yaml = mask_secret_args(self.args)
         self.apps_yaml_override_warned = set()  # {arg} already warned about via set_arg_auto()
+        self.apps_yaml_overridden = set()  # {arg} whose apps.yaml value auto-discovery has replaced
         self.update_time(print=False)
         self.started_time = self.now_utc_real
         self.reset()
