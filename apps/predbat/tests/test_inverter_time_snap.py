@@ -271,8 +271,8 @@ def test_snap_control_monitor():
     planned_start = 20 * 60 + 50
     planned_end = 22 * 60 + 10
 
-    def record(step, mode=MODE_CHARGING, start=planned_start, end=planned_end, now_minutes=planned_start, skew_start=0, skew_end=0):
-        """Record one expectation for a stub inverter with the given step and clock skews and return the monitor and the stub."""
+    def record(step, mode=MODE_CHARGING, start=planned_start, end=planned_end, now_minutes=planned_start, skew_start=0, skew_end=0, write_end=None, target=100):
+        """Record one expectation for a stub inverter with the given step, clock skews, written end and target and return the monitor and the stub."""
         inverter = SimpleNamespace(id=0, in_calibration=False, inv_reading_interval_s=None, inv_charge_time_snap=step, inv_discharge_time_snap=step)
         execute = SimpleNamespace(
             control_monitor=ControlMonitor(),
@@ -285,7 +285,8 @@ def test_snap_control_monitor():
             inverter_clock_skew_discharge_end=skew_end,
         )
         now = (midnight + timedelta(minutes=now_minutes)).timestamp()
-        Execute.record_control_expectations(execute, {0: mode}, {0: (mode, start, end, 100)}, now=now)
+        slot = (mode, start, end, target) if write_end is None else (mode, start, end, target, write_end)
+        Execute.record_control_expectations(execute, {0: mode}, {0: slot}, now=now)
         return execute.control_monitor, now
 
     def stamp(minutes):
@@ -348,8 +349,32 @@ def test_snap_control_monitor():
         print("ERROR: inverter_time_snap monitor: a collapsed window with skews should stay empty, got {}".format(track))
         failed = True
 
+    # An export's write path is handed the plan end plus a 1-minute margin, and it is that end the step snaps: a plan end of
+    # 21:14 is written 21:15 at step 15, so the monitor judges to the plan's 21:14, not to 21:00 (a whole step early)
+    monitor, now = record(15, mode=MODE_EXPORTING, start=20 * 60 + 30, end=21 * 60 + 14, now_minutes=20 * 60 + 30, write_end=21 * 60 + 15, target=20)
+    track = monitor.tracking[0]
+    if (track["slot_start"], track["deadline"]) != (stamp(20 * 60 + 30), stamp(21 * 60 + 14)):
+        print("ERROR: inverter_time_snap monitor: an export written to 21:15 should be judged to the plan end 21:14, got {} - {}".format(track["slot_start"], track["deadline"]))
+        failed = True
+    # The battery stops exporting at 21:02, above its 20% target and inside the written window: that is a failure
+    for minute in range(21 * 60 + 2, 21 * 60 + 14):
+        monitor.observe(0, 0, 50, None, 3000, stamp(minute))
+    if monitor.total != 1:
+        print("ERROR: inverter_time_snap monitor: an idle battery after 21:00 inside the written export should fail once, total {}".format(monitor.total))
+        failed = True
+    # With no margin (the window cannot span midnight, or it runs into a charge) a 21:14 end is written 21:00, and judged so
+    monitor, now = record(15, mode=MODE_EXPORTING, start=20 * 60 + 30, end=21 * 60 + 14, now_minutes=20 * 60 + 30, write_end=21 * 60 + 14)
+    if monitor.tracking[0]["deadline"] != stamp(21 * 60):
+        print("ERROR: inverter_time_snap monitor: an export written to 21:14 should be judged to 21:00, got {}".format(monitor.tracking[0]["deadline"]))
+        failed = True
+    # With no step the margin does not stretch the judged window past the plan end
+    monitor, now = record(1, mode=MODE_EXPORTING, start=20 * 60 + 30, end=21 * 60 + 14, now_minutes=20 * 60 + 30, write_end=21 * 60 + 15)
+    if (monitor.tracking[0]["slot_start"], monitor.tracking[0]["deadline"]) != (stamp(20 * 60 + 30), stamp(21 * 60 + 14)):
+        print("ERROR: inverter_time_snap monitor: with no step the export should be judged on the plan 20:30 - 21:14, got {}".format(monitor.tracking[0]))
+        failed = True
+
     # A collapsed export window is never judged
-    monitor, now = record(15, mode=MODE_EXPORTING, start=21 * 60, end=21 * 60 + 10, now_minutes=21 * 60)
+    monitor, now = record(15, mode=MODE_EXPORTING, start=21 * 60, end=21 * 60 + 10, now_minutes=21 * 60, write_end=21 * 60 + 11)
     for minute in range(21 * 60, 21 * 60 + 10):
         monitor.observe(0, 0, 50, None, 3000, stamp(minute))
     if monitor.total:

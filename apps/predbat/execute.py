@@ -634,7 +634,8 @@ class Execute:
 
         Args:
             status_per_inverter (dict): inverter id -> final core status from execute_plan()
-            monitor_slots (dict): inverter id -> (mode, slot start minutes, slot end minutes, target percent)
+            monitor_slots (dict): inverter id -> (mode, slot start minutes, slot end minutes, target percent[, written end minutes]),
+                the optional last item being the end handed to the write path when it differs from the plan's (an export's extra minute)
             now (float): epoch seconds, defaults to time.time()
         """
         # getattr: partial Execute stubs in the tests never create a monitor
@@ -651,9 +652,11 @@ class Execute:
             if slot is None or slot[0] != status_per_inverter.get(inverter.id):
                 monitor.clear_expectation(inverter.id)
                 continue
-            mode, start_minutes, end_minutes, target_percent = slot
+            mode, start_minutes, end_minutes, target_percent = slot[:4]
+            write_end_minutes = slot[4] if len(slot) > 4 else end_minutes
             planned_start = self.midnight_utc + timedelta(minutes=start_minutes)
             planned_end = self.midnight_utc + timedelta(minutes=end_minutes)
+            write_end = self.midnight_utc + timedelta(minutes=write_end_minutes)
             # Judge the window the inverter was actually written, which charge_time_snap / discharge_time_snap can start later and
             # end earlier than planned (GH#4947). Freeze exporting writes no window. getattr: the test fleet's inverter stubs lack the steps
             step = 1
@@ -665,11 +668,13 @@ class Execute:
                 step = getattr(inverter, "inv_discharge_time_snap", 1)
                 skew_start, skew_end = self.inverter_clock_skew_discharge_start, self.inverter_clock_skew_discharge_end
             # The write path snaps after adding the clock skew, so the grid is on the inverter's clock: snap the skewed times the same
-            # way, then take the skew back off to get the window in Predbat's time. With no step this is the planned window unchanged
-            snapped_start, snapped_end = snap_window_times(planned_start + timedelta(minutes=skew_start), planned_end + timedelta(minutes=skew_end), step)
+            # way, then take the skew back off to get the window in Predbat's time. The end snapped is the one the write path was
+            # handed (an export's carries a 1-minute margin, so a plan end of 21:14 is written 21:15 at step 15, not 21:00), but the
+            # deadline never runs past the plan's own end. With no step this is the planned window unchanged
+            snapped_start, snapped_end = snap_window_times(planned_start + timedelta(minutes=skew_start), write_end + timedelta(minutes=skew_end), step)
             written_start = snapped_start - timedelta(minutes=skew_start)
             # A window the step collapsed is written start == end and never runs, so it stays empty here whatever the skews
-            written_end = written_start if snapped_start == snapped_end else snapped_end - timedelta(minutes=skew_end)
+            written_end = written_start if snapped_start == snapped_end else max(written_start, min(snapped_end - timedelta(minutes=skew_end), planned_end))
             slot_start = written_start.timestamp()
             slot_end = written_end.timestamp()
             # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
@@ -1291,7 +1296,7 @@ class Execute:
                         # adjust_reserve() clamps to each inverter's own minimum, so an inverter with
                         # a higher reserve rightly stops above the fleet target - judge it at its own
                         monitor_target = max(calc_percent_limit(discharge_soc, self.soc_max), inverter.reserve_percent or 0)
-                        monitor_slots[inverter.id] = (MODE_EXPORTING, window["start"], window["end"], monitor_target)
+                        monitor_slots[inverter.id] = (MODE_EXPORTING, window["start"], window["end"], monitor_target, minutes_end + export_adjust)
                         status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, int(target))))  # append multi-inverter target SoC's together
                         # Immediate export mode
                     else:
