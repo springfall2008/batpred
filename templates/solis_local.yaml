@@ -41,7 +41,7 @@ pred_bat:
   inverter_type: "solis_rc"
 
   inverter:
-    name: "SolisRC"
+    name: "SolisDispatch"
 
     has_rest_api: false
     has_mqtt_api: false
@@ -63,9 +63,15 @@ pred_bat:
 
     has_timed_pause: false
 
-    support_charge_freeze: false
-    support_discharge_freeze: false
-    support_feedin_first: false
+    # Defaults for Remote Dispatch Function Map 2/3.
+    # With Function Map 1, disable discharge freeze and feed-in first:
+    #   support_discharge_freeze: false
+    #   support_feedin_first: false
+    # Battery hold also works on V01, but blocks PV charging as well as
+    # discharging. Disable charge freeze if that behaviour is unsuitable.
+    support_charge_freeze: true
+    support_discharge_freeze: true
+    support_feedin_first: true
 
     has_ge_inverter_mode: false
     has_ge_eco_toggle: false
@@ -94,24 +100,33 @@ pred_bat:
   battery_power: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_battery_power)'
   soc_percent: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_battery_soc)'
 
-  # ---- RC power control ----
-  charge_rate:
-    - 're:(number\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_battery_charge_power)'
+  # ---- Solis Remote Dispatch via Pho3niX90 / solis_modbus ----
+  # Function Map 1 supports charge, discharge and battery hold;
+  # feed_in_priority requires Function Map 2 or later.
+  # Set normal inverter storage mode to Self-Use, and do not run RC Force
+  # Charge/Discharge in parallel with these services.
+  # Active commands repeat each Predbat run to refresh the 10-minute failsafe.
+  # Do not repeat stops; a later stop could cancel an active command.
+  # Power is passed through {power}, not separate RC rate registers.
 
-  discharge_rate:
-    - 're:(number\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_battery_discharge_power)'
-
-  # ---- RC operating mode ----
   charge_start_service:
-    - service: select.select_option
-      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
-      option: "Solis RC Force Battery Charge"
+    - service: solis_modbus.solis_dispatch
+      mode: battery_charge
+      power_watts: "{power}"
+      soc_max: "{target_soc}"
+      allow_grid_charge: true
+      failsafe_minutes: 10
+      repeat: true
+
+  # Strict hold: prevents charging from surplus PV as well as discharging.
+  charge_freeze_service:
+    - service: solis_modbus.solis_dispatch
+      mode: battery_hold
+      failsafe_minutes: 10
       repeat: true
 
   charge_stop_service:
-    - service: select.select_option
-      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
-      option: "None"
+    - service: solis_modbus.solis_dispatch_stop
 
   # Hold the battery (Hold for car, Hold for iBoost, and holding at a charge target): the RC select has no
   # hold option, and on "None" the inverter is in self-use, where the 0W discharge power Predbat writes
@@ -124,15 +139,22 @@ pred_bat:
       repeat: true
 
   discharge_start_service:
-    - service: select.select_option
-      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
-      option: "Solis RC Force Battery Discharge"
+    - service: solis_modbus.solis_dispatch
+      mode: battery_discharge
+      power_watts: "{power}"
+      soc_min: "{target_soc}"
+      failsafe_minutes: 10
+      repeat: true
+
+  discharge_freeze_service:
+    - service: solis_modbus.solis_dispatch
+      mode: feed_in_priority
+      soc_max: 100
+      failsafe_minutes: 10
       repeat: true
 
   discharge_stop_service:
-    - service: select.select_option
-      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
-      option: "None"
+    - service: solis_modbus.solis_dispatch_stop
 
   # Set these to match solcast sensor names if not using the cloud interface
   # The regular expression (re:) makes the solcast bit optional
