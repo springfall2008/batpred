@@ -119,6 +119,40 @@ test('timeline events total solar generation across their plan slots', () => {
   assert.equal(events[0].solarGeneration, 0.8)
 })
 
+test('export events total grid export, income and battery cycle cost per slot', () => {
+  const row = (time, export_kwh, export_rate, soc_change) => ({
+    time,
+    state: 'Exp',
+    state_target: '43',
+    soc_percent: 60,
+    soc_change,
+    import_rate: 20,
+    export_rate,
+    export_kwh,
+    pv_forecast: 0,
+    car_charging: 0,
+    carbon_change: 0,
+    reasons: []
+  })
+
+  const events = module.exports.buildTimelineEvents({
+    rows: [
+      row('2026-10-11T16:00:00+01:00', 1.5, 20, -1.6),
+      row('2026-10-11T16:30:00+01:00', 1.57, 27.5, -1.8)
+    ],
+    currency_symbols: ['£', 'p'],
+    reason_templates: {},
+    metric_battery_cycle: 5
+  }, 30 * 60 * 1000)
+
+  assert.equal(events[0].action, 'export')
+  assert.ok(Math.abs(events[0].exportedKwh - 3.07) < 1e-9)
+  // 1.5 x 20p + 1.57 x 27.5p = 73.175p
+  assert.ok(Math.abs(events[0].exportIncome - 0.73175) < 1e-9)
+  // 3.4 kWh out of the battery x 5p
+  assert.ok(Math.abs(events[0].batteryCycleCost - 0.17) < 1e-9)
+})
+
 test('timeline identifies a demand row held for a charging car', () => {
   const row = (time, reasons = []) => ({
     time,

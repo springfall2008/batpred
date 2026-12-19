@@ -37,6 +37,8 @@ export type PlanRow = {
   load_forecast10?: number
   load_color?: string
   clipped?: number
+  // Grid export energy in this slot (kWh)
+  export_kwh?: number
   extra_load?: string
   show_limit?: string
 
@@ -74,6 +76,8 @@ export type Plan = {
   mode: string
   plan_debug?: boolean
   plan_daily_cost?: boolean
+  // Battery cycle cost per kWh, in the minor currency unit
+  metric_battery_cycle?: number
   num_cars: number
   iboost_enable?: boolean
   carbon_enable?: boolean

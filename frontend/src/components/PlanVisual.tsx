@@ -18,7 +18,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
-import { resolveCurrencySymbols } from '../utils/currency'
+import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
 import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
@@ -61,6 +61,11 @@ type TimelineEvent = {
   carCharging: number
 
   solarGeneration: number
+
+  // Grid export over the event and what it earns, in the major currency unit
+  exportedKwh: number
+  exportIncome: number
+  batteryCycleCost: number
 
   target: number | null
   targetSocStart: number | null
@@ -496,6 +501,16 @@ function buildTimelineEvents(
     // the selected action window.
     const solarGeneration = eventRows.reduce((total, row) => total + (row.pv_forecast ?? 0), 0)
 
+    // Each slot's export is paid at that slot's rate; rates are in the minor unit
+    const exportedKwh = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+
+    const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
+
+    // Predbat charges the cycle cost on the energy the battery moves, not on what reaches the grid
+    const batteryDischarged = Math.max(0, -eventRows.reduce((total, row) => total + (row.soc_change ?? 0), 0))
+
+    const batteryCycleCost = (batteryDischarged * (plan.metric_battery_cycle ?? 0)) / 100
+
     /*
      * Use the first reason as the event explanation.
      *
@@ -571,6 +586,12 @@ function buildTimelineEvents(
       carCharging,
 
       solarGeneration,
+
+      exportedKwh,
+
+      exportIncome,
+
+      batteryCycleCost,
 
       explanation,
 
@@ -857,7 +878,7 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
 export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+  const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
 
   const [availableWidth, setAvailableWidth] = useState(0)
 
@@ -1133,6 +1154,36 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
                 <strong>{activeEvent.solarGeneration.toFixed(2)} kWh</strong>
               </div>
+            )}
+
+            {(activeEvent.action === 'export' || activeEvent.action === 'freeze-export') && activeEvent.exportedKwh > 0 && (
+              <>
+                <div>
+                  <span>Exported</span>
+
+                  <strong>{activeEvent.exportedKwh.toFixed(2)} kWh</strong>
+                </div>
+
+                <div>
+                  <span>Income</span>
+
+                  <strong>{formatMajorCurrency(activeEvent.exportIncome, currencyMajor)}</strong>
+                </div>
+
+                {activeEvent.batteryCycleCost > 0 && (
+                  <div>
+                    <span>Battery cycle cost</span>
+
+                    <strong>{formatMajorCurrency(-activeEvent.batteryCycleCost, currencyMajor)}</strong>
+                  </div>
+                )}
+
+                <div>
+                  <span>Net</span>
+
+                  <strong>{formatMajorCurrency(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencyMajor)}</strong>
+                </div>
+              </>
             )}
 
             {plan.carbon_enable && activeEvent.carbonIntensityMin !== null && (
