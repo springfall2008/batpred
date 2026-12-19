@@ -10,7 +10,7 @@ By downloading, installing or using the Software, or by contributing to it, you 
 
 ## 1. Grant of Licence
 
-The Licensor grants you a non-exclusive, non-transferable, revocable licence to use the Software solely for your personal, non-commercial purposes within the United Kingdom.
+The Licensor grants you a non-exclusive, non-transferable, revocable licence to use the Software solely for your personal, non-commercial purposes, anywhere in the world.
 
 The Software is provided "as is" and without any warranty, express or implied.
 
