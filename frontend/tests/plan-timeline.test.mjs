@@ -151,8 +151,8 @@ test('export events total grid export, income and battery cycle cost per slot', 
   assert.ok(Math.abs(events[0].exportedKwh - 3.07) < 1e-9)
   // 1.5 x 20p + 1.57 x 27.5p = 73.175p
   assert.ok(Math.abs(events[0].exportIncome - 0.73175) < 1e-9)
-  // 3.4 kWh out of the battery x 5p
-  assert.ok(Math.abs(events[0].batteryCycleCost - 0.17) < 1e-9)
+  // Wear on the 3.07 kWh exported, not the 3.4 kWh the battery gave up (the rest fed the house) x 5p
+  assert.ok(Math.abs(events[0].batteryCycleCost - 0.1535) < 1e-9)
 })
 
 test('timeline identifies a demand row held for a charging car', () => {

@@ -508,10 +508,10 @@ function buildTimelineEvents(
 
     const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
 
-    // Predbat charges the cycle cost on the energy the battery moves, not on what reaches the grid
+    // Wear only on battery energy that reached the grid: not discharge that fed the house, nor solar exported directly
     const batteryDischarged = Math.max(0, -eventRows.reduce((total, row) => total + (row.soc_change ?? 0), 0))
 
-    const batteryCycleCost = (batteryDischarged * (plan.metric_battery_cycle ?? 0)) / 100
+    const batteryCycleCost = (Math.min(exportedKwh ?? 0, batteryDischarged) * (plan.metric_battery_cycle ?? 0)) / 100
 
     /*
      * Use the first reason as the event explanation.

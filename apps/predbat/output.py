@@ -2258,9 +2258,11 @@ class Output:
             json_row["load_forecast10"] = load_forecast10
             json_row["load_forecast_total"] = dp2(raw_load_total)
             json_row["clipped"] = clipped_change
-            # Grid export energy for this slot, so the UI can total kWh and income per action (#6844)
-            export_amount = self.predict_export_best.get(minute_relative_start, 0)
-            json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
+            # Grid export energy for this slot, so the UI can total kWh and income per action (#6844).
+            # Left out when there is no series (a replayed history day), so the UI hides it rather than showing zero
+            if self.predict_export_best:
+                export_amount = self.predict_export_best.get(minute_relative_start, 0)
+                json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
 
             # Add color information for client-side rendering
             json_row["rate_color_import"] = rate_color_import

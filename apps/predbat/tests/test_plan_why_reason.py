@@ -572,6 +572,35 @@ def run_test_plan_why_reason(my_predbat):
         my_predbat.predict_export_best = saved_export_best
         my_predbat.metric_battery_cycle = saved_cycle
 
+    # --- Test 5e: a real save="best" run fills predict_export_best, so the rows carry its export ---
+    print("Test a real best-plan prediction publishes the export it models")
+    saved_export_best = my_predbat.predict_export_best
+    try:
+        my_predbat.run_prediction([], [], window, [0.0], False, end_record=my_predbat.end_record, save="best")
+        export_series = my_predbat.predict_export_best
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        if not export_series or export_series.get(30, 0) <= 0:
+            print("ERROR: best-plan prediction recorded no export over the export window: {}".format(export_series.get(30)))
+            failed = True
+        elif row is None or row.get("export_kwh", 0) <= 0:
+            print("ERROR: export slot carries no export_kwh after a real prediction: {}".format(row and row.get("export_kwh")))
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+
+    # --- Test 5f: a plan with no export series (a replayed history day) leaves export_kwh out ---
+    print("Test plan rows omit export_kwh when there is no export series")
+    saved_export_best = my_predbat.predict_export_best
+    my_predbat.predict_export_best = {}
+    try:
+        _, raw_plan = render()
+        if any("export_kwh" in row for row in raw_plan["rows"]):
+            print("ERROR: export_kwh published with no export series")
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+
     # --- Test 6: HoldExp ---
     print("Test HoldExp reason")
     my_predbat.export_limits_best = [95.0]  # 95% target, unreachable this window
