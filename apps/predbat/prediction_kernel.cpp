@@ -93,7 +93,9 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 28: the calculate_export_on_pv penalty on a forced export while PV is generating is removed; the
+// PkContext field stays, unused, so the ABI is unchanged (GH#6841). 26 and 27 are skipped because open PRs claim them.
+#define PK_PARITY_REVISION 28
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -384,7 +386,7 @@ struct PkContext {
     int32_t set_export_window;
     int32_t set_discharge_during_charge;
     int32_t set_export_low_power;
-    int32_t calculate_export_on_pv;
+    int32_t calculate_export_on_pv; // unused since parity 28 (GH#6841), kept so the PkContext layout and ABI do not change
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
     int32_t inverter_reserve_full_only_above_80;
@@ -1468,10 +1470,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 }
             }
 
-            // Score against forced export from PV - prediction.py:891-894
-            if (!c->calculate_export_on_pv && battery_draw > 0) {
-                metric_keep += pv_ac * export_rate * 5;
-            }
+            // A forced export while PV is generating is scored like any other export: the calculate_export_on_pv
+            // penalty is gone (parity 28, GH#6841)
 
             // Once force discharge starts the four hour rule is disabled - prediction.py:901-902
             four_hour_rule = false;

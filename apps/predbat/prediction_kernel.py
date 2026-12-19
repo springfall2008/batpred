@@ -40,7 +40,9 @@ KERNEL_ABI_VERSION = 15
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-KERNEL_PARITY_REVISION = 25
+# Parity 28: the calculate_export_on_pv penalty is removed; its PkContext field stays, unused, so the ABI is unchanged (GH#6841).
+# 26 and 27 are skipped because open PRs claim them.
+KERNEL_PARITY_REVISION = 28
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -139,7 +141,7 @@ class PkContext(ctypes.Structure):
         ("set_export_window", ctypes.c_int32),
         ("set_discharge_during_charge", ctypes.c_int32),
         ("set_export_low_power", ctypes.c_int32),
-        ("calculate_export_on_pv", ctypes.c_int32),
+        ("calculate_export_on_pv", ctypes.c_int32),  # unused since parity 28 (GH#6841), kept for the ABI
         ("inverter_can_charge_during_export", ctypes.c_int32),
         ("inverter_support_feedin_first", ctypes.c_int32),
         ("inverter_reserve_full_only_above_80", ctypes.c_int32),

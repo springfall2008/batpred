@@ -1488,7 +1488,8 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("battery_discharge_freeze2", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=99, battery_soc=10, set_export_freeze_only=True)
     failed |= simple_scenario("battery_discharge_freeze_only", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=0, battery_soc=10, set_export_freeze_only=True)
 
-    # Force discharge with PV: penalty = discharge_hours * pv_kw * export_rate = 24 * 0.5 * export_rate (full 24h forecast window in these model tests)
+    # Force discharge with PV and calculate_export_on_pv Off: the switch is deprecated and no longer adds a penalty, so the
+    # export is scored like any other (GH#6841). It used to add 24 * 0.5 * export_rate * 5 to metric_keep.
     failed |= simple_scenario(
         "battery_discharge_pv_no_export_on_pv1",
         my_predbat,
@@ -1499,9 +1500,27 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         with_battery=True,
         discharge=0,
         battery_soc=100,
-        assert_keep=24 * 0.5 * export_rate * 5,
+        assert_keep=0,
         calculate_export_on_pv=False,
     )
+    # A paid export event (100p) with the switch Off: the old penalty grew with the reward (24 * 0.5 * 100 * 5 = 6000p)
+    # and froze the battery through the event; now nothing is added to metric_keep (GH#6841)
+    event_export_rate = 100.0
+    reset_rates(my_predbat, import_rate, event_export_rate)
+    failed |= simple_scenario(
+        "battery_discharge_pv_no_export_on_pv_event",
+        my_predbat,
+        0,
+        0.5,
+        assert_final_metric=-event_export_rate * 24 * 1.5,
+        assert_final_soc=100 - 24,
+        with_battery=True,
+        discharge=0,
+        battery_soc=100,
+        assert_keep=0,
+        calculate_export_on_pv=False,
+    )
+    reset_rates(my_predbat, import_rate, export_rate)
     # No force discharge window: pv_ac is exported but battery_draw=0 so no penalty
     failed |= simple_scenario(
         "battery_discharge_pv_no_export_on_pv2",

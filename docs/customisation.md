@@ -384,9 +384,12 @@ The default of 24 hours is the recommended value (to match energy rate cycles). 
 
 **switch.predbat_calculate_export_oncharge** (_expert mode_) When turned On, calculated export slots will disable or move charge slots, allowing them to intermix in the plan. When Off (the default) export slots will never be placed into charge slots.
 
-**switch.predbat_calculate_export_on_pv** (_expert mode_) When turned On (the default), Predbat will consider forced battery export slots even during periods of predicted solar production.
-When turned Off, any forced export that occurs while solar power is being generated will be scored against `metric_keep` (as if that solar energy had to be re-imported), making those export slots far less attractive to the optimiser.
-This prevents Predbat from planning unnecessary forced exports during sunny periods, since the PV output would be exported anyway without requiring the battery to discharge.
+**switch.predbat_calculate_export_on_pv** (_expert mode_) **Deprecated: this switch no longer changes the plan.** Leave it On (the default).
+Predbat always considers forced battery export slots during periods of predicted solar production, and scores them like any other export.
+It only plans one when it is worth more than letting the solar export on its own, for example a better export price, a paid export event, or making room in the battery ahead of clipping or a negative export price.
+Turning it Off used to add a penalty of five times the export rate on all the solar generated during a forced export. That stopped the battery exporting through paid export events and ahead of clipping, so the penalty has been removed. With the switch Off, Predbat now only logs a deprecation warning.
+If you want a more cautious plan around solar, use [input_number.predbat_pv_metric10_weight](#solar-pv-adjustment-options) to give more weight to the pessimistic solar forecast,
+[input_number.predbat_metric_min_improvement_export](#battery-margins-and-metrics-options) to require a larger gain before a forced export, or [input_number.predbat_metric_battery_cycle](#battery-loss-options) to put a cost on battery cycling.
 
 **switch.predbat_set_discharge_during_charge** - When turned On the battery may discharge to cover the house during a charge slot while it is above the slot's target. When turned Off, discharge is disabled during charge slots, which is useful for multi-inverter setups to avoid cross-charging when batteries are out of balance. Default is On.
 
