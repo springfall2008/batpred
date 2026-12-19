@@ -545,6 +545,21 @@ In **Custom house images**, choose a variation to preview, then choose a line or
 
 You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
 
+### Plan Timeline
+
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+
+For an export or freeze export action, the details also show what the export is worth:
+
+- **Exported** - the energy Predbat expects to send to the grid during the action, in kWh
+- **Income** - each slot's export multiplied by that slot's export rate, added up
+- **Battery cycle cost** - the [battery cycle cost](customisation.md#battery-margins-and-metrics-options) (`input_number.predbat_metric_battery_cycle`) for the battery energy that reaches the grid, shown only when that setting is above 0
+- **Net** - income less the battery cycle cost
+
+These figures are not shown on the History view, because Predbat has no forecast export to show for a past day.
+
+If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery's export rate, the explanation for an export action names both, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)". The plan already limits export to `export_limit`, so the predicted SoC and the exported kWh take the limit into account.
+
 ### Chart controls
 
 When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
