@@ -1032,7 +1032,6 @@ These sections have moved to their own page, [Victron](inverter-victron.md):
 <a id="reserve_full_only_above_80"></a>
 <a id="reserve_via_discharge_rate"></a>
 <a id="min_export_minutes"></a>
-<a id="charge_time_snap-and-discharge_time_snap"></a>
 
 These sections have moved to their own page, [Custom inverter definitions](inverter-custom.md):
 

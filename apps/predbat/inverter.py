@@ -3246,9 +3246,16 @@ class Inverter(BatteryCurve):
 
         # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
         if new_start_time and new_end_time:
+            planned_empty = new_start_time == new_end_time
             new_start_time, new_end_time = self.snap_window("export", new_start_time, new_end_time)
             new_start = new_start_time.strftime(TIME_FORMAT_HMS)
             new_end = new_end_time.strftime(TIME_FORMAT_HMS)
+            if force_export and new_start_time == new_end_time and not planned_empty:
+                # The step left no time to export in. Write it as no export, the way adjust_charge_window() never
+                # enables an equal-time window, rather than relying on how a device reads an enabled start == end
+                # window: one that reads it as a whole day would export for the rest of it.
+                self.log("Inverter {} export window collapsed to {} - {} by the time step, so scheduled export is turned off rather than enabled".format(self.id, new_start, new_end))
+                force_export = False
 
         # If the inverter doesn't have a discharge enable time then use midnight-midnight as an alternative disable
         # GE Mode is a special case of timed discharge which we control at the time of export
@@ -3831,7 +3838,10 @@ class Inverter(BatteryCurve):
         charge_end_time += timedelta(seconds=self.base.inverter_clock_skew_end * 60)
 
         # Onto the step the inverter accepts times on, else a select rejects every write (GH#4947)
+        planned_empty = charge_start_time == charge_end_time
         charge_start_time, charge_end_time = self.snap_window("charge", charge_start_time, charge_end_time)
+        # The step left no time to charge in, so this must not leave an earlier enable on (see below)
+        collapsed = charge_start_time == charge_end_time and not planned_empty
 
         # Convert to string
         new_start = charge_start_time.strftime(TIME_FORMAT_HMS)
@@ -3849,8 +3859,10 @@ class Inverter(BatteryCurve):
         # Some inverters have an idle time setting
         self.adjust_idle_time(charge_start=new_start, charge_end=new_end)
 
-        # Disable charging if required to avoid a blip while the start/end entities are written
-        if not in_new_window and ((new_start != old_start) or (new_end != old_end)) and self.inv_has_charge_enable_time:
+        # Disable charging if required to avoid a blip while the start/end entities are written. A window the time
+        # step collapsed is disabled even inside the window, as the enable below is never turned back on for an
+        # equal start and end, so it is left off rather than on with start == end.
+        if self.inv_has_charge_enable_time and ((not in_new_window and ((new_start != old_start) or (new_end != old_end))) or (collapsed and old_charge_schedule_enable != "off")):
             self.disable_charge_window(notify=False)
             have_disabled = True
 

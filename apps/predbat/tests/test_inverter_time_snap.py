@@ -23,8 +23,6 @@ from config import INVERTER_DEF
 from control_monitor import ControlMonitor, GRACE_S, MODE_CHARGING, MODE_EXPORTING
 from execute import Execute
 from inverter import Inverter
-from predbat import PredBat
-from tests.test_infra import TestHAInterface
 from utils import snap_window_time, snap_window_times, time_snap_error
 
 SNAP_TYPE = "TEST_TIME_SNAP"
@@ -75,19 +73,11 @@ def test_time_snap_error():
 
 
 def make_predbat():
-    """A PredBat on the mock HA interface, set up the way run_inverter_tests() does."""
-    my_predbat = PredBat()
-    my_predbat.states = {}
-    my_predbat.reset()
-    my_predbat.update_time()
-    my_predbat.ha_interface = TestHAInterface()
+    """The shared create_predbat() fixture, with HA history off as the inverter tests have it."""
+    from unit_test import create_predbat
+
+    my_predbat = create_predbat()
     my_predbat.ha_interface.history_enable = False
-    my_predbat.auto_config()
-    my_predbat.args["inverter_type"] = ["GE"]
-    my_predbat.load_user_config()
-    my_predbat.fetch_config_options()
-    my_predbat.forecast_minutes = 24 * 60
-    my_predbat.minutes_now = 12 * 60
     return my_predbat
 
 
@@ -172,6 +162,18 @@ def test_snap_writes(my_predbat):
     inv.adjust_force_export(True, midnight + timedelta(minutes=20 * 60 + 50), midnight + timedelta(minutes=20 * 60 + 56))
     failed |= expect("export collapse", "select.discharge_start_time", "21:00")
     failed |= expect("export collapse", "select.discharge_end_time", "21:00")
+    # ...and is written with scheduled export off, not enabled with an equal start and end
+    failed |= expect("export collapse", "switch.scheduled_discharge_enable", "off")
+    # A real window after it turns export back on
+    inv.adjust_force_export(True, midnight + timedelta(minutes=21 * 60), midnight + timedelta(minutes=21 * 60 + 30))
+    failed |= expect("export after collapse", "switch.scheduled_discharge_enable", "on")
+
+    # A charge window the step collapses while inside the current window turns an enabled charge off
+    # (planned from 5 minutes before now to 10 after, on a 15-minute grid with now on it, so it snaps to now - now)
+    ha.dummy_items["switch.scheduled_charge_enable"] = "on"
+    collapse_start = midnight + timedelta(minutes=my_predbat.minutes_now - 5)
+    inv.adjust_charge_window(collapse_start, collapse_start + timedelta(minutes=15), my_predbat.minutes_now)
+    failed |= expect("charge collapse in window", "switch.scheduled_charge_enable", "off")
 
     # The steps are independent: charge snapping alone leaves export times as planned
     inv = make_snap_inverter(my_predbat, {"charge_time_snap": 30})
