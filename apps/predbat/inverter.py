@@ -106,7 +106,8 @@ class Inverter(BatteryCurve):
     # Window time steps, set per type by refresh_config() (GH#4947). Declared here for the same reason: 1 is no snapping
     inv_charge_time_snap = 1
     inv_discharge_time_snap = 1
-    # The (kind, start, end) of the last window the step collapsed, so its Warn is logged once per window
+    # The (start, end) of the last window the step collapsed, per kind ("charge" / "export"), so its Warn is logged once per window.
+    # None here and created on first use, so the test stubs never share one dict through the class
     time_snap_collapsed_warned = None
 
     def self_test(self, minutes_now):
@@ -553,10 +554,13 @@ class Inverter(BatteryCurve):
             return start_time, end_time
         new_start, new_end = snap_window_times(start_time, end_time, step)
         if new_start is not None and new_start == new_end and start_time != end_time:
-            # The plan still shows this window but nothing will run in it, so say so once per window rather than every cycle
-            collapsed = (kind, start_time, end_time)
-            if self.time_snap_collapsed_warned != collapsed:
-                self.time_snap_collapsed_warned = collapsed
+            # The plan still shows this window but nothing will run in it, so say so once per window rather than every cycle.
+            # Kept per kind, so a collapsed charge and a collapsed export rewritten in the same cycle do not evict each other
+            if self.time_snap_collapsed_warned is None:
+                self.time_snap_collapsed_warned = {}
+            collapsed = (start_time, end_time)
+            if self.time_snap_collapsed_warned.get(kind) != collapsed:
+                self.time_snap_collapsed_warned[kind] = collapsed
                 self.log(
                     "Warn: Inverter {} {} window {} - {} holds no whole {} minute step the inverter accepts, so it is written as {} - {} and will not run".format(
                         self.id,

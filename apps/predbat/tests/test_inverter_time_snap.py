@@ -257,6 +257,21 @@ def test_snap_collapse_warns_once(my_predbat):
     if len(collapse_warns()) != 2:
         print("ERROR: inverter_time_snap: a trimmed window should not warn, got {}".format(collapse_warns()))
         failed = True
+
+    # A collapsed charge and a collapsed export rewritten in turn, as one execute_plan() pass does when it programs
+    # a charge and pre-arms an export, each warn once rather than evicting each other's state every cycle
+    my_predbat.inverter_clock_skew_start = 0
+    my_predbat.inverter_clock_skew_end = 0
+    inv = make_snap_inverter(my_predbat, {"charge_time_snap": 15, "discharge_time_snap": 15})
+    lines.clear()
+    inv.log = lambda message, *args, **kwargs: lines.append(message)
+    for _ in range(3):
+        inv.adjust_charge_window(midnight + timedelta(minutes=21 * 60 + 20), midnight + timedelta(minutes=21 * 60 + 35), my_predbat.minutes_now)
+        inv.adjust_force_export(True, midnight + timedelta(minutes=21 * 60), midnight + timedelta(minutes=21 * 60 + 10))
+    kinds = sorted("charge window" in line for line in collapse_warns())
+    if kinds != [False, True]:
+        print("ERROR: inverter_time_snap: interleaved collapsed charge and export windows should warn once each, got {}".format(collapse_warns()))
+        failed = True
     return failed
 
 
