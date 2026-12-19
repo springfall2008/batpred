@@ -4088,7 +4088,10 @@ class Output:
         plan_html_baseline, plan_json_baseline = self.plan_write_debug(True, None, yesterday_pv_step, yesterday_pv_step, yesterday_load_step, yesterday_load_step, end_record, prediction=self.prediction)
         plan_json_baseline["refresh_minutes"] = self.history_refresh_minutes()
 
-        # Now show what really happened yesterday (and today so far)
+        # Now show what really happened yesterday (and today so far). There is no recorded export series, so the
+        # baseline run's must not be shown as the day's export; build_history_days() clears it the same way
+        saved_export_best = self.predict_export_best
+        self.predict_export_best = {}
         plan_html_yesterday, plan_json_yesterday = self.replay_history_day(
             view_minutes=end_record + minutes_now,
             status_offset=minutes_now + end_record,
@@ -4100,6 +4103,7 @@ class Output:
             prediction=self.prediction,
             refresh_minutes=self.history_refresh_minutes(),
         )
+        self.predict_export_best = saved_export_best
         self.forecast_minutes = end_record
 
         # Events recorded on the event entities, which outlast the rates' own tags (a restart clears those)

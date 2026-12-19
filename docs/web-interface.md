@@ -549,7 +549,7 @@ You can remove individual custom images to restore their original artwork, reset
 
 The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
 
-For an export or freeze export action, the details also show what the export is worth:
+For an export, freeze export or held export action, the details also show what the export is worth:
 
 - **Exported** - the energy Predbat expects to send to the grid during the action, in kWh
 - **Income** - each slot's export multiplied by that slot's export rate, added up

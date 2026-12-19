@@ -186,6 +186,33 @@ test('freeze export events charge no battery cycle cost for battery energy that 
   assert.equal(events[0].batteryCycleCost, 0)
 })
 
+test('held export events total the solar they export with no battery cycle cost', () => {
+  const events = module.exports.buildTimelineEvents({
+    rows: [{
+      time: '2026-10-11T16:00:00+01:00',
+      state: 'HoldExp',
+      state_target: '95',
+      soc_percent: 60,
+      soc_change: -0.3,
+      import_rate: 20,
+      export_rate: 15,
+      export_kwh: 0.4,
+      pv_forecast: 1,
+      car_charging: 0,
+      carbon_change: 0,
+      reasons: []
+    }],
+    currency_symbols: ['£', 'p'],
+    reason_templates: {},
+    metric_battery_cycle: 5
+  }, 30 * 60 * 1000)
+
+  assert.equal(events[0].action, 'hold-export')
+  assert.ok(Math.abs(events[0].exportedKwh - 0.4) < 1e-9)
+  assert.ok(Math.abs(events[0].exportIncome - 0.06) < 1e-9)
+  assert.equal(events[0].batteryCycleCost, 0)
+})
+
 test('timeline identifies a demand row held for a charging car', () => {
   const row = (time, reasons = []) => ({
     time,

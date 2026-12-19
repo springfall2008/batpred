@@ -44,6 +44,9 @@ type TimelineAction =
   | 'demand'
   | 'unknown'
 
+// Actions whose popup shows the export summary
+const EXPORT_ACTIONS: TimelineAction[] = ['export', 'freeze-export', 'hold-export', 'hold-car-export']
+
 type TimelineEvent = {
   id: string
 
@@ -509,8 +512,8 @@ function buildTimelineEvents(
     const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
 
     // Wear only on battery energy that reached the grid, slot by slot: not discharge that fed the house, nor solar
-    // exported directly. A freeze export never sends the battery to the grid, so its drop all went to the house
-    const batteryExported = currentAction === 'freeze-export'
+    // exported directly. A freeze or held export never sends the battery to the grid, so its drop all went to the house
+    const batteryExported = currentAction === 'freeze-export' || currentAction === 'hold-export'
       ? 0
       : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
 
@@ -1153,7 +1156,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               </div>
             )}
 
-            {(activeEvent.action === 'export' || activeEvent.action === 'freeze-export') && activeEvent.exportedKwh !== null && (
+            {EXPORT_ACTIONS.includes(activeEvent.action) && activeEvent.exportedKwh !== null && (
               <>
                 <div>
                   <span>Exported</span>
