@@ -168,6 +168,7 @@ def test_fetch_sensor_data(my_predbat):
     failed += _test_import_rate_sources(my_predbat)
     failed += _test_import_rates_lost(my_predbat)
     failed += _test_import_rates_lost_cycles(my_predbat)
+    failed += _test_import_rates_lost_recovery(my_predbat)
     failed += _test_import_free_slot_plans(my_predbat)
     failed += _test_export_rate_sources(my_predbat)
     failed += _test_export_rates_lost(my_predbat)
@@ -354,8 +355,9 @@ def _test_import_rates_lost(my_predbat):
     print("*** Test: losing the import rate source clears the stale rate stats (#6813) ***")
     ha = my_predbat.ha_interface
     args = {"load_today": "sensor.load_today_test", "metric_octopus_import": "sensor.metric_octopus_import_lost", "rates_export": [{"rate": 13.0}]}
-    derived = ("rate_min_minute", "rate_max_minute", "rate_min_base", "rate_max_base", "rate_import_base", "rate_min_forward")
-    watch = ("rate_import", "rate_min", "rate_max", "rate_average", "rate_import_tariff_max", "rate_export") + derived
+    derived = ("rate_min_minute", "rate_max_minute", "rate_import_base")
+    kept = ("rate_min_base", "rate_max_base", "rate_min_forward")
+    watch = ("rate_import", "rate_min", "rate_max", "rate_average", "rate_import_tariff_max", "rate_export") + derived + kept
 
     # A working rate sensor sets the stats, as on the cycles before the restart
     ha.dummy_items["sensor.metric_octopus_import_lost"] = {"state": "on", "rates": [{"value_inc_vat": 25.81, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=48)}]}
@@ -396,6 +398,68 @@ def _test_import_rates_lost(my_predbat):
     failed = _check(failed, watched["rate_import_tariff_max"] == 0, "with no import rates rate_import_tariff_max must be cleared too, got {!r}".format(watched["rate_import_tariff_max"]))
     for name in derived:
         failed = _check(failed, not watched[name], "with no import rates {} must be back to its startup value, got {!r}".format(name, watched[name]))
+    # The replacement-cost terms keep the last good tariff: the next cycle's load_octopus_slots() and battery_value_rate() read them
+    for name in kept:
+        failed = _check(failed, watched[name] == stale[name], "with no import rates {} must keep the last good tariff's value {!r}, got {!r}".format(name, stale[name], watched[name]))
+
+    return failed
+
+
+def _test_import_rates_lost_recovery(my_predbat):
+    """
+    #6813, the cycles either side of the gap: across rates, rates lost, rates back, (1) the lost cycle still values a
+    stored kWh at the last good tariff's replacement cost rather than dropping to the export floor, and (2) the first
+    cycle with the rates back reaches fetch_sensor_data_cars() - where load_octopus_slots() prices dispatch chunks at
+    rate_min_base/rate_max_base while rate_import is still the lost cycle's empty table - with the last good base rates,
+    not 0, so an Intelligent car plan published on that cycle is not priced at 0p.
+    """
+    failed = 0
+    print("*** Test: the cycles either side of a lost import rate source keep the last good base rates (#6813) ***")
+    ha = my_predbat.ha_interface
+    sensor = "sensor.metric_octopus_import_recovery"
+    args = {"load_today": "sensor.load_today_test", "metric_octopus_import": sensor, "rates_export": [{"rate": 13.0}]}
+    priced = {"state": "on", "rates": [{"value_inc_vat": 25.81, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=48)}]}
+    lost = {"state": "on"}
+
+    def three_fetches(predbat):
+        """Run fetch_sensor_data() once per sensor state; record what the car fetch saw and the battery value after each."""
+        cars_seen = []
+        results = []
+        original_cars = predbat.fetch_sensor_data_cars
+
+        def recording_cars(save=True):
+            """Record the rate state load_octopus_slots() prices dispatch chunks on, then run the real car fetch."""
+            cars_seen.append({"import_minutes": len(predbat.rate_import), "rate_min_base": predbat.rate_min_base, "rate_max_base": predbat.rate_max_base})
+            return original_cars(save=save)
+
+        predbat.fetch_sensor_data_cars = recording_cars
+        for state in (priced, lost, priced):
+            ha.dummy_items[sensor] = dict(state)
+            predbat.fetch_sensor_data(save=False)
+            results.append({"rate_import": len(predbat.rate_import), "battery_value": predbat.battery_value_rate(predbat.minutes_now)})
+        return {"cars": cars_seen, "results": results}
+
+    try:
+        runs, _watched = _run_fetch(my_predbat, args=args, call=three_fetches)
+    finally:
+        ha.dummy_items.pop(sensor, None)
+    cars = runs[0]["cars"]
+    working, lost_cycle, back = runs[0]["results"]
+
+    failed = _check(failed, working["rate_import"] > 0 and lost_cycle["rate_import"] == 0 and back["rate_import"] > 0, "the import table should be built, lost, then rebuilt, got {!r}".format(runs[0]["results"]))
+    failed = _check(
+        failed,
+        lost_cycle["battery_value"] == working["battery_value"],
+        "the lost cycle should value a stored kWh at the last good tariff ({!r}), not the export floor, got {!r}".format(working["battery_value"], lost_cycle["battery_value"]),
+    )
+    failed = _check(failed, len(cars) == 3, "fetch_sensor_data_cars should run once per cycle, got {!r}".format(cars))
+    if len(cars) == 3:
+        failed = _check(failed, cars[2]["import_minutes"] == 0, "the recovery cycle's car fetch runs before the rates are rebuilt, so rate_import is still empty, got {!r}".format(cars[2]))
+        failed = _check(
+            failed,
+            cars[2]["rate_min_base"] == 25.81 and cars[2]["rate_max_base"] == 25.81,
+            "the recovery cycle's car fetch should price dispatch chunks on the last good base rates, not 0, got {!r}".format(cars[2]),
+        )
 
     return failed
 
