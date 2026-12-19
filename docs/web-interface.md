@@ -553,8 +553,10 @@ For an export, freeze export or held export action, the details also show what t
 
 - **Exported** - the energy Predbat expects to send to the grid during the action, in kWh
 - **Income** - each slot's export multiplied by that slot's export rate, added up
-- **Battery cycle cost** - the [battery cycle cost](customisation.md#battery-margins-and-metrics-options) (`input_number.predbat_metric_battery_cycle`) for the battery energy that reaches the grid, shown only when that setting is above 0
-- **Net** - income less the battery cycle cost
+- **Battery cycle cost** - the [battery cycle cost](customisation.md#battery-margins-and-metrics-options) (`input_number.predbat_metric_battery_cycle`) for the battery energy that reaches the grid, counted twice because that energy was charged into the battery and then discharged; shown only when that setting is above 0
+- **Net of battery wear** - income less the battery cycle cost. It does not include what the energy cost to charge the battery in the first place, so for a battery charged from the grid it is not your profit on the export
+
+Amounts under 1 in your main currency are shown in the minor unit (for example 88.0p) so small sums keep their precision.
 
 These figures are not shown on the History view, because Predbat has no forecast export to show for a past day.
 

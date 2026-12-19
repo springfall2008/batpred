@@ -18,7 +18,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
-import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
+import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
 import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
@@ -517,7 +517,8 @@ function buildTimelineEvents(
       ? 0
       : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
 
-    const batteryCycleCost = (batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
+    // Predbat charges the cycle cost on both legs, so exported battery energy paid it once going in and once coming out
+    const batteryCycleCost = (2 * batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
 
     /*
      * Use the first reason as the event explanation.
@@ -767,7 +768,7 @@ function formatEventRange(start: Date, end: Date) {
  * landmarks in between.
  */
 // oxlint-disable-next-line react/only-export-components -- exported for the timeline spacing test
-export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
+export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap = 0): TimelineTick[] {
   const ticks: TimelineTick[] = []
   const minimumDateLabelGap = 6 * 60 * 60 * 1000
 
@@ -809,6 +810,11 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
   cursor.setHours(nextHour)
 
+  // The start label sits to the right of its tick, so a landmark too close to it would overlap it
+  while (cursor.getTime() - startMs < minimumLabelGap) {
+    cursor.setHours(cursor.getHours() + 3)
+  }
+
   while (cursor.getTime() < endMs) {
     const midnight = cursor.getHours() === 0
     const dateLabel = midnight
@@ -849,7 +855,7 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
    */
   const lastTick = ticks[ticks.length - 1]
 
-  if (!lastTick || endMs - lastTick.time > 60 * 60 * 1000) {
+  if (!lastTick || endMs - lastTick.time > Math.max(60 * 60 * 1000, minimumLabelGap)) {
     const dateLabel = end.getHours() === 0
       ? end.toLocaleDateString('en-GB', {
         weekday: 'short',
@@ -886,7 +892,8 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
 export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+  const currencySymbols = resolveCurrencySymbols(plan.currency_symbols)
+  const currencyMinor = currencySymbols.minor
 
   const [availableWidth, setAvailableWidth] = useState(0)
 
@@ -992,7 +999,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     ? RATE_EVENT_DETAILS[activeEvent.rateEventType]
     : null
 
-  const ticks = buildTimeTicks(timelineStart, timelineEnd)
+  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
+  const ticks = buildTimeTicks(timelineStart, timelineEnd, (64 / plotWidth) * timelineDuration)
 
   const socPoints = buildSocPoints(plan, timelineEnd)
 
@@ -1167,21 +1175,21 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 <div>
                   <span>Income</span>
 
-                  <strong>{formatMajorCurrency(activeEvent.exportIncome, currencyMajor)}</strong>
+                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols)}</strong>
                 </div>
 
                 {activeEvent.batteryCycleCost > 0 && (
                   <div>
                     <span>Battery cycle cost</span>
 
-                    <strong>{formatMajorCurrency(-activeEvent.batteryCycleCost, currencyMajor)}</strong>
+                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols)}</strong>
                   </div>
                 )}
 
                 <div>
-                  <span>Net</span>
+                  <span>Net of battery wear</span>
 
-                  <strong>{formatMajorCurrency(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencyMajor)}</strong>
+                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols)}</strong>
                 </div>
               </>
             )}

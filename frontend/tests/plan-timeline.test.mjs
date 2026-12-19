@@ -53,6 +53,15 @@ test('timeline keeps nearby date labels from overlapping around midnight', () =>
   assert.match(dateLabels[0].dateLabel, /12 Oct/)
 })
 
+test('timeline drops a landmark too close to the start label to fit', () => {
+  const start = new Date(2026, 0, 1, 17, 0).getTime()
+  const ticks = module.exports.buildTimeTicks(start, start + 24 * 60 * 60 * 1000, 2 * 60 * 60 * 1000)
+
+  assert.equal(ticks[0].label, '17:00')
+  // 18:00 is only an hour after the start, so the first landmark is 21:00
+  assert.equal(ticks[1].label, '21:00')
+})
+
 test('SOC hover interpolates the plotted value at the pointer time', () => {
   const points = [{ time: 0, soc: 20 }, { time: 30, soc: 50 }, { time: 60, soc: 40 }]
 
@@ -151,8 +160,9 @@ test('export events total grid export, income and battery cycle cost per slot', 
   assert.ok(Math.abs(events[0].exportedKwh - 3.07) < 1e-9)
   // 1.5 x 20p + 1.57 x 27.5p = 73.175p
   assert.ok(Math.abs(events[0].exportIncome - 0.73175) < 1e-9)
-  // Wear on the 3.07 kWh exported, not the 3.4 kWh the battery gave up (the rest fed the house) x 5p
-  assert.ok(Math.abs(events[0].batteryCycleCost - 0.1535) < 1e-9)
+  // Wear on the 3.07 kWh exported, not the 3.4 kWh the battery gave up (the rest fed the house),
+  // charged going in and coming out: 2 x 3.07 x 5p
+  assert.ok(Math.abs(events[0].batteryCycleCost - 0.307) < 1e-9)
 })
 
 test('freeze export events charge no battery cycle cost for battery energy that fed the house', () => {
