@@ -3213,7 +3213,9 @@ chart.render();
                     "temperature_unit": weather_temperature_unit or "",
                 }
 
-            pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
+            pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))
+            if pv_forecast_today is None:
+                pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
             missing_values = (None, "unknown", "unavailable", "")
 
@@ -4379,11 +4381,17 @@ chart.render();
         today_history = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_today", 2, required=False))
 
         def rates_with_current_value(entity_id):
-            results = dict(self.get_entity_results(entity_id))
+            results = self.get_entity_results(entity_id)
             current = _optional_float(self.get_state_wrapper(entity_id=entity_id, default=None))
-            if current is not None:
-                results[now_str] = current
-            return results
+            if current is None:
+                return dict(results)
+            # The live rate goes in at now, replacing a published point at the same instant, and the series is put
+            # back in time order: a point added at the end makes the chart draw a line from the last future slot back
+            # to now, which an area series then fills against. Times are compared as times, not text: on a clock
+            # change day the published times keep midnight's UTC offset while now has the new one
+            merged = {stamp: value for stamp, value in results.items() if strptime_aware(stamp, TIME_FORMAT) != self.now_utc}
+            merged[now_str] = current
+            return dict(sorted(merged.items(), key=lambda item: strptime_aware(item[0], TIME_FORMAT)))
 
         series = {
             # `results` contains only tariff changes for flat tariffs. Adding
