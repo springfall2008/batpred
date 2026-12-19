@@ -75,22 +75,6 @@ def get_total_inverted(battery_draw, pv_dc, pv_ac, inverter_loss, inverter_hybri
     return total_inverted
 
 
-def tariff_import_saving_rates(rate_import, saving_minutes, pre_saving, rate_max):
-    """
-    The tariff's own import rate at each minute a saving/free/Axle session changed, keyed by absolute minute.
-
-    The session is removed by capping the live rate down to the pre-session rate (fetch.rate_import_pre_saving),
-    as rate_minmax_excluding_saving() does, so an event reward goes but a free or cheaper session stays. A minute
-    with no pre-session rate (a session the tariff has no rate for, or a debug dump from before the snapshot
-    existed) is capped at rate_max, the tariff's highest import rate without events. Every other minute's tariff
-    rate is rate_import itself.
-    """
-    if not saving_minutes:
-        return {}
-    pre_saving = pre_saving or {}
-    return {minute: min(rate_import.get(minute, 0), pre_saving.get(minute, rate_max)) for minute in saving_minutes}
-
-
 class Prediction(PredictionBatch):
     """
     Class to hold prediction input and output data and the run function
@@ -162,6 +146,7 @@ class Prediction(PredictionBatch):
             self.set_export_low_power = base.set_export_low_power
             self.set_charge_window = base.set_charge_window
             self.set_export_window = base.set_export_window
+            # Deprecated and no longer read by the model (GH#6841); still passed to the kernel's PkContext so its ABI is unchanged
             self.calculate_export_on_pv = base.calculate_export_on_pv
             self.charge_low_power_margin = base.charge_low_power_margin
             self.low_power_pv_threshold_w = base.low_power_pv_threshold_w
@@ -223,8 +208,6 @@ class Prediction(PredictionBatch):
             self.io_confirmed_credit = base.io_confirmed_credit
             # The tariff's own highest import rate, without event rewards - the floor for a dispatch that goes away
             self.rate_max = base.rate_import_tariff_max
-            # The tariff's own import rate at each minute a saving/free/Axle session changed (GH#6841)
-            self.rate_import_tariff_saving = tariff_import_saving_rates(self.rate_import, getattr(base, "rate_import_saving_minutes", None), getattr(base, "rate_import_pre_saving", None), self.rate_max)
             self.pv_forecast_minute_step = pv_forecast_minute_step
             self.pv_forecast_minute10_step = pv_forecast_minute10_step
             self.load_minutes_step = load_minutes_step
@@ -672,7 +655,6 @@ class Prediction(PredictionBatch):
 
         rate_import = self.rate_import
         rate_export = self.rate_export
-        rate_import_tariff_saving = self.rate_import_tariff_saving
         io_adjusted = self.io_adjusted
         io_confirmed_credit = self.io_confirmed_credit
 
@@ -821,7 +803,6 @@ class Prediction(PredictionBatch):
         rate_curves = self.rate_curves
         curve_temperature = None
         charge_rate_curve = discharge_rate_curve = charge_rate_lookup = discharge_rate_lookup = None
-        calculate_export_on_pv = self.calculate_export_on_pv
 
         # For the PV10 case we apply some de-rating to the battery charge rate to be more pessimistic.
         # PV90 is the upside case and gets no de-rate.
@@ -1232,16 +1213,9 @@ class Prediction(PredictionBatch):
                         over_limit = total_inverted - inverter_limit
                         battery_draw = max(battery_draw - over_limit * inverter_loss, 0)
 
-                # If the configuration is to not calculate export on PV then score
-                # against this forced export to prevent it from appearing in the plan.
-                # The PV is priced as if it had to be re-imported: the export rate capped at the tariff's own import
-                # rate at this minute, without any saving/free/Axle session (an Axle export event raises the import
-                # side too). Uncapped, a paid export event made the penalty grow with the reward and froze the
-                # battery for exactly the minutes PV was forecast during the event (GH#6841).
-                if not calculate_export_on_pv and battery_draw > 0:
-                    tariff_import_rate = rate_import_tariff_saving.get(minute_absolute, rate_import.get(minute_absolute, 0))
-                    metric_keep += pv_ac * min(export_rate, tariff_import_rate) * 5  # Give a strong incentive to use PV in this case
-
+                # A forced export while PV is generating is scored like any other export. The old calculate_export_on_pv
+                # penalty (pv_ac * export_rate * 5) scaled with the export price, so a paid event froze the battery, and
+                # it blocked exports that make room ahead of clipping or negative prices (GH#6841).
                 if battery_draw < 0:
                     battery_state = "f/"
                 else:

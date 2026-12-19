@@ -5115,6 +5115,24 @@ class Fetch:
             self.log("Warn: export_more_solar is enabled but has no effect, as it works by enabling Freeze Export on idle solar slots and " + reason)
         self.export_more_solar_warned_reason = reason
 
+    def warn_calculate_export_on_pv_deprecated(self):
+        """
+        Warn that calculate_export_on_pv is deprecated when it is Off, the only setting it used to change.
+
+        The switch scored a forced export while PV was generating at pv_ac * export_rate * 5, which froze the battery
+        through paid export events and blocked exports that make room ahead of clipping or negative prices, so the
+        penalty was removed and the switch no longer changes the plan (GH#6841). Warns once each time it is found Off,
+        re-arming when it is turned back On, so the log is not repeated every cycle.
+        """
+        if self.calculate_export_on_pv:
+            self.calculate_export_on_pv_warned = False
+        elif not self.calculate_export_on_pv_warned:
+            self.log(
+                "Warn: calculate_export_on_pv is deprecated and no longer changes the plan; with it Off, forced exports while solar is generating are now scored like any other export. "
+                "For a more cautious plan use pv_metric10_weight, metric_min_improvement_export or metric_battery_cycle instead, and turn calculate_export_on_pv back On to silence this warning."
+            )
+            self.calculate_export_on_pv_warned = True
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5352,6 +5370,7 @@ class Fetch:
 
         self.calculate_export_oncharge = self.get_arg("calculate_export_oncharge")
         self.calculate_export_on_pv = self.get_arg("calculate_export_on_pv")
+        self.warn_calculate_export_on_pv_deprecated()
         self.calculate_second_pass = self.get_arg("calculate_second_pass")
         self.prediction_kernel_enable = self.get_arg("prediction_kernel_enable", True)
         self.calculate_inday_adjustment = self.get_arg("calculate_inday_adjustment")

@@ -1096,7 +1096,7 @@ CONFIG_ITEMS = [
     {
         "name": "calculate_export_on_pv",
         "friendly_name": "Calculate export slots during solar production",
-        "description": "Allows forced battery export opportunities to be considered while solar generation is expected.",
+        "description": "Deprecated: no longer changes the plan, and forced battery exports are always considered while solar generation is expected. Leave On; Off only logs a deprecation warning.",
         "type": "switch",
         "enable": "expert_mode",
         "default": True,

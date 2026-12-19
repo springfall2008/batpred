@@ -36,14 +36,12 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-# ABI 17: rate_import_tariff, the tariff's own import rate per step without saving/free/Axle sessions, follows rate_export in PkContext
-# (GH#6841); 16 is skipped because open PRs already claim it.
-KERNEL_ABI_VERSION = 17
+KERNEL_ABI_VERSION = 15
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-# Parity 28: the calculate_export_on_pv penalty caps the export rate at the tariff's own import rate at that step, without
-# saving/free/Axle sessions (rate_import_tariff, GH#6841); 26 and 27 are claimed by open PRs.
+# Parity 28: the calculate_export_on_pv penalty is removed; its PkContext field stays, unused, so the ABI is unchanged (GH#6841).
+# 26 and 27 are skipped because open PRs claim them.
 KERNEL_PARITY_REVISION = 28
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
@@ -64,7 +62,6 @@ class PkContext(ctypes.Structure):
     _fields_ = [
         ("rate_import", ctypes.POINTER(ctypes.c_double)),
         ("rate_export", ctypes.POINTER(ctypes.c_double)),
-        ("rate_import_tariff", ctypes.POINTER(ctypes.c_double)),
         ("alert_keep", ctypes.POINTER(ctypes.c_double)),
         ("alert_keep_max", ctypes.POINTER(ctypes.c_double)),
         ("pv", ctypes.POINTER(ctypes.c_double)),
@@ -144,7 +141,7 @@ class PkContext(ctypes.Structure):
         ("set_export_window", ctypes.c_int32),
         ("set_discharge_during_charge", ctypes.c_int32),
         ("set_export_low_power", ctypes.c_int32),
-        ("calculate_export_on_pv", ctypes.c_int32),
+        ("calculate_export_on_pv", ctypes.c_int32),  # unused since parity 28 (GH#6841), kept for the ABI
         ("inverter_can_charge_during_export", ctypes.c_int32),
         ("inverter_support_feedin_first", ctypes.c_int32),
         ("inverter_reserve_full_only_above_80", ctypes.c_int32),
@@ -729,7 +726,6 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     """
     rate_import = []
     rate_export = []
-    rate_import_tariff = []
     alert_keep = []
     alert_keep_max = []
     io_flag = []
@@ -758,8 +754,6 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
         minute_absolute = minute + minutes_now
         rate_import.append(pred.rate_import.get(minute_absolute, 0))
         rate_export.append(pred.rate_export.get(minute_absolute, 0))
-        # The tariff's own import rate here, without any saving/free/Axle session - mirrors prediction.py's calculate_export_on_pv penalty
-        rate_import_tariff.append(pred.rate_import_tariff_saving.get(minute_absolute, rate_import[-1]))
         alert_keep.append(pred.all_active_keep.get(minute_absolute, 0))
         # Negative means no ceiling at this step - 0 is a real request to empty the battery
         alert_keep_max.append(pred.all_active_keep_max.get(minute_absolute, -1))
@@ -792,27 +786,7 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
                 car_load_flat[car_n * n_steps + k] = car_load[car_n]
                 car_rate_flat[car_n * n_steps + k] = car_rate_slot[car_n]
 
-    return (
-        rate_import,
-        rate_export,
-        rate_import_tariff,
-        alert_keep,
-        alert_keep_max,
-        io_flag,
-        io_credit,
-        pv,
-        pv10,
-        pv90,
-        charge_curve_row,
-        discharge_curve_row,
-        carbon,
-        gas_rate,
-        iboost_plan_load,
-        car_load_flat,
-        car_rate_flat,
-        charge_curves,
-        discharge_curves,
-    )
+    return (rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, charge_curve_row, discharge_curve_row, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curves, discharge_curves)
 
 
 def create_kernel_context(pred, static_cache=None):
@@ -862,32 +836,11 @@ def create_kernel_context(pred, static_cache=None):
             static = (shape, build_static_context_arrays(pred, n_steps, minutes_now, num_cars))
             if static_cache is not None:
                 static_cache["arrays"] = static
-        (
-            rate_import,
-            rate_export,
-            rate_import_tariff,
-            alert_keep,
-            alert_keep_max,
-            io_flag,
-            io_credit,
-            pv,
-            pv10,
-            pv90,
-            charge_curve_row,
-            discharge_curve_row,
-            carbon,
-            gas_rate,
-            iboost_plan_load,
-            car_load_flat,
-            car_rate_flat,
-            charge_curves,
-            discharge_curves,
-        ) = static[1]
+        rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, charge_curve_row, discharge_curve_row, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curves, discharge_curves = static[1]
 
         ctx = PkContext()
         ctx.rate_import = double_array(rate_import)
         ctx.rate_export = double_array(rate_export)
-        ctx.rate_import_tariff = double_array(rate_import_tariff)
         ctx.alert_keep = double_array(alert_keep)
         ctx.alert_keep_max = double_array(alert_keep_max)
         ctx.pv = double_array(pv)

@@ -67,9 +67,7 @@
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-// ABI 17: rate_import_tariff, the tariff's own import rate per step without saving/free/Axle sessions, follows rate_export
-// in PkContext (GH#6841). 16 is skipped because open PRs already claim it.
-#define PK_ABI_VERSION 17
+#define PK_ABI_VERSION 15
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -95,10 +93,8 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-// Parity 28: with calculate_export_on_pv off, the forced-export-on-PV penalty prices the PV at the export
-// rate capped at the tariff's own import rate at that step without saving/free/Axle sessions (rate_import_tariff),
-// not the uncapped export rate (GH#6841).
-// 26 and 27 are skipped because open PRs already claim them.
+// Parity 28: the calculate_export_on_pv penalty on a forced export while PV is generating is removed; the
+// PkContext field stays, unused, so the ABI is unchanged (GH#6841). 26 and 27 are skipped because open PRs claim them.
 #define PK_PARITY_REVISION 28
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
@@ -308,7 +304,6 @@ void cached_soc_percent_thresholds(std::vector<double> &out, double soc_max)
 struct PkContext {
     const double *rate_import;        // import rate per step
     const double *rate_export;        // export rate per step
-    const double *rate_import_tariff; // the tariff's own import rate per step, without saving/free/Axle sessions
     const double *alert_keep;         // alert keep value per step
     const double *alert_keep_max;     // soc ceiling keep value per step (manual_soc_max), negative = no ceiling
     const double *pv;                 // PV forecast kWh per step (central)
@@ -391,7 +386,7 @@ struct PkContext {
     int32_t set_export_window;
     int32_t set_discharge_during_charge;
     int32_t set_export_low_power;
-    int32_t calculate_export_on_pv;
+    int32_t calculate_export_on_pv; // unused since parity 28 (GH#6841), kept so the PkContext layout and ABI do not change
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
     int32_t inverter_reserve_full_only_above_80;
@@ -572,7 +567,7 @@ static PkScratch &thread_scratch()
 
 // Deep-copied context storage so Python-side buffers can be freed after create
 struct ContextStore {
-    std::vector<double> rate_import, rate_export, rate_import_tariff, alert_keep, alert_keep_max;
+    std::vector<double> rate_import, rate_export, alert_keep, alert_keep_max;
     std::vector<double> pv, load, pv10, load10, pv90, load90;
     std::vector<int32_t> charge_curve_row, discharge_curve_row;
     std::vector<int32_t> io_flag;
@@ -783,7 +778,6 @@ int64_t pk_context_create(const PkContext *in)
     size_t n = static_cast<size_t>(in->n_steps);
     store->rate_import.assign(in->rate_import, in->rate_import + n);
     store->rate_export.assign(in->rate_export, in->rate_export + n);
-    store->rate_import_tariff.assign(in->rate_import_tariff, in->rate_import_tariff + n);
     store->alert_keep.assign(in->alert_keep, in->alert_keep + n);
     store->alert_keep_max.assign(in->alert_keep_max, in->alert_keep_max + n);
     store->pv.assign(in->pv, in->pv + n);
@@ -820,7 +814,6 @@ int64_t pk_context_create(const PkContext *in)
     store->ctx = *in;
     store->ctx.rate_import = store->rate_import.data();
     store->ctx.rate_export = store->rate_export.data();
-    store->ctx.rate_import_tariff = store->rate_import_tariff.data();
     store->ctx.alert_keep = store->alert_keep.data();
     store->ctx.alert_keep_max = store->alert_keep_max.data();
     store->ctx.pv = store->pv.data();
@@ -1477,11 +1470,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                 }
             }
 
-            // Score against forced export from PV, priced at the export rate capped at the tariff's own import
-            // rate at this step (no saving/free/Axle session) so a paid export event does not scale the penalty (GH#6841)
-            if (!c->calculate_export_on_pv && battery_draw > 0) {
-                metric_keep += pv_ac * std::min(export_rate, c->rate_import_tariff[k]) * 5;
-            }
+            // A forced export while PV is generating is scored like any other export: the calculate_export_on_pv
+            // penalty is gone (parity 28, GH#6841)
 
             // Once force discharge starts the four hour rule is disabled - prediction.py:901-902
             four_hour_rule = false;
