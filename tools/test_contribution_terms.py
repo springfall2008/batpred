@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Tests for tools/contribution_terms.py and the contribution terms workflow that runs it.
+
+Run directly with `python3 tools/test_contribution_terms.py`; nothing here touches GitHub.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+
+import contribution_terms as terms  # noqa: E402
+
+OWNER = "springfall2008"
+TEMPLATE = (REPO / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+WORKFLOW_PATH = REPO / ".github" / "workflows" / "contribution-terms.yml"
+TICKED = terms.CHECKBOX_LINE.replace("- [ ]", "- [x]", 1)
+
+
+def pr(body, login="contributor", user_type="User"):
+    """Build a minimal pull request dict as the REST API returns it."""
+    return {"body": body, "user": {"login": login, "type": user_type}, "head": {"sha": "abc123"}}
+
+
+class FindCheckboxTests(unittest.TestCase):
+    """How the terms checkbox is found in a PR description."""
+
+    def test_ticked(self):
+        """A ticked box counts, whatever the case of the x and the list marker."""
+        for line in (TICKED, TICKED.replace("[x]", "[X]"), TICKED.replace("- ", "* ", 1), "  " + TICKED):
+            with self.subTest(line=line):
+                self.assertTrue(terms.find_checkbox("Some description\n\n" + line + "\n"))
+
+    def test_unticked(self):
+        """An empty box is present but not ticked."""
+        self.assertIs(terms.find_checkbox("Some description\n\n" + terms.CHECKBOX_LINE), False)
+
+    def test_missing(self):
+        """No box, an empty description or no description at all means the box is missing."""
+        for body in ("Fixes the Tesla export band", "", None):
+            with self.subTest(body=body):
+                self.assertIsNone(terms.find_checkbox(body))
+
+    def test_other_ticked_boxes_do_not_count(self):
+        """A ticked box about something else does not accept the terms."""
+        body = "- [x] I ran the tests\n" + terms.CHECKBOX_LINE
+        self.assertIs(terms.find_checkbox(body), False)
+
+    def test_box_in_html_comment_does_not_count(self):
+        """A ticked box hidden in an HTML comment is ignored."""
+        self.assertIsNone(terms.find_checkbox("<!--\n" + TICKED + "\n-->\nSome description"))
+        self.assertIs(terms.find_checkbox("<!-- " + TICKED + " -->\n" + terms.CHECKBOX_LINE), False)
+
+    def test_terms_phrase_not_in_a_task_item(self):
+        """Mentioning clause 8 in prose is not ticking the box."""
+        self.assertIsNone(terms.find_checkbox("I agree to clause 8 of the Predbat licence."))
+
+    def test_any_ticked_copy_counts(self):
+        """If the box appears twice, a ticked copy counts."""
+        self.assertTrue(terms.find_checkbox(terms.CHECKBOX_LINE + "\n" + TICKED))
+
+
+class DecideTests(unittest.TestCase):
+    """The status recorded for each kind of PR."""
+
+    def test_owner_is_exempt(self):
+        """The owner, who is the Licensor and runs the triage bot, needs no box."""
+        state, description = terms.decide(pr("No box here", login=OWNER), OWNER)
+        self.assertEqual(state, "success")
+        self.assertIn(OWNER, description)
+
+    def test_bots_are_exempt(self):
+        """Bot accounts need no box, whether marked by type or by a [bot] login."""
+        for login, user_type in (("Copilot", "Bot"), ("pre-commit-ci[bot]", "Bot"), ("dependabot[bot]", "User")):
+            with self.subTest(login=login):
+                state, _ = terms.decide(pr(None, login=login, user_type=user_type), OWNER)
+                self.assertEqual(state, "success")
+
+    def test_contributor_ticked(self):
+        """A contributor who ticked the box passes."""
+        self.assertEqual(terms.decide(pr(TICKED), OWNER)[0], "success")
+
+    def test_contributor_unticked(self):
+        """A contributor who has not ticked the box waits, and is told to tick it."""
+        state, description = terms.decide(pr(terms.CHECKBOX_LINE), OWNER)
+        self.assertEqual(state, "pending")
+        self.assertIn("Tick", description)
+
+    def test_contributor_without_box(self):
+        """A PR opened without the template waits, and is told where to find the box."""
+        state, description = terms.decide(pr("Fixes a bug"), OWNER)
+        self.assertEqual(state, "pending")
+        self.assertIn("docs/developing.md", description)
+
+    def test_missing_user(self):
+        """A PR with no user data is treated as a contributor, not exempt."""
+        self.assertEqual(terms.decide({"body": None}, OWNER)[0], "pending")
+
+    def test_descriptions_fit_a_commit_status(self):
+        """Every description fits GitHub's 140-character limit for a status."""
+        cases = [pr(TICKED), pr(terms.CHECKBOX_LINE), pr(None), pr(None, login=OWNER), pr(None, login="x" * 200 + "[bot]")]
+        for case in cases:
+            with self.subTest(case=case["user"]["login"][:20]):
+                self.assertLessEqual(len(terms.decide(case, OWNER)[1]), terms.MAX_DESCRIPTION)
+
+
+class TemplateAndDocsTests(unittest.TestCase):
+    """The PR template and the contributor guide carry the box the check looks for."""
+
+    def test_template_has_the_unticked_box(self):
+        """The template's box is the documented line, unticked, so a new PR waits until it is ticked."""
+        self.assertIn(terms.CHECKBOX_LINE, TEMPLATE)
+        self.assertEqual(terms.decide(pr(TEMPLATE), OWNER)[0], "pending")
+
+    def test_ticking_the_template_box_passes(self):
+        """Ticking the box in the template is all a contributor has to do."""
+        self.assertEqual(terms.decide(pr(TEMPLATE.replace("- [ ]", "- [x]")), OWNER)[0], "success")
+
+    def test_docs_give_the_line_to_copy(self):
+        """docs/developing.md has the line, for PRs opened without the template."""
+        self.assertIn(terms.CHECKBOX_LINE, (REPO / "docs" / "developing.md").read_text(encoding="utf-8"))
+
+
+class CommandLineTests(unittest.TestCase):
+    """The script as the workflow runs it."""
+
+    def run_script(self, data):
+        """Run the script on `data` saved as JSON and return its parsed output."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "pr.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            out = subprocess.run([sys.executable, str(TOOLS / "contribution_terms.py"), path, OWNER], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_prints_state_and_description(self):
+        """The output is JSON with the state and description the workflow posts."""
+        self.assertEqual(self.run_script(pr(TICKED))["state"], "success")
+        self.assertEqual(self.run_script(pr("no box"))["state"], "pending")
+
+    def test_shell_characters_in_body_are_just_text(self):
+        """A description full of shell syntax is read as text and changes nothing."""
+        result = self.run_script(pr('$(touch /tmp/pwned) `id` "; rm -rf / #\n' + TICKED))
+        self.assertEqual(result["state"], "success")
+
+    def test_wrong_arguments(self):
+        """Missing arguments fail with a usage message."""
+        out = subprocess.run([sys.executable, str(TOOLS / "contribution_terms.py")], capture_output=True, text=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("usage", out.stderr)
+
+
+class WorkflowTests(unittest.TestCase):
+    """The workflow is wired up safely and records the status the ruleset will require."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Load the workflow once."""
+        cls.text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+        # PyYAML reads the bare key `on` as the boolean True
+        cls.triggers = cls.workflow.get("on", cls.workflow.get(True))
+        cls.job = cls.workflow["jobs"]["evaluate"]
+
+    def test_triggers(self):
+        """It runs on pull_request_target for new PRs, description edits, reopens and pushes."""
+        self.assertEqual(set(self.triggers), {"pull_request_target"})
+        self.assertEqual(set(self.triggers["pull_request_target"]["types"]), {"opened", "edited", "reopened", "synchronize"})
+
+    def test_records_the_contribution_terms_status(self):
+        """The status context is contribution-terms, and the job's own check has a different name."""
+        run = self.job["steps"][-1]["run"]
+        self.assertIn("context=contribution-terms", run)
+        self.assertNotEqual(self.job["name"], "contribution-terms")
+
+    def test_never_checks_out_pr_code(self):
+        """Only main's copy of the script is checked out, never the PR's head."""
+        checkout = self.job["steps"][0]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertNotIn("ref", checkout.get("with", {}))
+        self.assertEqual(checkout["with"]["sparse-checkout"], "tools/contribution_terms.py")
+
+    def test_description_never_reaches_the_shell(self):
+        """The PR description and title are never interpolated into the workflow."""
+        for field in ("pull_request.body", "pull_request.title", "pull_request.head.ref"):
+            self.assertNotIn(field, self.text)
+
+    def test_runs_for_one_pr_queue(self):
+        """Runs for one PR are queued, not run side by side or cancelled mid-run."""
+        self.assertIn("github.event.pull_request.number", self.workflow["concurrency"]["group"])
+        self.assertFalse(self.workflow["concurrency"]["cancel-in-progress"])
+
+    def test_least_privilege(self):
+        """The token can write statuses and nothing else."""
+        self.assertEqual(self.workflow["permissions"], {"contents": "read", "pull-requests": "read", "statuses": "write"})
+
+
+if __name__ == "__main__":
+    unittest.main()
