@@ -468,8 +468,10 @@ def _cycle_stubs(my_predbat, plans, executes):
     """
     Instance patches that let update_pred() run a whole cycle around the real fetch_sensor_data(): the clock, config,
     inverter reads and persistence are stubbed, the optimiser records the import rates it was asked to plan on (in
-    plans) and execute_plan records each call (in executes) - an execute_plan call is the only way a cycle can send an
-    inverter command, so executes staying empty proves none was sent.
+    plans) and execute_plan records each call (in executes) - the only route by which the plan issues a charge or export
+    command, so executes staying empty proves no plan-driven command was sent. It is not the only inverter write in a
+    cycle: plan_once() calls fetch_inverter_data(), whose update_status() writes scheduled_charge_enable before the rates
+    guard, and that read is stubbed here.
     """
 
     def fake_calculate_plan(recompute=True, debug_mode=False, publish=True):
