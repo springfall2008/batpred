@@ -83,7 +83,7 @@ pred_bat:
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
   # Predbat reads this from the inverter (sensor.predbat_givtcp_0_export_limit) and models it, so leave
   # it commented out. A value set here wins over the inverter's own, so only set it to override.
-  # An inverter reading 0 is taken as no limit, so a zero-export site must set export_limit: 0 here
+  # An inverter reading 0 is taken as no limit, so a zero-export site must set it here, one 0 per inverter (- 0 under each)
   #export_limit:
   #  - 3600
   #  - 3600

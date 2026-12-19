@@ -1207,7 +1207,7 @@ sensor costs at most a day of temperature trend.
 as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`) and points
 **export_limit** at it only when `apps.yaml` does not set one. An `Export_Limit` of 0 is published as
 99999 W (no limit), because inverters reading 0 there still export. Before this was fixed it was read
-as a zero-export limit, so if your site really may not export, set `export_limit: 0` in `apps.yaml`;
+as a zero-export limit, so if your site really may not export, set `export_limit` in `apps.yaml` to a list with one `0` per inverter, for example `export_limit: [0, 0]` for two inverters;
 until you set one, the log says so after each restart. If your `apps.yaml` value differs from a
 non-zero limit the inverter reports, the log says so once - delete the
 `export_limit` line to use the inverter's figure instead. GivTCP v2 and three-phase inverters do not

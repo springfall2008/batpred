@@ -3353,7 +3353,16 @@ def test_export_limit_zero_is_not_a_limit(my_predbat=None):
     entity_id = "sensor.predbat_givtcp_0_export_limit"
     assert base.entities[entity_id]["state"] == EXPORT_LIMIT_DEFAULT_W, f"a 0 export limit must be published as no limit, got {base.entities[entity_id]['state']}"
     notes = [m for m in messages if "export limit of 0" in m]
-    assert len(notes) == 1 and "export_limit: 0" in notes[0], f"expected one note on declaring a zero-export site, got {messages}"
+    assert len(notes) == 1 and "export_limit: [0] in apps.yaml" in notes[0], f"expected one note on declaring a zero-export site, got {messages}"
+
+    # export_limit is one entry per inverter, so on a two-inverter fleet the note gives two zeros, not a bare 0
+    base2, component2 = _export_limit_fixture(0)
+    base2.args_from_apps_yaml = {"num_inverters": 2}
+    base2.apps_yaml_override_warned = set()
+    messages2 = _capture_logs(component2)
+    run_async(component2.publish_data())
+    notes2 = [m for m in messages2 if "export limit of 0" in m]
+    assert len(notes2) == 1 and "export_limit: [0, 0] in apps.yaml" in notes2[0], f"a two-inverter fleet should be told one 0 per inverter, got {messages2}"
 
     _run_legacy(component)
     assert base.args.get("export_limit") == [entity_id], f"the sensor should still be auto-configured, got {base.args.get('export_limit')}"
