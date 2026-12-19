@@ -657,11 +657,19 @@ class Execute:
             # Judge the window the inverter was actually written, which charge_time_snap / discharge_time_snap can start later and
             # end earlier than planned (GH#4947). Freeze exporting writes no window. getattr: the test fleet's inverter stubs lack the steps
             step = 1
+            skew_start = skew_end = 0
             if mode in (MODE_CHARGING, MODE_FREEZE_CHARGING):
                 step = getattr(inverter, "inv_charge_time_snap", 1)
+                skew_start, skew_end = self.inverter_clock_skew_start, self.inverter_clock_skew_end
             elif mode == MODE_EXPORTING:
                 step = getattr(inverter, "inv_discharge_time_snap", 1)
-            written_start, written_end = snap_window_times(planned_start, planned_end, step)
+                skew_start, skew_end = self.inverter_clock_skew_discharge_start, self.inverter_clock_skew_discharge_end
+            # The write path snaps after adding the clock skew, so the grid is on the inverter's clock: snap the skewed times the same
+            # way, then take the skew back off to get the window in Predbat's time. With no step this is the planned window unchanged
+            snapped_start, snapped_end = snap_window_times(planned_start + timedelta(minutes=skew_start), planned_end + timedelta(minutes=skew_end), step)
+            written_start = snapped_start - timedelta(minutes=skew_start)
+            # A window the step collapsed is written start == end and never runs, so it stays empty here whatever the skews
+            written_end = written_start if snapped_start == snapped_end else snapped_end - timedelta(minutes=skew_end)
             slot_start = written_start.timestamp()
             slot_end = written_end.timestamp()
             # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a

@@ -533,8 +533,8 @@ class Inverter(BatteryCurve):
 
         kind is "charge" (charge_time_snap) or "export" (discharge_time_snap). The start rounds up and the end
         rounds down, so the window written never runs outside the planned one. A window shorter than one step
-        collapses to an equal start and end, which inverters read as no window, rather than inverting into one
-        that wraps round the clock.
+        collapses to an equal start and end, which Predbat's own read path treats as no window, rather than inverting
+        into one that wraps round the clock.
         """
         step = self.inv_charge_time_snap if kind == "charge" else self.inv_discharge_time_snap
         if step <= 1:

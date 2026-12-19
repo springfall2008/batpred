@@ -271,10 +271,19 @@ def test_snap_control_monitor():
     planned_start = 20 * 60 + 50
     planned_end = 22 * 60 + 10
 
-    def record(step, mode=MODE_CHARGING, start=planned_start, end=planned_end, now_minutes=planned_start):
-        """Record one expectation for a stub inverter with the given step and return the monitor and the stub."""
+    def record(step, mode=MODE_CHARGING, start=planned_start, end=planned_end, now_minutes=planned_start, skew_start=0, skew_end=0):
+        """Record one expectation for a stub inverter with the given step and clock skews and return the monitor and the stub."""
         inverter = SimpleNamespace(id=0, in_calibration=False, inv_reading_interval_s=None, inv_charge_time_snap=step, inv_discharge_time_snap=step)
-        execute = SimpleNamespace(control_monitor=ControlMonitor(), set_read_only=False, inverters=[inverter], midnight_utc=midnight)
+        execute = SimpleNamespace(
+            control_monitor=ControlMonitor(),
+            set_read_only=False,
+            inverters=[inverter],
+            midnight_utc=midnight,
+            inverter_clock_skew_start=skew_start,
+            inverter_clock_skew_end=skew_end,
+            inverter_clock_skew_discharge_start=skew_start,
+            inverter_clock_skew_discharge_end=skew_end,
+        )
         now = (midnight + timedelta(minutes=now_minutes)).timestamp()
         Execute.record_control_expectations(execute, {0: mode}, {0: (mode, start, end, 100)}, now=now)
         return execute.control_monitor, now
@@ -308,6 +317,35 @@ def test_snap_control_monitor():
     track = monitor.tracking[0]
     if (track["slot_start"], track["deadline"], track["grace_s"]) != (stamp(planned_start), stamp(planned_end), GRACE_S):
         print("ERROR: inverter_time_snap monitor: with no step the planned slot and GRACE_S should be kept, got {}".format(track))
+        failed = True
+
+    # Clock skews: the write path snaps after adding them, so a charge planned 20:45 - 22:00 with start skew +2 and end
+    # skew -2 is written 21:00 - 21:45 on the inverter's clock, which is 20:58 - 21:47 in Predbat's time. Judging the
+    # plan without the skews would expect charge from 20:45 (on the grid, so no grace extension) and until 22:00
+    for mode in (MODE_CHARGING, MODE_EXPORTING):
+        monitor, now = record(15, mode=mode, start=20 * 60 + 45, end=22 * 60, now_minutes=20 * 60 + 45, skew_start=2, skew_end=-2)
+        track = monitor.tracking[0]
+        if (track["slot_start"], track["deadline"]) != (stamp(20 * 60 + 58), stamp(21 * 60 + 47)):
+            print("ERROR: inverter_time_snap monitor: {} with skews should be judged 20:58 - 21:47, got {} - {}".format(mode, track["slot_start"], track["deadline"]))
+            failed = True
+        for minute in range(20 * 60 + 45, 21 * 60 + 3):
+            monitor.observe(0, 0, 50, 3000, 3000, stamp(minute))
+        if monitor.total:
+            print("ERROR: inverter_time_snap monitor: {} idle before the skewed written start's grace should not fail, total {}".format(mode, monitor.total))
+            failed = True
+
+    # With skews but no step the monitor judges the planned window, as it always has
+    monitor, now = record(1, skew_start=2, skew_end=-2)
+    track = monitor.tracking[0]
+    if (track["slot_start"], track["deadline"], track["grace_s"]) != (stamp(planned_start), stamp(planned_end), GRACE_S):
+        print("ERROR: inverter_time_snap monitor: skews with no step should keep the planned slot and GRACE_S, got {}".format(track))
+        failed = True
+
+    # A collapsed window stays empty whatever the skews, so it is never judged
+    monitor, now = record(15, mode=MODE_EXPORTING, start=21 * 60, end=21 * 60 + 10, now_minutes=21 * 60, skew_start=2, skew_end=-2)
+    track = monitor.tracking.get(0)
+    if track and track["deadline"] != track["slot_start"]:
+        print("ERROR: inverter_time_snap monitor: a collapsed window with skews should stay empty, got {}".format(track))
         failed = True
 
     # A collapsed export window is never judged
