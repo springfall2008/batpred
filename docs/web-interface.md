@@ -428,7 +428,7 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
-Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device) and puts the menu along the top or down the side. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
+Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
 
 ### Read the Dashboard Power Flow diagram
 
