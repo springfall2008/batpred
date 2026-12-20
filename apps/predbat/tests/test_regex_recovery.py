@@ -31,13 +31,14 @@ class DiscoveryProbe(UserInterface):
 
     def prepare_timer(self):
         """Stub unrelated timer work while exercising discovery and replanning unchanged."""
-        self.ha_interface = SimpleNamespace(websocket_active=True, db_primary=False)
+        self.ha_interface = SimpleNamespace(websocket_active=True, db_primary=False, states_refresh_pending=False)
         self.prediction_started = False
         self.update_pending = False
         self.check_entity_refresh = Mock()
         self.validate_config_check_retry = Mock()
         self.dynamic_load_car_poll = Mock()
         self.car_charging_now_poll = Mock()
+        self.octopus_cap_poll = Mock()
         self.load_user_config = Mock()
         self.validate_config = Mock(return_value=0)
         self.validate_config_schedule_retry = Mock()
@@ -125,25 +126,11 @@ class RegexRecoveryTests(unittest.TestCase):
         probe = DiscoveryProbe({"octopus_free_session": "re:event.late_.*"})
         probe.auto_config(final=True)
         probe.states = {"event.late_ready": {}}
-        probe.ha_interface = SimpleNamespace(websocket_active=True, db_primary=False)
-        probe.prediction_started = False
-        probe.update_pending = False
-        probe.check_entity_refresh = Mock()
-        probe.validate_config_check_retry = Mock()
-        probe.dynamic_load_car_poll = Mock()
+        probe.prepare_timer()
         probe.validate_config_retries_remaining = 0
         probe.validate_config_next_retry_time = None
         probe.validate_config_check_retry = MethodType(PredBat.validate_config_check_retry, probe)
-        probe.car_charging_now_poll = Mock()
-        probe.load_user_config = Mock()
-        probe.validate_config = Mock(return_value=0)
-        probe.validate_config_schedule_retry = Mock()
-        probe.update_pred = Mock()
-        probe.create_entity_list = Mock()
-        probe.expose_config = Mock()
-        probe.get_arg = Mock(return_value=["event.late_ready"])
-        probe.inverter_data_last_fetch = None
-        probe.quick_inverter_data_update = Mock()
+        probe.get_arg.return_value = ["event.late_ready"]
         probe.watch_list = []
         probe._auto_config_next_retry = 0
         PredBat.update_time_loop(probe, None)
@@ -157,12 +144,9 @@ class RegexRecoveryTests(unittest.TestCase):
         probe = DiscoveryProbe({"setting": "re:sensor.late_.*"})
         probe.auto_config(final=True)
         probe.states = {"sensor.late_ready": {}}
-        probe.ha_interface = SimpleNamespace(websocket_active=True, db_primary=False)
+        probe.prepare_timer()
         probe.prediction_started = True
-        probe.update_pending = False
         probe._auto_config_next_retry = 0
-        probe.check_entity_refresh = Mock()
-        probe.validate_config_check_retry = Mock()
         PredBat.update_time_loop(probe, None)
         self.assertNotIn("setting", probe.args)
 
