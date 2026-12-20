@@ -317,7 +317,24 @@ class HAHistory(ComponentBase):
         self.history_data = {}
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
+        # Untracked entities whose empty reads may be cached (allow_empty_cache), each with how long in seconds an empty
+        # read of it is kept, and for each one found empty, (epoch it was checked, days it was checked over)
+        self.empty_cacheable = {}
+        self.untracked_empty = {}
         self.history_lock = threading.Lock()
+
+    def allow_empty_cache(self, entity_id, recheck_seconds=HISTORY_EMPTY_RECHECK_SECONDS):
+        """
+        Let an untracked read of entity_id that finds no history be cached as empty for recheck_seconds.
+
+        For a caller that reads a rarely-set entity untracked on every rebuild of a view, such as the History view's event
+        and rate override sensors. Without it each rebuild reads the entity's whole window again, and a history store that
+        has to scan the window to prove it empty (Loki) is slow, and times out under load. Other untracked reads, such as a
+        chart or an ad hoc lookup, are not cached: an entity that has just had its first value must show it at once.
+        recheck_seconds must be longer than the gap between the caller's reads, or the entry has expired by the next one.
+        """
+        with self.history_lock:
+            self.empty_cacheable[entity_id] = recheck_seconds
 
     def add_entity(self, entity_id, days):
         """
@@ -335,8 +352,12 @@ class HAHistory(ComponentBase):
 
         An entity found to have no history is a cache hit too, answered [[]], until a recheck finds some.
         A failed read (None from the interface) is not cached, so it is tried again.
+
+        An untracked read is not cached, except that one of an entity passed to allow_empty_cache that finds no history
+        is answered [[]] from then on, for the recheck it was opted in with and for up to as many days as it was read over.
         """
         result = None
+        now = datetime.now(self.local_tz)
 
         with self.history_lock:
             store = self.history_data.get(entity_id, None)
@@ -347,6 +368,10 @@ class HAHistory(ComponentBase):
                 # corrupting the cache, but must not mutate a returned attributes dict in place
                 # (see EntityHistory.to_records docstring: it may be shared across records)
                 result = [store.to_records()]
+            elif not tracked and entity_id in self.empty_cacheable:
+                empty = self.untracked_empty.get(entity_id, None)
+                if empty and empty[1] >= days and 0 <= now.timestamp() - empty[0] < self.empty_cacheable[entity_id]:
+                    result = [[]]
 
         if result is None:
             ha_interface = self.base.components.get_component("ha")
@@ -356,12 +381,17 @@ class HAHistory(ComponentBase):
             if tracked:
                 self.add_entity(entity_id, days)
                 days = self.history_entities[entity_id]
-            now = datetime.now(self.local_tz)
             history_data = ha_interface.get_history(entity_id, now, days=days)
             if history_data and len(history_data) > 0:
                 history_data = history_data[0]
                 if tracked:
                     self.update_entity(entity_id, history_data, checked_time=now)
+                else:
+                    with self.history_lock:
+                        if not history_data and entity_id in self.empty_cacheable:
+                            self.untracked_empty[entity_id] = (now.timestamp(), days)
+                        else:
+                            self.untracked_empty.pop(entity_id, None)
                 # The store keeps its own compact copy of the data, so the fetched records
                 # can be handed to the caller directly
                 result = [history_data]
@@ -587,6 +617,9 @@ class HAInterface(ComponentBase):
         self.states_refresh_pending = False
         self.states_refresh_since = None
         self.ws_connected_before = False
+        self.currency = None
+        self.currency_read = False
+        self.currency_retry_after = None
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -1214,6 +1247,28 @@ class HAInterface(ComponentBase):
         if not refreshed:
             self.states_refresh_pending = True
         return refreshed
+
+    def get_currency(self):
+        """
+        Return Home Assistant's own currency (Settings > General), an ISO 4217 code such as GBP, or None.
+
+        Read once on first use rather than at start-up, as it is optional and only the web UI needs it.
+        """
+        now = time.monotonic()
+        if not self.currency_read and self.ha_key and (self.currency_retry_after is None or now >= self.currency_retry_after):
+            try:
+                config = self.api_call("/api/config", silent=True, track_outage=False)
+            except Exception as e:
+                self.log("Warn: Could not read Home Assistant's currency setting: {}".format(e))
+                config = None
+            if isinstance(config, dict):
+                self.currency_read = True
+                if isinstance(config.get("currency"), str):
+                    self.currency = config["currency"]
+            else:
+                # Home Assistant unreachable: try again later rather than losing the currency until restart
+                self.currency_retry_after = now + 300
+        return self.currency
 
     def ha_core_running(self):
         """

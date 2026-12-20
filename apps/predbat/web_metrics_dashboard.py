@@ -179,7 +179,7 @@ function mdRenderHealth(d) {
   var up = mdIsUp(d.up), ver = mdExtractVersion(d.up);
   var planOk = d.plan_valid >= 1, configOk = d.config_valid >= 1;
   var cards = [
-    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: 'v' + ver},
+    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: ver},
     {label:'Config',      value: configOk ? 'Valid' : 'Invalid',  cls: mdStatusClass(configOk), sub: d.config_warnings > 0 ? d.config_warnings + ' warnings' : 'No warnings'},
     {label:'Plan',        value: planOk ? 'Valid' : 'Stale',      cls: mdStatusClass(planOk),   sub: mdFmt(d.plan_age_minutes, 0) + ' min old'},
     {label:'Last Update', value: mdAgo(d.last_update_timestamp),  cls: '', sub: ''},

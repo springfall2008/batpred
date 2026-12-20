@@ -71,6 +71,8 @@ async def check_theme_api():
     bad = copy.deepcopy(data)
     bad["preset"] = "unknown"
     assert not valid_theme(bad)
+    for bad_theme in ("not a theme", {**data, "version": 2}, {**data, "colours": {"light": {}}}, {**data, "colours": {"light": {"not-a-colour": "#123456"}, "dark": {}}}):
+        assert not valid_theme(bad_theme)
     legacy = copy.deepcopy(storage.data)
     legacy.pop("preset")
     storage.data = legacy

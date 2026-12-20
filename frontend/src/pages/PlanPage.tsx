@@ -92,6 +92,7 @@ export default function PlanPage({
             debugEnabled={showPlanDebug}
             readOnly={historical}
             onOverrideSubmitted={onOverrideSubmitted}
+            socBoundaries={socBoundaries}
           />
         </>
       ) : (
