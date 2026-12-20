@@ -86,6 +86,7 @@ REASON_TEMPLATES = {
     "freeze_export": "Freezing export — solar surplus passes straight to the grid, but it's not worth discharging the battery to sell more this slot.",
     "hold_export_unreachable": "Export window active but not triggered — the battery isn't predicted to reach the {target_percent}% level needed to export this slot.",
     "export_high_rate": "Exporting down to {target_percent}% at {rate_kw}kW at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
+    "export_high_rate_limited": "Exporting down to {target_percent}%, discharging at up to {rate_kw}kW (grid export limited to {export_limit_kw}kW) at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
     "manual_override_charge": "You manually set this slot to charge.",
     "manual_override_freeze_charge": "You manually set this slot to freeze charging.",
     "manual_override_export": "You manually set this slot to export.",
@@ -299,6 +300,7 @@ HISTORY_DAY_FAKED_STATE = (
     "load_minutes_now",
     "car_charging_hold",
     "iboost_energy_subtract",
+    "load_exclude_subtract",
     "iboost_enable",
     "plan_debug",
     "carbon_enable",
@@ -306,6 +308,7 @@ HISTORY_DAY_FAKED_STATE = (
     "predict_soc",
     "predict_metric_best",
     "predict_clipped_best",
+    "predict_export_best",
     "predict_iboost_best",
     "predict_carbon_best",
 )
@@ -1539,9 +1542,11 @@ class Output:
         raw_plan["description"] = [line.strip()[2:] if line.strip().startswith("- ") else line.strip() for line in self.text_plan_raw.splitlines() if line.strip()]
 
         raw_plan["currency_symbols"] = self.currency_symbols
+        raw_plan["currency_code"] = self.get_currency_code()
         raw_plan["soc"] = prediction.soc_kw if prediction is not None else self.soc_kw
         raw_plan["soc_max"] = prediction.soc_max if prediction is not None else self.soc_max
         raw_plan["reserve"] = self.reserve
+        raw_plan["metric_battery_cycle"] = self.metric_battery_cycle
         raw_plan["time"] = self.midnight_utc.strftime(TIME_FORMAT)
         raw_plan["mode"] = mode
         raw_plan["plan_debug"] = plan_debug
@@ -1935,7 +1940,12 @@ class Output:
                         raw_state = "Exp"
                         export_rate_adjust = export_power_of(limit)
                         rate_kw = dp2(self.battery_rate_max_export * export_rate_adjust * MINUTE_WATT / 1000.0)
-                        reason_parts.append({"code": "export_high_rate", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw)}})
+                        export_limit_kw = dp2(self.export_limit * MINUTE_WATT / 1000.0)
+                        if export_limit_kw < rate_kw:
+                            # The discharge command is above the grid connection cap, which the model already clips export to (#6844)
+                            reason_parts.append({"code": "export_high_rate_limited", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw), "export_limit_kw": "{:.2f}".format(export_limit_kw)}})
+                        else:
+                            reason_parts.append({"code": "export_high_rate", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw)}})
                     show_limit = str(dp2(target))
                     raw_state_target = str(dp2(target))
 
@@ -2250,6 +2260,11 @@ class Output:
             json_row["load_forecast10"] = load_forecast10
             json_row["load_forecast_total"] = dp2(raw_load_total)
             json_row["clipped"] = clipped_change
+            # Grid export energy for this slot, so the UI can total kWh and income per action (#6844).
+            # Left out when there is no series (a replayed history day), so the UI hides it rather than showing zero
+            if self.predict_export_best:
+                export_amount = self.predict_export_best.get(minute_relative_start, 0)
+                json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
 
             # Add color information for client-side rendering
             json_row["rate_color_import"] = rate_color_import
@@ -3536,8 +3551,12 @@ class Output:
                     dp2(difference * 100.0), dp2(difference_cap * 100.0), self.metric_inday_adjust_damping, dp2(yesterday_adjustment * 100.0), dp2(today_damped_factor * 100.0) if apply_inday_adjustment else 100.0, dp2(yesterday_weight * 100.0)
                 )
             )
-            self.log("Today's predicted so far {}kWh with {}kWh car/iBoost excluded, {}kWh import ignored, and {}kWh forecast extra.".format(dp2(load_total_pred_now), dp2(car_total_pred), dp2(import_ignored_load_pred), dp2(total_forecast_value_pred_now)))
-            self.log("Today's actual load so far {}kWh with {}kWh car/iBoost excluded, and {}kWh import ignored.".format(dp2(actual_total_now), dp2(car_total_actual), dp2(import_ignored_load_actual)))
+            self.log(
+                "Today's predicted so far {}kWh with {}kWh car/iBoost/excluded load removed, {}kWh import ignored, and {}kWh forecast extra.".format(
+                    dp2(load_total_pred_now), dp2(car_total_pred), dp2(import_ignored_load_pred), dp2(total_forecast_value_pred_now)
+                )
+            )
+            self.log("Today's actual load so far {}kWh with {}kWh car/iBoost/excluded load removed, and {}kWh import ignored.".format(dp2(actual_total_now), dp2(car_total_actual), dp2(import_ignored_load_actual)))
 
         # Create adjusted curve
         load_adjusted_stamp = {}
@@ -3996,6 +4015,7 @@ class Output:
         carbon_today_sofar = self.carbon_today_sofar
         car_charging_hold = self.car_charging_hold
         iboost_energy_subtract = self.iboost_energy_subtract
+        load_exclude_subtract = self.load_exclude_subtract
         load_minutes_now = self.load_minutes_now
         soc_max = self.soc_max
         rate_import = self.rate_import
@@ -4020,6 +4040,7 @@ class Output:
         self.pv_today_now = 0
         self.car_charging_hold = False
         self.iboost_energy_subtract = False
+        self.load_exclude_subtract = False
         self.load_minutes_now = 0
         self.rate_import = past_rates
         self.rate_export = past_rates_export
@@ -4075,7 +4096,10 @@ class Output:
         plan_html_baseline, plan_json_baseline = self.plan_write_debug(True, None, yesterday_pv_step, yesterday_pv_step, yesterday_load_step, yesterday_load_step, end_record, prediction=self.prediction)
         plan_json_baseline["refresh_minutes"] = self.history_refresh_minutes()
 
-        # Now show what really happened yesterday (and today so far)
+        # Now show what really happened yesterday (and today so far). There is no recorded export series, so the
+        # baseline run's must not be shown as the day's export; build_history_days() clears it the same way
+        saved_export_best = self.predict_export_best
+        self.predict_export_best = {}
         plan_html_yesterday, plan_json_yesterday = self.replay_history_day(
             view_minutes=end_record + minutes_now,
             status_offset=minutes_now + end_record,
@@ -4087,6 +4111,7 @@ class Output:
             prediction=self.prediction,
             refresh_minutes=self.history_refresh_minutes(),
         )
+        self.predict_export_best = saved_export_best
         self.forecast_minutes = end_record
 
         # Events recorded on the event entities, which outlast the rates' own tags (a restart clears those)
@@ -4301,6 +4326,7 @@ class Output:
         self.pv_today_now = pv_today_now
         self.car_charging_hold = car_charging_hold
         self.iboost_energy_subtract = iboost_energy_subtract
+        self.load_exclude_subtract = load_exclude_subtract
         self.load_minutes_now = load_minutes_now
         self.soc_max = soc_max
         self.rate_import = rate_import
@@ -4847,12 +4873,14 @@ class Output:
                 self.load_minutes_now = 0
                 self.car_charging_hold = False
                 self.iboost_energy_subtract = False
+                self.load_exclude_subtract = False
                 self.iboost_enable = False
                 self.plan_debug = False
                 self.carbon_enable = False
                 self.car_charging_slots = [[] for _ in range(self.num_cars)]
                 # Simulated values with no recorded history behind them: show nothing rather than another day's
                 self.predict_clipped_best = {}
+                self.predict_export_best = {}
                 self.predict_iboost_best = {}
                 self.predict_carbon_best = {}
 
@@ -4908,14 +4936,15 @@ class Output:
             if self.rate_best_cost_threshold_export:
                 self.rate_export_cost_threshold = self.rate_best_cost_threshold_export
                 self.log("Export threshold used for optimisation was {}{}".format(self.rate_export_cost_threshold, curr))
-            self.publish_rates(self.rate_export, True)
+            # With saving sessions valued at their real reward when planning against the baseline (#2090)
+            self.publish_rates(self.rate_export_display or self.rate_export, True)
 
         # Find charging windows
         if self.rate_import:
             if self.rate_best_cost_threshold_charge:
                 self.rate_import_cost_threshold = self.rate_best_cost_threshold_charge
                 self.log("Import threshold used for optimisation was {}{}".format(self.rate_import_cost_threshold, curr))
-            self.publish_rates(self.rate_import, False)
+            self.publish_rates(self.rate_import_display or self.rate_import, False)
 
         # And gas
         if self.rate_gas:
