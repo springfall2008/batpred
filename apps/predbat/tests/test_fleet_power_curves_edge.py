@@ -60,6 +60,7 @@ def test_fleet_config_options(my_predbat):
                 my_predbat.args[key] = value
         my_predbat.args["num_inverters"] = num_inverters
         del messages[:]
+        my_predbat.fleet_sequence_warned = ()  # each case starts as a fresh run, so its warnings are logged
         my_predbat.fetch_fleet_options()
         return [message for message in messages if message.startswith("Warn:")]
 
@@ -122,6 +123,26 @@ def test_fleet_config_options(my_predbat):
             if problem or len(my_predbat.fleet_demand_sequence) != kept or len(warnings) != warned:
                 print("ERROR: {}: expected {} entries kept and {} warnings, got {} and {} ({}) {}".format(name, kept, warned, len(my_predbat.fleet_demand_sequence), len(warnings), problem, warnings))
                 failed = True
+
+        # A mistake that stays in apps.yaml is warned about once, not every cycle; a different mistake, or the same one after
+        # it was fixed and made again, is warned about again
+        bad = [{"inverter_num": 1, "sequence": 0}]
+        first = configure(sequence=bad, enable=True, num_inverters=1)
+        del messages[:]
+        my_predbat.fetch_fleet_options()
+        again = [message for message in messages if message.startswith("Warn:")]
+        if len(first) != 1 or again:
+            print("ERROR: The same warning should be logged once: first {} then {}".format(first, again))
+            failed = True
+        my_predbat.args["demand_discharge_sequence"] = [{"inverter_num": 0, "sequence": 0}]
+        del messages[:]
+        my_predbat.fetch_fleet_options()
+        my_predbat.args["demand_discharge_sequence"] = bad
+        my_predbat.fetch_fleet_options()
+        repeat = [message for message in messages if message.startswith("Warn:")]
+        if len(repeat) != 1:
+            print("ERROR: A warning that was fixed and then came back should be logged again: {}".format(repeat))
+            failed = True
     finally:
         my_predbat.log = saved[0]
         for key, value in zip(("demand_discharge_sequence", "fleet_power_curves_enable", "num_inverters"), saved[1:]):

@@ -5121,8 +5121,12 @@ class Fetch:
         """
         self.fleet_power_curves_enable = bool(self.get_arg("fleet_power_curves_enable", False))
         self.fleet_demand_sequence, sequence_warnings = parse_demand_sequence(self.get_arg("demand_discharge_sequence", [], indirect=False), int(self.get_arg("num_inverters", 1)))
-        for warning in sequence_warnings:
-            self.log("Warn: {}".format(warning))
+        # Logged only when the set of warnings changes, as the neighbouring checks do, so a mistake in apps.yaml does not repeat every cycle
+        warnings_now = tuple(sequence_warnings)
+        if warnings_now != self.fleet_sequence_warned:
+            for warning in warnings_now:
+                self.log("Warn: {}".format(warning))
+        self.fleet_sequence_warned = warnings_now
 
     def fetch_config_options(self):
         """

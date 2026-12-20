@@ -720,7 +720,7 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
 
     Split out from create_kernel_context so a caller building several contexts that differ only in
     their load can compute these once - see the static_cache argument there. Everything here reads
-    rates, PV, temperature, carbon, gas, iboost and car data.
+    rates, PV, temperature, the fleet stage (when fleet power curves are on), carbon, gas, iboost and car data.
     """
     rate_import = []
     rate_export = []
@@ -745,9 +745,11 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     iboost_plan_load = []
     car_load_flat = [0.0] * (num_cars * n_steps)
     car_rate_flat = [0.0] * (num_cars * n_steps)
-    # The battery ceiling curves are a pure function of the temperature at that step (Prediction.rate_curves, memoised
-    # there per temperature), and a forecast normally holds one value for hours at a time, so each distinct curve
-    # becomes one row of a small table and each step carries its row index.
+    # The battery ceiling curves are a pure function of the temperature at that step and, when fleet power curves are on,
+    # of the fleet stage at that step (Prediction.rate_curves, memoised there per temperature and stage). A forecast
+    # normally holds one temperature for hours at a time and the stages change only at charge windows, so each distinct
+    # curve becomes one row of a small table and each step carries its row index. The stage lookup must stay, or the
+    # kernel would use the first stage's curves for the whole plan.
     for k in range(n_steps):
         minute = k * PREDICT_STEP
         minute_absolute = minute + minutes_now

@@ -745,6 +745,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.fleet_power_curves_enable = False  # fleet_power_curves_enable: hold the rate curves under what the inverters can deliver (multi-inverter sites)
         self.fleet_demand_sequence = []  # demand_discharge_sequence: the order the inverters supply the house, for the fleet curves
         self.fleet_power_curves_logged = False  # the "fleet power curves are on" message has been logged
+        self.fleet_sequence_warned = ()  # the demand_discharge_sequence warnings logged last time, so they are only logged again when they change
         self.fleet_power_curves_unused_logged = False  # the "enabled but not in use" message has been logged
         self.battery_charge_rate_grid = None  # engine grid (battery_rate_grid.py) the plan reads the charge ceiling from
         self.battery_discharge_rate_grid = None  # ... and the discharge ceiling
