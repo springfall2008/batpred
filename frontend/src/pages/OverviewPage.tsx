@@ -150,15 +150,18 @@ function formatForecastTemperature(value: number | null | undefined): string {
   return value === null || value === undefined ? '–' : `${Math.round(value)}°`
 }
 
+// Kept across visits to the Overview, so returning to it shows the last forecast straight away
+let lastForecast: WeatherForecast | null = null
+
 function useWeatherForecast(enabled: boolean): WeatherForecast | null {
-  const [forecast, setForecast] = useState<WeatherForecast | null>(null)
+  const [forecast, setForecast] = useState<WeatherForecast | null>(lastForecast)
   useEffect(() => {
     if (!enabled) return
     let active = true
     const load = () => {
       fetch('../api/weather_forecast', { cache: 'no-store' })
         .then((response) => response.ok ? response.json() : null)
-        .then((data: WeatherForecast | null) => { if (active && data) setForecast(data) })
+        .then((data: WeatherForecast | null) => { if (active && data) { lastForecast = data; setForecast(data) } })
         .catch(() => {})
     }
     load()
@@ -168,6 +171,10 @@ function useWeatherForecast(enabled: boolean): WeatherForecast | null {
   return enabled ? forecast : null
 }
 
+// Empty slots hold the forecast rows' height until the first forecast arrives, so the card doesn't jump
+const placeholderSlots = (count: number): ForecastItem[] => Array.from({ length: count }, (_, index) => ({ datetime: `placeholder-${index}`, condition: null, temperature: null }))
+const FORECAST_PLACEHOLDER = { hours: placeholderSlots(6), days: placeholderSlots(4) }
+
 function ForecastLists({ hours, days }: { hours: ForecastItem[]; days: ForecastItem[] }) {
   const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
   const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false })
@@ -176,8 +183,8 @@ function ForecastLists({ hours, days }: { hours: ForecastItem[]; days: ForecastI
       {hours.length > 0 && (
         <ol className="overview-forecast overview-forecast-hours" aria-label="Next hours">
           {hours.map((item) => (
-            <li key={item.datetime} title={formatWeatherStatus(item.condition)}>
-              <span>{hour.format(new Date(item.datetime))}</span>
+            <li key={item.datetime} title={formatWeatherStatus(item.condition)} className={item.datetime.startsWith('placeholder') ? 'is-placeholder' : undefined}>
+              <span>{item.datetime.startsWith('placeholder') ? '\u00a0' : hour.format(new Date(item.datetime))}</span>
               <FontAwesomeIcon icon={weatherIcon(item.condition)} />
               <strong>{formatForecastTemperature(item.temperature)}</strong>
               <small>{(item.precipitation_probability ?? 0) >= 20 ? `${Math.round(item.precipitation_probability!)}%` : '\u00a0'}</small>
@@ -188,8 +195,8 @@ function ForecastLists({ hours, days }: { hours: ForecastItem[]; days: ForecastI
       {days.length > 0 && (
         <ol className="overview-forecast overview-forecast-days" aria-label="Next days">
           {days.map((item, index) => (
-            <li key={item.datetime} title={formatWeatherStatus(item.condition)}>
-              <span>{index === 0 ? 'Today' : weekday.format(new Date(item.datetime))}</span>
+            <li key={item.datetime} title={formatWeatherStatus(item.condition)} className={item.datetime.startsWith('placeholder') ? 'is-placeholder' : undefined}>
+              <span>{item.datetime.startsWith('placeholder') ? '\u00a0' : index === 0 ? 'Today' : weekday.format(new Date(item.datetime))}</span>
               <FontAwesomeIcon icon={weatherIcon(item.condition)} />
               <strong>{formatForecastTemperature(item.temperature)}</strong>
               <small>{formatForecastTemperature(item.templow)}</small>
@@ -438,7 +445,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const weatherEffect: OverviewWeatherEffect | null = cloudCover ? 'clouds' : conditionEffect === 'clouds' ? null : conditionEffect
   const detailedWeather = options.detailedWeather.enabled && weather !== null
   const forecast = useWeatherForecast(detailedWeather)
-  const forecastSlots = forecast ? getOverviewForecast(forecast) : { hours: [], days: [] }
+  const forecastSlots = forecast ? getOverviewForecast(forecast) : FORECAST_PLACEHOLDER
   const forecastToday = forecastSlots.days[0]
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)

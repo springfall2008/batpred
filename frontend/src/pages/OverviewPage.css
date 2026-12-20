@@ -1234,3 +1234,8 @@
   .overview-house-settings { min-height: 44px; }
   .overview-house-settings { min-width: 44px; }
 }
+
+/* Holds the forecast rows' height until the first forecast arrives */
+.overview-forecast li.is-placeholder {
+  visibility: hidden;
+}
