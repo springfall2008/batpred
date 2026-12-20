@@ -48,7 +48,7 @@ pred_bat:
   #  - 'http://homeassistant.local:6346'
 
   # Set this to False to configure the inverter in this file yourself instead - Predbat still publishes
-  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml/ for the settings.
+  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml-inverter/ for the settings.
   #givtcp_automatic: False
 
   # The daily energy totals are configured from GivTCP as well. Only set one of these to use a different
@@ -82,7 +82,8 @@ pred_bat:
 
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
   # Predbat reads this from the inverter (sensor.predbat_givtcp_0_export_limit) and models it, so leave
-  # it commented out. A value set here wins over the inverter's own, so only set it to override
+  # it commented out. A value set here wins over the inverter's own, so only set it to override.
+  # An inverter reading 0 is taken as no limit, so a zero-export site must set it here, one 0 per inverter (- 0 under each)
   #export_limit:
   #  - 3600
   #  - 3600
