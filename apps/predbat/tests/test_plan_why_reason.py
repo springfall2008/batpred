@@ -537,6 +537,76 @@ def run_test_plan_why_reason(my_predbat):
         failed = True
     my_predbat.export_limits_best = [50.0]
 
+    # --- Test 5c: Exp under a grid export limit below the discharge rate (#6844) ---
+    print("Test Exp reason names the grid export limit when it binds")
+    saved_export_limit = my_predbat.export_limit
+    my_predbat.export_limit = my_predbat.battery_rate_max_export / 2  # a DNO limit at half the discharge rate, in kWh per minute
+    expected_limit_kw = "{:.2f}".format(my_predbat.export_limit * 60)
+    try:
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        if row is None or _codes(row) != ["export_high_rate_limited"]:
+            print("ERROR: Exp limited reasons unexpected: {}".format(row and _codes(row)))
+            failed = True
+        elif row["reasons"][0]["params"] != {"target_percent": 50.0, "rate": "{:.2f}".format(row["export_rate"]), "rate_kw": expected_export_rate_kw, "export_limit_kw": expected_limit_kw}:
+            print("ERROR: Exp limited params unexpected: {}".format(row["reasons"][0]["params"]))
+            failed = True
+        elif "discharging at up to {}kW (grid export limited to {}kW)".format(expected_export_rate_kw, expected_limit_kw) not in _render(row, templates):
+            print("ERROR: Exp limited rendered text unexpected: {}".format(_render(row, templates)))
+            failed = True
+    finally:
+        my_predbat.export_limit = saved_export_limit
+
+    # --- Test 5d: plan rows carry each slot's grid export kWh and the plan the battery cycle cost (#6844) ---
+    print("Test plan rows publish per-slot export_kwh")
+    saved_export_best = my_predbat.predict_export_best
+    saved_cycle = my_predbat.metric_battery_cycle
+    # Cumulative export of 0.1 kWh per 5-minute step from the start of the plan
+    my_predbat.predict_export_best = {minute: round(minute / 5 * 0.1, 3) for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes + 5, 5)}
+    my_predbat.metric_battery_cycle = 2.5
+    try:
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        expected_slot_kwh = round(my_predbat.plan_interval_minutes / 5 * 0.1, 3)
+        if row is None or row.get("export_kwh") != expected_slot_kwh:
+            print("ERROR: export_kwh unexpected: expected {}, got {}".format(expected_slot_kwh, row and row.get("export_kwh")))
+            failed = True
+        if raw_plan.get("metric_battery_cycle") != 2.5:
+            print("ERROR: metric_battery_cycle not published: {}".format(raw_plan.get("metric_battery_cycle")))
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+        my_predbat.metric_battery_cycle = saved_cycle
+
+    # --- Test 5e: a real save="best" run fills predict_export_best, so the rows carry its export ---
+    print("Test a real best-plan prediction publishes the export it models")
+    saved_export_best = my_predbat.predict_export_best
+    try:
+        my_predbat.run_prediction([], [], window, [0.0], False, end_record=my_predbat.end_record, save="best")
+        export_series = my_predbat.predict_export_best
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        if not export_series or export_series.get(30, 0) <= 0:
+            print("ERROR: best-plan prediction recorded no export over the export window: {}".format(export_series.get(30)))
+            failed = True
+        elif row is None or row.get("export_kwh", 0) <= 0:
+            print("ERROR: export slot carries no export_kwh after a real prediction: {}".format(row and row.get("export_kwh")))
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+
+    # --- Test 5f: a plan with no export series (a replayed history day) leaves export_kwh out ---
+    print("Test plan rows omit export_kwh when there is no export series")
+    saved_export_best = my_predbat.predict_export_best
+    my_predbat.predict_export_best = {}
+    try:
+        _, raw_plan = render()
+        if any("export_kwh" in row for row in raw_plan["rows"]):
+            print("ERROR: export_kwh published with no export series")
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+
     # --- Test 6: HoldExp ---
     print("Test HoldExp reason")
     my_predbat.export_limits_best = [95.0]  # 95% target, unreachable this window

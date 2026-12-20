@@ -669,11 +669,12 @@ class Execute:
             discharge_curve = rate_grid_curve(self.rate_grids()[1], inverter.battery_temperature, rated=inverter.battery_rate_max_discharge)
             curve_w = MINUTE_WATT * get_discharge_rate_curve(inverter.soc_kw, discharge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_discharge, discharge_curve, 0)
             limit_w = min(discharge_w, curve_w)
-            # inverter_limit / export_limit are kW-per-minute like the rates; 0 means not set
+            # inverter_limit / export_limit are kW-per-minute like the rates. An inverter_limit of 0 means not set. The
+            # export_limit always applies: 0 means no export, as the plan reads it, and an unset one is
+            # EXPORT_LIMIT_DEFAULT_W, too large to cap anything
             if self.inverter_hybrid and inverter.inverter_limit:
                 limit_w = min(limit_w, max(0, inverter.inverter_limit * MINUTE_WATT - inverter.pv_power))
-            if inverter.export_limit:
-                limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
+            limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
 

@@ -76,3 +76,22 @@ test('a currency code whose symbol is not the configured one is ignored', () => 
   assert.equal(formatMajorCurrency(1.25, '£', 'EUR'), '£1.25')
   assert.equal(formatMajorCurrency(-0.5, '£', 'EUR'), '-£0.50')
 })
+
+test('small amounts show in the minor unit so they keep their precision', () => {
+  const { formatSmallMoney } = loadCurrencyUtilities()
+  const symbols = { major: '£', minor: 'p' }
+
+  assert.equal(formatSmallMoney(0.88, symbols), '88.0p')
+  assert.equal(formatSmallMoney(-0.103, symbols), '-10.3p')
+  assert.equal(formatSmallMoney(1.234, symbols), '£1.23')
+})
+
+test('small amounts of 1 or more follow a matching currency code', () => {
+  const { formatSmallMoney } = loadCurrencyUtilities()
+  const sek = localCurrency('SEK')
+  const symbols = { major: sek.symbol, minor: 'öre' }
+
+  assert.equal(formatSmallMoney(12.5, symbols, 'SEK'), sek.format(12.5))
+  assert.equal(formatSmallMoney(0.88, symbols, 'SEK'), '88.0öre')
+  assert.equal(formatSmallMoney(1.234, { major: '£', minor: 'p' }, 'EUR'), '£1.23')
+})
