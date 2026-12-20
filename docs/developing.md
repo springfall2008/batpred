@@ -178,7 +178,7 @@ They are written for a Mac, with the Predbat app's configuration folder from Hom
 
 | Script | What it does |
 | --- | --- |
-| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto` and `*.so` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app |
+| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto`, `*.so` and `predbat_ui*` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app. Each file is copied to a temporary name and then renamed into place, so a restart part way through never finds a half-written file (which Predbat would treat as a broken install and replace with the release) |
 | `standalone` | Runs your code on your own computer, using the app's `apps_direct.yaml` file as its configuration |
 | `standalone_ha` | Runs your code on your own computer, using the app's own `apps.yaml` and `secrets.yaml` files |
 
