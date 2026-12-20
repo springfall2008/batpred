@@ -776,6 +776,8 @@ approval was lower than your maximum inverter power (check your install informat
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
+When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
+
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
 
 See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
