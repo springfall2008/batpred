@@ -387,8 +387,6 @@ In this example inverter 0 is the Gen4+ and inverter 1 is the Gen2:
     value_template: "{{ operation | default('Disabled') != 'Ignore' }}"
 ```
 
-  **repeat** matters here: Predbat normally skips a service call that is the same as the last one, but it doesn't keep a separate record for each inverter (see [Github issue 5627](https://github.com/springfall2008/batpred/issues/5627)).
-  Without it, if the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is skipped and it carries on charging
   **repeat** is needed on Predbat releases that don't yet include the fix for [issue 5627](https://github.com/springfall2008/batpred/issues/5627) ([PR 6835](https://github.com/springfall2008/batpred/pull/6835)).
   Predbat skips a service call that is the same as the last one, and on those releases it keeps one record shared by all the inverters.
   If the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is then skipped and it carries on charging.

@@ -243,7 +243,7 @@ Notes:
 - GE Local's house load (**load_today** / **load_power**) is worked out from the EMS power readings, so it only has data from the day you installed the integration. Wait a day or two before relying on Predbat's plan
 - Predbat does not use the EMS discharge slots with the `GEE` inverter type: it has no idle window, so Predbat neither reads nor writes them. Don't add **idle_start_time** or **idle_end_time** to the template, as Predbat replaces them with its own internal entities
 - If a battery reports more capacity than it can use (e.g. an older battery with 80% depth of discharge), set its **battery_scaling** entry to 0.8
-- GE Local's generated config leaves **reserve** and the charge and discharge rates out, as the EMS controller itself has no register for them. The template sets them on each inverter instead, which is how they have been tested
+- GE Local's generated config leaves **reserve** and the charge and discharge rates out (it notes that the EMS controller has no register for them). The template sets them on each inverter instead, which is how this setup has been tested
 - GE Local's generated config also leaves out **discharge_target_soc**. The template points it at the EMS export slot 1 target SoC, so Predbat keeps that target at the reserve and the EMS can't export the batteries below it
 - If you are moving from GivTCP, GE Local's documentation describes a script to migrate your long-term statistics
 - Report problems with the GE Local entities on the [GE Local GitHub](https://github.com/dewet22/givenergy-hass/issues), and problems with Predbat's control of the EMS as a Predbat issue

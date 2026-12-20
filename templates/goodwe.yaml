@@ -87,8 +87,9 @@ pred_bat:
 
   # ─── GoodWe control surface (write) ───────────────────────────────────────
   # Predbat writes the charge and export power it wants here; the scripts read
-  # them. Their maximum must be at least battery_rate_max, or Predbat's write
-  # fails without an error
+  # them. Their maximum must be at least battery_rate_max, or Home Assistant
+  # rejects the writes above it and the log shows
+  # "Warn: Inverter 0 write to charge_rate failed" each cycle
   charge_rate:
     - input_number.predbat_charge_rate
   discharge_rate:
