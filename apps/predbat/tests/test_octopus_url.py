@@ -203,6 +203,19 @@ async def test_download_octopus_url(my_predbat):
         else:
             print("PASS: Got 4 results from pagination (2 pages)")
 
+    # The new Octopus host still links further pages on the old one (GH#5786)
+    print("\n*** Test 7: A further page linked on the old Octopus host is fetched from the new one ***")
+    json_data_page1 = {"results": [{"value": 1}], "next": "https://api.octopus.energy/v1/rates/?page=2"}
+    json_data_page2 = {"results": [{"value": 2}], "next": None}
+    mock_session_page1 = create_aiohttp_mock_session(mock_response=create_aiohttp_mock_response(status=200, json_data=json_data_page1))
+    mock_session_page2 = create_aiohttp_mock_session(mock_response=create_aiohttp_mock_response(status=200, json_data=json_data_page2))
+    with patch("aiohttp.ClientSession", side_effect=[mock_session_page1, mock_session_page2]):
+        result = await api.async_download_octopus_url("https://api.oegb-kraken.energy/v1/rates/")
+    page_two_url = mock_session_page2.get.call_args[0][0] if mock_session_page2.get.call_args else None
+    if len(result) != 2 or page_two_url != "https://api.oegb-kraken.energy/v1/rates/?page=2":
+        print("ERROR: Expected page 2 from the new host, got {} ({} results)".format(page_two_url, len(result)))
+        failed = True
+
     if not failed:
         print("\n**** All async_download_octopus_url tests PASSED ****")
 
@@ -1501,7 +1514,7 @@ async def test_edf_freephase_dynamic_url(my_predbat):
     my_predbat.now_utc = my_predbat.midnight_utc
     test_url = "https://api.edfgb-kraken.energy/v1/products/EDF_FREEPHASE_DYNAMIC_12M_HH/electricity-tariffs/E-1R-EDF_FREEPHASE_DYNAMIC_12M_HH-J/standard-unit-rates"
 
-    with patch("requests.get") as mock_get:
+    with patch("octopus.http_get") as mock_get:
         mock_response = Mock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
@@ -1552,7 +1565,7 @@ async def test_edf_freephase_dynamic_url(my_predbat):
     my_predbat.debug_enable = False
     my_predbat.failures_total = 0
 
-    with patch("requests.get") as mock_get:
+    with patch("octopus.http_get") as mock_get:
         # First page
         mock_response_page1 = Mock()
         mock_response_page1.status_code = 200

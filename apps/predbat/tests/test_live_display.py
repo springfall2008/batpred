@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from gecloud import GECloudDirect
-from live_display import gecloud_readings, live_display_payload, selected_serials, source_identity, validated_binding
+from live_display import gecloud_readings, live_display_payload, selected_serials, source_identity, validated_binding, visibility_payload
 from tests.test_gateway import TestPublishPredbatData as _PublisherFixture
 
 NOW = 1800000000
@@ -138,7 +138,7 @@ def test_server_binding_validation_and_metadata_publisher():
         assert validated_binding(bad, DEVICE, "INV001", True) == {"enabled": False}
     gw._mqtt_connected = True
     gw._mqtt_client = SimpleNamespace(publish=AsyncMock())
-    gw._loop = None
+    gw.component_loop = None
     gw._last_live_binding = None
     gw._last_live_binding_publish = 0
     with clock_at(gw, NOW):
@@ -176,7 +176,7 @@ def test_invalid_binding_fails_closed_and_failed_publish_retries():
     assert not json.loads(gw._published[0][1])["live_display"]["available"]
     gw._mqtt_connected = True
     gw._mqtt_client = SimpleNamespace(publish=AsyncMock(side_effect=RuntimeError("synthetic failure")))
-    gw._loop = None
+    gw.component_loop = None
     gw._last_live_binding = None
     gw._last_live_binding_publish = 0
     asyncio.run(gw._publish_display_binding())
@@ -304,7 +304,7 @@ def write_wire_fixture(path, backend_path=None):
     sample["consumption"] = 99
     gw._mqtt_connected = True
     gw._mqtt_client = SimpleNamespace(publish=AsyncMock())
-    gw._loop = None
+    gw.component_loop = None
     gw._last_live_binding = None
     gw._last_live_binding_publish = 0
     with clock_at(gw, NOW):
@@ -318,6 +318,60 @@ def write_wire_fixture(path, backend_path=None):
     assert config["enabled"]
     with open(path, "w", encoding="utf-8") as output:
         json.dump({"topic": topic, "payload": data.decode(), "config": config}, output)
+
+
+def test_malformed_identities_and_bindings_are_rejected():
+    """Malformed serial sets and bindings fail closed instead of coercing."""
+    for bad in (["inv!d"], [None], ["a" * 33]):
+        try:
+            selected_serials(bad)
+            raise AssertionError("expected rejection of " + repr(bad))
+        except ValueError as err:
+            assert "invalid selected inverter identity" in str(err)
+    binding = {"enabled": True, "device_id": DEVICE, "provider": "givenergy", "source_id": source_identity("givenergy", ["INV001"])}
+    assert validated_binding(binding, "pbgw_0123456789zz", "INV001", True) == {"enabled": False}
+    assert validated_binding(binding, None, "INV001", True) == {"enabled": False}
+    assert validated_binding(binding, DEVICE, None, True) == {"enabled": False}
+    assert validated_binding(binding, DEVICE, ["inv!d"], True) == {"enabled": False}
+
+
+def test_provider_composition_and_visibility_gates_fail_closed():
+    """Ambiguous sites, incomplete samples, naive stamps and stale preferences never become readings."""
+    component = provider(("INV001", "INV002"))
+    component.devices_dict["site_ids"]["inv002"] = 8
+    try:
+        gecloud_readings(component, ["INV001", "INV002"], NOW)
+        raise AssertionError("expected ambiguous site rejection")
+    except ValueError as err:
+        assert "ambiguous provider site" in str(err)
+    component = provider()
+    component.live_display_samples["inv001"] = None
+    try:
+        gecloud_readings(component, ["INV001"], NOW)
+        raise AssertionError("expected missing sample rejection")
+    except ValueError as err:
+        assert "no complete raw provider sample" in str(err)
+    component = provider()
+    component.live_display_samples["inv001"]["time"] = datetime.datetime.fromtimestamp(NOW).isoformat()
+    try:
+        gecloud_readings(component, ["INV001"], NOW)
+        raise AssertionError("expected naive timestamp rejection")
+    except ValueError as err:
+        assert "source timestamp has no timezone" in str(err)
+    component = provider(("INV001", "INV002"))
+    component.live_display_samples["inv002"]["time"] = datetime.datetime.fromtimestamp(NOW - 61, datetime.timezone.utc).isoformat()
+    try:
+        gecloud_readings(component, ["INV001", "INV002"], NOW)
+        raise AssertionError("expected non-contemporaneous rejection")
+    except ValueError as err:
+        assert "site samples are not contemporaneous" in str(err)
+    for bad_device in (None, "pbgw_short", "PBGW_0123456789AB"):
+        assert not live_display_payload(base_for(provider()), bad_device, "INV001", NOW)["available"]
+    preference = {"v": 1, "device_id": DEVICE, "instance_id": "a1b2c3d4-1111-2222-3333-444455556666", "revision": 1, "enabled": True}
+    assert visibility_payload(preference, DEVICE, NOW) == {"v": 1, "device_id": DEVICE, "instance_id": preference["instance_id"], "revision": 1, "enabled": True, "issued_at": NOW, "expires_at": NOW + 120}
+    for bad in ({**preference, "device_id": "pbgw_000000000000"}, {**preference, "instance_id": "not-an-uuid"}, {**preference, "revision": 0}, {**preference, "enabled": 1}):
+        assert visibility_payload(bad, DEVICE, NOW) is None
+    assert visibility_payload(preference, DEVICE, NOW - 10**12) is None
 
 
 def run_live_display_tests():
@@ -335,6 +389,8 @@ def run_live_display_tests():
     test_status_strings_fit_the_firmware_buffers_in_bytes()
     test_unsent_predbat_data_is_not_deduplicated()
     test_oversized_packet_warns_at_most_every_15_minutes()
+    test_malformed_identities_and_bindings_are_rejected()
+    test_provider_composition_and_visibility_gates_fail_closed()
 
 
 if __name__ == "__main__":

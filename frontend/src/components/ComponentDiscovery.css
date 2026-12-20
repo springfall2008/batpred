@@ -1,0 +1,101 @@
+.component-discovery {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.component-discovery-meta,
+.component-discovery-message {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.component-discovery-message.is-error { color: var(--color-danger); }
+
+.component-discovery-record {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg);
+}
+
+.component-discovery-record h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.6rem;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
+.component-discovery-record h3 span {
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+
+.component-discovery-record table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.72rem;
+}
+
+.component-discovery-record th,
+.component-discovery-record td {
+  padding: 0.35rem 0.4rem;
+  border-top: 1px solid var(--color-border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.component-discovery-record th {
+  width: 35%;
+  color: var(--color-text-muted);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.component-discovery-record td { overflow-wrap: anywhere; }
+
+.discovery-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.discovery-chip {
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  font-size: 0.68rem;
+}
+
+.discovery-chip.is-off {
+  color: var(--color-text-subtle);
+  text-decoration: line-through;
+}
+
+.component-discovery-record details {
+  margin-top: 0.6rem;
+}
+
+.component-discovery-record summary {
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.component-discovery-record details > dl { margin-top: 0.5rem; }
+
+.component-discovery-link {
+  color: var(--color-current);
+  font-size: 0.75rem;
+  font-weight: 700;
+}

@@ -51,11 +51,11 @@ def write_git_version_marker():
 write_git_version_marker()
 
 import predbat
-from utils import load_apps_yaml, predbat_log_count, predbat_log_name, rotate_predbat_logs
+from utils import describe_apps_yaml_error, load_apps_yaml, load_secrets, predbat_log_count, predbat_log_name, rotate_predbat_logs
 import time
 from datetime import datetime, timedelta, timezone
 from multiprocessing import set_start_method
-import concurrent.futures
+import functools
 import threading
 import traceback
 
@@ -230,11 +230,38 @@ class Hass(LogRedaction):
 
     async def run_in_executor(self, callback, *args):
         """
-        Run a function in the executor
+        Run a blocking function in a worker thread and await its result without blocking the event loop.
+
+        The function used to be submitted inside a `with ThreadPoolExecutor()` block, whose exit waits for
+        the worker synchronously, so the calling event loop froze for the whole call. On the HA web socket
+        loop that deadlocked any callback that itself made a web socket service call (the upgrade and
+        save/restore notifications, #3460). An exception is logged and None returned, as callers never
+        relied on one being raised (the old version dropped it silently).
         """
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            future = pool.submit(callback, *args)
-            return future
+        loop = asyncio.get_running_loop()
+        # Kept on the loop itself so it lives exactly as long as the loop: an asyncio.Lock holds a
+        # reference to its loop, so a module-level dict keyed by loop would keep closed loops alive.
+        lock = getattr(loop, "predbat_executor_lock", None)
+        if lock is None:
+            lock = loop.predbat_executor_lock = asyncio.Lock()
+        # One call at a time per event loop, as when each call blocked its loop: two web page
+        # selections must not interleave their read-modify-write of the same setting. Per loop, not
+        # global, because a standalone loopback service call re-enters on a fresh loop in the worker.
+        # The lock is released when the worker finishes, not when the awaiting task does, so a caller
+        # cancelled mid-call (a web client disconnecting) cannot let the next call overlap its worker.
+        await lock.acquire()
+        try:
+            future = loop.run_in_executor(None, functools.partial(callback, *args))
+        except BaseException:
+            lock.release()
+            raise
+        future.add_done_callback(lambda done: (lock.release(), done.cancelled() or done.exception()))
+        try:
+            return await asyncio.shield(future)
+        except Exception as e:
+            self.log("Error: {} raised an exception: {}".format(getattr(callback, "__name__", callback), e))
+            self.log("Error: " + traceback.format_exc())
+            return None
 
     async def task_waiter_async(self, task):
         """
@@ -290,8 +317,14 @@ class Hass(LogRedaction):
         # Load apps.yaml (resolving !secret) through the shared loader
         try:
             self.args, self.secrets = load_apps_yaml(apps_file=self.apps_file, log=self.log, secrets_file=self.secrets_file)
-        except yaml.YAMLError as exc:
-            print(exc)
+        except (yaml.YAMLError, KeyError, OSError) as exc:
+            # Logged rather than printed so the reason reaches predbat.log, not only the add-on
+            # console - the process exits before the web interface starts, so a bare print left
+            # predbat.log showing nothing but the restart loop (GH#5530). The secret names let
+            # the message repeat a mistyped reference without echoing an unknown tag that might
+            # be a pasted credential.
+            secret_names = load_secrets(log=lambda message, **kwargs: None, secrets_file=self.secrets_file).keys()
+            self.log(describe_apps_yaml_error(exc, apps_file=self.apps_file, secret_names=secret_names), quiet=False)
             sys.exit(1)
 
         # Both args and secrets have just been populated, so the redaction pattern built from them

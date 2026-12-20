@@ -39,7 +39,32 @@ repos:
     name: triage daemon unit tests
     language: python
     entry: python tools/test_triage_daemon.py
-    files: ^tools/(triage_daemon\.py|test_triage_daemon\.py)$
+    files: ^tools/(triage_daemon\.py|test_triage_daemon\.py|issue_attachment_nudge\.py)$
+    pass_filenames: false
+  - id: triage-replay-tests
+    name: triage replay wrapper unit tests
+    language: python
+    entry: python tools/test_triage_replay.py
+    files: ^tools/(triage_replay\.py|test_triage_replay\.py)$
+    pass_filenames: false
+  - id: memory-benchmark-tools-tests
+    name: memory benchmark tools unit tests
+    language: python
+    additional_dependencies: [pyyaml, aiofiles, aiohttp, pytz, numpy]
+    entry: python -m unittest discover -s coverage/memory_benchmark_tools
+    files: ^coverage/memory_benchmark_tools/
+    pass_filenames: false
+  - id: board-predbat-memory-tests
+    name: board predbat-memory measurement tests
+    language: python
+    entry: python -m unittest discover -s boards/predbat-memory
+    files: ^boards/predbat-memory/
+    pass_filenames: false
+  - id: board-predbat-load-ml-tests
+    name: board predbat-load-ml measurement tests
+    language: python
+    entry: python -m unittest discover -s boards/predbat-load-ml
+    files: ^boards/predbat-load-ml/
     pass_filenames: false
   - id: owner-gate-tests
     name: owner gate workflow tests
@@ -47,6 +72,25 @@ repos:
     additional_dependencies: [pyyaml]
     entry: python tools/test_owner_gate.py
     files: ^(\.github/workflows/owner-gate\.yml|tools/test_owner_gate\.py)$
+    pass_filenames: false
+  - id: issue-attachment-nudge-tests
+    name: issue attachment nudge tests
+    language: python
+    entry: python tools/test_issue_attachment_nudge.py
+    files: ^(\.github/workflows/issue-attachment-nudge\.yml|\.github/ISSUE_TEMPLATE/.*|tools/(test_)?issue_attachment_nudge\.py)$
+    pass_filenames: false
+  - id: shuffle-fuzz-tests
+    name: shuffle fuzz output parser tests
+    language: python
+    entry: python tools/test_shuffle_fuzz.py
+    files: ^tools/(shuffle_fuzz\.py|test_shuffle_fuzz\.py)$
+    pass_filenames: false
+  - id: coverage-floor-check-tests
+    name: coverage floor checker tests
+    language: python
+    additional_dependencies: [coverage]
+    entry: python tools/test_check_module_coverage.py
+    files: ^tools/(check_module_coverage\.py|test_check_module_coverage\.py)$
     pass_filenames: false
 - repo: https://gitlab.com/bmares/check-json5
   rev: v1.0.0
@@ -71,8 +115,15 @@ repos:
 - repo: https://github.com/igorshubovych/markdownlint-cli
   rev: v0.37.0
   hooks:
-  - id: markdownlint-fix # Configure in .mdlrc
+  - id: markdownlint-fix # Configure in .markdownlint.jsonc
+    exclude: ^docs/ # docs/ is linted by the hook below
+  - id: markdownlint-fix
+    name: markdownlint-fix (docs, anchors checked by mkdocs build --strict)
+    files: ^docs/
     exclude: ^docs/superpowers/ # internal planning artifacts, not published docs
+    # MkDocs builds the site and makes anchors differently from markdownlint (" - " becomes "-",
+    # non-ASCII letters are dropped), so the docs-build workflow checks docs/ anchors instead
+    args: [--disable, MD051]
 - repo: https://github.com/streetsidesoftware/cspell-cli
   rev: v8.0.0
   hooks:
@@ -81,5 +132,6 @@ repos:
     - "@cspell/dict-en-gb"
     exclude: ^docs/superpowers/ # internal planning artifacts, not published docs
 exclude: |
+  ^apps/predbat/predbat_ui[^/]*$|
   ^\.venv/|
   \.backup$

@@ -31,6 +31,7 @@ async def test_octopus_misc(my_predbat):
     failed += test_octopus_automatic_config_num_cars(my_predbat)
     failed += test_octopus_automatic_config_slot_order(my_predbat)
     failed += test_octopus_automatic_config_clears_removed_devices(my_predbat)
+    failed += test_octopus_automatic_config_clears_ended_tariffs(my_predbat)
     failed += await test_octopus_automatic_config_rewire(my_predbat)
     failed += test_octopus_automatic_config_respects_slot_claim(my_predbat)
     failed += await test_octopus_run(my_predbat)
@@ -895,11 +896,68 @@ async def test_octopus_saving_sessions_partial_errors(my_predbat):
     saving_with_empty = {"customerFlexibilityCampaignEvents": {"edges": [{"node": None}] + saving_answer["customerFlexibilityCampaignEvents"]["edges"]}}
     api.async_graphql_query = AsyncMock(side_effect=lambda query, context, **kwargs: saving_with_empty if context == "get-flexibility-saving-sessions" else None)
     result = await api.async_get_flexibility_events("test-account")
-    if result.get("account", {}).get("joinedEvents") != [{"eventId": "SAVE-1", "startAt": "2026-10-26T17:00:00+00:00", "endAt": "2026-10-26T18:00:00+00:00", "rewardGivenInOctoPoints": None}]:
+    if result.get("account", {}).get("joinedEvents") != [{"eventId": "SAVE-1", "startAt": "2026-10-26T17:00:00+00:00", "endAt": "2026-10-26T18:00:00+00:00"}]:
         print(f"ERROR: Expected the flexibility saving event as joined, got {result}")
         failed += 1
     else:
         print("PASS: Flexibility API saving events are taken as joined")
+
+    # The flexibility API doesn't report the event type, so it is looked up by code in the legacy feed and published with the session,
+    # where fetch_octopus_sessions() reads it to price a Power Up the right way round (#6470). Every type is kept, as on the legacy path, so a
+    # Weekend Happy Hour listed under the saving sessions campaign is typed too, and is planned as a free slot rather than a saving one
+    print("\n*** Flexibility API saving events take their type from the legacy feed ***")
+    two_events = {
+        "customerFlexibilityCampaignEvents": {
+            "edges": [
+                {"node": {"code": "SAVE-1", "startAt": "2026-10-26T17:00:00+00:00", "endAt": "2026-10-26T18:00:00+00:00"}},
+                {"node": {"code": "UP-2", "startAt": "2026-10-27T13:00:00+00:00", "endAt": "2026-10-27T14:00:00+00:00"}},
+                {"node": {"code": "HAPPY-3", "startAt": "2026-10-31T10:00:00+00:00", "endAt": "2026-10-31T11:00:00+00:00"}},
+            ]
+        }
+    }
+    legacy_types = {
+        "savingSessions": {
+            "events": [{"id": 11, "code": "SAVE-1", "eventType": "TURN_DOWN"}, {"id": 12, "code": "UP-2", "eventType": "TURN_UP"}, {"id": 14, "code": "HAPPY-3", "eventType": "WEEKEND_HAPPY_HOUR"}, {"id": 13, "code": "OTHER", "eventType": "TURN_UP"}, None]
+        }
+    }
+    for label, types_answer, expected_types in (("listed by the legacy feed", legacy_types, ["TURN_DOWN", "TURN_UP", "WEEKEND_HAPPY_HOUR"]), ("with the legacy feed failing", None, [None, None, None])):
+        api = make_api()
+        api.mpan = "2200017612712"
+        api.dashboard_item = MagicMock()
+        api.expose_config = MagicMock()
+        answers = {"get-flexibility-saving-sessions": two_events, "get-saving-session-types": types_answer}
+        api.async_graphql_query = AsyncMock(side_effect=lambda query, context, answers=answers, **kwargs: answers.get(context))
+        api.saving_sessions = await api.async_get_flexibility_events("test-account")
+        joined = api.saving_sessions["account"]["joinedEvents"]
+        published = api.get_saving_session_data()[1]
+        if [event.get("eventType") for event in joined] != expected_types or [event.get("event_type") for event in published] != expected_types:
+            print(f"ERROR: Expected the flexibility events {label} with types {expected_types}, got {joined} published as {published}")
+            failed += 1
+        elif types_answer is None and any("eventType" in event for event in joined):
+            print(f"ERROR: Expected no eventType key when the legacy feed fails, got {joined}")
+            failed += 1
+        else:
+            print(f"PASS: Flexibility API saving events {label} carry types {expected_types}")
+
+    # The flexibility API can't report awards, so its sessions are published without rewarded_octopoints, and the History view
+    # doesn't wait for one; the legacy feed's null award is published as null, still to come
+    print("\n*** Only a feed that reports awards publishes rewarded_octopoints ***")
+    from billing import saving_session_events
+
+    published = []
+    for joined in (result["account"]["joinedEvents"], [{"eventId": 7, "startAt": "2026-10-26T17:00:00+00:00", "endAt": "2026-10-26T18:00:00+00:00", "rewardGivenInOctoPoints": None}]):
+        api = make_api()
+        api.dashboard_item = MagicMock()
+        api.expose_config = MagicMock()
+        api.saving_sessions = {"events": [], "account": {"hasJoinedCampaign": True, "joinedEvents": joined}}
+        published.append(api.get_saving_session_data()[1])
+    flexibility, legacy_joined = published
+    expected = [event["award_expected"] for event in saving_session_events(flexibility + legacy_joined, 8, 0.0)]
+    if len(flexibility) != 1 or "rewarded_octopoints" in flexibility[0] or legacy_joined[0].get("rewarded_octopoints", "missing") is not None or expected != [False, True]:
+        print(f"ERROR: Expected the flexibility session without rewarded_octopoints and the legacy one with it null, got {flexibility} {legacy_joined} {expected}")
+        failed += 1
+    else:
+        print("PASS: Flexibility sessions are published without an award to wait for")
 
     return failed
 
@@ -1158,9 +1216,9 @@ async def test_octopus_fetch_tariffs(my_predbat):
                 "direct_debit_monthly": {
                     "code": iog_tariff_code,
                     "links": [
-                        {"rel": "day_unit_rates", "href": f"https://api.octopus.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/day-unit-rates/"},
-                        {"rel": "night_unit_rates", "href": f"https://api.octopus.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/night-unit-rates/"},
-                        {"rel": "standing_charges", "href": f"https://api.octopus.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/standing-charges/"},
+                        {"rel": "day_unit_rates", "href": f"https://api.oegb-kraken.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/day-unit-rates/"},
+                        {"rel": "night_unit_rates", "href": f"https://api.oegb-kraken.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/night-unit-rates/"},
+                        {"rel": "standing_charges", "href": f"https://api.oegb-kraken.energy/v1/products/{iog_product_code}/electricity-tariffs/{iog_tariff_code}/standing-charges/"},
                     ],
                 }
             }
@@ -1257,7 +1315,7 @@ async def test_octopus_fetch_tariffs(my_predbat):
         print("PASS: FLUX-IMPORT rates stored correctly as export fallback")
 
     # Verify the URL constructed has FLUX-IMPORT, not FLUX-EXPORT
-    expected_flux_import_url = f"https://api.octopus.energy/v1/products/{flux_import_product}/electricity-tariffs/{flux_import_tariff}/standard-unit-rates/"
+    expected_flux_import_url = f"https://api.oegb-kraken.energy/v1/products/{flux_import_product}/electricity-tariffs/{flux_import_tariff}/standard-unit-rates/"
     if expected_flux_import_url not in urls_called8:
         print(f"ERROR: Expected exact URL {expected_flux_import_url}, got {urls_called8}")
         failed = True
@@ -2362,6 +2420,83 @@ def test_octopus_automatic_config_clears_removed_devices(my_predbat):
         return 1
     else:
         print("\n**** ✅ Octopus automatic_config device removal tests PASSED ****")
+        return 0
+
+
+def test_octopus_automatic_config_clears_ended_tariffs(my_predbat):
+    """
+    Test that automatic_config clears an export or gas tariff whose agreement has ended (GH#6493).
+
+    The rates sensor of a dropped tariff is no longer published, so leaving metric_octopus_<key>
+    pointing at it made the plan replicate its last rates until a restart.
+
+    Tests:
+    - Test 1: {import, export, gas} -> {import} clears export and gas, leaves import and standing charge
+    - Test 2: A value set elsewhere since automatic config wired it is left alone
+    - Test 3: A manual apps.yaml value is untouched when the tariff was never wired from here
+    """
+    print("\n**** Running Octopus automatic_config ended tariff tests ****")
+    failed = False
+
+    original_args = dict(my_predbat.args)
+
+    print("\n*** Test 1: Ended export and gas tariffs are cleared ***")
+    api = OctopusAPI(my_predbat, key="test-api-key", account_id="test-account", automatic=False)
+    api.intelligent_devices = {}
+    api.automatic_config(["import", "export", "gas"])
+    import_wired = my_predbat.args.get("metric_octopus_import")
+    standing_wired = my_predbat.args.get("metric_standing_charge")
+    if not my_predbat.args.get("metric_octopus_export") or not my_predbat.args.get("metric_octopus_gas"):
+        print("ERROR: Expected export and gas to be wired before the agreements end")
+        failed = True
+
+    api.automatic_config(["import"])
+
+    if "metric_octopus_export" in my_predbat.args or "metric_octopus_gas" in my_predbat.args:
+        print(f"ERROR: Expected export and gas to be cleared, got {my_predbat.args.get('metric_octopus_export')} / {my_predbat.args.get('metric_octopus_gas')}")
+        failed = True
+    else:
+        print("PASS: Ended export and gas tariffs cleared")
+    if not import_wired or my_predbat.args.get("metric_octopus_import") != import_wired or my_predbat.args.get("metric_standing_charge") != standing_wired:
+        print(f"ERROR: Expected import wiring untouched, got {my_predbat.args.get('metric_octopus_import')} / {my_predbat.args.get('metric_standing_charge')}")
+        failed = True
+    else:
+        print("PASS: Import wiring untouched")
+
+    print("\n*** Test 2: A value set elsewhere since the wiring is left alone ***")
+    api2 = OctopusAPI(my_predbat, key="test-api-key", account_id="test-account", automatic=False)
+    api2.intelligent_devices = {}
+    api2.automatic_config(["import", "export"])
+    my_predbat.args["metric_octopus_export"] = "sensor.someone_elses_export_rates"
+    api2.automatic_config(["import"])
+
+    if my_predbat.args.get("metric_octopus_export") != "sensor.someone_elses_export_rates":
+        print(f"ERROR: Expected the export value set elsewhere to be kept, got {my_predbat.args.get('metric_octopus_export')}")
+        failed = True
+    else:
+        print("PASS: A value set elsewhere is left alone")
+
+    print("\n*** Test 3: Manual export config untouched when it was never wired from here ***")
+    my_predbat.args["metric_octopus_export"] = "sensor.manually_configured_export_rates"
+    api3 = OctopusAPI(my_predbat, key="test-api-key", account_id="test-account", automatic=False)
+    api3.intelligent_devices = {}
+    api3.automatic_config(["import"])
+    api3.automatic_config(["import"])
+
+    if my_predbat.args.get("metric_octopus_export") != "sensor.manually_configured_export_rates":
+        print(f"ERROR: Expected the manual export config to be left alone, got {my_predbat.args.get('metric_octopus_export')}")
+        failed = True
+    else:
+        print("PASS: Manual export config untouched")
+
+    my_predbat.args.clear()
+    my_predbat.args.update(original_args)
+
+    if failed:
+        print("\n**** ❌ Octopus automatic_config ended tariff tests FAILED ****")
+        return 1
+    else:
+        print("\n**** ✅ Octopus automatic_config ended tariff tests PASSED ****")
         return 0
 
 

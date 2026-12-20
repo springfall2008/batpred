@@ -126,6 +126,8 @@ def test_download(my_predbat):
         ("predbat_branch_invalid", _test_predbat_download_branch_invalid_rejected, "Predbat branch update refuses an invalid branch name"),
         ("predbat_startup_pins_upstream", _test_predbat_startup_self_check_uses_default_repository, "Predbat startup self-check pins repository to upstream"),
         ("update_event_install", _test_update_event_install_entity_forms, "update.install installs the latest version for a string or list entity_id"),
+        ("update_entity_skip", _test_update_entity_skip, "update.predbat_version follows auto_update and supports skip / clear_skipped (GH#5489)"),
+        ("update_entity_release_url", _test_update_entity_release_url, "update.predbat_version release_url links to the offered release's notes (GH#6450)"),
     ]
 
     print("\n" + "=" * 70)
@@ -219,7 +221,7 @@ def _test_get_github_directory_listing_success(my_predbat):
         {"name": "tests", "path": "apps/predbat/tests", "type": "dir"},  # Should be filtered out
     ]
 
-    with patch("requests.get") as mock_get:
+    with patch("download.http_get") as mock_get:
         mock_get.return_value.ok = True
         mock_get.return_value.json.return_value = mock_response
 
@@ -238,7 +240,7 @@ def _test_get_github_directory_listing_failure(my_predbat):
     """
     Test GitHub API failure
     """
-    with patch("requests.get") as mock_get:
+    with patch("download.http_get") as mock_get:
         mock_get.return_value.ok = False
         mock_get.return_value.status_code = 404
 
@@ -252,7 +254,7 @@ def _test_get_github_directory_listing_exception(my_predbat):
     """
     Test GitHub API exception handling
     """
-    with patch("requests.get") as mock_get:
+    with patch("download.http_get") as mock_get:
         mock_get.side_effect = Exception("Network error")
 
         result = get_github_directory_listing("v8.30.8")
@@ -267,7 +269,7 @@ def _test_get_github_directory_listing_uses_env_repository(my_predbat):
     env_repo = "example/forked-batpred"
 
     with patch.dict("download.os.environ", {"PREDBAT_REPOSITORY": env_repo}, clear=True):
-        with patch("requests.get") as mock_get:
+        with patch("download.http_get") as mock_get:
             mock_get.return_value.ok = True
             mock_get.return_value.json.return_value = mock_response
 
@@ -286,7 +288,7 @@ def _test_get_github_directory_listing_explicit_repository(my_predbat):
     explicit_repo = "springfall2008/batpred"
 
     with patch.dict("download.os.environ", {"PREDBAT_REPOSITORY": env_repo}, clear=True):
-        with patch("requests.get") as mock_get:
+        with patch("download.http_get") as mock_get:
             mock_get.return_value.ok = True
             mock_get.return_value.json.return_value = mock_response
 
@@ -578,7 +580,7 @@ def _test_download_predbat_file_success(my_predbat):
         # the prediction kernel .so binaries round-trip byte-for-byte)
         mock_response = type("MockResponse", (), {"ok": True, "content": b'print("test file content")\n'})()
 
-        with patch("download.requests.get", return_value=mock_response):
+        with patch("download.http_get", return_value=mock_response):
             result = download_predbat_file_from_github("v8.30.8", "test.py", output_file)
 
             # Verify file was written byte-for-byte
@@ -606,7 +608,7 @@ def _test_download_predbat_file_binary(my_predbat):
         binary_data = bytes([0x7F, 0x45, 0x4C, 0x46, 0x00, 0x0A, 0x0D, 0xFF, 0xFE, 0x80])
         mock_response = type("MockResponse", (), {"ok": True, "content": binary_data})()
 
-        with patch("download.requests.get", return_value=mock_response):
+        with patch("download.http_get", return_value=mock_response):
             result = download_predbat_file_from_github("v8.30.8", "prediction_kernel_lib_x86_64.so", output_file)
 
             assert os.path.exists(output_file)
@@ -632,7 +634,7 @@ def _test_download_predbat_file_failure(my_predbat):
         # Mock failed HTTP response
         mock_response = type("MockResponse", (), {"ok": False, "status_code": 404})()
 
-        with patch("download.requests.get", return_value=mock_response):
+        with patch("download.http_get", return_value=mock_response):
             result = download_predbat_file_from_github("v8.30.8", "test.py", output_file)
 
             # Verify file was not created
@@ -651,7 +653,7 @@ def _test_download_predbat_file_no_filename(my_predbat):
     # Mock successful HTTP response
     mock_response = type("MockResponse", (), {"ok": True, "content": b'print("test file content")\n'})()
 
-    with patch("download.requests.get", return_value=mock_response):
+    with patch("download.http_get", return_value=mock_response):
         result = download_predbat_file_from_github("v8.30.8", "test.py", None)
         assert result == b'print("test file content")\n'
     return 0
@@ -1006,7 +1008,7 @@ def _test_download_file_verifies_sha(my_predbat):
         output_file = os.path.join(temp_dir, "test.py.v8.30.8")
         mock_response = type("MockResponse", (), {"ok": True, "content": content})()
 
-        with patch("download.requests.get", return_value=mock_response) as mock_get:
+        with patch("download.http_get", return_value=mock_response) as mock_get:
             result = download_predbat_file_from_github("v8.30.8", "test.py", output_file, expected_sha=compute_data_sha1(content))
 
             assert result == content
@@ -1030,7 +1032,7 @@ def _test_download_file_sha_mismatch_aborts(my_predbat):
         output_file = os.path.join(temp_dir, "test.py.v8.30.8")
         mock_response = type("MockResponse", (), {"ok": True, "content": b"corrupted content\n"})()
 
-        with patch("download.requests.get", return_value=mock_response) as mock_get:
+        with patch("download.http_get", return_value=mock_response) as mock_get:
             result = download_predbat_file_from_github("v8.30.8", "test.py", output_file, expected_sha=compute_data_sha1(b"the real content\n"))
 
             assert result is None, "A file that fails verification must not be returned"
@@ -1056,7 +1058,7 @@ def _test_download_file_sha_retry_succeeds(my_predbat):
             type("MockResponse", (), {"ok": True, "content": good})(),
         ]
 
-        with patch("download.requests.get", side_effect=responses) as mock_get:
+        with patch("download.http_get", side_effect=responses) as mock_get:
             result = download_predbat_file_from_github("v8.30.8", "test.py", output_file, expected_sha=compute_data_sha1(good))
 
             assert result == good
@@ -1078,7 +1080,7 @@ def _test_download_release_archive_success(my_predbat):
     temp_dir = tempfile.mkdtemp()
 
     try:
-        with patch("download.requests.get", return_value=response) as mock_get:
+        with patch("download.http_get", return_value=response) as mock_get:
             archive_path = download_predbat_release_archive("v8.30.8", repository="owner/repo", target_dir=temp_dir)
 
             assert archive_path is not None
@@ -1106,16 +1108,16 @@ def _test_download_release_archive_failure(my_predbat):
     try:
         response = _MockStreamResponse([], ok=False, status_code=404)
 
-        with patch("download.requests.get", return_value=response):
+        with patch("download.http_get", return_value=response):
             assert download_predbat_release_archive("v8.30.8", target_dir=temp_dir) is None
         assert response.closed is True, "A non-OK response must still be closed, its body is never read"
 
-        with patch("download.requests.get", side_effect=Exception("Network error")):
+        with patch("download.http_get", side_effect=Exception("Network error")):
             assert download_predbat_release_archive("v8.30.8", target_dir=temp_dir) is None
 
         # A response object that has no close() at all must not break the download
         unclosable = _MockUnclosableResponse([b"archive-bytes"])
-        with patch("download.requests.get", return_value=unclosable):
+        with patch("download.http_get", return_value=unclosable):
             archive_path = download_predbat_release_archive("v8.30.8", target_dir=temp_dir)
             assert archive_path is not None
             os.remove(archive_path)
@@ -1139,7 +1141,7 @@ def _test_download_release_archive_too_large(my_predbat):
         # One chunk larger than the cap, so the very first write trips the limit
         response = _MockStreamResponse([b"x" * 16])
 
-        with patch("download.requests.get", return_value=response):
+        with patch("download.http_get", return_value=response):
             with patch("download.tempfile.mkstemp", return_value=(handle, temp_path)):
                 with patch("download.MAX_ARCHIVE_BYTES", 8):
                     result = download_predbat_release_archive("v8.30.8", target_dir=temp_dir)
@@ -1928,9 +1930,10 @@ def _test_update_event_install_entity_forms(my_predbat):
     from userinterface import UserInterface
 
     class DummyPredBat:
-        def __init__(self):
+        def __init__(self, version_entity):
             self.releases = {"latest": "v9.9.9"}
             self.installed = []
+            self.config_index = {"version": {"entity": version_entity}}
 
         def log(self, *_args, **_kwargs):
             return None
@@ -1940,13 +1943,195 @@ def _test_update_event_install_entity_forms(my_predbat):
             return True
 
     cases = [
-        ("update.predbat_version", ["v9.9.9"]),
-        (["update.predbat_version"], ["v9.9.9"]),
-        (["update.other_update"], []),
+        ("update.predbat_version", "update.predbat_version", ["v9.9.9"]),
+        ("update.predbat_version", ["update.predbat_version"], ["v9.9.9"]),
+        ("update.predbat_version", ["update.other_update"], []),
+        # A non-default prefix renames the entity, which must still be recognised, and the default name no longer matches
+        ("update.custom_version", ["update.custom_version"], ["v9.9.9"]),
+        ("update.custom_version", ["update.predbat_version"], []),
+        # Before the config items are loaded there is no entity to match
+        (None, ["update.predbat_version"], []),
     ]
-    for entity_id, expected in cases:
-        dummy = DummyPredBat()
+    for version_entity, entity_id, expected in cases:
+        dummy = DummyPredBat(version_entity)
         data = {"domain": "update", "service": "install", "service_data": {"entity_id": entity_id}}
         asyncio.run(UserInterface.update_event(dummy, "install", data, None))
-        assert dummy.installed == expected, "entity_id {} installed {} expected {}".format(entity_id, dummy.installed, expected)
+        assert dummy.installed == expected, "version entity {} entity_id {} installed {} expected {}".format(version_entity, entity_id, dummy.installed, expected)
+    return 0
+
+
+def _test_update_entity_skip(my_predbat):
+    """Test update.predbat_version follows the auto_update switch and can be skipped and un-skipped, the skip surviving a restart (GH#5489)."""
+    from predbat import THIS_VERSION
+    from storage import StorageComponent, StorageLocalFiles
+
+    class _MockComponents:
+        """Components stand-in that only provides the storage component."""
+
+        def __init__(self, storage):
+            """Hold the storage component."""
+            self.storage = storage
+
+        def get_component(self, name):
+            """Return storage for 'storage', None for anything else."""
+            return self.storage if name == "storage" else None
+
+    entity_id = "update.predbat_version"
+    newer = "v99.0.0"
+    newest = "v99.0.1"
+    published = []
+    auto_update = {"value": False}
+    real_get_arg = my_predbat.get_arg
+
+    def fake_get_arg(name, *args, **kwargs):
+        """Answer auto_update from the test and everything else as normal."""
+        if name == "auto_update":
+            return auto_update["value"]
+        return real_get_arg(name, *args, **kwargs)
+
+    def capture(entity_id, state, attributes=None, **_kwargs):
+        """Record each state Predbat publishes."""
+        published.append((entity_id, state, attributes or {}))
+
+    def last():
+        """Return the last (state, attributes) published for the update entity."""
+        entries = [(state, attributes) for entity, state, attributes in published if entity == entity_id]
+        return entries[-1] if entries else (None, {})
+
+    def publish():
+        """Republish the update entity and return its last (state, attributes)."""
+        my_predbat.expose_config("version", False, force=True)
+        return last()
+
+    def call(service, target=entity_id):
+        """Send an HA update.<service> call for an update entity."""
+        data = {"domain": "update", "service": service, "service_data": {"entity_id": [target]}}
+        asyncio.run(my_predbat.update_event(service, data, None))
+
+    saved = (my_predbat.releases, getattr(my_predbat, "components", None), getattr(my_predbat, "predbat_skipped_version", None), getattr(my_predbat, "predbat_skipped_version_loaded", False))
+    tmpdir = tempfile.mkdtemp()
+    try:
+        storage = StorageComponent(my_predbat)
+        storage.backend = StorageLocalFiles(tmpdir, my_predbat.log)
+        my_predbat.components = _MockComponents(storage)
+        my_predbat.predbat_skipped_version = None
+        my_predbat.predbat_skipped_version_loaded = False
+        my_predbat.releases = {"latest": newer, "latest_body": "Notes"}
+
+        with patch.object(my_predbat, "get_arg", side_effect=fake_get_arg), patch.object(my_predbat, "set_state_wrapper", side_effect=capture):
+            # The attribute HA checks before allowing Skip follows the switch, not a constant
+            state, attributes = publish()
+            assert state == "on", "update pending should publish on, got {}".format(state)
+            assert attributes.get("auto_update") is False, "auto_update off should publish auto_update False, got {}".format(attributes.get("auto_update"))
+            assert attributes.get("skipped_version") is None
+
+            auto_update["value"] = True
+            state, attributes = publish()
+            assert attributes.get("auto_update") is True, "auto_update on should publish auto_update True, got {}".format(attributes.get("auto_update"))
+
+            # No skipping while auto update is on, the same rule HA applies
+            call("skip")
+            assert my_predbat.predbat_skipped_version is None, "skip with auto update on should be ignored"
+
+            # Skip with auto update off clears the entry and publishes the skipped release
+            auto_update["value"] = False
+            call("skip")
+            assert my_predbat.predbat_skipped_version == newer, "skip should remember {}, got {}".format(newer, my_predbat.predbat_skipped_version)
+            state, attributes = last()
+            assert state == "off", "a skipped release should publish off, got {}".format(state)
+            assert attributes.get("skipped_version") == newer, "skipped_version should be {}, got {}".format(newer, attributes.get("skipped_version"))
+
+            # The skip survives a restart: a fresh load reads it back from storage
+            my_predbat.predbat_skipped_version = None
+            my_predbat.predbat_skipped_version_loaded = False
+            state, attributes = publish()
+            assert state == "off" and attributes.get("skipped_version") == newer, "skip should be reloaded from storage, got {} {}".format(state, attributes)
+
+            # With auto update on the update will be installed anyway, so the skip is not published
+            auto_update["value"] = True
+            state, attributes = publish()
+            assert state == "on" and attributes.get("skipped_version") is None, "auto update on should ignore the skip, got {} {}".format(state, attributes)
+            auto_update["value"] = False
+
+            # A release newer than the skipped one is offered again
+            my_predbat.releases = {"latest": newest, "latest_body": "Notes"}
+            state, attributes = publish()
+            assert state == "on", "a release newer than the skipped one should publish on, got {}".format(state)
+            assert attributes.get("skipped_version") == newer
+
+            # Clear skipped forgets it, in storage too
+            my_predbat.releases = {"latest": newer, "latest_body": "Notes"}
+            call("clear_skipped")
+            state, attributes = last()
+            assert state == "on" and attributes.get("skipped_version") is None, "clear_skipped should offer the update again, got {} {}".format(state, attributes)
+            my_predbat.predbat_skipped_version_loaded = False
+            assert my_predbat.get_skipped_predbat_version() is None, "clear_skipped should also clear storage"
+
+            # Nothing to skip when already on the latest release
+            my_predbat.releases = {"latest": THIS_VERSION, "latest_body": "Notes"}
+            call("skip")
+            assert my_predbat.predbat_skipped_version is None, "skip with no newer release should be ignored"
+
+            # Another integration's update entity is left alone
+            my_predbat.releases = {"latest": newer, "latest_body": "Notes"}
+            call("skip", target="update.other")
+            assert my_predbat.predbat_skipped_version is None, "skip for another entity should be ignored"
+
+            # With a non-default prefix the entity is update.<prefix>_version, and skip / clear_skipped must still reach it
+            version_item = my_predbat.config_index["version"]
+            default_entity = version_item["entity"]
+            try:
+                version_item["entity"] = "update.custom_version"
+                call("skip", target="update.custom_version")
+                assert my_predbat.predbat_skipped_version == newer, "skip for a prefixed entity should remember {}, got {}".format(newer, my_predbat.predbat_skipped_version)
+                call("clear_skipped", target="update.custom_version")
+                assert my_predbat.predbat_skipped_version is None, "clear_skipped for a prefixed entity should forget the skip"
+            finally:
+                version_item["entity"] = default_entity
+    finally:
+        my_predbat.releases, my_predbat.components, my_predbat.predbat_skipped_version, my_predbat.predbat_skipped_version_loaded = saved
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return 0
+
+
+def _test_update_entity_release_url(my_predbat):
+    """Test update.predbat_version publishes release_url for its latest_version, not the installed version (GH#6450)."""
+    from predbat import THIS_VERSION
+
+    entity_id = "update.predbat_version"
+    base_url = "https://github.com/springfall2008/batpred/releases/tag/"
+    published = []
+
+    def capture(entity_id, state, attributes=None, **_kwargs):
+        """Record each state Predbat publishes."""
+        published.append((entity_id, state, attributes or {}))
+
+    def publish(releases):
+        """Republish the update entity with the given release data and return its last attributes."""
+        my_predbat.releases = releases
+        my_predbat.expose_config("version", False, force=True)
+        entries = [attributes for entity, _state, attributes in published if entity == entity_id]
+        return entries[-1] if entries else {}
+
+    cases = [
+        # A newer release is offered: the link opens that release's notes, matching latest_version
+        ({"latest": "v99.0.0", "latest_body": "Notes"}, base_url + "v99.0.0"),
+        # Already on the latest release
+        ({"latest": THIS_VERSION, "latest_body": "Notes"}, base_url + THIS_VERSION),
+        # The release check found no stable release, or has not run yet: fall back to the installed version
+        ({"latest": "Unknown", "latest_body": "Unknown"}, base_url + THIS_VERSION),
+        ({}, base_url + THIS_VERSION),
+    ]
+
+    saved = my_predbat.releases
+    try:
+        with patch.object(my_predbat, "set_state_wrapper", side_effect=capture):
+            for releases, expected in cases:
+                attributes = publish(releases)
+                assert attributes.get("release_url") == expected, "releases {} published release_url {} expected {}".format(releases, attributes.get("release_url"), expected)
+                latest = releases.get("latest")
+                if latest and latest != "Unknown":
+                    assert attributes.get("latest_version") == latest, "latest_version {} should match the release linked".format(attributes.get("latest_version"))
+    finally:
+        my_predbat.releases = saved
     return 0

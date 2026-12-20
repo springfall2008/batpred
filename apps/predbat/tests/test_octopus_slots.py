@@ -39,11 +39,14 @@ def run_octopus_slot_max_default_tests(my_predbat):
     Test for get_octopus_slot_max — an explicit apps.yaml octopus_slot_max always wins;
     otherwise IOG-SMB tariffs (which Octopus enforces a 6-hour daily cap on) default to
     12 slots, and every other tariff (including the older INTELLI-VAR) stays uncapped at 48.
+    The tariff code comes from the Octopus Direct component, else from the metric_octopus_import
+    entity's tariff / tariff_code attribute (#6478).
     """
     failed = False
     print("**** Running Test: octopus_slot_max_default ****")
 
     saved_args = my_predbat.args.pop("octopus_slot_max", "__unset__")
+    saved_import = my_predbat.args.pop("metric_octopus_import", "__unset__")
     saved_components = getattr(my_predbat, "components", None)
 
     try:
@@ -70,17 +73,93 @@ def run_octopus_slot_max_default_tests(my_predbat):
             print("ERROR: Unset octopus_slot_max on an INTELLI-VAR tariff should default to 48, got {}".format(result))
             failed = True
 
-        # Unset + no octopus component registered -> stays uncapped at 48
+        # Unset + no octopus component and no metric_octopus_import entity -> stays uncapped at 48
         my_predbat.components = None
+        my_predbat.args.pop("metric_octopus_import", None)
         result = my_predbat.get_octopus_slot_max()
         if result != 48:
-            print("ERROR: Unset octopus_slot_max with no octopus component should default to 48, got {}".format(result))
+            print("ERROR: Unset octopus_slot_max with no octopus component or import entity should default to 48, got {}".format(result))
+            failed = True
+
+        # Unset + no octopus component, rates from the Octopus Energy integration (#6478): the tariff
+        # code is read from the metric_octopus_import entity's tariff attribute
+        import_entity = "sensor.octopus_energy_electricity_test_current_rate"
+        my_predbat.args["metric_octopus_import"] = import_entity
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-IOG-SMB-VAR-24-10-29-A", "is_export": False})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: Unset octopus_slot_max with an IOG-SMB tariff attribute on metric_octopus_import should default to 12, got {}".format(result))
+            failed = True
+
+        # Same, with the code only under the tariff_code attribute
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff_code": "E-1R-IOG-SMB-VAR-24-10-29-A"})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: Unset octopus_slot_max with an IOG-SMB tariff_code attribute on metric_octopus_import should default to 12, got {}".format(result))
+            failed = True
+
+        # An INTELLI-VAR tariff on the entity stays uncapped
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-INTELLI-VAR-22-10-14-A"})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with an INTELLI-VAR tariff on metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+
+        # The Direct component's tariff code wins over the entity's
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-IOG-SMB-VAR-24-10-29-A"})
+        my_predbat.components = _MockComponents(_MockOctopusComponent("E-1R-INTELLI-VAR-25-01-01-H"))
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: The Octopus Direct component's tariff code should win over metric_octopus_import's, expected 48 got {}".format(result))
+            failed = True
+
+        # A Direct component that has not loaded its tariffs yet falls back to the entity
+        my_predbat.components = _MockComponents(_MockOctopusComponent(None))
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: An Octopus Direct component with no tariff code should fall back to metric_octopus_import, expected 12 got {}".format(result))
+            failed = True
+
+        # An entity with no tariff attributes stays uncapped
+        my_predbat.components = None
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with no tariff attribute on metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+
+        # A literal in place of an entity is not looked up, and stays uncapped. The state wrapper must not be
+        # consulted at all: PredBat.get_state_wrapper() would log a "fixed value, not an entity id" warning on
+        # every call, and octopus_cap_poll() reaches this every 15 seconds
+        my_predbat.args["metric_octopus_import"] = 24.5
+        state_lookups = []
+        real_get_state_wrapper = my_predbat.get_state_wrapper
+
+        def spy_get_state_wrapper(entity_id=None, *args, **kwargs):
+            """Record every state lookup, then delegate to the real wrapper."""
+            state_lookups.append(entity_id)
+            return real_get_state_wrapper(entity_id, *args, **kwargs)
+
+        my_predbat.get_state_wrapper = spy_get_state_wrapper
+        try:
+            result = my_predbat.get_octopus_slot_max()
+        finally:
+            del my_predbat.get_state_wrapper
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with a literal metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+        if state_lookups:
+            print("ERROR: A literal metric_octopus_import should not be looked up as an entity, got state lookups {}".format(state_lookups))
             failed = True
     finally:
         if saved_args == "__unset__":
             my_predbat.args.pop("octopus_slot_max", None)
         else:
             my_predbat.args["octopus_slot_max"] = saved_args
+        if saved_import == "__unset__":
+            my_predbat.args.pop("metric_octopus_import", None)
+        else:
+            my_predbat.args["metric_octopus_import"] = saved_import
         my_predbat.components = saved_components
 
     if failed:
