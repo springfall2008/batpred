@@ -43,6 +43,7 @@ from const import (
     INVERTER_CLOCK_SKEW_RESTART_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES,
+    BATTERY_SIZE_ESTIMATE_MAX_KWH,
     BATTERY_SIZE_RETRY_MINUTES,
     INVERTER_LIMIT_DEFAULT_W,
     EXPORT_LIMIT_DEFAULT_W,
@@ -350,9 +351,18 @@ class Inverter(BatteryCurve):
             return None
         # A re: pattern that matched nothing leaves the slot empty, so from the second cycle on it holds
         # the dummy Predbat wrote there - under whichever inverter type was current at the time
-        if re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, re.escape(arg)), value):
+        if self._is_predbat_dummy(value, arg):
             return None
         return value
+
+    def _is_predbat_dummy(self, entity_id, arg=None):
+        """True when entity_id is this inverter's create_entity() dummy, sensor.<prefix>_<type>_<id>_<arg>.
+
+        The type is left open: a dummy keeps the name of whichever inverter type was current when it
+        was written. With no arg, a dummy for any setting matches.
+        """
+        name = re.escape(arg) if arg else ".+"
+        return bool(re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, name), entity_id))
 
     def __init__(self, base, id=0, quiet=False):
         """
@@ -990,6 +1000,12 @@ class Inverter(BatteryCurve):
         # skip that night's charge for a whole day. The attempt time is kept on the sensor, as a new
         # Inverter is built every cycle and the history already survives a restart there.
         retry_due = False
+        # A mean above BATTERY_SIZE_ESTIMATE_MAX_KWH with no nominal was stored before find_battery_size capped its samples
+        # (#6454). Planning with it for the rest of the day is what broke the plan, so drop it and measure again today
+        if (not self.nominal_capacity or self.nominal_capacity <= 0) and trimmed_mean and trimmed_mean > BATTERY_SIZE_ESTIMATE_MAX_KWH:
+            self.log("Warn: Inverter {} stored battery size {:.2f} kWh is implausible with no soc_max configured, measuring again".format(self.id, trimmed_mean))
+            trimmed_mean = None
+            retry_due = True
         if today_key in existing_history and existing_history[today_key] is None:
             last_attempt = self.base.load_previous_value_from_ha(soc_max_sensor_name, attribute="last_attempt")
             try:
@@ -1082,8 +1098,15 @@ class Inverter(BatteryCurve):
         sorted_keys = sorted(history.keys(), reverse=True)[:7]
         history = {k: history[k] for k in sorted_keys}
 
-        # Filter out None entries (days where calculation failed) before computing the mean
+        # Filter out None entries (days where calculation failed) before computing the mean. With no nominal configured, a
+        # day stored above BATTERY_SIZE_ESTIMATE_MAX_KWH is also left out: it was recorded before find_battery_size capped
+        # its samples (#6454) and would otherwise stay in the mean for a week
         values = [v for v in history.values() if v is not None]
+        if nominal_capacity <= 0:
+            implausible = [v for v in values if v > BATTERY_SIZE_ESTIMATE_MAX_KWH]
+            if implausible:
+                self.log("Warn: Inverter {} battery size tracking ignoring implausible stored sizes {} kWh (above {} kWh with no soc_max configured)".format(self.id, implausible, BATTERY_SIZE_ESTIMATE_MAX_KWH))
+                values = [v for v in values if v <= BATTERY_SIZE_ESTIMATE_MAX_KWH]
         if not values:
             self.log("Inverter {} battery size tracking: found_size None, history {}, no valid data for mean calculation".format(self.id, history))
             self.base.dashboard_item(
@@ -1239,7 +1262,8 @@ class Inverter(BatteryCurve):
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
             plausible_min = capacity_reference * 0.65 if capacity_reference else 0
-            plausible_max = capacity_reference * 1.20 if capacity_reference else 0
+            # With no nominal there is nothing to check a sample against, so cap it: one sample read 1000x too large (#6454) became the planned size and the plan could not finish
+            plausible_max = capacity_reference * 1.20 if capacity_reference else BATTERY_SIZE_ESTIMATE_MAX_KWH
             reference_for_energy = capacity_reference or size_hint
             min_power_added_kwh = max(0.5, min(1.0, reference_for_energy * 0.04)) if reference_for_energy else 0.5
 
@@ -2142,10 +2166,15 @@ class Inverter(BatteryCurve):
 
         fuzzy is 5% of rate_max - the rate ceiling, battery_rate_max_charge/discharge per minute. On an
         inverter that stores the rate coarsely, fuzzy_below widens a read-back SHORT of the rate to one
-        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity, rounded down:
-        1300W on a 13.41kWh battery reads back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance
-        rejected - re-writing it ten times every cycle (#5324). A read-back over the rate is never that
-        rounding, so it keeps fuzzy: a rate held one step up (134W) is still written down to a 0W hold.
+        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
+        13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
+        re-writing it ten times every cycle (#5324). Some units round to the nearest percent instead
+        (#6688), so a read-back can also land up to half a step over. A strict export cap is written on a
+        whole step (adjust_discharge_rate), so it confirms. An ordinary rate is covered only while fuzzy
+        exceeds half a step, i.e. while rate_max is above about 10% of nominal capacity in watts: below
+        that (a low inverter limit, or a large battery on a small inverter) a read-back rounded up is still
+        rejected and re-written every cycle. A rate held a whole step up (134W) is still written down to a
+        0W hold.
 
         Deliberately relaxed rather than predicting the exact read-back, which would need Predbat's
         capacity to match the inverter's to the watt. The cost is a ~1W boundary: a short read-back can
@@ -2155,10 +2184,24 @@ class Inverter(BatteryCurve):
         """
         fuzzy = rate_max * MINUTE_WATT / 20
         fuzzy_below = None
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            step = self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        step = self.rate_step_watts()
+        if step:
             fuzzy_below = max(fuzzy, step + 1)
         return fuzzy, fuzzy_below
+
+    def rate_step_watts(self):
+        """
+        The watts one hardware rate step holds, or 0 on an inverter that takes its rate to the watt.
+
+        Only an inverter that stores its rate as a whole percent of nominal capacity has a step: the GE row
+        sets rate_step_percent_of_capacity, and GWMQTT marks it on the charge_rate entity of its GivEnergy
+        units only. Every other type leaves it 0 (a custom type copied from GE drops it), so the callers'
+        step handling - rate_tolerances(), limit_export_rate() and the strict cap in adjust_discharge_rate() -
+        does nothing there.
+        """
+        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
+            return self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        return 0
 
     def adjust_charge_rate(self, new_rate, notify=True):
         """
@@ -2309,8 +2352,7 @@ class Inverter(BatteryCurve):
         minimum = max(1, self.battery_rate_min * MINUTE_WATT)
         if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
             minimum = max(minimum, self.battery_rate_max_raw / 100)
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            minimum = max(minimum, self.nominal_capacity * 10 * self.inv_rate_step_percent_of_capacity)
+        minimum = max(minimum, self.rate_step_watts())
         if self.inv_output_charge_control == "current":
             if not self.battery_voltage:
                 return 0
@@ -2342,9 +2384,19 @@ class Inverter(BatteryCurve):
         held_by_predbat = self.rate_without_entity("discharge")
         fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_discharge)
         if strict_limit:
-            # Keep the allowance for devices that round down, but never accept a higher rate.
+            # Keep the allowance for devices that round down, but never accept a higher setting.
             fuzzy_below = fuzzy if fuzzy_below is None else fuzzy_below
             fuzzy = 0
+            step = self.rate_step_watts() if self.inv_output_charge_control != "current" else 0
+            if step:
+                # A ceiling between two steps can be held one step up, which the zero tolerance above rejects
+                # and so stops the export every cycle (#6688). Write the step at or below the ceiling instead,
+                # and accept any read-back up to the ceiling itself: the inverter rounds that percent against
+                # its own capacity, which can sit a little off Predbat's. Current control floors its own amps
+                # register instead (set_current_from_power)
+                ceiling = new_rate
+                new_rate = int(math.floor(ceiling / step + 1e-9) * step)
+                fuzzy = ceiling - new_rate
         applied = True
         if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current discharge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
@@ -2439,6 +2491,23 @@ class Inverter(BatteryCurve):
                 self.mimic_target_soc(soc, discharge=True)
             else:
                 self.mimic_target_soc(0)
+
+    def _ledger_for(self, entity_id):
+        """The control ledger to use for this entity, or None when the ledger must not judge it.
+
+        A dummy from create_entity() - sensor.<prefix>_<type>_<id>_<name>, matched on its name so an
+        apps.yaml that names one directly is covered too - carries Predbat's own intent and nothing
+        else writes it; the inverter's real setting lives elsewhere. It changes under Predbat's own
+        hand: create_entity() re-seeding a default after Home Assistant has restarted and lost the
+        state, or refresh_config() putting the reserve dummy back. The ledger read either as somebody
+        else changing the setting, so Predbat's dummies are kept out of it altogether.
+
+        Other sensors stay in: templates point controls at integration and template sensors
+        (solaredge charge_limit, sunsynk charge_rate) that do report a real device setting.
+        """
+        if self._is_predbat_dummy(entity_id):
+            return None
+        return self.base.control_ledger
 
     def _ledger_generation(self, entity_id):
         """Return the entity's observation generation, or None if it exposes no timing metadata.
@@ -2569,7 +2638,7 @@ class Inverter(BatteryCurve):
 
         raw_state = self.base.get_state_wrapper(entity_id=entity_id)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not switch_matched(raw_state):
@@ -2666,7 +2735,7 @@ class Inverter(BatteryCurve):
         current_state = value_state(raw_state, warn=True)
         matched = value_matched(raw_state)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not matched:
