@@ -461,6 +461,7 @@ libc
 libfaketime
 libyaml
 LIFEPO
+linalg
 linebreak
 linecap
 linejoin
@@ -479,6 +480,7 @@ loglines
 lookback
 lpignore
 lstrip
+lstsq
 luxpower
 luxpowertek
 luxpython
@@ -697,6 +699,7 @@ Qwen
 randn
 rany2
 rarr
+rcond
 reactivepower
 readback
 readbacks

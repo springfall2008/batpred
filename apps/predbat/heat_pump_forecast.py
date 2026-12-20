@@ -1,0 +1,248 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+
+"""Heat-pump energy forecast from outdoor temperature (#6157).
+
+Pure functions with no Home Assistant calls, so they can be tested on their own and on recorded data.
+
+The forecast has two parts:
+
+- A heating curve fitted on past days: energy/day = a + b*D + c*D^2, where D = max(0, base - mean outdoor temperature),
+  base is the balance point where heating starts (picked from a grid), and c >= 0 lets the curve steepen as the heat
+  pump's efficiency falls in the cold. Recent days count more, so the curve follows setpoint and weather-curve changes.
+- A shape for each day: the heat pump's hourly share on past days of similar temperature, which carries heating
+  schedules, setbacks and hot-water runs without being told them.
+
+Until there is enough history to fit (see curve_ready), the forecast falls back to the average hourly profile of the
+last few days, so a heat pump removed from the load history is never left without a forecast.
+
+The same curve fitted on total house load gives a temperature adjustment for houses without a heat-pump meter
+(temperature_adjustment).
+"""
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+import numpy as np
+
+HOURS_PER_DAY = 24
+
+# Balance-point grid (degrees C): where heating switches on, not the design temperature
+BASE_GRID_MIN = 6.0
+BASE_GRID_MAX = 18.0
+BASE_GRID_STEP = 0.5
+
+# Weighting and window for the fit (days)
+DECAY_DAYS = 60.0
+WINDOW_DAYS = 365
+
+# Readiness: enough days with the meter working, spanning enough temperature
+MIN_DAYS = 14
+MIN_TEMP_SPAN = 5.0
+MIN_HEATING_DAYS = 5  # days cooler than the top of the balance-point grid, so heating can have run
+
+# Below the coldest day seen the curve is capped, as the heat pump runs flat out near its design temperature
+COLD_CAP_MARGIN = 1.1
+
+# Day shape from similar-temperature days
+SHAPE_DAYS = 28
+SHAPE_SIGMA = 2.0
+
+# Fallback profile until the curve is ready
+FALLBACK_DAYS = 7
+
+
+@dataclass
+class DayRecord:
+    """One past day: its date, mean outdoor temperature (C), energy (kWh) and optional 24 hourly energies (kWh)."""
+
+    day: date
+    mean_temp: float
+    energy: float
+    hourly: list = field(default=None)
+
+    def valid(self):
+        """True when the day can be used: finite temperature and a non-negative finite energy."""
+        return self.mean_temp is not None and self.energy is not None and np.isfinite(self.mean_temp) and np.isfinite(self.energy) and self.energy >= 0
+
+    def valid_hourly(self):
+        """True when the day also has 24 usable hourly energies with a positive total."""
+        if not self.valid() or self.hourly is None or len(self.hourly) != HOURS_PER_DAY:
+            return False
+        values = np.asarray(self.hourly, dtype=float)
+        return bool(np.all(np.isfinite(values)) and np.all(values >= 0) and values.sum() > 0)
+
+
+@dataclass
+class HeatingCurve:
+    """A fitted heating curve: energy/day = a + b*D + c*D^2 with D = max(0, base - temperature)."""
+
+    base: float
+    a: float
+    b: float
+    c: float
+    days: int
+    temp_min: float
+    temp_max: float
+    energy_max: float
+    rmse: float
+
+    def raw(self, temp):
+        """The curve's value at a daily mean temperature, without the cold cap, never below zero."""
+        degree = max(0.0, self.base - temp)
+        return max(0.0, self.a + self.b * degree + self.c * degree * degree)
+
+    def predict_day(self, temp, rated_kwh_day=None):
+        """Energy for a day at this mean temperature. Below the coldest day seen it is capped at the rated input if
+        given, else at the highest daily energy seen plus a margin."""
+        value = self.raw(temp)
+        if temp < self.temp_min:
+            cap = rated_kwh_day if rated_kwh_day else self.energy_max * COLD_CAP_MARGIN
+            value = min(value, cap)
+        return value
+
+
+def usable_days(days, today, window_days=WINDOW_DAYS):
+    """The valid days before today and inside the window, oldest first."""
+    start = today - timedelta(days=window_days)
+    return sorted((d for d in days if d.valid() and start <= d.day < today), key=lambda d: d.day)
+
+
+def curve_ready(days, today, min_days=MIN_DAYS, min_temp_span=MIN_TEMP_SPAN):
+    """True when there are enough usable days, spanning enough temperature and including some heating days, to fit a curve.
+
+    A summer-only history has no heating days, so it cannot teach the curve anything about the cold; the forecast
+    stays on the recent profile until heating days arrive.
+    """
+    usable = usable_days(days, today)
+    if len(usable) < min_days:
+        return False
+    temps = [d.mean_temp for d in usable]
+    if sum(1 for t in temps if t < BASE_GRID_MAX) < MIN_HEATING_DAYS:
+        return False
+    return (max(temps) - min(temps)) >= min_temp_span
+
+
+def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAYS, curved=True, min_days=MIN_DAYS, min_temp_span=MIN_TEMP_SPAN):
+    """Fit a heating curve to the usable days before today, or return None when the history is not ready.
+
+    Weighted least squares, recent days counting more (weight exp(-age/decay_days)). The balance point is the grid
+    value with the smallest weighted error. A negative squared term is refitted without it, so the curve never bends
+    down in the cold.
+    """
+    if not curve_ready(days, today, min_days, min_temp_span):
+        return None
+    usable = usable_days(days, today, window_days)
+    temps = np.array([d.mean_temp for d in usable], dtype=float)
+    energy = np.array([d.energy for d in usable], dtype=float)
+    ages = np.array([(today - d.day).days for d in usable], dtype=float)
+    weights = np.exp(-ages / decay_days)
+    root_w = np.sqrt(weights)
+
+    best = None
+    for base in np.arange(BASE_GRID_MIN, BASE_GRID_MAX + BASE_GRID_STEP / 2, BASE_GRID_STEP):
+        degree = np.maximum(0.0, base - temps)
+        if not np.any(degree > 0):
+            continue
+        columns = [np.ones_like(degree), degree] + ([degree * degree] if curved else [])
+        design = np.vstack(columns).T
+        coefficients, *_ = np.linalg.lstsq(design * root_w[:, None], energy * root_w, rcond=None)
+        if curved and coefficients[2] < 0:
+            straight, *_ = np.linalg.lstsq(design[:, :2] * root_w[:, None], energy * root_w, rcond=None)
+            coefficients = np.array([straight[0], straight[1], 0.0])
+        if not curved:
+            coefficients = np.array([coefficients[0], coefficients[1], 0.0])
+        if coefficients[1] < 0:
+            # Energy falling as it gets colder is not heating; try a flat line for this base
+            coefficients = np.array([np.average(energy, weights=weights), 0.0, 0.0])
+        fitted = design[:, 0] * coefficients[0] + degree * coefficients[1] + degree * degree * coefficients[2]
+        error = float(np.sum(weights * (energy - fitted) ** 2))
+        if best is None or error < best[0]:
+            best = (error, float(base), coefficients, fitted)
+
+    if best is None:
+        return None
+    error, base, coefficients, fitted = best
+    rmse = float(np.sqrt(np.mean((energy - fitted) ** 2)))
+    return HeatingCurve(base=base, a=float(coefficients[0]), b=float(coefficients[1]), c=float(coefficients[2]), days=len(usable), temp_min=float(temps.min()), temp_max=float(temps.max()), energy_max=float(energy.max()), rmse=rmse)
+
+
+def similar_day_shape(days, today, target_temp, shape_days=SHAPE_DAYS, sigma=SHAPE_SIGMA):
+    """The hourly share (24 values summing to 1) of past days, weighted by how close their temperature is to target_temp.
+
+    Uses days with hourly data in the shape_days before today. With none, returns a flat shape.
+    """
+    start = today - timedelta(days=shape_days)
+    shape = np.zeros(HOURS_PER_DAY)
+    total_weight = 0.0
+    for record in days:
+        if not (start <= record.day < today) or not record.valid_hourly():
+            continue
+        hourly = np.asarray(record.hourly, dtype=float)
+        weight = float(np.exp(-0.5 * ((record.mean_temp - target_temp) / sigma) ** 2))
+        shape += weight * hourly / hourly.sum()
+        total_weight += weight
+    if total_weight <= 1e-12:
+        return np.full(HOURS_PER_DAY, 1.0 / HOURS_PER_DAY)
+    return shape / total_weight
+
+
+def recent_profile(days, today, fallback_days=FALLBACK_DAYS):
+    """The average hourly energy (24 values, kWh) of the days with hourly data in the fallback_days before today, or None."""
+    start = today - timedelta(days=fallback_days)
+    profiles = [np.asarray(d.hourly, dtype=float) for d in days if start <= d.day < today and d.valid_hourly()]
+    if not profiles:
+        return None
+    return np.mean(profiles, axis=0)
+
+
+def forecast_days(days, today, targets, rated_kwh_day=None):
+    """Hourly energy (24 values, kWh) for each (date, mean temperature) in targets.
+
+    Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy spread
+    by the similar-temperature shape; before the curve is ready each day is the recent average profile, or zero with
+    no hourly history at all.
+    """
+    curve = fit_heating_curve(days, today)
+    out = {}
+    fallback = None if curve else recent_profile(days, today)
+    for target_day, target_temp in targets:
+        if curve:
+            out[target_day] = curve.predict_day(target_temp, rated_kwh_day) * similar_day_shape(days, today, target_temp)
+        elif fallback is not None:
+            out[target_day] = fallback.copy()
+        else:
+            out[target_day] = np.zeros(HOURS_PER_DAY)
+    return out, curve
+
+
+def hourly_to_steps(hourly_by_day, first_day, start_minute, horizon_minutes, step_minutes=5):
+    """Energy per step (kWh) from start_minute after midnight of first_day, for horizon_minutes.
+
+    Each hour's energy is spread evenly over its steps. The part of the first day before start_minute is skipped, so the
+    forecast never counts energy already used today. Days missing from hourly_by_day count as zero.
+    """
+    steps = []
+    for offset in range(start_minute, start_minute + horizon_minutes, step_minutes):
+        day = first_day + timedelta(days=offset // (24 * 60))
+        hour = (offset % (24 * 60)) // 60
+        hourly = hourly_by_day.get(day)
+        steps.append(float(hourly[hour]) * step_minutes / 60.0 if hourly is not None else 0.0)
+    return steps
+
+
+def temperature_adjustment(curve, target_temp, source_temps, rated_kwh_day=None):
+    """Total-load mode: how much a day at target_temp differs from the days a forecast copies (source_temps), in kWh.
+
+    Added to a days_previous forecast built from those days, it moves the forecast with the temperature without
+    double-counting the heating already in them.
+    """
+    if curve is None or not source_temps:
+        return 0.0
+    reference = float(np.mean([curve.predict_day(t, rated_kwh_day) for t in source_temps]))
+    return curve.predict_day(target_temp, rated_kwh_day) - reference

@@ -466,6 +466,7 @@ from tests.test_load_ml_component import test_load_ml_component
 from tests.test_load_predictor_quick import test_load_predictor_quick
 from tests.test_annual_quick import test_annual_quick
 from tests.test_load_ml_rollout import run_load_ml_rollout_tests
+from tests.test_heat_pump_forecast import run_heat_pump_forecast_tests
 from tests.test_ml_memory import run_ml_memory_tests
 from tests.test_ml_training_bitwise import run_ml_training_bitwise_tests
 from tests.test_ml_lean_inference import run_ml_lean_inference_tests
@@ -1311,6 +1312,7 @@ def main():
         ("annual_quick", test_annual_quick, "Fast annual.py guard and orchestration tests (step data, billing, prepare_sample, scenarios)", False),
         # Autoregressive rollout collapse: long-range forecast must keep repeatable daily events (#4673)
         ("load_ml_rollout", run_load_ml_rollout_tests, "ML load rollout vs daily-pattern blend tests", False),
+        ("heat_pump_forecast", run_heat_pump_forecast_tests, "Heat-pump forecast core: temperature curve fit, readiness, cold cap, similar-day shape, fallback, total-load adjustment (#6157)", False),
         # ML training memory: dataset construction, normalisation dtype and statistics accuracy
         ("ml_memory", run_ml_memory_tests, "ML training memory tests", False),
         ("ml_training_bitwise", run_ml_training_bitwise_tests, "ML training bit-identity tests", False),
