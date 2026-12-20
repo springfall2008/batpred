@@ -378,7 +378,7 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
-/** Gusts drawn as lines ending in a curl that sweep across the scene the way the wind blows; more and faster as it strengthens. */
+/** Gusts drawn as horizontal lines that sweep across the scene the way the wind blows; more and faster as it strengthens. */
 function WindWisps({ strength, rightward }: { strength: number; rightward: number }) {
   const count = Math.round(6 + strength * 10)
   const duration = 7 - strength * 4
@@ -387,8 +387,8 @@ function WindWisps({ strength, rightward }: { strength: number; rightward: numbe
       {Array.from({ length: count }, (_, index) => {
         const timing = { animationDuration: `${(duration * (0.8 + rainSpread(index, 8) * 0.5)).toFixed(2)}s`, animationDelay: `${(-rainSpread(index, 9) * duration * 2).toFixed(2)}s` }
         return (
-          <svg key={index} className="overview-wind-wisp" viewBox="0 -2 120 24" style={{ ...timing, top: `${(6 + rainSpread(index, 6) * 72).toFixed(1)}%`, width: `${(10 + rainSpread(index, 7) * 12).toFixed(1)}vmin` }}>
-            <path d="M2 18 H80 C98 18 106 8 98 3 C91 -1 85 7 92 10" pathLength={100} style={timing} />
+          <svg key={index} className="overview-wind-wisp" viewBox="0 0 120 4" style={{ ...timing, top: `${(6 + rainSpread(index, 6) * 72).toFixed(1)}%`, width: `${(10 + rainSpread(index, 7) * 12).toFixed(1)}vmin` }}>
+            <path d="M2 2 H118" pathLength={100} style={timing} />
           </svg>
         )
       })}

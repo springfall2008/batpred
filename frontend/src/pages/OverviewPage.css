@@ -694,7 +694,7 @@
 
 .overview-wind-wisp path {
   fill: none;
-  stroke: rgb(255 255 255 / 55%);
+  stroke: rgb(255 255 255 / 27.5%);
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-dasharray: 100;
@@ -702,7 +702,7 @@
 }
 
 :root[data-theme='light'] .overview-page:not(.is-night) .overview-wind-wisp path {
-  stroke: rgb(100 116 139 / 55%);
+  stroke: rgb(100 116 139 / 27.5%);
 }
 
 /* Fewer drops on small or slow screens */
