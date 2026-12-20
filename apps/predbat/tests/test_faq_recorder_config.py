@@ -89,14 +89,10 @@ def _is_recorded(entity_id, recorder):
     """Return True if Home Assistant would record this entity under the given filter.
 
     Mirrors the "exclude domains and/or globs, include entities" case of Home Assistant's own recorder
-    entity filter: an entity in an excluded domain, or matched by an excluded glob, is recorded only when
-    it is named in include.entities, and any other entity is recorded unless it is named in
-    exclude.entities. Note that include.entities does *not* rescue an entity that exclude.entities names
-    when neither its domain nor a glob excludes it.
-
-    This copies entity_filter_4b() in Home Assistant's homeassistant/helpers/entityfilter.py, which is what
-    the recorder actually runs. The recorder documentation's rule list puts include.entities first for this
-    case, which disagrees with that code, so follow the code rather than the documentation here.
+    entity filter, entity_filter_4b() in homeassistant/helpers/entityfilter.py: an entity named in
+    include.entities is always recorded, whether an excluded domain, an excluded glob or exclude.entities
+    would otherwise drop it. An entity in an excluded domain or matched by an excluded glob is recorded
+    only when include.entities names it, and any other entity is recorded unless exclude.entities names it.
     """
     exclude = recorder.get("exclude", {}) or {}
     include = recorder.get("include", {}) or {}
@@ -108,11 +104,17 @@ def _is_recorded(entity_id, recorder):
     domain = entity_id.split(".")[0]
     if domain in exclude_domains or any(fnmatch.fnmatchcase(entity_id, glob) for glob in exclude_globs):
         return entity_id in include_entities
-    return entity_id not in exclude_entities
+    return entity_id in include_entities or entity_id not in exclude_entities
 
 
 def test_faq_recorder_config(my_predbat):
     """Check the FAQ's recorder example still records every entity Predbat reads history for."""
+    # Pin the filter precedence the check below relies on: include.entities wins over every kind of exclusion
+    precedence = {"exclude": {"domains": ["predbat"], "entity_globs": ["sensor.predbat_octopus_*"], "entities": ["sensor.predbat_pv_today"]}, "include": {"entities": ["predbat.cost_today", "sensor.predbat_octopus_x", "sensor.predbat_pv_today"]}}
+    for entity_id, expected in [("predbat.cost_today", True), ("predbat.other", False), ("sensor.predbat_octopus_x", True), ("sensor.predbat_octopus_y", False), ("sensor.predbat_pv_today", True), ("sensor.other", True)]:
+        if _is_recorded(entity_id, precedence) != expected:
+            print("ERROR: _is_recorded({}) should be {} under Home Assistant's include/exclude precedence".format(entity_id, expected))
+            return True
     failed = False
     print("**** Running FAQ recorder configuration tests ****")
 

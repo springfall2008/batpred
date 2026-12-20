@@ -364,9 +364,9 @@ instance, is what the Plan tab's *History* and *Yesterday Without Predbat* views
 sensors are what the [Compare tab](compare.md) builds its day-by-day history from; without them it only ever shows the latest run.
 - Don't add further Predbat sensors to the `exclude` list for the same reason. `sensor.predbat_pv_forecast_h0`,
 `sensor.predbat_pv_forecast_h0_uncalibrated` and `sensor.predbat_pv_today` are deliberately left out of it because PV
-calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
-`exclude` and to `include` does not rescue it either - an entry under `include` overrides an exclusion by *domain*
-(here `predbat`) or by `entity_globs`, but not an entity named in `exclude.entities`
+calibration, the PV chart and the PV accuracy chart compare against their history. An entity named under `include` is
+always recorded, whether it is excluded by *domain* (here `predbat`), by `entity_globs` or by name in `exclude.entities`,
+which is how the `predbat.*` entities above are kept
 - Do not be tempted to use a `domains` or an `entity_globs` configuration on the `include` list as this will flip the whole config into allowlist mode.
   All sensors that are not explicitly listed in the recorder configuration (e.g. inverter data) then won't match any include rule, so they're excluded, along with nearly everything else.
 
