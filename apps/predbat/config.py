@@ -3209,6 +3209,13 @@ APPS_SCHEMA = {
         "type": "dict",
         "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
+    "heat_pump_forecast_enable": {"type": "boolean", "description": "Forecasts the heat pump's energy from the outdoor temperature forecast and adds it to the load forecast (needs heat_pump_energy and temperature_enable)."},
+    "heat_pump_energy": {
+        "type": "sensor|sensor_list",
+        "sensor_type": "float",
+        "description": "Home Assistant energy entity or list of entities (kWh, counting up) measuring the heat pump's electricity. With heat_pump_forecast_enable it is removed from the load history and forecast from temperature instead.",
+    },
+    "heat_pump_rated_kwh_day": {"type": "float", "zero": False, "description": "Optional most energy the heat pump can use in a day (kWh), capping the forecast on days colder than any in its history. Defaults to 10% above the highest day seen."},
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
     "car_charging_status": {
         "type": "sensor|sensor_list",

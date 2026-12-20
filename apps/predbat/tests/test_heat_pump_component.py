@@ -1,0 +1,312 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+
+"""Tests for the heat-pump forecast component and its wiring into the load forecast (#6157)."""
+
+import asyncio
+import tempfile
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import numpy as np
+
+from heat_pump_component import (
+    HeatPumpForecast,
+    cumulative_results,
+    daily_means_from_hourly,
+    hourly_from_incrementing,
+    hourly_from_statistics,
+    parse_forecast_results,
+)
+from tests.test_infra import make_test_storage
+from utils import heat_pump_exclude_ids
+
+NOW = datetime(2026, 12, 20, 14, 30, tzinfo=timezone.utc)
+MIDNIGHT = NOW.replace(hour=0, minute=0)
+METER = "sensor.ashp_energy_total"
+
+
+def _check(failed, condition, message):
+    """Count a failed check, printing why."""
+    if not condition:
+        print("  FAIL: {}".format(message))
+        return failed + 1
+    return failed
+
+
+def _house_temp(day_offset):
+    """A synthetic daily mean temperature: a slow swing between about -1 and 13 C."""
+    return 6.0 + 7.0 * np.sin(day_offset / 9.0)
+
+
+def _house_hourly(temp):
+    """The synthetic heat pump's day: 2 kWh hot water at 14:00, heating 07:00-22:00 from a known curve."""
+    heating = max(0.0, 3.0 * (12.0 - temp))
+    hourly = [0.0] * 24
+    hourly[14] += 2.0
+    for hour in range(7, 22):
+        hourly[hour] += heating / 15.0
+    return hourly
+
+
+class _Components:
+    """Components stand-in: storage, and a temperature component that knows the location."""
+
+    def __init__(self, storage):
+        self.storage = storage
+        self.temperature = SimpleNamespace(get_coordinates=lambda: (52.1, -0.2))
+
+    def get_component(self, name):
+        """The storage or temperature stand-in."""
+        return {"storage": self.storage, "temperature": self.temperature}.get(name)
+
+
+class MockHeatPumpForecast(HeatPumpForecast):
+    """HeatPumpForecast without ComponentBase's start-up, on a stand-in base."""
+
+    def __init__(self, base, enable=True, entities=METER):
+        self.base = base
+        self.prefix = "predbat"
+        self.logs = []
+        self.published = {}
+        self.initialize(heat_pump_forecast_enable=enable, heat_pump_energy=entities)
+
+    def log(self, message):
+        """Capture log lines."""
+        self.logs.append(message)
+
+    def dashboard_item(self, entity, state, attributes, app=None):
+        """Capture published sensors."""
+        self.published[entity] = {"state": state, "attributes": attributes}
+
+    def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+        """The temperature sensor's results, built from the synthetic house."""
+        if entity_id == "sensor.predbat_temperature" and attribute == "results":
+            return self.base.temperature_results
+        return default
+
+
+def _make_base(history_days=60, storage=None):
+    """A stand-in base with statistics for history_days, a temperature sensor and recent minute data."""
+    rows = []
+    for day_offset in range(-history_days, 0):
+        hourly = _house_hourly(_house_temp(day_offset))
+        for hour, energy in enumerate(hourly):
+            stamp = MIDNIGHT + timedelta(days=day_offset, hours=hour)
+            rows.append({"start": stamp.timestamp() * 1000.0, "change": energy})
+    temperature_results = {}
+    for day_offset in range(-8, 3):
+        for hour in range(24):
+            stamp = MIDNIGHT + timedelta(days=day_offset, hours=hour)
+            temperature_results[stamp.isoformat()] = _house_temp(day_offset)
+    base = SimpleNamespace(
+        now_utc=NOW,
+        components=_Components(storage),
+        ha_interface=SimpleNamespace(get_statistics=lambda ids, start, end, period="hour", types=("change",): {METER: [r for r in rows if start.timestamp() * 1000 <= r["start"] < end.timestamp() * 1000]}),
+        temperature_results=temperature_results,
+        minute_data_import_export=lambda *a, **k: {},
+    )
+    return base
+
+
+def _archive_for(component):
+    """Patch the archive fetch to return the synthetic temperatures for any requested range."""
+
+    async def fake_archive(start_day, end_day):
+        """Hourly temperatures for each day in the range."""
+        out = {}
+        day = start_day
+        while day <= end_day:
+            offset = (day - MIDNIGHT.date()).days
+            for hour in range(24):
+                out[datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)] = _house_temp(offset)
+            day += timedelta(days=1)
+        return out
+
+    component.fetch_archive_temperatures = AsyncMock(side_effect=fake_archive)
+
+
+def _test_helpers():
+    """The pure helpers: daily means, sensor results, statistics rows, incrementing series, cumulative results."""
+    failed = 0
+    hourly = {MIDNIGHT - timedelta(days=1) + timedelta(hours=h): 4.0 for h in range(24)}
+    hourly.update({MIDNIGHT + timedelta(hours=h): 8.0 for h in range(10)})
+    means = daily_means_from_hourly(hourly, MIDNIGHT)
+    failed = _check(failed, means.get(MIDNIGHT.date() - timedelta(days=1)) == 4.0, "a full day's mean should be 4.0, got {}".format(means))
+    failed = _check(failed, MIDNIGHT.date() not in means, "a day with only 10 hours should be left out")
+
+    parsed = parse_forecast_results({"2026-12-20T01:00:00+00:00": "3.5", "bad": 1, "2026-12-20T02:00:00": 4})
+    failed = _check(failed, len(parsed) == 2 and parsed[datetime(2026, 12, 20, 2, tzinfo=timezone.utc)] == 4.0, "results should parse to 2 readings, naive taken as UTC, got {}".format(parsed))
+
+    rows = [{"start": (MIDNIGHT - timedelta(days=1)).timestamp() * 1000, "change": 1.5}, {"start": (MIDNIGHT - timedelta(days=1, hours=-5)).isoformat(), "change": 2.0}, {"start": None, "change": 1.0}]
+    days = hourly_from_statistics(rows, MIDNIGHT)
+    yesterday = days[MIDNIGHT.date() - timedelta(days=1)]
+    failed = _check(failed, yesterday[0] == 1.5 and yesterday[5] == 2.0 and yesterday[1] is None, "statistics rows should land in their hours with gaps as None, got {}".format(yesterday))
+
+    minutes_now = 14 * 60
+    series = {}
+    total = 0.0
+    for ago in range(minutes_now + 3 * 1440, -1, -1):
+        series[ago] = total
+        total += 0.01
+    out = hourly_from_incrementing(series, minutes_now, 2)
+    failed = _check(failed, abs(out[1][0] - 0.6) < 1e-6 and len(out[1]) == 24, "an hour of the incrementing series should be 0.6 kWh, got {}".format(out[1][:2]))
+
+    results = cumulative_results([0.1, 0.2, 0.3], NOW)
+    failed = _check(failed, results[NOW.isoformat()] == 0.0 and results[(NOW + timedelta(minutes=15)).isoformat()] == 0.6, "cumulative results should start at 0 and reach 0.6, got {}".format(results))
+    return failed
+
+
+def _test_exclude_ids():
+    """heat_pump_exclude_ids: only while enabled, no duplicates, entities only."""
+    failed = 0
+    failed = _check(failed, heat_pump_exclude_ids(False, METER) == [], "disabled should exclude nothing")
+    failed = _check(failed, heat_pump_exclude_ids(True, None) == [], "no meter should exclude nothing")
+    failed = _check(failed, heat_pump_exclude_ids(True, METER) == [METER], "a string meter should be excluded")
+    failed = _check(failed, heat_pump_exclude_ids(True, [METER, METER, "not an entity"]) == [METER], "duplicates and non-entities should be dropped")
+    failed = _check(failed, heat_pump_exclude_ids(True, METER, already=[METER]) == [], "a meter already in load_exclude_energy should not be added twice")
+    return failed
+
+
+def _test_run_with_history(my_predbat):
+    """A full first run: bootstrap from statistics and archive, fit the curve, publish, and keep the table in storage."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        storage = make_test_storage(my_predbat, tmpdir)
+        component = MockHeatPumpForecast(_make_base(history_days=60, storage=storage))
+        _archive_for(component)
+        asyncio.run(component.run(0, True))
+        sensor = component.published.get("sensor.predbat_heat_pump_forecast")
+        failed = _check(failed, sensor is not None, "the forecast sensor should be published; logs {}".format(component.logs))
+        if sensor is None:
+            return failed
+        attributes = sensor["attributes"]
+        failed = _check(failed, attributes["mode"] == "curve", "60 days of history should give a curve, got {}".format(attributes["mode"]))
+        failed = _check(failed, 9.0 <= attributes.get("curve_base", 0) <= 15.0, "the balance point should be near 12 C, got {}".format(attributes.get("curve_base")))
+        results = attributes["results"]
+        failed = _check(failed, results[NOW.isoformat()] == 0.0, "the forecast should start at 0 at the run time")
+        failed = _check(failed, len(results) == 48 * 12 + 1, "48 hours of 5-minute steps should be published, got {}".format(len(results)))
+        days_kwh = attributes["forecast_days_kwh"]
+        for offset in range(3):
+            day = MIDNIGHT.date() + timedelta(days=offset)
+            expected = sum(_house_hourly(_house_temp(offset)))
+            got = days_kwh.get(day.isoformat())
+            failed = _check(failed, got is not None and abs(got - expected) < max(2.0, 0.1 * expected), "day {} should forecast about {:.1f} kWh, got {}".format(offset, expected, got))
+        failed = _check(failed, abs(sensor["state"] - sum(_house_hourly(_house_temp(0))[15:]) - _house_hourly(_house_temp(0))[14] * 0.5) < 2.0, "the state should be the rest of today, got {}".format(sensor["state"]))
+
+        # The table survives a restart, so the next start does not bootstrap again
+        restarted = MockHeatPumpForecast(_make_base(history_days=0, storage=storage))
+        restarted.fetch_archive_temperatures = AsyncMock(return_value={})
+        asyncio.run(restarted.run(0, True))
+        failed = _check(failed, restarted.bootstrapped and len(restarted.table) >= 60, "the restarted component should load the stored table, got {} days".format(len(restarted.table)))
+        failed = _check(failed, restarted.published["sensor.predbat_heat_pump_forecast"]["attributes"]["mode"] == "curve", "the restarted component should still fit a curve")
+    return failed
+
+
+def _test_run_short_history_fallback(my_predbat):
+    """With only 5 days of history the curve is not ready, and the recent average day is forecast instead."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        component = MockHeatPumpForecast(_make_base(history_days=5, storage=make_test_storage(my_predbat, tmpdir)))
+        _archive_for(component)
+        asyncio.run(component.run(0, True))
+        attributes = component.published["sensor.predbat_heat_pump_forecast"]["attributes"]
+        failed = _check(failed, attributes["mode"] == "fallback", "5 days should not be enough for a curve, got {}".format(attributes["mode"]))
+        tomorrow = attributes["forecast_days_kwh"][(MIDNIGHT.date() + timedelta(days=1)).isoformat()]
+        recent = np.mean([sum(_house_hourly(_house_temp(offset))) for offset in range(-5, 0)])
+        failed = _check(failed, abs(tomorrow - recent) < 0.5, "the fallback should be the recent average day {:.1f}, got {}".format(recent, tomorrow))
+    return failed
+
+
+def _test_run_disabled():
+    """Disabled, or with no meter, it publishes nothing."""
+    failed = 0
+    for component in (MockHeatPumpForecast(_make_base(), enable=False), MockHeatPumpForecast(_make_base(), entities=None)):
+        asyncio.run(component.run(0, True))
+        failed = _check(failed, not component.published, "a disabled component should publish nothing, got {}".format(component.published))
+    return failed
+
+
+def _test_run_no_statistics(my_predbat):
+    """With no long-term statistics (no web socket) the bootstrap is skipped and the recent history fills the table."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = _make_base(history_days=0, storage=make_test_storage(my_predbat, tmpdir))
+        base.ha_interface = SimpleNamespace(get_statistics=lambda *a, **k: None)
+        minutes_now = 14 * 60 + 30
+        series = {}
+        total = 0.0
+        for ago in range(minutes_now + 9 * 1440, -1, -1):
+            series[ago] = total
+            total += 0.02
+        base.minute_data_import_export = lambda *a, **k: series
+        component = MockHeatPumpForecast(base)
+        component.fetch_archive_temperatures = AsyncMock(return_value={})
+        asyncio.run(component.run(0, True))
+        failed = _check(failed, len(component.table) == 8, "8 recent days should be in the table, got {}".format(len(component.table)))
+        failed = _check(failed, any("no long-term statistics" in line for line in component.logs), "the missing statistics should be logged")
+        failed = _check(failed, component.published["sensor.predbat_heat_pump_forecast"]["attributes"]["mode"] == "fallback", "8 days should forecast in fallback mode")
+    return failed
+
+
+def _test_fetch_wiring(my_predbat):
+    """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now."""
+    failed = 0
+    saved_args = dict(my_predbat.args)
+    saved_items = dict(my_predbat.ha_interface.dummy_items)
+    try:
+        my_predbat.args.pop("load_exclude_energy", None)
+        my_predbat.args["heat_pump_energy"] = METER
+        my_predbat.args["heat_pump_forecast_enable"] = False
+        failed = _check(failed, my_predbat.load_exclude_entities() == [], "with the forecast off the meter must stay in the load")
+        failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "with the forecast off nothing should be read")
+
+        my_predbat.args["heat_pump_forecast_enable"] = True
+        failed = _check(failed, my_predbat.load_exclude_entities() == [METER], "with the forecast on the meter should be excluded, got {}".format(my_predbat.load_exclude_entities()))
+        my_predbat.args["load_exclude_energy"] = {"hot_tub": "sensor.hot_tub_energy", "heat_pump": METER}
+        failed = _check(failed, my_predbat.load_exclude_entities() == ["sensor.hot_tub_energy", METER], "a meter already in load_exclude_energy should be listed once, got {}".format(my_predbat.load_exclude_entities()))
+
+        midnight = my_predbat.midnight_utc
+        start = midnight + timedelta(minutes=my_predbat.minutes_now)
+        results = {(start + timedelta(minutes=5 * index)).isoformat(): round(0.1 * index, 2) for index in range(0, 48 * 12 + 1)}
+        my_predbat.ha_interface.dummy_items["sensor.predbat_heat_pump_forecast"] = {"state": 1.0, "results": results}
+        forecast = my_predbat.fetch_heat_pump_forecast()
+        failed = _check(failed, forecast.get(my_predbat.minutes_now) == 0.0 and forecast.get(0) == 0.0, "the forecast should be zero up to now")
+        later = forecast.get(my_predbat.minutes_now + 60)
+        failed = _check(failed, later is not None and abs(later - 1.2) < 0.05, "an hour later should hold about 1.2 kWh, got {}".format(later))
+
+        final, array = my_predbat.fetch_extra_load_forecast(my_predbat.now_utc, {0: 1.0}, extra_forecasts=[forecast, {}])
+        failed = _check(failed, len(array) == 2, "the ML and heat-pump forecasts should both be in the array, got {}".format(len(array)))
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.ha_interface.dummy_items.clear()
+        my_predbat.ha_interface.dummy_items.update(saved_items)
+    return failed
+
+
+def run_heat_pump_component_tests(my_predbat):
+    """Run the heat-pump forecast component and wiring tests, returning a failure count."""
+    failed = 0
+    for name, test in (
+        ("helpers", lambda: _test_helpers()),
+        ("exclude_ids", lambda: _test_exclude_ids()),
+        ("run_with_history", lambda: _test_run_with_history(my_predbat)),
+        ("run_short_history_fallback", lambda: _test_run_short_history_fallback(my_predbat)),
+        ("run_disabled", lambda: _test_run_disabled()),
+        ("run_no_statistics", lambda: _test_run_no_statistics(my_predbat)),
+        ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
+    ):
+        print("  Running heat_pump_component {}...".format(name))
+        result = test()
+        if result:
+            print("  heat_pump_component {}: {} failed".format(name, result))
+        failed += result
+    return failed

@@ -714,6 +714,48 @@ class HAInterface(ComponentBase):
             if self.ws_event_loop and self.ws_async_event and not loop.is_closed():
                 loop.call_soon_threadsafe(self.ws_async_event.set)
 
+    def websocket_command(self, command_type, data, timeout=HA_SERVICE_CALL_TIMEOUT):
+        """
+        Send one web socket command that is not a service call (for example recorder/statistics_during_period) and
+        return its "result" payload, or None when the web socket is not running, the command fails or it times out.
+        """
+        if not self.websocket_active:
+            return None
+        return run_async(self.async_websocket_command(command_type, data, timeout=timeout))
+
+    async def async_websocket_command(self, command_type, data, timeout=HA_SERVICE_CALL_TIMEOUT):
+        """
+        Queue a raw web socket command through socketLoop (the "ws_command" queue entry) and wait for its result payload.
+        """
+        event = threading.Event()
+        result_holder = {"response": None, "success": None, "error": None, "ha_error": None, "result": None}
+        with self.ws_pending_lock:
+            self.ws_command_queue.append(("ws_command", command_type, dict(data), False, event, result_holder))
+        self.ws_sync_event.set()
+        await asyncio.to_thread(event.wait, timeout)
+        if result_holder.get("error") or not result_holder.get("success"):
+            self.log("Warn: Web socket command {} failed: {}".format(command_type, result_holder.get("error") or result_holder.get("ha_error") or "timed out"))
+            return None
+        return result_holder.get("result")
+
+    def get_statistics(self, statistic_ids, start, end, period="hour", types=("change",)):
+        """
+        Long-term statistics from the HA recorder for the given statistic ids between start and end (timezone-aware
+        datetimes), one row per period. HA keeps these indefinitely, unlike the state history the recorder purges.
+
+        Returns {statistic_id: [{"start": ms since epoch, "end": ..., "change": kWh, ...}, ...]}, or None when unavailable.
+        """
+        if isinstance(statistic_ids, str):
+            statistic_ids = [statistic_ids]
+        data = {
+            "start_time": start.isoformat(),
+            "end_time": end.isoformat(),
+            "statistic_ids": list(statistic_ids),
+            "period": period,
+            "types": list(types),
+        }
+        return self.websocket_command("recorder/statistics_during_period", data)
+
     def call_service_websocket_command(self, domain, service, data):
         """
         Call a service via the web socket interface
@@ -909,7 +951,10 @@ class HAInterface(ComponentBase):
                                                         # from a genuine 2-minute timeout to the caller and producing
                                                         # a misleading "failed or timed out" warning immediately.
                                                         result_holder["success"] = bool(data.get("success"))
-                                                        result_holder["response"] = data.get("result", {}).get("response", None)
+                                                        result_payload = data.get("result")
+                                                        result_holder["response"] = result_payload.get("response", None) if isinstance(result_payload, dict) else None
+                                                        # The whole payload, for raw web socket commands (websocket_command) whose answer is not a service response
+                                                        result_holder["result"] = result_payload
                                                         result_holder["error"] = None
                                                         # HA's own reported reason when success is False (e.g. {"code": "not_found", "message": "..."})
                                                         # - distinct from "error" above, which is reserved for a local send/transport failure.
@@ -965,6 +1010,12 @@ class HAInterface(ComponentBase):
                                 try:
                                     if domain == "fire_event":
                                         await websocket.send_json({"id": sid, "type": domain, "event_type": service, "event_data": {"service": service_data["event_service"], "domain": service_data["event_domain"]}})
+                                    elif domain == "ws_command":
+                                        # A raw command such as recorder/statistics_during_period: the type is the command, the data its fields
+                                        frame = dict(service_data)
+                                        frame["id"] = sid
+                                        frame["type"] = service
+                                        await websocket.send_json(frame)
                                     else:
                                         # HA's call_service command expects 'target' (entity_id/device_id/area_id
                                         # addressing) as a sibling of service_data, not nested inside it - a

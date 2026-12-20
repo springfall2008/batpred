@@ -1052,6 +1052,129 @@ def test_hainterface_socketloop_call_service_target_field(my_predbat=None):
     return failed
 
 
+def test_hainterface_socketloop_ws_command(my_predbat=None):
+    """
+    A queued "ws_command" entry (websocket_command(), used by get_statistics() for #6157) is sent as a raw frame whose type is
+    the command and whose fields are its data, and the reply's "result" payload, which for recorder/statistics_during_period is
+    a dict keyed by statistic id, reaches the caller's result holder whole.
+    """
+    print("\n=== Testing socketLoop() raw ws_command and its result payload ===")
+    failed = 0
+
+    import threading
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+
+    mock_ws = MagicMock()
+    mock_ws.send_json = AsyncMock()
+
+    queued_event = threading.Event()
+    queued_result = {"response": None, "success": None, "error": None, "ha_error": None, "result": None}
+    queued_data = {"statistic_ids": ["sensor.ashp_energy"], "period": "hour", "types": ["change"]}
+    queued_cmd = ("ws_command", "recorder/statistics_during_period", queued_data, False, queued_event, queued_result)
+    payload = {"sensor.ashp_energy": [{"start": 1766188800000, "end": 1766192400000, "change": 1.25}]}
+
+    call_count = [0]
+
+    async def mock_receive():
+        call_count[0] += 1
+        if call_count[0] == 1:
+            with ha_interface.ws_pending_lock:
+                ha_interface.ws_command_queue.append(queued_cmd)
+            return create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"})
+        if call_count[0] == 2:
+            sent = [call.args[0] for call in mock_ws.send_json.call_args_list if call.args[0].get("type") == "recorder/statistics_during_period"]
+            if sent:
+                return create_mock_websocket_message(WSMsgType.TEXT, {"id": sent[0]["id"], "type": "result", "success": True, "result": payload})
+        ha_interface.api_stop = True
+        return create_mock_websocket_message(WSMsgType.CLOSED, None)
+
+    mock_ws.receive = mock_receive
+
+    async def mock_sleep(delay):
+        ha_interface.api_stop = True
+
+    with patch("aiohttp.ClientSession") as mock_session_class:
+        mock_session = MagicMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock()
+        mock_session.ws_connect = MagicMock()
+        mock_session.ws_connect.return_value.__aenter__ = AsyncMock(return_value=mock_ws)
+        mock_session.ws_connect.return_value.__aexit__ = AsyncMock()
+        mock_session_class.return_value = mock_session
+
+        with patch("ha.asyncio.sleep", new=mock_sleep):
+            run_async(ha_interface.socketLoop())
+
+    sent = [call.args[0] for call in mock_ws.send_json.call_args_list if call.args[0].get("type") == "recorder/statistics_during_period"]
+    if not sent:
+        print("ERROR: the raw command was never sent")
+        failed += 1
+    else:
+        frame = sent[0]
+        if frame.get("statistic_ids") != ["sensor.ashp_energy"] or frame.get("period") != "hour" or "domain" in frame or "service_data" in frame:
+            print("ERROR: the frame should carry the command's own fields at the top level, got {}".format(frame))
+            failed += 1
+        else:
+            print("✓ raw command sent with its own type and fields")
+    if "id" in queued_data or "type" in queued_data:
+        print("ERROR: socketLoop() mutated the queued data: {}".format(queued_data))
+        failed += 1
+    if not queued_event.is_set() or not queued_result.get("success") or queued_result.get("result") != payload:
+        print("ERROR: the caller should get the whole result payload, got {}".format(queued_result))
+        failed += 1
+    else:
+        print("✓ result payload routed to the caller")
+    return failed
+
+
+def test_hainterface_get_statistics(my_predbat=None):
+    """get_statistics() builds the statistics_during_period request, and returns None without a web socket or on failure."""
+    print("\n=== Testing get_statistics() request and fallbacks ===")
+    failed = 0
+    from datetime import datetime, timezone
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
+    ha_interface.websocket_active = False
+    if ha_interface.get_statistics("sensor.ashp_energy", start, end) is not None:
+        print("ERROR: get_statistics() should return None without a web socket")
+        failed += 1
+
+    calls = []
+    ha_interface.websocket_active = True
+    ha_interface.websocket_command = lambda command_type, data, timeout=None: calls.append((command_type, data)) or {"sensor.ashp_energy": []}
+    result = ha_interface.get_statistics("sensor.ashp_energy", start, end)
+    if result != {"sensor.ashp_energy": []} or not calls:
+        print("ERROR: get_statistics() should return the command's result, got {}".format(result))
+        failed += 1
+    else:
+        command_type, data = calls[0]
+        expected = {"start_time": start.isoformat(), "end_time": end.isoformat(), "statistic_ids": ["sensor.ashp_energy"], "period": "hour", "types": ["change"]}
+        if command_type != "recorder/statistics_during_period" or data != expected:
+            print("ERROR: unexpected statistics request {} {}".format(command_type, data))
+            failed += 1
+        else:
+            print("✓ statistics request built correctly")
+
+    # A command nobody answers times out, leaves its entry for socketLoop to drop, and returns None
+    del ha_interface.websocket_command
+    result = run_async(ha_interface.async_websocket_command("recorder/statistics_during_period", {}, timeout=0.05))
+    if result is not None:
+        print("ERROR: an unanswered command should return None, got {}".format(result))
+        failed += 1
+    elif not any("recorder/statistics_during_period failed" in str(line) for line in getattr(mock_base, "log_messages", [])):
+        print("ERROR: the failed command should be logged, got {}".format(getattr(mock_base, "log_messages", None)))
+        failed += 1
+    else:
+        print("✓ unanswered command returns None and is logged")
+    return failed
+
+
 def run_socketloop_with_failing_connect(ha_interface, mock_base, exception, stop_after_attempts, rest_works=False):
     """
     Run socketLoop() against a Home Assistant that refuses every connection, on a fake clock where
@@ -1633,6 +1756,8 @@ def run_hainterface_websocket_tests(my_predbat):
     failed += test_hainterface_socketloop_connection_drop_unblocks_queued_command(my_predbat)
     failed += test_hainterface_socketloop_result_null_success(my_predbat)
     failed += test_hainterface_socketloop_call_service_target_field(my_predbat)
+    failed += test_hainterface_socketloop_ws_command(my_predbat)
+    failed += test_hainterface_get_statistics(my_predbat)
     failed += test_hainterface_socketloop_connect_outage_tolerated(my_predbat)
     failed += test_hainterface_socketloop_connect_outage_limit(my_predbat)
     failed += test_hainterface_socketloop_other_startup_error_still_counted(my_predbat)

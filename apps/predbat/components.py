@@ -893,6 +893,17 @@ COMPONENT_LIST = {
         "phase": 2,  # Load ML in phase 2 so that any Predbat cloud components (such as GEcloud) have been started and initialised pv_today, etc
         "can_restart": True,
     },
+    "heat_pump_forecast": {
+        "class": "heat_pump_component.HeatPumpForecast",
+        "name": "Heat Pump Forecast",
+        "args": {
+            "heat_pump_forecast_enable": {"required_true": True, "config": "heat_pump_forecast_enable", "default": False},
+            "heat_pump_energy": {"required": False, "config": "heat_pump_energy", "default": None},
+            "heat_pump_rated_kwh_day": {"required": False, "config": "heat_pump_rated_kwh_day", "default": None},
+        },
+        "phase": 2,  # After the temperature component (phase 1), whose forecast and location it reads
+        "can_restart": True,
+    },
     "gateway": {
         "class": "gateway.GatewayMQTT",
         "name": "PredBat Gateway",

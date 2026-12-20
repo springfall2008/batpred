@@ -38,6 +38,7 @@ from utils import (
     is_entity_id,
     intelligent_device_is_charger,
     load_exclude_entity_ids,
+    heat_pump_exclude_ids,
     load_exclude_split,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
@@ -1713,7 +1714,7 @@ class Fetch:
                 self.load_forecast_only = True  # Use only ML forecast for load if enabled and we have data
 
         # Fetch extra load forecast
-        self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
+        self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast, extra_forecasts=[self.fetch_heat_pump_forecast()])
 
         # Fetch named additional load forecast deltas
         self.rebuild_additional_load_forecasts()
@@ -5041,9 +5042,44 @@ class Fetch:
             if minute < self.minutes_now:
                 self.load_forecast[minute] = value
 
-    def fetch_extra_load_forecast(self, now_utc, ml_forecast=None):
+    def fetch_heat_pump_forecast(self):
+        """
+        The heat-pump forecast (#6157) from sensor.<prefix>_heat_pump_forecast, as minute data from midnight, or {} when it is off.
+
+        The heat pump's meter is taken out of the load history while this is on, so its energy so far today is not in
+        the load; the forecast is rebased to zero at the current minute so the in-day comparison sees none of it either.
+        """
+        if not self.get_arg("heat_pump_forecast_enable", False) or not self.get_arg("heat_pump_energy", None, indirect=False):
+            return {}
+        results = self.get_state_wrapper("sensor." + self.prefix + "_heat_pump_forecast", attribute="results")
+        if not isinstance(results, dict) or not results:
+            self.log("Warn: Heat pump forecast is enabled but sensor.{}_heat_pump_forecast has no forecast yet".format(self.prefix))
+            return {}
+        data_array = [{"energy": value, "last_updated": key} for key, value in results.items()]
+        forecast, _ = minute_data(
+            data_array,
+            self.forecast_days + 1,
+            self.midnight_utc,
+            "energy",
+            "last_updated",
+            backwards=False,
+            clean_increment=False,
+            smoothing=True,
+            divide_by=1.0,
+            scale=1.0,
+        )
+        if not forecast:
+            return {}
+        start = forecast.get(self.minutes_now, 0)
+        forecast = {minute: (max(0.0, value - start) if minute >= self.minutes_now else 0.0) for minute, value in forecast.items()}
+        self.log("Loaded the heat pump forecast; {}kWh for the rest of today".format(dp1(forecast.get(24 * 60 - PREDICT_STEP, 0))))
+        return forecast
+
+    def fetch_extra_load_forecast(self, now_utc, ml_forecast=None, extra_forecasts=None):
         """
         Fetch extra load forecast, this is future load data
+
+        extra_forecasts are further forecasts already in minute data form (the heat-pump forecast) added on top.
         """
         load_forecast_final = {}
         load_forecast_array = []
@@ -5051,6 +5087,9 @@ class Fetch:
         # Add ML forecast if available
         if ml_forecast:
             load_forecast_array.append(ml_forecast)
+        for extra in extra_forecasts or []:
+            if extra:
+                load_forecast_array.append(extra)
 
         if "load_forecast" in self.args:
             entity_ids = self.get_arg("load_forecast", indirect=False)
@@ -5652,18 +5691,20 @@ class Fetch:
         out. Anything other than such a mapping is warned about once and ignored.
         """
         value = self.get_arg("load_exclude_energy", None, indirect=False)
-        if not value:
-            return []
-        # Each problem is logged once (a different one is logged too), but kept on the status sensor every cycle
-        # while the setting is wrong, as a car_charging_energy with no data is
-        if not isinstance(value, dict):
-            self.load_exclude_warn("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
-            self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
-            return []
-        entities, bad = load_exclude_entity_ids(value)
-        if bad:
-            self.load_exclude_warn("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
-            self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
+        entities = []
+        if value:
+            # Each problem is logged once (a different one is logged too), but kept on the status sensor every cycle
+            # while the setting is wrong, as a car_charging_energy with no data is
+            if not isinstance(value, dict):
+                self.load_exclude_warn("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
+                self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
+            else:
+                entities, bad = load_exclude_entity_ids(value)
+                if bad:
+                    self.load_exclude_warn("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
+                    self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
+        # heat_pump_energy is taken out too while the heat-pump forecast adds it back (#6157)
+        entities = entities + heat_pump_exclude_ids(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_energy", None, indirect=False), entities)
         return entities
 
     def load_exclude_warn(self, message):

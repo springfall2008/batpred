@@ -1,0 +1,362 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+
+"""Heat-pump forecast component (#6157).
+
+Keeps a daily table of the heat pump's energy and the outdoor temperature, fits a heating curve to it (see
+heat_pump_forecast.py) and publishes a 48-hour forecast of the heat pump's energy as
+sensor.<prefix>_heat_pump_forecast, in the cumulative format the load forecast reads. The heat_pump_energy sensors
+are taken out of the load history (fetch.py and the ML load model), and this forecast is added back on top.
+
+The table is filled on first start from Home Assistant's long-term statistics for the meter (kept indefinitely) and
+the Open-Meteo archive for temperature, then kept up to date from the recent history and sensor.<prefix>_temperature.
+Until the curve is ready the forecast is the heat pump's recent average day, so it is never left out of the load.
+"""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import aiohttp
+import numpy as np
+
+from component_base import ComponentBase
+from heat_pump_forecast import HOURS_PER_DAY, DayRecord, forecast_days, hourly_to_steps, recent_profile
+from utils import dp2
+
+STORAGE_MODULE = "heat_pump"
+STORAGE_FILE = "daily_table"
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive?latitude={lat}&longitude={lon}&start_date={start}&end_date={end}&hourly=temperature_2m&timezone=UTC"
+BOOTSTRAP_DAYS = 365
+TABLE_DAYS = 400
+RECENT_DAYS = 8
+MIN_HOURS_FOR_MEAN = 18
+FORECAST_HOURS = 48
+STEP_MINUTES = 5
+RUN_EVERY_SECONDS = 30 * 60
+
+
+def daily_means_from_hourly(hourly_temps, midnight_utc, min_hours=MIN_HOURS_FOR_MEAN):
+    """
+    Mean temperature per local day from {aware datetime: celsius}, keyed by date, for days with at least min_hours readings.
+
+    Days are counted from midnight_utc (the local midnight of today, in UTC), so day boundaries follow local time.
+    """
+    sums = {}
+    for stamp, value in hourly_temps.items():
+        if value is None:
+            continue
+        offset_days = int((stamp - midnight_utc).total_seconds() // 86400)
+        day = (midnight_utc + timedelta(days=offset_days)).date()
+        entry = sums.setdefault(day, [0.0, 0])
+        entry[0] += float(value)
+        entry[1] += 1
+    return {day: total / count for day, (total, count) in sums.items() if count >= min_hours}
+
+
+def parse_forecast_results(results):
+    """The hourly temperatures of sensor.<prefix>_temperature's results attribute as {aware datetime: celsius}."""
+    out = {}
+    if not isinstance(results, dict):
+        return out
+    for key, value in results.items():
+        try:
+            stamp = datetime.fromisoformat(str(key))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            out[stamp] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def hourly_from_statistics(rows, midnight_utc):
+    """
+    Hourly energy per local day from recorder statistics rows ({"start": ms or ISO, "change": kWh}), as {date: [24 values]}.
+
+    Hours with no row stay None, so a day with a gap is not mistaken for a day of zero use.
+    """
+    days = {}
+    for row in rows or []:
+        start = row.get("start")
+        change = row.get("change")
+        if start is None or change is None:
+            continue
+        if isinstance(start, (int, float)):
+            stamp = datetime.fromtimestamp(start / 1000.0, tz=timezone.utc)
+        else:
+            stamp = datetime.fromisoformat(str(start))
+        minutes = int((stamp - midnight_utc).total_seconds() // 60)
+        day_offset = minutes // 1440
+        hour = (minutes % 1440) // 60
+        day = (midnight_utc + timedelta(days=day_offset)).date()
+        hourly = days.setdefault(day, [None] * HOURS_PER_DAY)
+        hourly[hour] = (hourly[hour] or 0.0) + max(0.0, float(change))
+    return days
+
+
+def hourly_from_incrementing(series, minutes_now, days_back):
+    """
+    Hourly energy per local day from an incrementing series keyed by minutes ago (as minute_data_import_export returns),
+    for the days_back complete days before today, as {days ago: [24 values]}. An hour with no data is None.
+    """
+    out = {}
+    for days_ago in range(1, days_back + 1):
+        hourly = []
+        for hour in range(HOURS_PER_DAY):
+            ago_start = minutes_now + days_ago * 1440 - hour * 60
+            ago_end = ago_start - 60
+            if ago_start not in series or ago_end not in series:
+                hourly.append(None)
+            else:
+                hourly.append(max(0.0, float(series[ago_end]) - float(series[ago_start])))
+        out[days_ago] = hourly
+    return out
+
+
+def cumulative_results(steps, start_time, step_minutes=STEP_MINUTES):
+    """The per-step forecast as {ISO timestamp: cumulative kWh}, starting at 0 at start_time (nothing for time already past)."""
+    results = {}
+    total = 0.0
+    results[start_time.isoformat()] = 0.0
+    for index, energy in enumerate(steps):
+        total += energy
+        results[(start_time + timedelta(minutes=(index + 1) * step_minutes)).isoformat()] = dp2(total)
+    return results
+
+
+class HeatPumpForecast(ComponentBase):
+    """Forecasts the heat pump's energy from the outdoor temperature and publishes it for the load forecast."""
+
+    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_rated_kwh_day=None):
+        """Set up the component from apps.yaml."""
+        self.enabled = bool(heat_pump_forecast_enable)
+        if isinstance(heat_pump_energy, str):
+            heat_pump_energy = [heat_pump_energy]
+        self.energy_entities = [entity for entity in (heat_pump_energy or []) if isinstance(entity, str) and entity.startswith("sensor.")]
+        self.rated_kwh_day = float(heat_pump_rated_kwh_day) if heat_pump_rated_kwh_day else None
+        self.table = {}
+        self.table_loaded = False
+        self.bootstrapped = False
+        self.curve = None
+        self.last_forecast = None
+
+    async def select_event(self, entity_id, value):
+        """No selects."""
+
+    async def number_event(self, entity_id, value):
+        """No numbers."""
+
+    async def switch_event(self, entity_id, service):
+        """No switches."""
+
+    # ---------------------------------------------------------------- table
+
+    def records(self):
+        """The table as DayRecord objects, oldest first."""
+        records = []
+        for key in sorted(self.table):
+            entry = self.table[key]
+            hourly = entry.get("hourly")
+            energy = entry.get("energy")
+            if energy is None and hourly and all(value is not None for value in hourly):
+                energy = float(sum(hourly))
+            records.append(DayRecord(day=datetime.strptime(key, "%Y-%m-%d").date(), mean_temp=entry.get("temp"), energy=energy, hourly=hourly if hourly and all(value is not None for value in hourly) else None))
+        return records
+
+    def set_day(self, day, temp=None, hourly=None):
+        """Record a day's temperature and/or hourly energy, keeping what is already there for anything not given."""
+        key = day.strftime("%Y-%m-%d")
+        entry = self.table.setdefault(key, {"temp": None, "energy": None, "hourly": None})
+        if temp is not None:
+            entry["temp"] = round(float(temp), 2)
+        if hourly is not None:
+            if all(value is not None for value in hourly):
+                entry["hourly"] = [round(float(value), 3) for value in hourly]
+                entry["energy"] = round(float(sum(hourly)), 3)
+            elif entry.get("hourly") is None:
+                # An incomplete day is kept out of the fit and the shape, rather than read as zero
+                entry["energy"] = None
+
+    def prune_table(self, today):
+        """Drop days older than TABLE_DAYS."""
+        oldest = (today - timedelta(days=TABLE_DAYS)).strftime("%Y-%m-%d")
+        for key in [key for key in self.table if key < oldest]:
+            del self.table[key]
+
+    async def load_table(self):
+        """Restore the daily table from storage."""
+        self.table_loaded = True
+        if not self.storage:
+            return
+        data = await self.storage.load(STORAGE_MODULE, STORAGE_FILE)
+        if isinstance(data, dict):
+            self.table = data.get("days", {}) or {}
+            self.bootstrapped = bool(data.get("bootstrapped", False))
+
+    async def save_table(self):
+        """Persist the daily table."""
+        if self.storage:
+            await self.storage.save(STORAGE_MODULE, STORAGE_FILE, {"days": self.table, "bootstrapped": self.bootstrapped}, format="json", expiry=None)
+
+    # ---------------------------------------------------------------- sources
+
+    def coordinates(self):
+        """Latitude and longitude from the temperature component, or (None, None)."""
+        components = getattr(self.base, "components", None)
+        temperature = components.get_component("temperature") if components else None
+        if temperature:
+            return temperature.get_coordinates()
+        return None, None
+
+    def temperature_hourly(self):
+        """Hourly outdoor temperatures (past and forecast) from sensor.<prefix>_temperature."""
+        results = self.get_state_wrapper("sensor." + self.prefix + "_temperature", attribute="results")
+        return parse_forecast_results(results)
+
+    async def fetch_archive_temperatures(self, start_day, end_day):
+        """Hourly temperatures from the Open-Meteo archive between two dates, as {aware datetime: celsius}."""
+        latitude, longitude = self.coordinates()
+        if latitude is None or longitude is None:
+            self.log("Warn: HeatPumpForecast: no location for the temperature archive; the curve will build up from recent days instead")
+            return {}
+        url = ARCHIVE_URL.format(lat=latitude, lon=longitude, start=start_day.isoformat(), end=end_day.isoformat())
+        try:
+            timeout = aiohttp.ClientTimeout(total=60)
+            async with self.http_session(timeout=timeout) as session:
+                async with session.get(url) as response:
+                    if response.status != 200:
+                        self.log("Warn: HeatPumpForecast: temperature archive returned status {}".format(response.status))
+                        return {}
+                    data = await response.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            self.log("Warn: HeatPumpForecast: temperature archive fetch failed: {}".format(error))
+            return {}
+        hourly = (data or {}).get("hourly", {})
+        out = {}
+        for time_str, value in zip(hourly.get("time", []), hourly.get("temperature_2m", [])):
+            if value is None:
+                continue
+            out[datetime.fromisoformat(time_str).replace(tzinfo=timezone.utc)] = float(value)
+        return out
+
+    def fetch_statistics(self, start, end):
+        """Hourly energy rows for the heat-pump meters from HA long-term statistics, summed across meters, or None."""
+        ha_interface = getattr(self.base, "ha_interface", None)
+        if not ha_interface or not hasattr(ha_interface, "get_statistics"):
+            return None
+        result = ha_interface.get_statistics(self.energy_entities, start, end, period="hour", types=("change",))
+        if not isinstance(result, dict):
+            return None
+        rows = []
+        for entity in self.energy_entities:
+            rows.extend(result.get(entity, []) or [])
+        return rows
+
+    async def bootstrap(self, today):
+        """Fill the table from long-term statistics and the temperature archive, once."""
+        start = self.midnight_utc - timedelta(days=BOOTSTRAP_DAYS)
+        rows = await asyncio.to_thread(self.fetch_statistics, start, self.midnight_utc)
+        if rows:
+            for day, hourly in hourly_from_statistics(rows, self.midnight_utc).items():
+                if day < today:
+                    self.set_day(day, hourly=hourly)
+            self.log("HeatPumpForecast: loaded {} hours of heat-pump history from Home Assistant statistics".format(len(rows)))
+        else:
+            self.log("Info: HeatPumpForecast: no long-term statistics for {}; building the history from recent days".format(self.energy_entities))
+        missing = [datetime.strptime(key, "%Y-%m-%d").date() for key, entry in self.table.items() if entry.get("temp") is None]
+        if missing:
+            temps = await self.fetch_archive_temperatures(min(missing), max(missing))
+            for day, mean in daily_means_from_hourly(temps, self.midnight_utc).items():
+                if day.strftime("%Y-%m-%d") in self.table:
+                    self.set_day(day, temp=mean)
+        self.bootstrapped = True
+
+    def update_recent(self, today):
+        """Refresh the last few complete days from the recent history and the temperature sensor."""
+        series = self.base.minute_data_import_export(RECENT_DAYS + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
+        if series:
+            for days_ago, hourly in hourly_from_incrementing(series, self.minutes_now, RECENT_DAYS).items():
+                self.set_day(today - timedelta(days=days_ago), hourly=hourly)
+        for day, mean in daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc).items():
+            if day < today:
+                self.set_day(day, temp=mean)
+
+    # ---------------------------------------------------------------- forecast
+
+    def forecast_targets(self, today):
+        """(date, mean temperature) for today and the next two days, from sensor.<prefix>_temperature."""
+        means = daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc, min_hours=12)
+        targets = []
+        for offset in range(3):
+            day = today + timedelta(days=offset)
+            if day in means:
+                targets.append((day, means[day]))
+        return targets
+
+    def build_forecast(self, today):
+        """The per-step heat-pump forecast for the next 48 hours from now, and the curve used (or None for the fallback)."""
+        targets = self.forecast_targets(today)
+        records = self.records()
+        if not targets:
+            # No temperature forecast: carry the recent average day forward rather than leave the heat pump out
+            curve = None
+            profile = recent_profile(records, today)
+            hourly_by_day = {today + timedelta(days=offset): (profile if profile is not None else np.zeros(HOURS_PER_DAY)) for offset in range(3)}
+        else:
+            hourly_by_day, curve = forecast_days(records, today, targets, rated_kwh_day=self.rated_kwh_day)
+        steps = hourly_to_steps(hourly_by_day, today, self.minutes_now, FORECAST_HOURS * 60, STEP_MINUTES)
+        return steps, curve, hourly_by_day
+
+    def publish(self, steps, curve, hourly_by_day, today):
+        """Publish the forecast sensor (results in the load forecast's cumulative format) with the curve's details."""
+        start_time = self.midnight_utc + timedelta(minutes=self.minutes_now)
+        results = cumulative_results(steps, start_time)
+        rest_of_today = sum(steps[: max(0, (1440 - self.minutes_now) // STEP_MINUTES)])
+        attributes = {
+            "friendly_name": "Heat pump energy forecast",
+            "icon": "mdi:heat-pump-outline",
+            "unit_of_measurement": "kWh",
+            "state_class": "measurement",
+            "results": results,
+            "mode": "curve" if curve else "fallback",
+            "days_in_table": len(self.table),
+            "forecast_days_kwh": {day.isoformat(): dp2(float(np.sum(hourly))) for day, hourly in sorted(hourly_by_day.items())},
+        }
+        if curve:
+            attributes.update({"curve_base": curve.base, "curve_a": dp2(curve.a), "curve_b": dp2(curve.b), "curve_c": round(curve.c, 4), "curve_days": curve.days, "curve_rmse": dp2(curve.rmse), "curve_temp_min": dp2(curve.temp_min)})
+        self.dashboard_item("sensor." + self.prefix + "_heat_pump_forecast", state=dp2(rest_of_today), attributes=attributes, app="heat_pump")
+
+    async def run(self, seconds, first):
+        """Main loop: refresh the table and the forecast every 30 minutes."""
+        if not self.enabled or not self.energy_entities:
+            self.update_success_timestamp()
+            return True
+        if not first and seconds % RUN_EVERY_SECONDS != 0:
+            return True
+        try:
+            today = self.midnight_utc.date()
+            if not self.table_loaded:
+                await self.load_table()
+            if not self.bootstrapped:
+                await self.bootstrap(today)
+            await asyncio.to_thread(self.update_recent, today)
+            self.prune_table(today)
+            steps, curve, hourly_by_day = self.build_forecast(today)
+            if curve and (self.curve is None or curve.days != self.curve.days):
+                self.log("HeatPumpForecast: curve {:.2f} + {:.2f}*D + {:.4f}*D^2 below {} C from {} days (error {:.1f} kWh/day)".format(curve.a, curve.b, curve.c, curve.base, curve.days, curve.rmse))
+            elif not curve and self.curve is None and first:
+                self.log("HeatPumpForecast: not enough history for the curve yet ({} days); forecasting the heat pump from its recent average day".format(len(self.table)))
+            self.curve = curve
+            self.last_forecast = steps
+            self.publish(steps, curve, hourly_by_day, today)
+            await self.save_table()
+            self.update_success_timestamp()
+        except Exception as error:  # pylint: disable=broad-except
+            self.log("Warn: HeatPumpForecast: exception in run loop: {}".format(error))
+        return True

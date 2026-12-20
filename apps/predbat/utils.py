@@ -1341,6 +1341,19 @@ def load_exclude_entity_ids(value):
     return entities, bad
 
 
+def heat_pump_exclude_ids(enabled, heat_pump_energy, already=()):
+    """
+    The heat_pump_energy entity ids to take out of the load history, after those already listed (already).
+
+    Only while the heat-pump forecast is on (enabled): it adds the heat pump's forecast back, so excluding the meter
+    without it would leave the heat pump out of the load forecast altogether. A sensor already listed is not added twice.
+    """
+    if not enabled or not heat_pump_energy:
+        return []
+    values = [heat_pump_energy] if isinstance(heat_pump_energy, str) else list(heat_pump_energy)
+    return [entity for entity in dict.fromkeys(values) if is_entity_id(entity) and entity not in already]
+
+
 def load_exclude_split(entities, *others):
     """
     Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
