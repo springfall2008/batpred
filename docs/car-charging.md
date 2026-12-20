@@ -92,16 +92,16 @@ and does not treat them as a configuration error, so the sensor can be used exac
 Do **not** wrap such a sensor in a template that substitutes zero (for example `| float(0)`). For a daily incrementing sensor, a zero part way through the day looks exactly like the midnight reset,
 so Predbat starts counting the day's energy again from that point and the charging before it is counted twice.
 
-*TIP:* You can also use **car_charging_energy** to remove other house load kWh from the data Predbat uses for the forecast,
-e.g. if you want to remove Mixergy hot water tank heating data from the forecast such as if you sometimes heat on gas, and sometimes electric depending upon import rates.<BR>
-car_charging_energy can be set to a list of energy sensors, one per line if you have multiple EV car chargers, or want to exclude multiple loads such as heat pump load, e.g.:
+car_charging_energy can be set to a list of energy sensors, one per line, if you have more than one EV charger, e.g.:
 
 ```yaml
   car_charging_energy:
-    - 're:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session|sensor.wallbox_portal_added_energy)'
-    - sensor.mixergy_ID_energy
-    - sensor.ashp_energy_today
+    - sensor.myenergi_zappi_12345678_charge_added_session
+    - sensor.wallbox_portal_added_energy
 ```
+
+*TIP:* To remove other loads, such as a heat pump or a hot water tank, from the data Predbat forecasts from, use [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), not **car_charging_energy**.
+If you listed other loads in **car_charging_energy** before, [check whether you need to move them](apps-yaml.md#do-i-need-to-set-load_exclude_energy).
 
 - **input_number.predbat_car_charging_energy_scale** - Used to define a scaling factor (in the range of 0 to 1.0)
 to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Wh to kWh). Default 1.0, i.e. no scaling.
@@ -381,6 +381,20 @@ You can optionally name cars in the modern Overview's EV card using **car_names*
     - ''
     - 'Family EV'
 ```
+
+#### Multiple cars and a site import limit
+
+With [site_import_limit](apps-yaml-inverter.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order:
+
+- Car 0 is planned first, at its **car_charging_rate** wherever there is room.
+- Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
+
+Later cars follow the same way, and the battery charges with what is left after all of them.
+
+You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0, so the cars after it are planned around it. Its own slots are not capped, so the house plus that car can still go over the limit.
+
+Predbat does not enforce the limit or split the power between the cars itself - your chargers' load balancing or your own automations decide that,
+so on nights when more than one car charges the real split may differ from the plan.
 
 #### One charger shared by more than one car
 
@@ -689,7 +703,7 @@ This only covers the dispatches Predbat prices itself. If your import rates come
 **What happens when the car is not charging**
 
 - That dispatch slot and every later one for the car are cancelled: Predbat no longer holds the battery for the car ("Hold for car"), no longer predicts the car's load, and no longer uses the dispatch's cheap rate for the house battery. The overnight 23:30-05:30 rate stays cheap, as that is part of the tariff.
-- If the car was seen charging earlier in the same half hour (for example it finished its planned kWh early), the house keeps the cheap rate until the end of that half hour: once a dispatch has started, Octopus bills the whole half hour off-peak. Later half hours of the dispatch lose it as above. A **car_charging_now** reading only counts for this from 2 minutes into the half hour, as the sensor can still show charging for a car that stopped just before it. The exception is a charge Predbat saw start since the half hour began (see **Very short dispatches** above). Without **car_charging_now**, this needs the house load to have reached **car_charging_threshold**, so a cooker or hot tub alone does not count.
+- If the car was seen charging earlier in the same half hour (for example it finished its planned kWh early), the house keeps the cheap rate until the end of that half hour: once a dispatch has started, Octopus bills the whole half hour off-peak. Later half hours of the dispatch lose it as above. A **car_charging_now** reading only counts for this from 2 minutes into the half hour, as the sensor can still show charging for a car that stopped just before it. The exception is a charge Predbat saw start since the half hour began (see **Very short dispatches** above). Without **car_charging_now**, this needs car load over the last 5 minutes. With **car_charging_energy** set, only that counts, at 500W or more as for a **car_charging_now** power sensor, so a cooker, hot tub or a heat pump in **load_exclude_energy** never does. Without it, the house load stands in: it must reach **car_charging_threshold** after any [load_exclude_energy](apps-yaml.md#excluding-other-loads) loads are taken off. **car_charging_energy** is summed over all its chargers, so with several cars any car charging confirms the half hour, as the house load did.
 - This is remembered across a Predbat restart, as is which cars are currently cancelled, so restarting part-way through a dispatch does not lose the kept half hour or briefly trust a slot the car has stopped charging in.
 - The slots come back as soon as the car starts charging again, or the dispatch ends.
 - Cancelled slots are still shown in the car column of the plan with a question mark after the kWh (e.g. **3.5?**), so you can see the car's schedule even though the plan is not counting on it.

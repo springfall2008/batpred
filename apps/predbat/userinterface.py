@@ -43,6 +43,7 @@ from const import (
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
 from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
+from saving_baseline import SavingBaseline
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
 # A debug dump is several megabytes of deeply nested YAML and PyYAML's pure-Python parser spends
@@ -122,13 +123,15 @@ class DebugYamlLoader(DEBUG_YAML_LOADER_BASE):
 
 
 # The Predbat-owned classes a debug dump can carry as !!python/object: tags. A replay restores them as
-# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle;
+# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle, and SavingBaseline
+# (the Octopus event baseline history, #2090) in every dump from a household with Octopus events configured;
 # ControlLedger and ControlMonitor only in dumps written before they joined DEBUG_EXCLUDE_LIST. Add a
 # class here when a new one starts appearing in dumps; until then it loads as a plain dict and
 # read_debug_yaml() names it in a warning.
 DEBUG_YAML_OBJECT_CLASSES = {
     "control_ledger.ControlLedger": ControlLedger,
     "control_monitor.ControlMonitor": ControlMonitor,
+    "saving_baseline.SavingBaseline": SavingBaseline,
     "utils.MinuteArray": MinuteArray,
 }
 
