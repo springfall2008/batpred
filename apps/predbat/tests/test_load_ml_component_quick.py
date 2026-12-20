@@ -146,6 +146,8 @@ def _test_fetch_startup_and_power():
         return (load_minutes, 7) if entity == "load_today" else ({}, 7)
 
     base.minute_data_load = MagicMock(side_effect=fake_minute_data_load)
+    # The power fill returns a series at 0.3 kWh per step (the history is 0.1), so the result shows whether it was used.
+    base.fill_load_from_power = MagicMock(side_effect=lambda load, power, **kwargs: {minute: value * 3 for minute, value in load.items()})
     component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
     component.startup_fetch_days = 3
     result = _run_async(component._fetch_load_data())
@@ -154,6 +156,7 @@ def _test_fetch_startup_and_power():
     assert component.startup_fetch_days is None
     assert result[0] is not None
     assert base.fill_load_from_power.called
+    assert abs(result[0][0] - 0.3) < 1e-3, result[0][0]
 
 
 def _test_fetch_subtractions():
@@ -181,6 +184,8 @@ def _test_fetch_subtractions():
     result = _run_async(component._fetch_load_data())
 
     assert result[0] is not None and len(result[0]) > 0
+    # Each step is 0.2 load - 0.04 iBoost - 0.02 excluded - 0.05 car; dropping any one subtraction changes it.
+    assert all(abs(energy - 0.09) < 1e-3 for energy in result[0].values()), sorted(set(result[0].values()))
     assert imported == {"iboost": True, "car": True, "exclude": True}
     assert any("Applying iBoost energy subtraction" in message for message in base.log_messages)
     assert any("Removing load_exclude_energy" in message for message in base.log_messages)
