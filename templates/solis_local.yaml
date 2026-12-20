@@ -51,9 +51,7 @@ pred_bat:
     charge_control_immediate: false
 
     current_dp: 1
-    # The RC force charge/discharge powers are setpoints for the RC force modes, and the hold below runs in
-    # RC Force Battery Discharge, so the discharge power must be 0 whenever a charge window is active
-    charge_discharge_with_rate: true
+    charge_discharge_with_rate: false
 
     has_charge_enable_time: false
     has_discharge_enable_time: false
@@ -124,16 +122,6 @@ pred_bat:
 
   charge_stop_service:
     - service: solis_modbus.solis_dispatch_stop
-
-  # Hold the battery (Hold for car, Hold for iBoost, and holding at a charge target): the RC select has no
-  # hold option, and on "None" the inverter is in self-use, where the 0W discharge power Predbat writes
-  # for a hold is ignored and the battery keeps discharging (#6772). Force discharge with that 0W power
-  # holds the battery instead.
-  charge_freeze_service:
-    - service: select.select_option
-      entity_id: 're:(select\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_rc_force_charge_discharge)'
-      option: "Solis RC Force Battery Discharge"
-      repeat: true
 
   discharge_start_service:
     - service: solis_modbus.solis_dispatch
