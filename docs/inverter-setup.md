@@ -946,7 +946,7 @@ So Predbat holds the battery (Hold for car, Hold for iBoost, and holding at a ch
 This has been confirmed to hold the battery during car charging on a Solis RAI-3K-48ES-5G ([#6772](https://github.com/springfall2008/batpred/issues/6772)).
 It is expected to stop the battery charging from solar for the length of the hold, the same trade-off as on Sigenergy; that part has not yet been checked on Solis hardware.
 
-If your `apps.yaml` came from an earlier copy of the template, add its `charge_freeze_service` and set `charge_discharge_with_rate: true` in the `inverter:` block.
+If your `apps.yaml` came from an earlier copy of the template, add its top-level `charge_freeze_service` (alongside `charge_start_service`) and set `charge_discharge_with_rate: true` inside the `inverter:` block.
 Without them, the battery keeps discharging while Predbat reports a hold.
 Always add both together: `charge_discharge_with_rate: true` is what sets the discharge power to 0W when SoC is just above a charge target (within 1%).
 With only `charge_freeze_service`, the inverter is put into force discharge at full power in that band and exports, which is worse than adding neither.
