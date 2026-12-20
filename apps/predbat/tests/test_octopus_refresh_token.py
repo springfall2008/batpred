@@ -3,12 +3,13 @@ Tests for Octopus async_refresh_token function
 """
 
 import asyncio
+import aiohttp
 import base64
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from octopus import OctopusAPI
-from utils import TOKEN_MINT_BACKOFF_BASE_SECONDS, TOKEN_MINT_BACKOFF_MAX_SECONDS, TOKEN_MINT_BACKOFF_LOG_INTERVAL_SECONDS
+from utils import TOKEN_MINT_BACKOFF_BASE_SECONDS, TOKEN_MINT_BACKOFF_MAX_SECONDS, BACKOFF_LOG_INTERVAL_SECONDS
 
 
 def test_octopus_refresh_token_wrapper(my_predbat):
@@ -35,6 +36,10 @@ async def test_octopus_refresh_token(my_predbat):
     - Test 13: An elapsed backoff deadline reopens the mint without touching the state
     - Test 14: A token inside the proactive-refresh window is still used while backing off
     - Test 15: The backoff reason is repeated but throttled
+    - Test 16: A connection error on the mint (no network, DNS failure) returns None instead of raising
+    - Test 17: A connection error on a GraphQL query returns None instead of raising
+    - Test 18: An undecodable response body on a GraphQL query returns None instead of raising
+    - Test 19: An undecodable response body on the mint (200 or 403) returns None instead of raising
     """
     print("**** Running Octopus async_refresh_token tests ****")
     failed = False
@@ -217,11 +222,15 @@ async def test_octopus_refresh_token(my_predbat):
 
     api.api.async_create_client_session = AsyncMock(return_value=mock_timeout_session)
     api.save_octopus_cache = AsyncMock()
+    failures_before = api.failures_total
 
     result = await api.async_refresh_token()
 
     if result is not None:
         print(f"ERROR: Expected None for timeout, got {result}")
+        failed = True
+    elif api.failures_total != failures_before + 1:
+        print(f"ERROR: Expected the mint to count its timeout, failures_total {failures_before} -> {api.failures_total}")
         failed = True
     elif api.save_octopus_cache.call_count != 0:
         print(f"ERROR: Cache should not be saved on timeout")
@@ -298,11 +307,11 @@ async def test_octopus_refresh_token(my_predbat):
     if result is not None:
         print(f"ERROR: Expected None for an edge-blocked mint, got {result}")
         failed = True
-    elif api.token_mint_blocked_until is None or api.token_mint_blocked_until <= datetime.now():
-        print(f"ERROR: Expected a future mint backoff deadline, got {api.token_mint_blocked_until}")
+    elif api.token_mint_backoff.until is None or api.token_mint_backoff.until <= datetime.now(timezone.utc):
+        print(f"ERROR: Expected a future mint backoff deadline, got {api.token_mint_backoff.until}")
         failed = True
-    elif api.token_mint_block_count != 1:
-        print(f"ERROR: Expected block count 1, got {api.token_mint_block_count}")
+    elif api.token_mint_backoff.count != 1:
+        print(f"ERROR: Expected block count 1, got {api.token_mint_backoff.count}")
         failed = True
     elif api.async_read_response_retry.call_count != 0:
         print("ERROR: An edge block should short-circuit before the generic response reader")
@@ -322,8 +331,8 @@ async def test_octopus_refresh_token(my_predbat):
     elif api.api.async_create_client_session.call_count != 0:
         print(f"ERROR: Expected no mint attempt while backing off, got {api.api.async_create_client_session.call_count}")
         failed = True
-    elif api.token_mint_block_count != 1:
-        print(f"ERROR: A suppressed attempt must not grow the backoff, got {api.token_mint_block_count}")
+    elif api.token_mint_backoff.count != 1:
+        print(f"ERROR: A suppressed attempt must not grow the backoff, got {api.token_mint_backoff.count}")
         failed = True
     else:
         print("PASS: No mint request is made while the backoff is active")
@@ -337,11 +346,11 @@ async def test_octopus_refresh_token(my_predbat):
 
     delays = []
     for _ in range(8):
-        api.token_mint_blocked_until = None  # let each attempt through to measure its own delay
+        api.token_mint_backoff.until = None  # let each attempt through to measure its own delay
         api.api.async_create_client_session = AsyncMock(return_value=create_mock_session(403, cloudfront_body))
-        before = datetime.now()
+        before = datetime.now(timezone.utc)
         await api.async_refresh_token()
-        delays.append((api.token_mint_blocked_until - before).total_seconds())
+        delays.append((api.token_mint_backoff.until - before).total_seconds())
 
     # Assert the exact schedule, not just "it grows" - a 1, 2, 2, 2... implementation would
     # satisfy a monotonicity check while backing off far too little to stop the hammering.
@@ -353,7 +362,7 @@ async def test_octopus_refresh_token(my_predbat):
     else:
         # A successful mint must clear the backoff so the next expiry refreshes normally
         good_token = create_mock_jwt_token(datetime.now() + timedelta(hours=1))
-        api.token_mint_blocked_until = None
+        api.token_mint_backoff.until = None
         api.api.async_create_client_session = AsyncMock(return_value=create_mock_session(200, "{}"))
         api.async_read_response_retry = AsyncMock(return_value={"data": {"obtainKrakenToken": {"token": good_token}}})
 
@@ -362,8 +371,8 @@ async def test_octopus_refresh_token(my_predbat):
         if result != good_token:
             print(f"ERROR: Expected the mint to succeed after the block cleared, got {result}")
             failed = True
-        elif api.token_mint_blocked_until is not None or api.token_mint_block_count != 0:
-            print(f"ERROR: A successful mint must clear the backoff, got {api.token_mint_blocked_until} / {api.token_mint_block_count}")
+        elif api.token_mint_backoff.until is not None or api.token_mint_backoff.count != 0:
+            print(f"ERROR: A successful mint must clear the backoff, got {api.token_mint_backoff.until} / {api.token_mint_backoff.count}")
             failed = True
         else:
             print(f"PASS: Backoff grows {delays[:3]}... capped at {TOKEN_MINT_BACKOFF_MAX_SECONDS}s and clears on success")
@@ -382,7 +391,7 @@ async def test_octopus_refresh_token(my_predbat):
     if result is not None:
         print(f"ERROR: Expected None for a forbidden mint, got {result}")
         failed = True
-    elif api.token_mint_blocked_until is not None:
+    elif api.token_mint_backoff.until is not None:
         print("ERROR: A JSON 403 is a credential problem, not an edge block - it must not start a backoff")
         failed = True
     elif api.async_read_response_retry.call_count != 1:
@@ -405,11 +414,11 @@ async def test_octopus_refresh_token(my_predbat):
     api.async_read_response_retry = AsyncMock(return_value=None)
     await api.async_refresh_token()
 
-    if api.token_mint_blocked_until is None:
+    if api.token_mint_backoff.until is None:
         print("ERROR: Expected a backoff deadline to be set before the elapse test")
         failed = True
     else:
-        api.token_mint_blocked_until = datetime.now() - timedelta(seconds=1)
+        api.token_mint_backoff.until = datetime.now(timezone.utc) - timedelta(seconds=1)
         recovered_token = create_mock_jwt_token(datetime.now() + timedelta(hours=1))
         api.api.async_create_client_session = AsyncMock(return_value=create_mock_session(200, "{}"))
         api.async_read_response_retry = AsyncMock(return_value={"data": {"obtainKrakenToken": {"token": recovered_token}}})
@@ -422,8 +431,8 @@ async def test_octopus_refresh_token(my_predbat):
         elif result != recovered_token:
             print(f"ERROR: Expected the mint to succeed after the deadline passed, got {result}")
             failed = True
-        elif api.token_mint_blocked_until is not None or api.token_mint_block_count != 0:
-            print(f"ERROR: Recovery must clear the backoff, got {api.token_mint_blocked_until} / {api.token_mint_block_count}")
+        elif api.token_mint_backoff.until is not None or api.token_mint_backoff.count != 0:
+            print(f"ERROR: Recovery must clear the backoff, got {api.token_mint_backoff.until} / {api.token_mint_backoff.count}")
             failed = True
         else:
             print("PASS: An elapsed deadline reopens the mint and recovery clears the backoff")
@@ -447,7 +456,7 @@ async def test_octopus_refresh_token(my_predbat):
     if result != near_expiry:
         print(f"ERROR: Expected the still-valid token from the call that hit the block, got {result}")
         failed = True
-    elif api.token_mint_blocked_until is None:
+    elif api.token_mint_backoff.until is None:
         print("ERROR: Expected a backoff to be started by the refused mint")
         failed = True
     else:
@@ -503,7 +512,7 @@ async def test_octopus_refresh_token(my_predbat):
         failed = True
     else:
         # Pretend the throttle interval has elapsed; the reason should be restated exactly once
-        api.token_mint_backoff_logged_at = datetime.now() - timedelta(seconds=TOKEN_MINT_BACKOFF_LOG_INTERVAL_SECONDS + 1)
+        api.token_mint_backoff.logged_at = datetime.now(timezone.utc) - timedelta(seconds=BACKOFF_LOG_INTERVAL_SECONDS + 1)
         await api.async_refresh_token()
         await api.async_refresh_token()
 
@@ -515,6 +524,144 @@ async def test_octopus_refresh_token(my_predbat):
             failed = True
         else:
             print("PASS: The backoff reason is restated once per throttle interval, not per call")
+
+    def connection_error_session():
+        """A session whose request fails the way aiohttp does when the host cannot be resolved or reached."""
+        session = MagicMock()
+        response = MagicMock()
+
+        async def raise_connection_error(*args, **kwargs):
+            raise aiohttp.ClientConnectionError("Cannot connect to host api.octopus.energy:443 [Temporary failure in name resolution]")
+
+        response.__aenter__ = raise_connection_error
+        response.__aexit__ = AsyncMock(return_value=None)
+        session.post = MagicMock(return_value=response)
+        return session
+
+    # Test 16: a connection error on the mint returns None, as a timeout does, rather than raising out of the caller
+    print("\n*** Test 16: A connection error on the mint returns None instead of raising ***")
+    api = OctopusAPI(my_predbat, key="test-api-key-16", account_id="test-account-16", automatic=False)
+    api.graphql_token = None
+    api.api.async_create_client_session = AsyncMock(return_value=connection_error_session())
+    api.save_octopus_cache = AsyncMock()
+    logged = []
+    api.log = lambda message, *args, **kwargs: logged.append(str(message))
+    failures_before = api.failures_total
+    try:
+        result = await api.async_refresh_token()
+    except Exception as error:
+        print(f"ERROR: A connection error on the mint should not raise, got {type(error).__name__}: {error}")
+        failed = True
+    else:
+        if result is not None:
+            print(f"ERROR: Expected None for a connection error, got {result}")
+            failed = True
+        elif api.failures_total != failures_before + 1:
+            print(f"ERROR: Expected the mint to count its connection error, failures_total {failures_before} -> {api.failures_total}")
+            failed = True
+        elif not any(line.startswith("Warn: OctopusAPI: Failed to connect") for line in logged):
+            print(f"ERROR: Expected a Warn line naming the connection failure, got {logged}")
+            failed = True
+        elif api.save_octopus_cache.call_count != 0:
+            print("ERROR: Cache should not be saved on a connection error")
+            failed = True
+        else:
+            print("PASS: A connection error on the mint is handled like a timeout")
+
+    # Test 17: a connection error on a GraphQL query returns None, so a poll keeps what the component already has
+    print("\n*** Test 17: A connection error on a GraphQL query returns None instead of raising ***")
+    api = OctopusAPI(my_predbat, key="test-api-key-17", account_id="test-account-17", automatic=False)
+    api.graphql_token = create_mock_jwt_token(datetime.now() + timedelta(hours=1))
+    api.api.async_create_client_session = AsyncMock(return_value=connection_error_session())
+    logged = []
+    api.log = lambda message, *args, **kwargs: logged.append(str(message))
+    failures_before = api.failures_total
+    try:
+        result = await api.async_graphql_query("query { account }", "test-context")
+    except Exception as error:
+        print(f"ERROR: A connection error on a query should not raise, got {type(error).__name__}: {error}")
+        failed = True
+    else:
+        if result is not None:
+            print(f"ERROR: Expected None for a connection error, got {result}")
+            failed = True
+        elif api.failures_total != failures_before + 1:
+            print(f"ERROR: Expected the failure to be counted, failures_total {failures_before} -> {api.failures_total}")
+            failed = True
+        elif not any(line.startswith("Warn: OctopusAPI: Failed to connect") for line in logged):
+            print(f"ERROR: Expected a Warn line naming the connection failure, got {logged}")
+            failed = True
+        else:
+            print("PASS: A connection error on a query is handled like a timeout")
+
+    def undecodable_body_session(status):
+        """A session whose response declares UTF-8 but ends mid-character, decoded the way aiohttp's text() does."""
+        raw = b'{"data": {"obtainKrakenToken": {"token": "caf\xc3'
+        session = MagicMock()
+        response = MagicMock()
+        response.status = status
+
+        async def text(encoding=None, errors="strict"):
+            return raw.decode(encoding or "utf-8", errors=errors)
+
+        response.text = text
+        response.__aenter__ = AsyncMock(return_value=response)
+        response.__aexit__ = AsyncMock(return_value=None)
+        session.post = MagicMock(return_value=response)
+        return session
+
+    # Test 18: a body that does not decode (UnicodeDecodeError, a ValueError) fails the query rather than raising past its handlers
+    print("\n*** Test 18: An undecodable response body on a GraphQL query returns None instead of raising ***")
+    api = OctopusAPI(my_predbat, key="test-api-key-18", account_id="test-account-18", automatic=False)
+    api.graphql_token = create_mock_jwt_token(datetime.now() + timedelta(hours=1))
+    api.api.async_create_client_session = AsyncMock(return_value=undecodable_body_session(200))
+    logged = []
+    api.log = lambda message, *args, **kwargs: logged.append(str(message))
+    failures_before = api.failures_total
+    try:
+        result = await api.async_graphql_query("query { account }", "test-context")
+    except Exception as error:
+        print(f"ERROR: An undecodable body on a query should not raise, got {type(error).__name__}: {error}")
+        failed = True
+    else:
+        if result is not None:
+            print(f"ERROR: Expected None for an undecodable body, got {result}")
+            failed = True
+        elif api.failures_total <= failures_before:
+            print(f"ERROR: Expected the failure to be counted, failures_total {failures_before} -> {api.failures_total}")
+            failed = True
+        elif not any(line.startswith("Warn: OctopusAPI: Failed to decode response") for line in logged):
+            print(f"ERROR: Expected a Warn line naming the decode failure, got {logged}")
+            failed = True
+        else:
+            print("PASS: An undecodable body on a query is a failed read")
+
+    # Test 19: the same on the mint, both through the shared reader (200) and through the edge-block check (403)
+    print("\n*** Test 19: An undecodable response body on the mint returns None instead of raising ***")
+    for status in (200, 403):
+        api = OctopusAPI(my_predbat, key="test-api-key-19-{}".format(status), account_id="test-account-19", automatic=False)
+        api.graphql_token = None
+        api.api.async_create_client_session = AsyncMock(return_value=undecodable_body_session(status))
+        api.save_octopus_cache = AsyncMock()
+        api.log = lambda message, *args, **kwargs: None
+        failures_before = api.failures_total
+        try:
+            result = await api.async_refresh_token()
+        except Exception as error:
+            print(f"ERROR: An undecodable {status} body on the mint should not raise, got {type(error).__name__}: {error}")
+            failed = True
+            continue
+        if result is not None:
+            print(f"ERROR: Expected None for an undecodable {status} body on the mint, got {result}")
+            failed = True
+        elif api.failures_total <= failures_before:
+            print(f"ERROR: Expected the {status} mint failure to be counted, failures_total {failures_before} -> {api.failures_total}")
+            failed = True
+        elif api.save_octopus_cache.call_count != 0:
+            print(f"ERROR: Cache should not be saved for an undecodable {status} body")
+            failed = True
+        else:
+            print(f"PASS: An undecodable {status} body on the mint is a failed read")
 
     # Summary
     if failed:
