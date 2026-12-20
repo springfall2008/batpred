@@ -138,6 +138,13 @@ def get_metrics_dashboard_body(data_json):
   <div class="md-card-grid" id="mdConflictCards"></div>
   <div style="margin-top:1rem;" id="mdConflictTable"></div>
 </section>
+
+<!-- Section 7: Control Failures -->
+<section>
+  <h2>Control Failures</h2>
+  <div class="md-card-grid" id="mdFailureCards"></div>
+  <div style="margin-top:1rem;" id="mdFailureTable"></div>
+</section>
 </div>
 
 <script>
@@ -172,7 +179,7 @@ function mdRenderHealth(d) {
   var up = mdIsUp(d.up), ver = mdExtractVersion(d.up);
   var planOk = d.plan_valid >= 1, configOk = d.config_valid >= 1;
   var cards = [
-    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: 'v' + ver},
+    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: ver},
     {label:'Config',      value: configOk ? 'Valid' : 'Invalid',  cls: mdStatusClass(configOk), sub: d.config_warnings > 0 ? d.config_warnings + ' warnings' : 'No warnings'},
     {label:'Plan',        value: planOk ? 'Valid' : 'Stale',      cls: mdStatusClass(planOk),   sub: mdFmt(d.plan_age_minutes, 0) + ' min old'},
     {label:'Last Update', value: mdAgo(d.last_update_timestamp),  cls: '', sub: ''},
@@ -188,13 +195,29 @@ function mdRenderHealth(d) {
   document.getElementById('mdHealthCards').innerHTML = h;
 }
 
+// Pence rounded to the whole penny shown on screen, so the sign and colour match the figure displayed
+// (-0.4p is "\u00A30.00", not a green "-\u00A30.00"). Halves round away from zero for both signs.
+// Non-numbers stay null.
+function mdPence(pence) { return (typeof pence === 'number' && isFinite(pence)) ? Math.sign(pence) * Math.round(Math.abs(pence)) : null; }
+// Money in pence -> "-\u00A31.23" (sign before the currency symbol, not "\u00A3-1.23").
+function mdMoney(curr, pence) {
+  var p = mdPence(pence);
+  if (p === null) return curr + '\u2014';
+  return (p < 0 ? '-' : '') + curr + mdFmt(Math.abs(p) / 100, 2);
+}
+// A negative cost means the house earned money: show it green. A positive cost is normal, not an error.
+function mdCostClass(pence) { var p = mdPence(pence); return (p !== null && p < 0) ? 'md-status-ok' : ''; }
+// A positive saving is good (green). A negative one stays neutral: the PredBat saving is not adjusted for the
+// battery's change in charge, so a day that ends with a fuller battery can read negative without any loss.
+function mdSavingClass(pence) { var p = mdPence(pence); return (p !== null && p > 0) ? 'md-status-ok' : ''; }
+
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
   var cards = [
-    {label:'Cost Today',       value: curr + mdFmt(d.cost_today / 100, 2),           cls: 'md-status-err'},
-    {label:'Savings Yesterday (PV+Bat)', value: curr + mdFmt(d.savings_today_pvbat / 100, 2),  cls: 'md-status-ok'},
-    {label:'Savings Yesterday (PredBat)', value: curr + mdFmt(d.savings_today_predbat / 100, 2), cls: 'md-status-ok'},
-    {label:'Cost Yesterday (Actual)', value: curr + mdFmt(d.savings_today_actual / 100, 2), cls: 'md-status-ok'},
+    {label:'Cost Today',       value: mdMoney(curr, d.cost_today),           cls: mdCostClass(d.cost_today)},
+    {label:'Savings Yesterday (PV+Bat)', value: mdMoney(curr, d.savings_today_pvbat),  cls: mdSavingClass(d.savings_today_pvbat)},
+    {label:'Savings Yesterday (PredBat)', value: mdMoney(curr, d.savings_today_predbat), cls: mdSavingClass(d.savings_today_predbat)},
+    {label:'Cost Yesterday (Actual)', value: mdMoney(curr, d.savings_today_actual), cls: mdCostClass(d.savings_today_actual)},
   ];
   var h = '';
   cards.forEach(function (c) {
@@ -358,6 +381,42 @@ function mdRenderControlConflicts(d) {
   document.getElementById('mdConflictTable').innerHTML = t;
 }
 
+function mdClock(ts) {
+  if (!ts) return '—';
+  var t = new Date(ts * 1000);
+  return ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2);
+}
+
+function mdRenderControlFailures(d) {
+  var events = d.control_failures_events || [];
+  var count = d.control_failures_24h || 0;
+  var cards = [
+    {label:'Failed Slots (24h)',  value: mdFmt(count, 0),                         cls: count > 0 ? 'md-status-warn' : 'md-status-ok'},
+    {label:'Failed Slots (Total)', value: mdFmt(d.control_failures_total || 0, 0), cls: ''},
+  ];
+  var h = '';
+  cards.forEach(function (c) {
+    h += '<div class="md-card"><div class="md-label">' + c.label + '</div>'
+      + '<div class="md-value ' + c.cls + '">' + c.value + '</div></div>';
+  });
+  document.getElementById('mdFailureCards').innerHTML = h;
+
+  if (events.length === 0) {
+    document.getElementById('mdFailureTable').innerHTML = '<div class="md-card" style="text-align:center;">No control failures in the last 24h</div>';
+    return;
+  }
+  var t = '<table><thead><tr><th>When</th><th>Inverter</th><th>Mode</th><th>Slot</th><th>Requested</th><th>Measured</th><th>Failed Minutes</th></tr></thead><tbody>';
+  /* Newest first for reading, even though the source list is oldest-first for storage. */
+  events.slice().reverse().forEach(function (e) {
+    t += '<tr><td>' + mdAgo(e.at) + '</td><td>' + e.inverter + '</td><td>' + (e.mode || '—') + '</td>'
+      + '<td>' + mdClock(e.slot_start) + '–' + mdClock(e.slot_end) + '</td>'
+      + '<td>' + (e.requested_w === null || e.requested_w === undefined ? '—' : mdFmt(e.requested_w, 0) + 'W') + '</td>'
+      + '<td>' + mdFmt(e.measured_w, 0) + 'W</td><td>' + mdFmt(e.failed_minutes, 1) + '</td></tr>';
+  });
+  t += '</tbody></table>';
+  document.getElementById('mdFailureTable').innerHTML = t;
+}
+
 function mdRebuildCharts(d) {
   if (mdSocChart)    { mdSocChart.destroy();    mdSocChart    = null; }
   if (mdPowerChart)  { mdPowerChart.destroy();  mdPowerChart  = null; }
@@ -371,6 +430,7 @@ function mdRenderAll(d) {
   mdRenderAPI(d);
   mdRenderSolar(d);
   mdRenderControlConflicts(d);
+  mdRenderControlFailures(d);
   if (!mdSocChart) {
     mdInitSOCChart(d); mdInitPowerChart(d); mdInitEnergyChart(d);
   } else {

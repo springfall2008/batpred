@@ -51,11 +51,11 @@ def write_git_version_marker():
 write_git_version_marker()
 
 import predbat
-from utils import load_apps_yaml, predbat_log_count, predbat_log_name, rotate_predbat_logs
+from utils import describe_apps_yaml_error, load_apps_yaml, load_secrets, predbat_log_count, predbat_log_name, rotate_predbat_logs
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from multiprocessing import set_start_method
-import concurrent.futures
+import functools
 import threading
 import traceback
 
@@ -63,14 +63,15 @@ import traceback
 def check_modified(py_files, start_time):
     """
     Check if .py file was changed since we started
+
+    start_time is a time.time() timestamp, compared with each file's mtime as it is: a naive local time would
+    repeat an hour when the clocks go back, and a file written before a restart in that hour would look newer (#5770)
     """
 
     # Check the last modified timestamp of each .py file
     for file_path in py_files:
         if os.path.exists(file_path):
-            last_modified = os.path.getmtime(file_path)
-            last_modified_timestamp = datetime.fromtimestamp(last_modified)
-            if last_modified_timestamp > start_time:
+            if os.path.getmtime(file_path) > start_time:
                 print("File {} was modified".format(file_path))
                 return True
         else:
@@ -79,12 +80,15 @@ def check_modified(py_files, start_time):
     return False
 
 
-def resolve_apps_yaml_path():
+def resolve_apps_yaml_path(apps_file=None):
     """
     Resolve the one real apps.yaml path this instance is actually configured to use, using the
     same PREDBAT_APPS_FILE resolution applied when the config itself is loaded.
+
+    Pass the instance's own apps_file (Hass.apps_file) so the answer is per instance; with no
+    argument it falls back to the process environment.
     """
-    return os.path.abspath(os.getenv("PREDBAT_APPS_FILE", "apps.yaml"))
+    return os.path.abspath(apps_file or os.getenv("PREDBAT_APPS_FILE", "apps.yaml"))
 
 
 def collect_watch_files(roots, apps_file_path):
@@ -126,7 +130,7 @@ def collect_watch_files(roots, apps_file_path):
 
 async def main():
     print("**** Starting Standalone Predbat ****")
-    start_time = datetime.now()
+    start_time = time.time()
 
     try:
         p_han = predbat.PredBat()
@@ -158,7 +162,7 @@ async def main():
     # Find all .py files in the directory hierarchy, plus the one real apps.yaml this
     # instance is actually configured to use (not any file that merely happens to share
     # that name elsewhere in the tree - see #4397/#4396)
-    py_files = collect_watch_files(roots, resolve_apps_yaml_path())
+    py_files = collect_watch_files(roots, resolve_apps_yaml_path(p_han.apps_file))
 
     print("Watching {} for changes".format(py_files))
 
@@ -282,11 +286,38 @@ class Hass(LogRedaction):
 
     async def run_in_executor(self, callback, *args):
         """
-        Run a function in the executor
+        Run a blocking function in a worker thread and await its result without blocking the event loop.
+
+        The function used to be submitted inside a `with ThreadPoolExecutor()` block, whose exit waits for
+        the worker synchronously, so the calling event loop froze for the whole call. On the HA web socket
+        loop that deadlocked any callback that itself made a web socket service call (the upgrade and
+        save/restore notifications, #3460). An exception is logged and None returned, as callers never
+        relied on one being raised (the old version dropped it silently).
         """
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            future = pool.submit(callback, *args)
-            return future
+        loop = asyncio.get_running_loop()
+        # Kept on the loop itself so it lives exactly as long as the loop: an asyncio.Lock holds a
+        # reference to its loop, so a module-level dict keyed by loop would keep closed loops alive.
+        lock = getattr(loop, "predbat_executor_lock", None)
+        if lock is None:
+            lock = loop.predbat_executor_lock = asyncio.Lock()
+        # One call at a time per event loop, as when each call blocked its loop: two web page
+        # selections must not interleave their read-modify-write of the same setting. Per loop, not
+        # global, because a standalone loopback service call re-enters on a fresh loop in the worker.
+        # The lock is released when the worker finishes, not when the awaiting task does, so a caller
+        # cancelled mid-call (a web client disconnecting) cannot let the next call overlap its worker.
+        await lock.acquire()
+        try:
+            future = loop.run_in_executor(None, functools.partial(callback, *args))
+        except BaseException:
+            lock.release()
+            raise
+        future.add_done_callback(lambda done: (lock.release(), done.cancelled() or done.exception()))
+        try:
+            return await asyncio.shield(future)
+        except Exception as e:
+            self.log("Error: {} raised an exception: {}".format(getattr(callback, "__name__", callback), e))
+            self.log("Error: " + traceback.format_exc())
+            return None
 
     async def task_waiter_async(self, task):
         """
@@ -337,10 +368,16 @@ class Hass(LogRedaction):
             alive = [t.name for t in self.threads if t.is_alive()]
             self.log("Warn: leaving the logfile open, {} still running after the join timeout: {}".format(len(alive), ", ".join(alive)), quiet=False)
 
-    def __init__(self):
+    def __init__(self, apps_file=None, secrets_file=None):
         """
         Start Predbat
+
+        apps_file / secrets_file override $PREDBAT_APPS_FILE / $PREDBAT_SECRETS_FILE for this
+        instance only. The environment is read once, here, and the values kept on the instance,
+        so several engines in one process can each load their own configuration.
         """
+        self.apps_file = apps_file if apps_file is not None else os.getenv("PREDBAT_APPS_FILE", "apps.yaml")
+        self.secrets_file = secrets_file if secrets_file is not None else os.getenv("PREDBAT_SECRETS_FILE")
         self.args = {}
         self.run_list = []
         self.threads = []
@@ -351,9 +388,15 @@ class Hass(LogRedaction):
 
         # Load apps.yaml (resolving !secret) through the shared loader
         try:
-            self.args, self.secrets = load_apps_yaml(log=self.log)
-        except yaml.YAMLError as exc:
-            print(exc)
+            self.args, self.secrets = load_apps_yaml(apps_file=self.apps_file, log=self.log, secrets_file=self.secrets_file)
+        except (yaml.YAMLError, KeyError, OSError) as exc:
+            # Logged rather than printed so the reason reaches predbat.log, not only the add-on
+            # console - the process exits before the web interface starts, so a bare print left
+            # predbat.log showing nothing but the restart loop (GH#5530). The secret names let
+            # the message repeat a mistyped reference without echoing an unknown tag that might
+            # be a pasted credential.
+            secret_names = load_secrets(log=lambda message, **kwargs: None, secrets_file=self.secrets_file).keys()
+            self.log(describe_apps_yaml_error(exc, apps_file=self.apps_file, secret_names=secret_names), quiet=False)
             sys.exit(1)
 
         # Both args and secrets have just been populated, so the redaction pattern built from them
@@ -367,12 +410,17 @@ class Hass(LogRedaction):
         self.run_list.append({"callback": callback, "next_time": next_time, "run_every": run_every, "kwargs": kwargs})
         return True
 
-    async def timer_tick(self):
+    async def timer_tick(self, now=None):
         """
         Timer tick function, executes tasks at the correct time
+
+        Due times are kept in UTC: the local wall clock repeats an hour when the clocks go back, and a due time
+        compared with it would then stall every task for up to an hour (#5770). A naive due time, as some callers
+        pass, is read as the host's local time once and kept in UTC from then on; now likewise.
         """
-        now = datetime.now()
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         for item in self.run_list:
+            item["next_time"] = item["next_time"].astimezone(timezone.utc)
             if now > item["next_time"]:
                 try:
                     item["callback"](None)

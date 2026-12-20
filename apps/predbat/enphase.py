@@ -27,7 +27,9 @@ from urllib.parse import urlencode
 
 import aiohttp
 
-from component_base import ComponentBase
+from bindings import SUMMED_SETTINGS, slot_value
+from component_base import ComponentBase, writes
+from coordinator import inverter_record
 from const import EXPORT_LIMIT_FREEZE
 from mock_base import MockBase
 from predbat_metrics import record_api_call
@@ -106,6 +108,20 @@ BATTERY_UI_ORIGIN = "https://battery-profile-ui.enphaseenergy.com"
 
 # Format for the published inverter_time sensor - matches INVERTER_DEF["EnphaseCloud"] clock_time_format
 ENPHASE_CLOCK_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+# The EnphaseCloud INVERTER_DEF row's behaviour, stated in every discovery record so the record alone
+# rebuilds the row (coordinator.inverter_definition()). The cloud raises the reserve to freeze charging
+# and meets a reserve above the live SoC from the grid, hence reserve_above_soc_charges_from_grid.
+ENPHASE_CAPABILITIES = {
+    "support_charge_freeze": True,
+    "support_discharge_freeze": True,
+    "support_feedin_first": False,
+    "can_span_midnight": False,
+    "charge_discharge_with_rate": False,
+    "charge_control_immediate": False,
+    "target_soc_used_for_discharge": True,
+    "reserve_above_soc_charges_from_grid": True,
+}
 
 
 def safe_float(value, default=0.0):
@@ -298,8 +314,17 @@ def is_too_many_sessions(text):
     return "active sessions" in lowered and "too many" in lowered
 
 
+ENPHASE_INVERTER_TYPES = ("enphasecloud",)  # inverter_type values of an Enphase slot written by hand in apps.yaml
+
+
 class EnphaseAPI(ComponentBase):
     """Enphase Enlighten cloud API client component."""
+
+    # Discovery opt-in state, as class defaults so a test double that skips initialize() still has them
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the site
+    automatic_skipped_logged = frozenset()  # The reasons the site cannot be configured already logged, replaced (never mutated)
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
 
     # Login guard-rail tunables - protect the Enphase account from lockout
     LOGIN_REUSE_SECONDS = 30
@@ -330,6 +355,7 @@ class EnphaseAPI(ComponentBase):
         # Login guard rails (avoid Enphase account lockout)
         self.login_last_success = None  # datetime of last successful login
         self.login_cooldown_until = None  # datetime before which logins are banned
+        self.login_cooldown_logged = None  # the login_cooldown_until whose suppression has been logged, so it is logged once per cooldown
         self.login_reject_count = 0  # consecutive rejected logins
 
         # Cloud data
@@ -429,14 +455,16 @@ class EnphaseAPI(ComponentBase):
             self.requests_today = 0
         self.last_midnight_utc = current_midnight
 
-        # Ensure we are logged in (guard rails inside login())
+        # Ensure we are logged in (guard rails inside login()). After start-up a failed login stays alive on
+        # cached sites; during start-up it is a failed start-up, so ComponentBase keeps retrying on its start-up
+        # backoff rather than ending start-up and calling run() every minute.
         if not self.eauth_token:
             if not await self.login():
-                return bool(self.sites)  # stay alive on cached data if we have it
+                return bool(self.sites) and not first
 
         if first or self._needs_refresh("sites", ENPHASE_REFRESH_STATIC):
             if not await self.login():
-                return bool(self.sites)
+                return bool(self.sites) and not first
 
         # Predbat controls a single battery system: operate on one active site (the configured
         # enphase_site_id, else the first discovered). The per-category refresh gates below are
@@ -469,14 +497,17 @@ class EnphaseAPI(ComponentBase):
                 await self.apply_battery_schedule(site_id)
                 self.data_age["schedule_sync"] = datetime.now(timezone.utc)
 
-        # Automatic configuration on first successful data load. A site with no controllable
-        # battery (e.g. PV-only) cannot be configured as a Predbat inverter - log and report
-        # not-ready rather than letting the ValueError abort the whole poll.
-        if first and self.automatic:
-            try:
-                await self.automatic_config()
-            except ValueError as error:
-                self.log(f"Warn: Enphase: Automatic configuration skipped - {error}")
+        # Filed every cycle, after this cycle's publish and before automatic_config(), so a site Predbat
+        # cannot drive is still described - exactly the install whose dump most needs to say what was found.
+        # refresh_discovery() owns the compare/retry/guard loop and never raises.
+        self.refresh_discovery()
+
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery
+        # coordinator. A site with no controllable battery, or without CFG/DTG scheduling, cannot be a
+        # Predbat inverter: that is an error, so the component reports not-ready and is retried.
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
+            if not self.automatic_config_done and self._configure_blocker():
                 return False
 
         return True
@@ -829,6 +860,7 @@ class EnphaseAPI(ComponentBase):
                     local[direction][time_key] = value
         await self.publish_schedule_settings_ha(site_id)
 
+    @writes
     async def number_event(self, entity_id, value):
         """Handle a number entity change routed from HA, updating the local schedule model.
 
@@ -851,6 +883,7 @@ class EnphaseAPI(ComponentBase):
                 local[direction]["soc"] = int(float(value))
         await self.publish_schedule_settings_ha(site_id)
 
+    @writes
     async def switch_event(self, entity_id, service):
         """Handle a switch service call routed from HA, updating the local schedule model.
 
@@ -879,6 +912,7 @@ class EnphaseAPI(ComponentBase):
         """Return True when Predbat is in read-only mode and must not write to the account."""
         return self.get_state_wrapper(f"switch.{self.prefix}_set_read_only", default="off") == "on"
 
+    @writes
     async def _delete_schedule(self, site_id, schedule_id, context=None):
         """Delete one schedule by id. Returns True on success.
 
@@ -889,6 +923,7 @@ class EnphaseAPI(ComponentBase):
         result = await self.request_json("POST", f"{BATTERY_CONFIG_BASE}/battery/sites/{site_id}/schedules/{schedule_id}/delete", family="battery_config", allow_empty=True, context=context)
         return result is not None
 
+    @writes
     async def _prune_sibling_schedules(self, site_id, family_key, details, keep):
         """Delete every schedule in a family except the one Predbat drives, and return the survivors.
 
@@ -938,6 +973,7 @@ class EnphaseAPI(ComponentBase):
             failures[family_key] = True
             self.count_errors += 1
 
+    @writes
     async def _activate_control_mode(self, site_id, family, body, apply_cache, label):
         """Commit a freshly written schedule to the gateway via a batterySettings PUT.
 
@@ -963,6 +999,7 @@ class EnphaseAPI(ComponentBase):
         self._note_schedule_write_result(site_id, family_key, result is not None)
         return result is not None
 
+    @writes
     async def _activate_cfg_mode(self, site_id, family=SCHEDULE_CHARGE):
         """Activate charge-from-grid (CFG) after writing its schedule.
 
@@ -978,6 +1015,7 @@ class EnphaseAPI(ComponentBase):
 
         return await self._activate_control_mode(site_id, family, body, apply_cache, "CFG")
 
+    @writes
     async def _activate_dtg_mode(self, site_id, family=SCHEDULE_EXPORT):
         """Activate discharge-to-grid (DTG) after writing its schedule; see _activate_control_mode."""
 
@@ -987,6 +1025,7 @@ class EnphaseAPI(ComponentBase):
 
         return await self._activate_control_mode(site_id, family, {"dtgControl": {"enabled": True}}, apply_cache, "DTG")
 
+    @writes
     async def _activate_rbd_mode(self, site_id, family=SCHEDULE_FREEZE):
         """Activate restrict-battery-discharge (RBD) after writing its schedule; see _activate_control_mode."""
 
@@ -996,6 +1035,7 @@ class EnphaseAPI(ComponentBase):
 
         return await self._activate_control_mode(site_id, family, {"rbdControl": {"enabled": True}}, apply_cache, "RBD")
 
+    @writes
     async def _ensure_charge_from_grid(self, site_id):
         """Accept the one-time ITC disclaimer required before charge-from-grid can be enabled.
 
@@ -1008,6 +1048,7 @@ class EnphaseAPI(ComponentBase):
         self.log(f"Enphase: Accepting ITC disclaimer on site {site_id}")
         await self.request_json("POST", f"{BATTERY_CONFIG_BASE}/batterySettings/acceptDisclaimer/{site_id}", family="battery_config", json_body={"disclaimer-type": "itc"})
 
+    @writes
     async def set_reserve(self, site_id, reserve):
         """Write the battery backup reserve (batteryBackupPercentage) via a profile PUT.
 
@@ -1064,6 +1105,7 @@ class EnphaseAPI(ComponentBase):
             "rbd": {"enabled": export_enabled and export_soc == EXPORT_LIMIT_FREEZE, "start": export_start, "end": export_end, "limit": None},  # encoding-ok
         }
 
+    @writes
     async def _cleanup_family(self, site_id, family_key, target, force_recreate):
         """Delete a family's existing schedule when it must not survive into the write phase.
 
@@ -1100,6 +1142,7 @@ class EnphaseAPI(ComponentBase):
             self._note_schedule_write_result(site_id, family_key, True)
         return True
 
+    @writes
     async def _converge_family(self, site_id, family_key, target, force_activate=False):
         """Write and activate one family to match `target`, if it still needs it after cleanup.
 
@@ -1145,6 +1188,7 @@ class EnphaseAPI(ComponentBase):
             return await activate(site_id)
         return True
 
+    @writes
     async def _converge_reserve(self, site_id, local):
         """Write the reserve via a profile PUT if it differs from the cached cloud value."""
         desired_reserve = int(local.get("reserve", 0))
@@ -1153,6 +1197,7 @@ class EnphaseAPI(ComponentBase):
             return True
         return await self.set_reserve(site_id, desired_reserve) is not None
 
+    @writes
     async def _reconcile_once(self, site_id):
         """Run one read-clean-write pass, converging the cloud to Predbat's desired local model.
 
@@ -1190,6 +1235,7 @@ class EnphaseAPI(ComponentBase):
             ok = False
         return ok
 
+    @writes
     async def apply_battery_schedule(self, site_id):
         """Reconcile the cloud schedule/reserve state to match Predbat's desired local model.
 
@@ -1207,7 +1253,7 @@ class EnphaseAPI(ComponentBase):
             if await self._reconcile_once(site_id):
                 return True
             if attempt < ENPHASE_RECONCILE_MAX_ATTEMPTS - 1:
-                await asyncio.sleep(1 + attempt * random.random() * 3)
+                await self.sleep(1 + attempt * random.random() * 3)
         return False
 
     async def get_battery_status(self, site_id):
@@ -1320,7 +1366,7 @@ class EnphaseAPI(ComponentBase):
 
         async def consume():
             """Subscribe and return the first decodable reading."""
-            async with aiomqtt.Client(
+            async with self.mqtt_client(
                 hostname=boot["aws_iot_endpoint"],
                 port=443,
                 transport="websockets",
@@ -1419,6 +1465,7 @@ class EnphaseAPI(ComponentBase):
         await self._save_cache("site_settings", self.site_settings)
         return self.site_settings[site_id]
 
+    @writes
     async def get_schedules(self, site_id):
         """Fetch and normalise the charge/export/freeze battery schedules for a site.
 
@@ -1476,58 +1523,313 @@ class EnphaseAPI(ComponentBase):
         """Return True when the export-to-grid (dtg) schedule family is supported for a site."""
         return bool(self.schedules.get(site_id, {}).get("dtg", {}).get("supported", False))
 
-    async def automatic_config(self):
-        """Automatically configure Predbat inverter args from the discovered Enphase site.
+    def _configure_blocker(self):
+        """Why the first discovered site cannot be configured as a Predbat inverter, or None when it can.
 
-        Single-site only: the first discovered site is used. Points every generic Predbat
-        inverter arg at the entities published by `publish_data()` / `publish_schedule_settings_ha()`
-        for that site. Export/discharge args are only set when the site supports the "dtg"
-        (discharge-to-grid) schedule family, since not every Enphase system offers it.
+        Predbat needs both charge and export control to plan, so a site needs a battery and both the charge-from-grid
+        (CFG) and discharge-to-grid (DTG) schedule families. The reasons are the messages the previous
+        automatic_config() raised with.
         """
         if not self.sites:
-            raise ValueError("Enphase API: No sites found, cannot configure")
+            return "Enphase API: No sites found, cannot configure"
         site_id = self.sites[0]["site_id"]
-        status = self.battery_status.get(site_id, {})
-        if not status.get("max_capacity"):
-            raise ValueError("Enphase API: No battery found on site, cannot configure")
-        # Predbat needs both charge and export control to plan properly, so require the
-        # charge-from-grid (CFG) and discharge-to-grid (DTG) schedule families. If either is
-        # unsupported, fail configuration rather than publishing an inverter Predbat cannot drive.
+        if not self.battery_status.get(site_id, {}).get("max_capacity"):
+            return "Enphase API: No battery found on site, cannot configure"
         if not self.schedules.get(site_id, {}).get("cfg", {}).get("supported", False):
-            raise ValueError("Enphase API: Charge-from-grid (CFG) scheduling not supported on this site, cannot configure")
+            return "Enphase API: Charge-from-grid (CFG) scheduling not supported on this site, cannot configure"
         if not self.dtg_supported(site_id):
-            raise ValueError("Enphase API: Discharge-to-grid (DTG) scheduling not supported on this site, cannot configure")
+            return "Enphase API: Discharge-to-grid (DTG) scheduling not supported on this site, cannot configure"
+        return None
+
+    def _automatic_options(self):
+        """The options Enphase opts in to the discovery coordinator with, as allow_automatic_config() keywords.
+
+        match_account_ids: Enphase's entities are named by the site id (predbat_enphase_<site>_...), so a hand-written
+        slot naming it is this site, taken over rather than kept as a second inverter.
+        """
+        options = {"skip_settings": ("pv_today", "pv_power")} if self.automatic_ignore_pv else {}
+        options["match_account_ids"] = True
+        return options
+
+    async def automatic_config(self):
+        """Hand the Enphase site to the discovery coordinator, which configures it from build_discovery()'s record.
+
+        Enphase writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what
+        the site's record names into an inverter slot after any configured by hand. enphase_automatic_ignore_pv leaves
+        pv_today and pv_power to apps.yaml; export_limit is never bound, so the user's value stands.
+
+        Opts in only once the site can be driven (_configure_blocker() is None): the record is reported for any site
+        with a battery, and the coordinator configures only components that have opted in, so a site without CFG or
+        DTG scheduling stays unconfigured. Returns True once opted in, so run() asks only once. Returns False while the
+        site cannot be driven, logging each reason once (run() then reports the component as failing, as it did when
+        this raised), or when there is no coordinator (a bare base), with one Warn. Never raises.
+        """
+        if not self.automatic:
+            return False
+        blocker = self._configure_blocker()
+        if blocker:
+            line = "Warn: Enphase: Automatic configuration skipped - {}".format(blocker)
+            if line not in self.automatic_skipped_logged:
+                self.automatic_skipped_logged = self.automatic_skipped_logged | {line}
+                self.log(line)
+            return False
+        if self.allow_automatic_config(**self._automatic_options()):
+            self.log("Enphase: discovery configures the site from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Enphase: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _legacy_bindings(self):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg for the first discovered site.
+
+        Pure: it writes nothing. {} while _configure_blocker() names a reason (the previous automatic_config() raised
+        then). pv_today and pv_power are left out under enphase_automatic_ignore_pv; export_limit was never bound.
+        """
+        if self._configure_blocker():
+            return {}
+        entity = "{}_enphase_{}".format(self.prefix, self.sites[0]["site_id"])
+        bindings = {"inverter_type": ["EnphaseCloud"], "num_inverters": 1}
+        entities = {
+            "load_today": "sensor.{}_load_today",
+            "import_today": "sensor.{}_import_today",
+            "export_today": "sensor.{}_export_today",
+            "pv_today": "sensor.{}_pv_today",
+            "pv_power": "sensor.{}_pv_power",
+            "soc_percent": "sensor.{}_soc_percent",
+            "soc_max": "sensor.{}_battery_capacity",
+            "battery_rate_max": "sensor.{}_battery_rate_max",
+            "battery_power": "sensor.{}_battery_power",
+            "grid_power": "sensor.{}_grid_power",
+            "load_power": "sensor.{}_load_power",
+            "reserve": "number.{}_battery_schedule_reserve",
+            "battery_min_soc": "sensor.{}_battery_reserve_min",
+            "inverter_time": "sensor.{}_inverter_time",
+            "charge_start_time": "select.{}_battery_schedule_charge_start_time",
+            "charge_end_time": "select.{}_battery_schedule_charge_end_time",
+            "charge_limit": "number.{}_battery_schedule_charge_soc",
+            "scheduled_charge_enable": "switch.{}_battery_schedule_charge_enable",
+            "scheduled_discharge_enable": "switch.{}_battery_schedule_export_enable",
+            "discharge_start_time": "select.{}_battery_schedule_export_start_time",
+            "discharge_end_time": "select.{}_battery_schedule_export_end_time",
+            "discharge_target_soc": "number.{}_battery_schedule_export_soc",
+            "schedule_write_button": "switch.{}_battery_schedule_charge_write",
+        }
+        for setting, pattern in entities.items():
+            if self.automatic_ignore_pv and setting in ("pv_today", "pv_power"):
+                continue
+            bindings[setting] = [pattern.format(entity)]
+        return bindings
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args at the slot discovery gave the Enphase site; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote this component's slot. The site's slot is found in
+        discovery_slot_map() by its device_id (slots, the coordinator's per-record list, is accepted for the interface
+        and not needed); no slot, when not on standby, is one Warn line. Per-inverter settings are compared at that
+        slot, num_inverters not at all, as hand-configured slots now keep their place, and pv_today and pv_power not
+        under enphase_automatic_ignore_pv (the legacy bindings leave them out). A summed setting is compared by content:
+        each entity the legacy list counts must be in the live list, once. A slot configured by hand as EnphaseCloud is a
+        Warn (_check_manual_enphase_slots()). With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Enphase: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_enphase_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as EnphaseCloud beside the Enphase site discovery configures.
+
+        A hand-written EnphaseCloud slot whose entities name the Envoy serial, or this site's id as a whole word (six
+        characters or more), is taken over by discovery (bindings._matches()), so a slot still here names neither; it may
+        still be the same system under other entities, and if it is, it is counted twice and driven twice and needs removing
+        from apps.yaml. Keep this warning when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in ENPHASE_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Enphase: inverter slot {} is configured by hand as {} beside the Enphase site discovery configures - if it is the same system, remove that slot from apps.yaml, or it is counted and driven twice".format(slot, inverter_type),
+                )
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        device_id = "enphase:{}".format(gateway_serial(self.today.get(self.sites[0]["site_id"])))
+        slot = slot_of.get(device_id)
+        if slot is None:
+            if device_id not in standby:
+                self._warn_check(warnings, "Warn: Enphase: discovery gave the site no slot, the previous automatic configuration would configure it")
+        else:
+            self._check_manual_enphase_slots(warnings, set(slot_of.values()), args)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Enphase: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Enphase: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+            elif slot is not None:
+                expected = slot_value(value, 0)
+                actual = slot_value(live, slot)
+                if actual != expected:
+                    self._warn_check(warnings, "Warn: Enphase: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Enphase: discovery configuration matches the previous automatic configuration")
+        return warnings
+
+    def _discovery_entities(self, site_id):
+        """Every setting the previous automatic configuration bound for the site (_legacy_bindings()), as discovery entity descriptors.
+
+        Entity ids are built from the same f"{prefix}_enphase_{site_id}" stem _legacy_bindings() uses (the
+        previous automatic configuration), so the two cannot drift; tests/test_enphase_api.py checks they agree both ways. Sensors are read
+        (access "r"); the schedule controls, the reserve and the write switch are written ("rw"). The
+        schedule selects carry HH:MM:SS, the option format publish_schedule_settings_ha() publishes.
+        No descriptor carries invert: publish_data() already emits Predbat's sign conventions.
+
+        pv_power and pv_today are bound whatever automatic_ignore_pv says: the record describes the
+        device, and the user's opt-out is applied by whoever configures from it (spec D11).
+        """
         entity = f"{self.prefix}_enphase_{site_id}"
 
-        self.set_arg("inverter_type", ["EnphaseCloud"])
-        self.set_arg("num_inverters", 1)
-        self.set_arg("load_today", [f"sensor.{entity}_load_today"])
-        self.set_arg("import_today", [f"sensor.{entity}_import_today"])
-        self.set_arg("export_today", [f"sensor.{entity}_export_today"])
-        if not self.automatic_ignore_pv:
-            self.set_arg("pv_today", [f"sensor.{entity}_pv_today"])
-            self.set_arg("pv_power", [f"sensor.{entity}_pv_power"])
-        self.set_arg("soc_percent", [f"sensor.{entity}_soc_percent"])
-        self.set_arg("soc_max", [f"sensor.{entity}_battery_capacity"])
-        self.set_arg("battery_rate_max", [f"sensor.{entity}_battery_rate_max"])
-        self.set_arg("battery_power", [f"sensor.{entity}_battery_power"])
-        self.set_arg("grid_power", [f"sensor.{entity}_grid_power"])
-        self.set_arg("load_power", [f"sensor.{entity}_load_power"])
-        self.set_arg("reserve", [f"number.{entity}_battery_schedule_reserve"])
-        self.set_arg("battery_min_soc", [f"sensor.{entity}_battery_reserve_min"])
-        self.set_arg("inverter_time", [f"sensor.{entity}_inverter_time"])
-        self.set_arg("charge_start_time", [f"select.{entity}_battery_schedule_charge_start_time"])
-        self.set_arg("charge_end_time", [f"select.{entity}_battery_schedule_charge_end_time"])
-        self.set_arg("charge_limit", [f"number.{entity}_battery_schedule_charge_soc"])
-        self.set_arg("scheduled_charge_enable", [f"switch.{entity}_battery_schedule_charge_enable"])
-        self.set_arg("scheduled_discharge_enable", [f"switch.{entity}_battery_schedule_export_enable"])
-        self.set_arg("discharge_start_time", [f"select.{entity}_battery_schedule_export_start_time"])
-        self.set_arg("discharge_end_time", [f"select.{entity}_battery_schedule_export_end_time"])
-        self.set_arg("discharge_target_soc", [f"number.{entity}_battery_schedule_export_soc"])
-        self.set_arg("schedule_write_button", [f"switch.{entity}_battery_schedule_charge_write"])
-        # export_limit is deliberately not set here: the Enphase cloud does not report a grid
-        # export power limit, and hardcoding one would override the user's apps.yaml export_limit.
-        # Leaving it unset lets the user configure it (Predbat defaults to unlimited otherwise).
+        def sensor(leaf, unit=None, **fields):
+            """A read-only binding to one of the site's published sensors."""
+            descriptor = {"entity_id": f"sensor.{entity}_{leaf}", "access": "r", **fields}
+            if unit:
+                descriptor["unit"] = unit
+            return descriptor
+
+        def control(domain, leaf, **fields):
+            """A binding to one of the schedule control entities Predbat writes."""
+            return {"entity_id": f"{domain}.{entity}_{leaf}", "access": "rw", "domain": domain, **fields}
+
+        return {
+            "load_today": sensor("load_today", "kWh"),
+            "import_today": sensor("import_today", "kWh"),
+            "export_today": sensor("export_today", "kWh"),
+            "pv_today": sensor("pv_today", "kWh"),
+            "pv_power": sensor("pv_power", "W"),
+            "soc_percent": sensor("soc_percent", "%"),
+            "soc_max": sensor("battery_capacity", "kWh"),
+            "battery_rate_max": sensor("battery_rate_max", "W"),
+            "battery_power": sensor("battery_power", "W"),
+            "grid_power": sensor("grid_power", "W"),
+            "load_power": sensor("load_power", "W"),
+            "reserve": control("number", "battery_schedule_reserve", unit="%"),
+            "battery_min_soc": sensor("battery_reserve_min", "%"),
+            "inverter_time": sensor("inverter_time", format=ENPHASE_CLOCK_FORMAT),
+            "charge_start_time": control("select", "battery_schedule_charge_start_time", format="HH:MM:SS"),
+            "charge_end_time": control("select", "battery_schedule_charge_end_time", format="HH:MM:SS"),
+            "charge_limit": control("number", "battery_schedule_charge_soc", unit="%"),
+            "scheduled_charge_enable": control("switch", "battery_schedule_charge_enable"),
+            "scheduled_discharge_enable": control("switch", "battery_schedule_export_enable"),
+            "discharge_start_time": control("select", "battery_schedule_export_start_time", format="HH:MM:SS"),
+            "discharge_end_time": control("select", "battery_schedule_export_end_time", format="HH:MM:SS"),
+            "discharge_target_soc": control("number", "battery_schedule_export_soc", unit="%"),
+            "schedule_write_button": control("switch", "battery_schedule_charge_write"),
+        }
+
+    def _discovery_ratings(self, site_id):
+        """The figures the site itself reports, under Predbat's setting names (spec D14).
+
+        battery_min_soc is the device's own floor (veryLowSocMin), never the default 5 publish_data()
+        falls back to. Enphase reports no inverter, PV or export limit.
+        """
+        status = self.battery_status.get(site_id, {})
+        ratings = {}
+        if status.get("max_capacity"):
+            ratings["soc_max"] = status["max_capacity"]
+        if status.get("max_power_kw"):
+            ratings["battery_rate_max"] = round(status["max_power_kw"] * 1000, 1)
+        very_low_min = self.battery_settings.get(site_id, {}).get("veryLowSocMin")
+        if very_low_min is not None:
+            ratings["battery_min_soc"] = very_low_min
+        return ratings
+
+    def build_discovery(self):
+        """
+        Describe the Enphase battery site for the discovery catalogue.
+
+        One record for the site automatic_config() configures (the first discovered). The Envoy is the
+        gateway Predbat talks to, fronting the IQ batteries, so the record is keyed by the Envoy serial
+        with composition "gateway" and the battery serials in serials. The site id is an account
+        identifier: it goes in account_ids, published readable like every identifier, as are the entity
+        ids that embed it.
+
+        Reporting is independent of self.automatic, and of whether automatic_config() would accept
+        the site: a site without CFG/DTG scheduling is still hardware worth describing.
+
+        Never reported: the site name, the login email or user id, timezone and country.
+
+        hybrid is False when the site's BatteryConfig siteSettings flags report AC batteries - hasEncharge (IQ
+        Battery / Encharge) or hasAcb (the older AC Battery) set True: Enphase batteries carry their own
+        microinverters on the AC side, so such a site is AC coupled. Otherwise it is left out. The flags are site
+        configuration, refreshed on the settings tier and kept through a failed read, so the value does not move
+        between polls. The discovery coordinator sets inverter_hybrid from it.
+
+        Returns None until the site's battery capacity and the Envoy serial are known.
+        """
+        if not self.sites:
+            return None
+        site_id = self.sites[0]["site_id"]
+        if not self.battery_status.get(site_id, {}).get("max_capacity"):
+            return None
+        envoy = gateway_serial(self.today.get(site_id))
+        if not envoy:
+            return None
+        batteries = [str(battery.get("serial_num")) for battery in self.battery_status[site_id].get("batteries") or [] if battery.get("serial_num")]
+        site_flags = self.site_settings.get(site_id)
+        site_flags = site_flags if isinstance(site_flags, dict) else {}
+        ac_batteries = site_flags.get("hasEncharge") is True or site_flags.get("hasAcb") is True
+        record = inverter_record(
+            "enphase:{}".format(envoy),
+            connection="cloud",
+            inverter_type="EnphaseCloud",
+            composition="gateway",
+            serials=batteries,
+            hybrid=False if ac_batteries else None,
+            functions=["solar", "battery"],
+            capabilities=dict(ENPHASE_CAPABILITIES),
+            hardware_ids={"serial": str(envoy)},
+            account_ids={"site_id": str(site_id)},
+            info={"vendor": "Enphase"},
+            ratings=self._discovery_ratings(site_id),
+            entities=self._discovery_entities(site_id),
+        )
+        return {"automatic": self.automatic, "inverters": [record]}
 
     def login_allowed(self):
         """Return True when a password login attempt is currently permitted by the guard rails."""
@@ -1559,7 +1861,10 @@ class EnphaseAPI(ComponentBase):
         if self.login_last_success and (datetime.now(timezone.utc) - self.login_last_success).total_seconds() < self.LOGIN_REUSE_SECONDS and self.eauth_token:
             return True
         if not self.login_allowed():
-            self.log("Warn: Enphase: Login suppressed by cooldown after previous rejections")
+            # run() asks every minute once start-up is done: say so once per cooldown, not on every cycle it suppresses
+            if self.login_cooldown_logged != self.login_cooldown_until:
+                self.login_cooldown_logged = self.login_cooldown_until
+                self.log("Warn: Enphase: Login suppressed by cooldown after previous rejections, until {}".format(self.login_cooldown_until.strftime("%Y-%m-%d %H:%M:%S %Z")))
             return False
 
         headers = {
@@ -1700,7 +2005,7 @@ class EnphaseAPI(ComponentBase):
 
     async def request_raw(self, method, url, headers=None, data=None, json_body=None, params=None):
         """Perform one HTTP request, returning (status, json_or_none, text, cookie_dict). Overridden in tests."""
-        async with aiohttp.ClientSession() as session:
+        async with self.http_session() as session:
             async with session.request(method, url, headers=headers, data=data, json=json_body, params=params, timeout=aiohttp.ClientTimeout(total=60)) as response:
                 text = await response.text()
                 cookies = {key: morsel.value for key, morsel in response.cookies.items()}
@@ -1784,7 +2089,7 @@ class EnphaseAPI(ComponentBase):
             except (asyncio.TimeoutError, aiohttp.ClientError) as error:
                 self.log(f"Warn: Enphase: Request error on {path}: {error}")
                 record_api_call("enphase", False, "connection_error")
-                await asyncio.sleep(1 + retry * random.random() * 5)
+                await self.sleep(1 + retry * random.random() * 5)
                 continue
 
             self.requests_today += 1
@@ -1807,7 +2112,7 @@ class EnphaseAPI(ComponentBase):
 
             if status == 429 or status >= 500:
                 record_api_call("enphase", False, "rate_limit" if status == 429 else "server_error")
-                await asyncio.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
+                await self.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
                 continue
 
             if status != 200 and not (allow_empty and status == 204):
