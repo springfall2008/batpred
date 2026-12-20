@@ -9,6 +9,7 @@
 # pylint: disable=attribute-defined-outside-init
 
 from tests.test_infra import MockConfigProvider
+from const import LOSS_SETTING_MAX
 
 
 def test_fetch_config_options(my_predbat):
@@ -557,6 +558,7 @@ def test_loss_settings_clamped(my_predbat):
     the efficiency the prediction divides by. A loss of 1.0 (the entity maximum) must not give an efficiency of 0,
     one below 0 must not give an efficiency above 1, and a loss above 0.5 - an efficiency typed into a loss
     setting, as in #6235 where 0.97 modelled a 3% efficient battery - is warned about once per value.
+    car_charging_loss gets the same clamp through fetch_sensor_data_cars(), and all four entities stop at LOSS_SETTING_MAX.
     """
     print("**** Running loss settings clamp test ****")
     names = ["battery_loss", "battery_loss_discharge", "inverter_loss"]
@@ -618,16 +620,27 @@ def test_loss_settings_clamped(my_predbat):
         result, warnings = efficiencies(0.03, 0.97, 0.04)
         assert len(warnings) == 1 and "battery_loss_discharge" in warnings[0], "0.97 after a sensible value should warn again, got {}".format(warnings)
 
-        # car_charging_loss (read by fetch_sensor_data_cars()) goes through the same helper: 1.0 would divide by zero in the prediction
+        # car_charging_loss is read by fetch_sensor_data_cars(), not fetch_config_options(): run that call site so dropping
+        # its loss_setting_efficiency() call is caught. 1.0 would divide by zero in the prediction
+        my_predbat.car_charging_manual_soc = [False for _ in range(my_predbat.num_cars)]
+        my_predbat.car_charging_battery_size = [100.0 for _ in range(my_predbat.num_cars)]
+        my_predbat.octopus_slots = [[] for _ in range(my_predbat.num_cars)]
+        my_predbat.dispatch_timeline_pending = []
         losses["car_charging_loss"] = 1.0
         logged.clear()
-        efficiency = my_predbat.loss_setting_efficiency("car_charging_loss")
-        assert round(efficiency, 6) == 0.01, "car_charging_loss 1.0 should be clamped to efficiency 0.01, got {}".format(efficiency)
-        assert len(logged) == 1 and "car_charging_loss is set to 1.0, outside 0-0.99 so using 0.99" in logged[0], "car_charging_loss 1.0 should warn with the clamp, got {}".format(logged)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        car_warnings = [line for line in logged if "car_charging_loss is set to" in line]
+        assert round(my_predbat.car_charging_loss, 6) == 0.01, "fetch_sensor_data_cars() should clamp car_charging_loss 1.0 to efficiency 0.01, got {}".format(my_predbat.car_charging_loss)
+        assert len(car_warnings) == 1 and "car_charging_loss is set to 1.0, outside 0-0.99 so using 0.99" in car_warnings[0], "car_charging_loss 1.0 should warn with the clamp, got {}".format(car_warnings)
         losses["car_charging_loss"] = 0.08
         logged.clear()
-        efficiency = my_predbat.loss_setting_efficiency("car_charging_loss")
-        assert round(efficiency, 6) == 0.92 and logged == [], "car_charging_loss 0.08 should give 0.92 without a warning, got {} {}".format(efficiency, logged)
+        my_predbat.fetch_sensor_data_cars(save=False)
+        car_warnings = [line for line in logged if "car_charging_loss is set to" in line]
+        assert round(my_predbat.car_charging_loss, 6) == 0.92 and car_warnings == [], "car_charging_loss 0.08 should give 0.92 without a warning, got {} {}".format(my_predbat.car_charging_loss, car_warnings)
+
+        # The entities themselves stop at LOSS_SETTING_MAX, so the HA slider cannot reach the clamp in the first place
+        maxima = {item["name"]: item.get("max") for item in my_predbat.CONFIG_ITEMS if item["name"] in names + ["car_charging_loss"]}
+        assert maxima == {name: LOSS_SETTING_MAX for name in names + ["car_charging_loss"]}, "loss entities should have max {}, got {}".format(LOSS_SETTING_MAX, maxima)
     finally:
         my_predbat.get_arg = original_get_arg
         my_predbat.log = original_log
