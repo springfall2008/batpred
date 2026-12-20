@@ -11,7 +11,7 @@
 from datetime import timedelta
 
 from tests.test_infra import reset_inverter
-from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
+from const import EXPORT_LIMIT_DEFAULT_W, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
 from utils import services_send_power
@@ -2088,8 +2088,18 @@ def test_expected_battery_rates(my_predbat):
         inverter.pv_power = 1800
         failed |= check("export headroom, not hybrid", inverter, (1000, 700))
 
-        # A limit of 0 is unset: no cap from it
+        # A limit of 0 is a zero-export site, as the plan reads it: only the 500W of load less the
+        # 1.8kW of PV would be left, so none
         inverter.export_limit = 0
+        failed |= check("zero export limit", inverter, (1000, 0))
+
+        # Zero export with 800W of load and 300W of PV: the battery can cover the other 500W
+        inverter.load_power = 800
+        inverter.pv_power = 300
+        failed |= check("zero export limit, load to cover", inverter, (1000, 500))
+
+        # An unset limit is the 99999W default: no cap from it
+        inverter.export_limit = EXPORT_LIMIT_DEFAULT_W / MINUTE_WATT
         failed |= check("export limit unset", inverter, (1000, 1000))
     finally:
         for name, value in saved.items():

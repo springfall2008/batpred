@@ -1318,6 +1318,37 @@ def is_entity_id(value):
     return isinstance(value, str) and "." in value
 
 
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
+    return entities, bad
+
+
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
+
+
 def is_data_numerical(history, attribute=None):
     """
     Check if history data is numerical (supports both state and attribute checking)
