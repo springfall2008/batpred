@@ -658,8 +658,8 @@
   animation-direction: reverse;
 }
 
-/* Thin tapering streaks, each rotated to the fall angle and slid along it. The taper is a clip path
-   rather than a border-corner wedge, which Safari draws as a dot. */
+/* Thin wedge-shaped streaks, each rotated to the fall angle and slid along it. The wedge is a clip path
+   matching the CodePen's border-corner wedge, which some browsers draw as a dot. */
 .overview-rain {
   position: absolute;
   inset: 0;
@@ -670,11 +670,17 @@
 .overview-rain-drop {
   position: absolute;
   top: -5vmin;
-  height: 0.3vmin;
+  height: 0.25vmin;
   background: #abc2e9;
-  clip-path: polygon(0 50%, 100% 0, 100% 100%);
-  animation: overview-rain-fall linear infinite;
-  will-change: transform;
+  clip-path: polygon(0 100%, 100% 0, 100% 100%);
+  animation: overview-rain-fall ease-in infinite;
+}
+
+/* Fewer drops on small or slow screens */
+@media (max-width: 900px), (update: slow) {
+  .overview-rain-drop:nth-child(n + 201) {
+    display: none;
+  }
 }
 
 /* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */

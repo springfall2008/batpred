@@ -299,26 +299,31 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, 
   )
 }
 
-const RAIN_DROP_COUNT = 140
+const RAIN_DROP_COUNT = 500
 // Fixed pseudo-random spread (no Math.random) so the drops don't reshuffle on every render
-const rainSpread = (index: number, salt: number) => ((index * 9301 + salt * 49297) % 233280) / 233280
+function rainSpread(index: number, salt: number): number {
+  let hash = Math.imul(index ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b)
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
+  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296
+}
 
 /** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
 function RainDrops({ angle }: { angle: number }) {
   return (
     <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
       {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
-        const duration = 0.45 + rainSpread(index, 1) * 1.1
+        // The same spreads as the referenced CodePen: opacity 1-90%, length 0.1-8vmin, 0.15-2.25s per fall
+        const step = (salt: number, steps: number) => 1 + Math.floor(rainSpread(index, salt) * steps)
         return (
           <i
             key={index}
             className="overview-rain-drop"
             style={{
-              left: `${(-15 + rainSpread(index, 2) * 130).toFixed(2)}%`,
-              opacity: (0.15 + rainSpread(index, 3) * 0.7).toFixed(2),
-              width: `${(1 + rainSpread(index, 4) * 7).toFixed(2)}vmin`,
-              animationDuration: `${duration.toFixed(3)}s`,
-              animationDelay: `${(-rainSpread(index, 5) * duration * 4).toFixed(3)}s`,
+              left: `${(step(2, 1200) / 10 - 10).toFixed(1)}%`,
+              opacity: step(3, 90) / 100,
+              width: `${step(4, 80) / 10}vmin`,
+              animationDuration: `${(step(1, 15) * 0.15).toFixed(2)}s`,
+              animationDelay: `${-step(5, 25) * 0.5}s`,
             }}
           />
         )
