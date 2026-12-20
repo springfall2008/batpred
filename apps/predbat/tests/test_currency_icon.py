@@ -226,7 +226,9 @@ def test_currency_icon_end_to_end(my_predbat):
     print("✓ Money input_number published at start-up with the euro icon")
 
     # A non-money input_number keeps its own icon
-    assert predbat.config_index.get("manual_load_value", {}).get("icon") != "mdi:currency-eur", "manual_load_value (kWh) must not get the currency icon"
+    for item_name, expected_icon in (("manual_load_value", "mdi:flash"), ("iboost_smart_min_length", "mdi:timer-outline")):
+        actual_icon = predbat.config_index.get(item_name, {}).get("icon")
+        assert actual_icon == expected_icon, "{} must keep its own icon {}, got {!r}".format(item_name, expected_icon, actual_icon)
     print("✓ Non-money input_number left alone")
 
     # An output money sensor
