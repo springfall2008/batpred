@@ -46,6 +46,7 @@ def test_predbat_metrics_noop(my_predbat=None):
         assert data["errors_total"] == {}
         assert data["api_services"] == {}
         assert data["currency_symbol"] == "£"
+        assert data["currency_code"] is None
 
         # Both exposition endpoints answer 503 rather than failing
         response = run_async(metrics_handler(None))

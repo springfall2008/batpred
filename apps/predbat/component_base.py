@@ -568,6 +568,11 @@ class ComponentBase(ABC):
         return self.base.currency_symbols
 
     @property
+    def currency_code(self):
+        """Get the ISO currency code the last plan cycle resolved, or None; never calls Home Assistant"""
+        return self.base.currency_code
+
+    @property
     def arg_errors(self):
         """Get the argument errors from the base system"""
         return self.base.arg_errors
