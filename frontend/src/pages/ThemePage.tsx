@@ -79,7 +79,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
   } as CSSProperties : undefined
 
   return <section className="theme-page">
-    <header><h1>Theme</h1><p>Choose a look for your dashboard and set your battery colour ranges. Changes preview here until saved.</p></header>
+    <header><h1>Theme &amp; UI</h1><p>Choose a look for your dashboard and set your battery colour ranges. Changes preview here until saved.</p></header>
     {error && <p className="theme-message" role="alert">{error}</p>}
     {!saved ? error ? <button type="button" onClick={() => void reload()}>Retry</button> : <p>Loading theme settings…</p> : <>
       <div className="theme-actions"><span role="status">{dirty ? 'Unsaved changes' : 'All changes saved'}</span><button type="button" onClick={cancel} disabled={!dirty || saving}>Cancel</button><button type="button" onClick={() => void submit()} disabled={!dirty || !valid || saving || conflict}>Save</button></div>

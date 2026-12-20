@@ -142,7 +142,7 @@ const navigationGroups: NavigationGroup[] = [
         href: './config',
         icon: faSliders
       },
-      { label: 'Theme', href: './theme', icon: faCircleHalfStroke },
+      { label: 'Theme & UI', href: './theme', icon: faCircleHalfStroke },
       {
         label: 'Apps',
         href: './apps',

@@ -531,7 +531,7 @@ Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses 
 
 #### Overview display options
 
-Select the settings button at the bottom right of Overview, or go to the **Overview** section of the **Theme** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
+Select the settings button at the bottom right of Overview, or go to the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
 
 - **Weather effects** (on by default): rain, snow, fog and storm effects over the house.
 - **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
@@ -543,7 +543,7 @@ The modern `apps.yaml` editor validates these settings and suggests entity IDs f
 
 ### Customise the Overview house
 
-You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+You can replace the house artwork on Overview from the modern interface's **Theme & UI** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
 
 Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
 
