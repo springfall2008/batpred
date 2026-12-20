@@ -1,4 +1,5 @@
 import type { PlanRow } from '../types/plan'
+import type { PowerFlowData } from '../types/powerFlow'
 import { getEffectivePlanState, hasCarHoldBeforeExport } from './plan'
 
 export type OverviewAction = {
@@ -148,6 +149,19 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   if (value.includes('fog')) return 'fog'
   if (value.includes('cloud')) return 'clouds'
   return null
+}
+
+export const OVERVIEW_PREVIEW_CONDITIONS = ['sunny', 'clear-night', 'partlycloudy', 'cloudy', 'fog', 'rainy', 'pouring', 'snowy', 'snowy-rainy', 'hail', 'lightning', 'lightning-rainy', 'windy', 'windy-variant'] as const
+
+export type OverviewPreview = { sun: 'live' | 'day' | 'night'; weather: string }
+
+/** Developer preview: swap the live sun and weather for chosen ones, so each look can be checked without changing Home Assistant. */
+export function applyOverviewPreview<T extends Pick<PowerFlowData, 'sun_state' | 'weather'>>(flow: T, preview: OverviewPreview): T {
+  if (preview.sun === 'live' && preview.weather === 'live') return flow
+  const result = { ...flow }
+  if (preview.sun !== 'live') result.sun_state = preview.sun === 'day' ? 'above_horizon' : 'below_horizon'
+  if (preview.weather !== 'live') result.weather = { temperature: null, temperature_unit: '°C', ...flow.weather, state: preview.weather }
+  return result
 }
 
 export interface ForecastItem {

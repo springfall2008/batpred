@@ -1,4 +1,4 @@
-import { isValidElement, useLayoutEffect, useRef, useState, useEffect, type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -39,6 +39,7 @@ type OverviewPageProps = {
   powerFlow: PowerFlowData
   updatedAt: number | null
   socBoundaries: { low: number; medium: number }
+  devBuild?: boolean
 }
 
 type CardConnectorName = 'grid' | 'solar' | 'home' | 'battery' | 'car' | 'heatPump'
@@ -343,7 +344,9 @@ function Detail({ label, value, tone = '', subvalue }: { label: string; value: s
   )
 }
 
-export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries }: OverviewPageProps) {
+export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt, socBoundaries, devBuild = false }: OverviewPageProps) {
+  const [preview, setPreview] = useState<OverviewPreview>({ sun: 'live', weather: 'live' })
+  const powerFlow = useMemo(() => devBuild ? applyOverviewPreview(livePowerFlow, preview) : livePowerFlow, [devBuild, livePowerFlow, preview])
   const [houseSettings, setHouseSettings] = useState<{ images: string[], positions: HousePositions | null }>({ images: [], positions: null })
   const [imageRatio, setImageRatio] = useState(1.25)
   useEffect(() => {
@@ -690,6 +693,19 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
               </time>
             )}
             <div className="overview-display-controls">
+              {devBuild && (
+                <div className="overview-dev-preview" role="group" aria-label="Developer weather preview" title="Dev builds only: preview the Overview with another sun and weather">
+                  <select aria-label="Preview time of day" value={preview.sun} onChange={(event) => setPreview({ ...preview, sun: event.target.value as OverviewPreview['sun'] })}>
+                    <option value="live">Live sun</option>
+                    <option value="day">Day</option>
+                    <option value="night">Night</option>
+                  </select>
+                  <select aria-label="Preview weather" value={preview.weather} onChange={(event) => setPreview({ ...preview, weather: event.target.value })}>
+                    <option value="live">Live weather</option>
+                    {OVERVIEW_PREVIEW_CONDITIONS.map((condition) => <option value={condition} key={condition}>{formatWeatherStatus(condition)}</option>)}
+                  </select>
+                </div>
+              )}
               <a className="overview-house-settings" href="./theme#overview-options" aria-label="Overview settings" title="Overview settings">
                 <FontAwesomeIcon icon={faGear} aria-hidden="true" />
               </a>

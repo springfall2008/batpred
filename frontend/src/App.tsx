@@ -630,7 +630,7 @@ function App() {
             ) : currentPage === 'overview' ? (
               livePowerFlow ? (
                 <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
-                  <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
+                  <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} devBuild={statusData?.dev_build === true} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
                 </Suspense>
               ) : (
                 <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>

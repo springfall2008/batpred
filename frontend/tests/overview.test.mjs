@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -174,4 +174,13 @@ test('Solar & Weather card picks two-hourly slots from now and four days from to
 
   const empty = getOverviewForecast({ hourly: [], daily: [], temperature_unit: '' }, new Date(2026, 11, 16, 9, 40))
   assert.equal(empty.hours.length + empty.days.length, 0)
+})
+
+test('developer preview swaps the sun and weather only when asked', () => {
+  const live = { sun_state: 'below_horizon', weather: { state: 'cloudy', temperature: 4, temperature_unit: '°C' } }
+  assert.equal(applyOverviewPreview(live, { sun: 'live', weather: 'live' }), live)
+  const day = applyOverviewPreview(live, { sun: 'day', weather: 'hail' })
+  assert.deepEqual([day.sun_state, day.weather.state, day.weather.temperature], ['above_horizon', 'hail', 4])
+  assert.equal(live.weather.state, 'cloudy')
+  assert.equal(applyOverviewPreview({ ...live, weather: null }, { sun: 'night', weather: 'fog' }).weather.state, 'fog')
 })

@@ -112,7 +112,7 @@ CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are dr
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
-from predbat import THIS_VERSION_DISPLAY
+from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 from component_base import ComponentBase
 from config import APPS_SCHEMA, CONFIG_ITEMS
 from battery_curve import charge_day
@@ -3112,6 +3112,8 @@ chart.render();
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,
+                # A dev deploy (coverage/deploy) or git checkout adds its commit to the version, so the UI can offer developer previews
+                "dev_build": THIS_VERSION_DISPLAY != THIS_VERSION,
                 "latest_version": latest_version,
                 "update_available": update_available,
                 # Predbat configuration

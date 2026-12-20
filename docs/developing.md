@@ -209,6 +209,8 @@ The scripts then create and cd to a `predbat_standalone` (or `predbat_standalone
 
 To copy your code into the app instead, run `./deploy`, which doesn't need the Python environment. Predbat restarts itself when it sees the new files.
 
+When Predbat runs from a deploy or a git checkout, its version includes the commit, and the modern interface's Overview page shows two extra menus beside its settings button. Use them to preview the page by day or night and in any weather condition, without changing Home Assistant. The preview only lasts until you leave or reload the page, and release installs never show these menus.
+
 `predbat_standalone/apps.yaml` is a copy of your live configuration and `predbat_standalone_ha/secrets.yaml` is a copy of your secrets, which may include passwords and access tokens.
 Never commit them, delete the folders when you have finished, and check [what you are about to commit](#check-what-you-are-about-to-commit) before every commit.
 

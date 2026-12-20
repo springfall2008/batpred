@@ -77,6 +77,25 @@
   gap: 0.35rem;
 }
 
+.overview-dev-preview {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border: 1px dashed var(--color-warning, #d97706);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+}
+
+.overview-dev-preview select {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--color-field-border, var(--color-border));
+  border-radius: 0.35rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
 .overview-footer {
   display: flex;
   flex-direction: row;
@@ -226,6 +245,7 @@
   font-size: 0.75rem;
   line-height: 1.4;
   text-align: right;
+  white-space: nowrap;
   padding: 0.2rem 0.4rem;
   border-radius: 4px;
   background: var(--color-surface);
