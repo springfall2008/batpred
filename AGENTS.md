@@ -23,7 +23,7 @@ source setup.csh
 # Run all tests:
 ./run_all
 
-# Skip slow tests (used by CI):
+# Skip slow tests (used by CI). A whole-suite run uses up to 4 worker processes at once; --jobs 1 runs it in one:
 ./run_all --quick
 
 # Run a specific test by name:
@@ -106,7 +106,7 @@ The main loop (`update_pred()`) runs every 5 minutes: fetch data → run optimiz
 
 ### Component/Plugin System
 
-`components.py` defines a registry of 31 pluggable components (DB, HA, Web, MCP, GECloud, Octopus, Fox, Solax, Solis, Axle, Ohme, Wallbox, Kraken, etc.). Each component:
+`components.py` defines a registry of 33 pluggable components (DB, HA, Web, MCP, GECloud, Octopus, Fox, Solax, Solis, Axle, Ohme, Wallbox, Hypervolt, Kraken, etc.). Each component:
 
 - Inherits from `ComponentBase`
 - Has `api_start()` / `api_stop()` lifecycle methods
