@@ -544,6 +544,14 @@
     color: var(--color-text);
   }
 
+  /* Phones in the HA app already have HA's own bar above this one */
+  @media (max-width: 700px) {
+    .mobile-app-header {
+      min-height: 44px;
+      padding-block: 0;
+    }
+  }
+
   /*
      * Sidebar becomes an off-canvas drawer.
      */
