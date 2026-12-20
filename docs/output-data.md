@@ -520,6 +520,7 @@ The sensor state is the total AC inverter limit in kW, with the rest of the deta
 | inverter_limit | Total AC throughput limit in kW - see [inverter_limit](apps-yaml-inverter.md#inverter_limit) |
 | export_limit | Total AC export limit in kW - see [export_limit](apps-yaml-inverter.md#export_limit). Note this is your inverter's power cap and is a different thing to the predbat.export_limit plan sensor |
 | pv_ac_limit | Modelled AC output limit of an AC-coupled PV system in kW - see [pv_ac_limit](apps-yaml-inverter.md#pv_ac_limit) |
+| site_import_limit | Whole-site grid import limit the plan works within in kW, 0 if not set - see [site_import_limit](apps-yaml-inverter.md#site_import_limit) |
 | battery_rate_max_charge | Maximum battery charge rate in kW |
 | battery_rate_max_charge_dc | Maximum DC (solar) battery charge rate in kW |
 | battery_rate_max_discharge | Maximum battery discharge rate in kW |
@@ -689,6 +690,10 @@ This means the SoC shown in the 'Yesterday without Predbat' plan view can differ
 On tariffs such as Intelligent Octopus Go where Predbat charges to a lower target than 100%, the 'without Predbat' simulation may show a higher starting SoC than reality,
 because without Predbat the baseline assumes charging to 100% in the cheapest window each night.
 
+## Power Down/Saving Session data
+
+- predbat.octopus_event_baseline - Calculated [Octopus event baseline energy](energy-rates.md#predbats-power-down-baseline) for future events
+
 ## Marginal energy cost data
 
 After each plan calculation Predbat runs a set of what-if simulations to determine the marginal cost (in pence per kWh) of consuming extra electricity at different
@@ -716,7 +721,7 @@ is valued the same way the planner values it, so extra load the battery covers i
 ### Cheap/moderate binary sensors
 
 For each load level name (`low`, `med`, `high`, `ev`) Predbat publishes two binary sensors based on whether the current marginal cost is cheap or moderate
-relative to the day's import rate range:
+relative to the import rate range over the forecast window:
 
 - **binary_sensor.predbat_marginal_rate_now_low_is_cheap** - `on` when the marginal cost for a low (1 kWh) extra load right now is at or below the cheap threshold
 - **binary_sensor.predbat_marginal_rate_now_low_is_moderate** - `on` when the marginal cost is above cheap but within the moderate threshold
@@ -727,9 +732,9 @@ relative to the day's import rate range:
 - **binary_sensor.predbat_marginal_rate_now_ev_is_cheap** - `on` when the marginal cost for an EV-scale (8 kWh) extra load right now is cheap
 - **binary_sensor.predbat_marginal_rate_now_ev_is_moderate** - `on` when it is moderate
 
-The cheap/moderate thresholds are computed relative to the current day's import rate range:
+The cheap/moderate thresholds are computed relative to the import rate range over the forecast window, which can include tomorrow's rates once they are published:
 
-- **Cheap threshold** = `rate_min × 1.2`
+- **Cheap threshold** = `rate_min × 1.2` when `rate_min` is above 0p. When it is 0p or negative (Agile plunge pricing), `rate_min + (rate_max − rate_min) × 0.05`, but never below 0p, so any marginal cost of 0p or less reads cheap; with a minimum just below or at 0p (above about −2p on a typical day), so does a cost a little above it. On a deeper plunge day the threshold is 0p. The marginal cost can sit above the slot's rate (when the extra energy would come from the battery instead), so the cheapest slot doesn't always read cheap
 - **Moderate threshold** = `max(rate_max × 0.5, rate_min × 1.5)`
 
 `rate_min` and `rate_max` are the base tariff's lowest and highest import rates, the same values as the sensor's `rate_min`/`rate_max` attributes.
@@ -783,6 +788,7 @@ These sensors can be ignored and excluded from the recorder history if you wish.
 Predbat checks that the battery actually does what it was commanded during each Charging, Exporting (force export), Freeze charging and Freeze exporting slot, and that it does not export while left in Demand.
 Five minutes after an inverter enters one of these modes (for a GivEnergy Cloud inverter with `ge_cloud_status_poll_minutes` above 5, one minute longer than that interval, as its readings arrive only that often), Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
 If the battery stays well short of it (below 25% of that rate) or, in a freeze mode, flows the wrong way by more than 200W, for three readings in a row, the slot is counted as a control failure.
+Near the end of a charge, where the battery's charge curve at the current state of charge is half or less of the curve's peak at the current battery temperature, the curve is only an estimate of what the battery will take, so falling short of it is not evidence the command was ignored: there a charge only fails if it has stalled (below 50W). This depends on the shape of the curve, not on the charge rate Predbat wrote. A cold battery limited at every state of charge is still judged at 25% of its limited rate.
 In Demand the battery should only cover the house, so battery power of more than 1kW reaching the grid (beyond the house load less solar) for three readings in a row is counted too, each 30-minute slot of it as one failure.
 In Demand a battery reading identical to the previous one is not counted again, as a cloud integration can return the same snapshot for several minutes.
 So an inverter read every 10 minutes or more, such as GivEnergy Cloud with a longer **ge_cloud_status_poll_minutes**, waits longer before judging and cannot give three different readings within a 30-minute slot, and a Demand failure is not detected on it.
