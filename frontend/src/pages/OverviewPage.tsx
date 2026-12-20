@@ -8,7 +8,6 @@ import {
   faBatteryQuarter,
   faBatteryThreeQuarters,
   faBolt,
-  faCircleExclamation,
   faCar,
   faFan,
   faGear,
@@ -49,7 +48,7 @@ type OverviewCardProps = {
   className: string
   icon: IconDefinition | ReactNode
   title: string
-  main?: ReactNode
+  main?: string
   mainTone?: string
   mainAside?: string
   mainSubvalue?: ReactNode
@@ -704,18 +703,9 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             connector="grid"
             icon={<GridIcon />}
             title="Grid"
-            main={(
-              <>
-                {formatPower(powerFlow.grid_power)}
-                {carbonMissing && (
-                  <span className="overview-card-warning" role="img" aria-label="Carbon data unavailable" title="Carbon data unavailable: no carbon intensity forecast has been received">
-                    <FontAwesomeIcon icon={faCircleExclamation} />
-                  </span>
-                )}
-              </>
-            )}
+            main={formatPower(powerFlow.grid_power)}
             mainTone={getOverviewPowerTone(powerFlow.grid_power, gridTone)}
-            mainSubvalue={carbon.intensity}
+            mainSubvalue={carbonMissing ? <span className="overview-card-warning" title="No carbon intensity forecast has been received">Carbon data unavailable</span> : carbon.intensity}
           >
             <Detail
               label={gridExporting ? 'Export rate' : 'Import rate'}

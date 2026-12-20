@@ -1240,11 +1240,7 @@
   visibility: hidden;
 }
 
-/* Small flag beside a card's main figure when its supporting data is missing */
+/* Replaces a card's supporting figure when its data is missing */
 .overview-card-warning {
-  margin-left: 0.4rem;
   color: #d97706;
-  font-size: 0.55em;
-  vertical-align: super;
-  cursor: help;
 }
