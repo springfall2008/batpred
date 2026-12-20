@@ -1099,24 +1099,24 @@ def test_car_windows_follow_each_cars_own_max_price(my_predbat):
 
 
 def _check_car_plan_call_sites(my_predbat, averages):
-    """Check fetch_sensor_data_car_planning() and Compare.recompute_car_charging() plan each car from its own windows.
+    """Check fetch_sensor_data_car_planning(), Compare.recompute_car_charging() and recap_car_slots_for_site_import() plan each car from its own windows.
 
     Expects find_low_rate_windows() to have just run with car 0 uncapped and car 1 capped at 25p on the three-band
     tariff, so car 0 must be handed the 7p windows only and car 1 the 7p and 20p bands (GH#6428).
     """
     failed = False
-    car_fields = ("car_charging_planned", "car_charging_now", "car_charging_slots", "car_charging_now_slots", "car_charging_soc", "car_charging_limit", "car_charging_battery_size", "car_charging_plan_smart", "car_charging_exclusive", "car_charging_limit_model", "car_charging_plan_time", "car_charging_plan_enable")
+    car_fields = ("car_charging_planned", "car_charging_now", "car_charging_slots", "car_charging_now_slots", "car_charging_soc", "car_charging_limit", "car_charging_battery_size", "car_charging_plan_smart", "car_charging_exclusive", "car_charging_limit_model", "car_charging_plan_time", "car_charging_plan_enable", "site_import_limit", "car_planned_by_predbat")
     saved = {field: copy.copy(getattr(my_predbat, field)) for field in car_fields}
     seen = {}
 
-    def record(car_n, low_rates):
+    def record(car_n, low_rates, **kwargs):
         """Record the windows each car is planned on."""
         seen[car_n] = averages(low_rates)
         return []
 
     my_predbat.plan_car_charging = record
     try:
-        for site in ("fetch_sensor_data_car_planning", "recompute_car_charging"):
+        for site in ("fetch_sensor_data_car_planning", "recompute_car_charging", "recap_car_slots_for_site_import"):
             seen.clear()
             my_predbat.car_charging_planned = [True, True]
             my_predbat.car_charging_now = [False, False]
@@ -1131,6 +1131,11 @@ def _check_car_plan_call_sites(my_predbat, averages):
             my_predbat.car_charging_plan_enable = [True, True]
             if site == "fetch_sensor_data_car_planning":
                 my_predbat.fetch_sensor_data_car_planning()
+            elif site == "recap_car_slots_for_site_import":
+                # The site import limit re-plan runs after the fetch in the same cycle (#5490), so it must not undo the per-car windows
+                my_predbat.site_import_limit = 10.0
+                my_predbat.car_planned_by_predbat = {0, 1}
+                my_predbat.recap_car_slots_for_site_import(5)
             else:
                 cmp = Compare.__new__(Compare)
                 cmp.pb = my_predbat

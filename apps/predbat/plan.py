@@ -7398,7 +7398,8 @@ class Plan:
         for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
             if car_n not in planned:
                 continue
-            slots = self.plan_car_charging(car_n, self.low_rates_tariff, load_step=load_minutes_step)
+            # Each car's own windows, so a car's max price cap still applies after the re-plan (GH#6428)
+            slots = self.plan_car_charging(car_n, self.car_low_rate_windows(car_n), load_step=load_minutes_step)
             if slots != self.car_charging_slots[car_n]:
                 self.log("Car {} charging plan re-capped to site_import_limit with the final house load forecast: {}".format(car_n, slots))
             self.car_charging_slots[car_n] = slots
