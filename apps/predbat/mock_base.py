@@ -82,6 +82,11 @@ class MockBase:
         self.apps_yaml_override_warned = set()
         self.ha_interface = MockHAInterface()
 
+    def get_currency_code(self):
+        """As PredBat.get_currency_code() with no Home Assistant: the apps.yaml currency_code, or None"""
+        code = self.args.get("currency_code")
+        return code.upper() if isinstance(code, str) else None
+
     def log(self, message, quiet=True):
         """Print a timestamped log line.
 

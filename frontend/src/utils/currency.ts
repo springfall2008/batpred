@@ -19,8 +19,16 @@ export function resolveCurrencySymbols(symbols: CurrencySymbols): ResolvedCurren
   }
 }
 
-/** Format a value already expressed in the configured major currency unit. */
-export function formatMajorCurrency(value: number, symbol: string): string {
+/** Format a value already expressed in the configured major currency unit, in the browser's locale when an ISO code is known. */
+export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
+  if (code) {
+    try {
+      // signDisplay 'negative' keeps a value that rounds to zero from showing as -0.00
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', signDisplay: 'negative' }).format(value)
+    } catch {
+      // An unknown code falls back to the configured symbol
+    }
+  }
   const sign = value < 0 ? '-' : ''
   return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
 }

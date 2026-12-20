@@ -18,6 +18,7 @@ import re
 from datetime import timedelta
 
 from web import WebInterface
+from ha import HAInterface
 
 
 def _make_web(my_predbat):
@@ -144,3 +145,79 @@ def test_pv_chart_forecast_history_is_uncalibrated(my_predbat):
                 del my_predbat.dashboard_values
         else:
             my_predbat.dashboard_values = original_dashboard_values
+
+
+def test_currency_code(my_predbat):
+    """
+    The ISO currency code the web UI formats money with: apps.yaml currency_code wins, then Home
+    Assistant's own currency, and anything that is not a three-letter code is ignored so the UI keeps
+    the plain symbols. The modern cost chart carries it, and Home Assistant's /api/config is read once.
+    """
+    print("**** test_currency_code ****")
+
+    original_code = my_predbat.args.get("currency_code")
+    ha_currency = {"value": None}
+    my_predbat.ha_interface.get_currency = lambda: ha_currency["value"]
+    failed = False
+    try:
+        my_predbat.args.pop("currency_code", None)
+        if my_predbat.get_currency_code() is not None:
+            print("ERROR: expected no currency code when neither apps.yaml nor Home Assistant sets one")
+            failed = True
+
+        ha_currency["value"] = "EUR"
+        if my_predbat.get_currency_code() != "EUR":
+            print("ERROR: expected Home Assistant's currency EUR, got {}".format(my_predbat.get_currency_code()))
+            failed = True
+
+        my_predbat.args["currency_code"] = " sek "
+        if my_predbat.get_currency_code() != "SEK":
+            print("ERROR: expected apps.yaml currency_code to win as SEK, got {}".format(my_predbat.get_currency_code()))
+            failed = True
+
+        my_predbat.args["currency_code"] = "pounds"
+        ha_currency["value"] = None
+        if my_predbat.get_currency_code() is not None:
+            print("ERROR: expected an invalid currency_code to be ignored, got {}".format(my_predbat.get_currency_code()))
+            failed = True
+
+        my_predbat.args["currency_code"] = "GBP"
+        data = _make_web(my_predbat).get_cost_chart_data()
+        if data.get("currency_code") != "GBP":
+            print("ERROR: expected the cost chart to carry currency_code GBP, got {}".format(data.get("currency_code")))
+            failed = True
+    finally:
+        if original_code is None:
+            my_predbat.args.pop("currency_code", None)
+        else:
+            my_predbat.args["currency_code"] = original_code
+        del my_predbat.ha_interface.get_currency
+
+    # HAInterface.get_currency reads /api/config once and survives a failed read
+    ha = HAInterface.__new__(HAInterface)
+    ha.ha_key = "key"
+    ha.currency = None
+    ha.currency_read = False
+    ha.log = my_predbat.log
+    calls = []
+
+    def api_call(path, **kwargs):
+        calls.append(path)
+        return {"currency": "NOK", "state": "RUNNING"}
+
+    ha.api_call = api_call
+    if ha.get_currency() != "NOK" or ha.get_currency() != "NOK" or calls != ["/api/config"]:
+        print("ERROR: expected Home Assistant's currency NOK read once, got calls {}".format(calls))
+        failed = True
+
+    def api_call_fails(path, **kwargs):
+        raise ValueError("boom")
+
+    ha.currency = None
+    ha.currency_read = False
+    ha.api_call = api_call_fails
+    if ha.get_currency() is not None:
+        print("ERROR: expected no currency when /api/config fails")
+        failed = True
+
+    return failed

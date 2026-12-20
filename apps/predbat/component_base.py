@@ -518,6 +518,11 @@ class ComponentBase(ABC):
         return self.base.currency_symbols
 
     @property
+    def currency_code(self):
+        """Get the ISO currency code from the base system, or None"""
+        return self.base.get_currency_code()
+
+    @property
     def arg_errors(self):
         """Get the argument errors from the base system"""
         return self.base.arg_errors

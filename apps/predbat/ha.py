@@ -617,6 +617,8 @@ class HAInterface(ComponentBase):
         self.states_refresh_pending = False
         self.states_refresh_since = None
         self.ws_connected_before = False
+        self.currency = None
+        self.currency_read = False
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -1243,6 +1245,23 @@ class HAInterface(ComponentBase):
         if not refreshed:
             self.states_refresh_pending = True
         return refreshed
+
+    def get_currency(self):
+        """
+        Return Home Assistant's own currency (Settings > General), an ISO 4217 code such as GBP, or None.
+
+        Read once on first use rather than at start-up, as it is optional and only the web UI needs it.
+        """
+        if not self.currency_read and self.ha_key:
+            self.currency_read = True
+            try:
+                config = self.api_call("/api/config", silent=True, track_outage=False)
+            except Exception as e:
+                self.log("Warn: Could not read Home Assistant's currency setting: {}".format(e))
+                config = None
+            if isinstance(config, dict) and isinstance(config.get("currency"), str):
+                self.currency = config["currency"]
+        return self.currency
 
     def ha_core_running(self):
         """

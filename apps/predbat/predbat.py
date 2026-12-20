@@ -19,6 +19,7 @@ single orchestrator that runs the main prediction/optimisation loop every 5 minu
 
 import copy
 import json
+import re
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -962,6 +963,20 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.minutes_to_midnight = 24 * 60 - self.minutes_now
         self.log("--------------- PredBat - update at {} with clock skew {} minutes, minutes now {}".format(now_utc, skew, self.minutes_now))
 
+    def get_currency_code(self):
+        """
+        Return the ISO 4217 currency code the web UI formats money with, or None to keep the plain symbols.
+
+        apps.yaml currency_code wins, so predbat.com and installs without Home Assistant can set one; otherwise
+        Home Assistant's own currency setting is used.
+        """
+        code = self.args.get("currency_code")
+        if not code and hasattr(self.ha_interface, "get_currency"):
+            code = self.ha_interface.get_currency()
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+            return code.strip().upper()
+        return None
+
     # @profile
     def _emit_snapshot_metrics(self):
         """Emit point-in-time metrics after each update cycle."""
@@ -990,6 +1005,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         # Currency symbol
         m.currency_symbol = self.currency_symbols[0]
+        m.currency_code = self.get_currency_code()
 
         # Cost and savings
         m.cost_today.set(self.cost_today_sofar)

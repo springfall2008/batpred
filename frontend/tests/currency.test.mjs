@@ -37,3 +37,19 @@ test('currency values and rates use their configured symbols', () => {
   assert.equal(formatMajorCurrency(-0.5, '$'), '-$0.50')
   assert.equal(formatRate(12.345, 'c'), '12.35c/kWh')
 })
+
+test('an ISO currency code formats money in the browser locale', () => {
+  const { formatMajorCurrency } = loadCurrencyUtilities()
+  const sek = (value) => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'SEK', currencyDisplay: 'narrowSymbol' }).format(value)
+
+  assert.equal(formatMajorCurrency(1234.5, 'kr', 'SEK'), sek(1234.5))
+  assert.equal(formatMajorCurrency(-2, 'kr', 'SEK'), sek(-2))
+  assert.equal(formatMajorCurrency(-0.004, 'kr', 'SEK'), sek(0))
+})
+
+test('an unknown currency code falls back to the configured symbol', () => {
+  const { formatMajorCurrency } = loadCurrencyUtilities()
+
+  assert.equal(formatMajorCurrency(1.25, '€', 'NOT-A-CODE'), '€1.25')
+  assert.equal(formatMajorCurrency(1.25, '€', null), '€1.25')
+})

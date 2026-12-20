@@ -9,6 +9,7 @@ import ts from 'typescript'
 const utilityPath = fileURLToPath(new URL('../src/utils/batteryChart.ts', import.meta.url))
 const powerUtilityPath = fileURLToPath(new URL('../src/utils/powerChart.ts', import.meta.url))
 const costUtilityPath = fileURLToPath(new URL('../src/utils/costChart.ts', import.meta.url))
+const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 
 function loadBatteryChartUtilities() {
   const source = fs.readFileSync(utilityPath, 'utf8')
@@ -49,8 +50,8 @@ function loadPowerChartUtilities() {
   return module.exports
 }
 
-function loadCostChartUtilities() {
-  const source = fs.readFileSync(costUtilityPath, 'utf8')
+function loadTypeScriptModule(path, require) {
+  const source = fs.readFileSync(path, 'utf8')
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -61,10 +62,16 @@ function loadCostChartUtilities() {
 
   vm.runInNewContext(compiled, {
     module,
-    exports: module.exports
+    exports: module.exports,
+    require
   })
 
   return module.exports
+}
+
+function loadCostChartUtilities() {
+  const currency = loadTypeScriptModule(currencyUtilityPath)
+  return loadTypeScriptModule(costUtilityPath, () => currency)
 }
 
 test('battery series conversion sorts points and drops invalid values', () => {
@@ -152,6 +159,8 @@ test('cost helpers retain today history and format minor currency units', () => 
   assert.equal(latestCostValue(points, Date.parse('2026-09-18T11:00:00Z')), 0)
   assert.equal(formatMinorCurrency(125, '£'), '£1.25')
   assert.equal(formatMinorCurrency(-50, '£'), '-£0.50')
+  assert.equal(formatMinorCurrency(-0.3, '£', 'GBP'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'GBP' }).format(0))
+  assert.equal(formatMinorCurrency(123456, '£', 'EUR'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol' }).format(1234.56))
   assert.equal(formatMinorCurrency(125, '€'), '€1.25')
   assert.equal(plannedSaving(240, 180), 60)
 })

@@ -1540,6 +1540,7 @@ class Output:
         raw_plan["description"] = [line.strip()[2:] if line.strip().startswith("- ") else line.strip() for line in self.text_plan_raw.splitlines() if line.strip()]
 
         raw_plan["currency_symbols"] = self.currency_symbols
+        raw_plan["currency_code"] = self.get_currency_code()
         raw_plan["soc"] = prediction.soc_kw if prediction is not None else self.soc_kw
         raw_plan["soc_max"] = prediction.soc_max if prediction is not None else self.soc_max
         raw_plan["reserve"] = self.reserve

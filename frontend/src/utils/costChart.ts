@@ -1,4 +1,5 @@
 import type { ChartPoint, ChartWindow } from './batteryChart'
+import { formatMajorCurrency } from './currency'
 
 /** Show costs from the first actual reading through the selected forecast horizon. */
 export function getCostChartWindow(
@@ -21,9 +22,12 @@ export function latestCostValue(points: ChartPoint[], at: number): number | null
 }
 
 /** Format Predbat's minor currency units as a normal monetary value. */
-export function formatMinorCurrency(value: number | null, symbol: string): string {
+export function formatMinorCurrency(value: number | null, symbol: string, code?: string | null): string {
   if (value === null || !Number.isFinite(value)) {
     return '—'
+  }
+  if (code) {
+    return formatMajorCurrency(value / 100, symbol, code)
   }
 
   const sign = value < 0 ? '-' : ''
