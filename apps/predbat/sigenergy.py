@@ -138,6 +138,8 @@ SIGENERGY_CODE_STATION_INFO_NOT_FOUND_TOP = 13001  # Top-level "station info not
 SIGENERGY_TOKEN_EXPIRY_BUFFER = 600   # refresh token 10 min before expiry
 SIGENERGY_MIN_REQUEST_INTERVAL = 6.0  # enforce ≥10 req/min API limit
 SIGENERGY_POLL_INTERVAL = 300         # realtime data poll every 5 minutes
+SIGENERGY_HOLD_DURATION_MIN = 15      # hold commands lapse after this unless resent (apply_controls resends every ~5 min), so a
+                                      # hold left behind when Predbat stops sending does not keep the battery idle for 12 hours
 SIGENERGY_MQTT_STALE_SECONDS = 300    # an MQTT period reading older than this on arrival is stale - poll REST instead
 # MQTT counts as keeping energy_flow live if a message arrived within this long. Wider than the poll
 # interval because the broker's ~5 min period cadence jitters to ~410s: a 300s window sent REST polls
@@ -3542,6 +3544,31 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     # Control application
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _hold_command():
+        """The battery command that holds the SoC flat: neither charging nor discharging.
+
+        A charge command at 0kW. In charge mode the plant does not discharge the battery, and
+        the 0kW limit stops it charging, so the house is supplied from solar and the grid.
+
+        Self-consumption with chargingPower 0 does not do this, although the API describes
+        chargingPower as "max energy storage charging/discharging power". Measured on a live
+        plant at night, with house load 0.5-2.7kW and no solar, the battery supplied the whole
+        house load with grid import at about 0 throughout. The planned freeze charge then
+        drained the battery a little, Predbat charged it back to the target, and the two
+        alternated every 5-15 minutes. The same plant held flat under this charge command,
+        importing the house load. A charge command with maxPurchasePower 0 does not hold
+        either: with no solar, the plant met the house load from the battery to keep the
+        import at zero.
+
+        Whether surplus solar still charges the battery under this command has not been measured
+        yet; the 0kW limit probably blocks it, so surplus is exported for the length of a hold.
+
+        Returns:
+            (active_mode, charging_power_kw, charge_priority_type).
+        """
+        return SIGENERGY_ACTIVE_MODE_CHARGE, 0, "PV"
+
     @writes
     async def apply_controls(self, system_id):
         """Compute and apply the charge/discharge/eco command for a system.
@@ -3630,10 +3657,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             duration_min = max(1, math.ceil((charge_end_dt - now).total_seconds() / 60))
             effective_target = max(charge_target_soc, reserve_soc)
             if effective_target <= reserve_soc or abs(effective_target - battery_soc_pct) < 1:
-                # Freeze charge — stay at current SOC
+                # Freeze charge — stay at current SOC. See _hold_command() for why this is a
+                # charge command at 0kW rather than self-consumption at 0kW.
                 new_mode = "freeze_charge"
-                active_mode = SIGENERGY_ACTIVE_MODE_SELF
-                charge_power_kw = 0
+                active_mode, charge_power_kw, charge_priority_type = self._hold_command()
             elif effective_target < battery_soc_pct:
                 # Target below current — go to eco
                 new_mode = "eco"
@@ -3666,10 +3693,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 # Charging disabled, discharging still allowed - a plain freeze export.
                 # Self-Consumption Grid is the right mode for it: surplus PV serves the load, then
                 # sells to the grid rather than charging the battery, while the battery still
-                # discharges to serve the house when solar is short. charge_power_kw is
-                # deliberately left None: the API documents it as bidirectional ("max energy
-                # storage charging/discharging power"), so zeroing it here would also stop the
-                # battery serving the house, which is a freeze CHARGE, not a freeze export.
+                # discharges to serve the house when solar is short. charge_power_kw is left None:
+                # a freeze export has no power limit to express.
                 new_mode = "freeze_export"
                 active_mode = SIGENERGY_ACTIVE_MODE_SELF_GRID
             else:
@@ -3681,30 +3706,31 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 # would be wrong for it because that mode lets the battery discharge to serve the
                 # house, which is exactly what the hold forbids.
                 #
-                # Plain self-consumption with the bidirectional power pinned to 0 expresses both
-                # halves at once: no charging from the PV surplus and no discharging to the hold,
-                # the same lever the freeze_charge branch above already uses to hold SoC flat.
+                # The hold command expresses both halves at once: no charging from the PV surplus
+                # and no discharging to the hold, the same command freeze_charge uses.
                 new_mode = "freeze_export_hold"
-                active_mode = SIGENERGY_ACTIVE_MODE_SELF
-                charge_power_kw = 0
+                active_mode, charge_power_kw, charge_priority_type = self._hold_command()
         elif export_rate_w == 0:
             # A discharge hold on its own: "Hold for car" or an iBoost hold in demand. execute.py
             # writes the export rate to 0 for these (no timed pause on SIGCLOUD) and leaves the
             # charge rate at maximum, so plain self-consumption would ignore the hold and let the
-            # battery discharge into the car. Pin the bidirectional power to 0, the same lever as
-            # freeze_charge, so the battery holds its SoC. That also stops surplus PV charging the
-            # battery for the length of the hold - "charge allowed, discharge blocked" has no
-            # expression on this API - which costs far less than draining the battery into a car.
+            # battery discharge into the car. Send the hold command, the same as freeze_charge, so
+            # the battery holds its SoC. That also stops surplus PV charging the battery for the
+            # length of the hold, which costs far less than draining the battery into a car.
             duration_min = 720
             new_mode = "discharge_hold"
-            active_mode = SIGENERGY_ACTIVE_MODE_SELF
-            charge_power_kw = 0
+            active_mode, charge_power_kw, charge_priority_type = self._hold_command()
         else:
             duration_min = 720
             new_mode = "eco"
             active_mode = SIGENERGY_ACTIVE_MODE_SELF
 
         duration_min = min(duration_min, 720)
+        if new_mode in ("freeze_charge", "freeze_export_hold", "discharge_hold"):
+            # The hold command keeps the battery idle and the house on the grid. If Predbat stops
+            # resending it (pod down, controls switched off, MQTT lost) the plant must fall back to
+            # its own self-consumption soon, not stay idle for the rest of the window or 12 hours.
+            duration_min = min(duration_min, SIGENERGY_HOLD_DURATION_MIN)
 
         self.log("SigenergyAPI: Applying mode={} charge_power_kw={}kW duration={}min charge_priority_type={} discharge_priority_type={} to system {}".format(new_mode, "{:.2f}".format(charge_power_kw) if charge_power_kw is not None else "None", duration_min, charge_priority_type, discharge_priority_type, system_id))
 
