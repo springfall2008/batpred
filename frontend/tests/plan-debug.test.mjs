@@ -503,3 +503,16 @@ test('the plan scroll box is height-bounded so its sticky column headers stay in
   assert.match(block, /overflow: auto;/)
   assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
 })
+
+test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
+  const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }
+  const html = renderPlanTable(false, plan, { window, localStorage })
+  assert.match(html, /class="plan-table[^"]*is-compact/)
+  const style = html.match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
+  const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
+  assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
+
+  // Fit to width is the default and adds no column rules.
+  assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
+})

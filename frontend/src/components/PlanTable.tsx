@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
 import {
@@ -1485,6 +1485,53 @@ export default function PlanTable({
 
   const colourCells = colourStyle === 'cells'
 
+  // Phone layout, also set on the Theme & UI page: shrink the whole table to fit (default), show only the key columns, or scroll
+  const [phoneLayout] = useState<'fit' | 'compact' | 'scroll'>(() => {
+    try {
+      const stored = localStorage.getItem('predbat-plan-phone-layout')
+      return stored === 'compact' || stored === 'scroll' ? stored : 'fit'
+    } catch {
+      return 'fit'
+    }
+  })
+  const fitToWidth = actionSheetLayout && phoneLayout === 'fit'
+  const compact = actionSheetLayout && phoneLayout === 'compact'
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLTableElement>(null)
+
+  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'total'])
+  const compactCss = compact
+    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
+      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
+    ]).join(',\n') + ' { display: none; }'
+    : ''
+
+  // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const table = tableRef.current
+    if (!scroll || !table) return
+    if (!fitToWidth) {
+      table.style.zoom = ''
+      table.style.removeProperty('--plan-fit-zoom')
+      return
+    }
+    const fit = () => {
+      table.style.zoom = '1'
+      const zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
+      table.style.zoom = String(zoom)
+      // The action bottom sheet sits inside the table, so it undoes the zoom to stay readable
+      table.style.setProperty('--plan-fit-zoom', String(zoom))
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroll)
+    return () => observer.disconnect()
+  }, [fitToWidth, columnCount, rows.length])
+
   useEffect(() => {
     function closeMenu() {
       setOpenOverrideTime(null)
@@ -1580,8 +1627,9 @@ export default function PlanTable({
         </div>
       )}
 
-      <div className="plan-table-scroll">
-        <table className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : ''].filter(Boolean).join(' ')}>
+      {compactCss && <style>{compactCss}</style>}
+      <div ref={scrollRef} className="plan-table-scroll">
+        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
             {Array.from({ length: columnCount - 1 }, (_, index) => <col key={index} />)}

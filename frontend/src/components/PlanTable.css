@@ -934,6 +934,7 @@
   }
 
   .plan-action-menu {
+    zoom: calc(1 / var(--plan-fit-zoom, 1));
     position: fixed;
     inset: auto 0 0;
     width: auto;
