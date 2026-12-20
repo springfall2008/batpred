@@ -658,55 +658,26 @@
   animation-direction: reverse;
 }
 
-/* Two depth layers, fading stems and impact splats adapt the referenced CodePen rain model. */
-.overview-rain-row {
+/* Thin streaks drawn with a coloured border edge, each rotated to the fall angle and slid along it. */
+.overview-rain {
   position: absolute;
   inset: 0;
   overflow: hidden;
-}
-
-.overview-rain-row.is-front {
-  z-index: 1;
-}
-
-.overview-rain-row.is-back {
-  z-index: 0;
-  opacity: 0.36;
-  transform: translateY(-2rem) scale(0.92);
+  container-type: size;
 }
 
 .overview-rain-drop {
   position: absolute;
-  width: 0.95rem;
-  height: 7.5rem;
-  pointer-events: none;
-  animation-name: overview-rain-drop;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+  top: -5vmin;
+  border: 0.25vmin solid transparent;
+  border-bottom-color: #abc2e9;
+  animation: overview-rain-fall linear infinite;
+  will-change: transform;
 }
 
-.overview-rain-stem {
-  display: block;
-  width: 1px;
-  height: 62%;
-  margin-inline: auto;
-  background: linear-gradient(to bottom, transparent, rgb(219 234 254 / 58%));
-  animation-name: overview-rain-stem;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-}
-
-.overview-rain-splat {
-  display: block;
-  width: 0.95rem;
-  height: 0.6rem;
-  border-top: 2px dotted rgb(219 234 254 / 64%);
-  border-radius: 50%;
-  opacity: 0;
-  transform: scale(0);
-  animation-name: overview-rain-splat;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+/* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain-drop {
+  border-bottom-color: #6f8fbf;
 }
 
 .overview-weather-effect.is-storm {
@@ -1187,20 +1158,9 @@
   to { transform: translate3d(28rem, 0, 0); }
 }
 
-@keyframes overview-rain-drop {
-  0% { transform: translateY(0); }
-  75%, 100% { transform: translateY(calc(100dvh + 10rem)); }
-}
-
-@keyframes overview-rain-stem {
-  0%, 65% { opacity: 1; }
-  75%, 100% { opacity: 0; }
-}
-
-@keyframes overview-rain-splat {
-  0%, 78% { opacity: 0; transform: scale(0); }
-  88% { opacity: 0.55; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.55); }
+@keyframes overview-rain-fall {
+  from { transform: rotate(var(--rain-angle, 90deg)) translateX(0); }
+  to { transform: rotate(var(--rain-angle, 90deg)) translateX(calc(115cqh + 10vmin)); }
 }
 
 @keyframes overview-snow-fall {
@@ -1221,8 +1181,6 @@
   .overview-snow-layer::before,
   .overview-snow-layer::after,
   .overview-rain-drop,
-  .overview-rain-stem,
-  .overview-rain-splat,
   .overview-card-ashp.is-running .overview-card-icon > svg,
   .overview-battery-soc.is-charging .overview-battery-track span,
   .overview-battery-soc.is-charging .overview-battery-track span::after {

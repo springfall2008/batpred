@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -212,4 +212,15 @@ test('sky points rise from the image edges towards the top, mirrored south of th
   assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 180, elevation: 60 }, 51.5) }, { x: 50, y: 3 })
   assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 45, elevation: -5 }, 51.5) }, { x: 6, y: 12 })
   assert.ok(getOverviewSkyPoint({ azimuth: 90, elevation: 10 }, -33.9).x > 75)
+})
+
+test('rain leans with the wind, the way it blows', () => {
+  assert.equal(getOverviewRainAngle(null, 51.5), 90)
+  assert.equal(getOverviewRainAngle({ wind_speed: 10, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), 90)
+  // A strong westerly blows towards the east, which is on the left in the northern hemisphere
+  assert.equal(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), 115)
+  assert.equal(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 270 }, -33.9), 65)
+  assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 20, wind_speed_unit: 'm/s', wind_bearing: 90 }, 51.5) - 65) < 0.001)
+  // Wind along the line of sight doesn't lean the rain
+  assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 0 }, 51.5) - 90) < 0.001)
 })

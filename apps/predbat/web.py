@@ -3223,6 +3223,10 @@ chart.render();
                     "temperature_unit": weather_temperature_unit or "",
                     # Percentage cloud cover for the Overview clouds; None where the provider doesn't report it
                     "cloud_coverage": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="cloud_coverage", default=None)),
+                    # Wind slants the Overview rain; the bearing is where the wind blows from
+                    "wind_speed": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="wind_speed", default=None)),
+                    "wind_speed_unit": self.get_state_wrapper(entity_id=weather_entity, attribute="wind_speed_unit", default=None) or None,
+                    "wind_bearing": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="wind_bearing", default=None)),
                 }
 
             # Rough home position (1 decimal place) so the Overview can place the sun and moon

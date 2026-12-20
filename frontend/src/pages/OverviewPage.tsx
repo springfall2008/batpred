@@ -1,4 +1,4 @@
-import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type CSSProperties, type ReactNode } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -299,26 +299,28 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, 
   )
 }
 
-function RainRow({ back = false }: { back?: boolean }) {
-  const count = back ? 18 : 26
+const RAIN_DROP_COUNT = 140
+// Fixed pseudo-random spread (no Math.random) so the drops don't reshuffle on every render
+const rainSpread = (index: number, salt: number) => ((index * 9301 + salt * 49297) % 233280) / 233280
 
+/** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
+function RainDrops({ angle }: { angle: number }) {
   return (
-    <div className={`overview-rain-row ${back ? 'is-back' : 'is-front'}`}>
-      {Array.from({ length: count }, (_, index) => {
-        const position = (index * (back ? 47 : 37) + (back ? 11 : 3)) % 98 + 1
-        const duration = 0.58 + (index % 7) * 0.035 + (back ? 0.12 : 0)
-        const delay = -((index * 0.173) % duration)
-        const animation = { animationDelay: `${delay.toFixed(3)}s`, animationDuration: `${duration.toFixed(3)}s` }
-
+    <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
+      {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
+        const duration = 0.45 + rainSpread(index, 1) * 1.1
         return (
-          <span
+          <i
             key={index}
             className="overview-rain-drop"
-            style={{ ...animation, left: `${position}%`, bottom: `${102 + index % 8}%` }}
-          >
-            <i className="overview-rain-stem" style={animation} />
-            <i className="overview-rain-splat" style={animation} />
-          </span>
+            style={{
+              left: `${(-15 + rainSpread(index, 2) * 130).toFixed(2)}%`,
+              opacity: (0.15 + rainSpread(index, 3) * 0.7).toFixed(2),
+              borderLeftWidth: `${(1 + rainSpread(index, 4) * 7).toFixed(2)}vmin`,
+              animationDuration: `${duration.toFixed(3)}s`,
+              animationDelay: `${(-rainSpread(index, 5) * duration * 4).toFixed(3)}s`,
+            }}
+          />
         )
       })}
     </div>
@@ -370,15 +372,14 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
-function WeatherEffect({ effect, cloudCover }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null }) {
+function WeatherEffect({ effect, cloudCover, rainAngle }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number }) {
   const raining = effect === 'rain' || effect === 'storm'
 
   return (
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
       {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
-      {raining && <RainRow />}
-      {raining && <RainRow back />}
+      {raining && <RainDrops angle={rainAngle} />}
     </div>
   )
 }
@@ -560,7 +561,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
-      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} />}
+      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} />}
       <header className="overview-page-header">
         <div>
           <h1>Overview</h1>
