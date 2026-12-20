@@ -306,6 +306,7 @@ recorder:
       - predbat.carbon_today
       - predbat.cost_today
       - predbat.cost_today_car
+      - predbat.cost_today_import
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
       - predbat.inverter_register_writes
@@ -332,6 +333,8 @@ recorder:
       - predbat.cost_total_car
       - predbat.carbon_total
       - predbat.control_conflicts
+      - predbat.control_failures
+      - predbat.control_failures_total
       - predheat.external_temperature
       - predheat.heating_energy
       - predheat.internal_temperature
@@ -352,8 +355,8 @@ sensors are what the [Compare tab](compare.md) builds its day-by-day history fro
 - Don't add further Predbat sensors to the `exclude` list for the same reason. `sensor.predbat_pv_forecast_h0`,
 `sensor.predbat_pv_forecast_h0_uncalibrated` and `sensor.predbat_pv_today` are deliberately left out of it because PV
 calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
-`exclude` and to `include` does not rescue it either - an entry under `include` only overrides the exclusion of its
-whole *domain*, which here is `predbat`, not `sensor`
+`exclude` and to `include` does not rescue it either - an entry under `include` overrides an exclusion by *domain*
+(here `predbat`) or by `entity_globs`, but not an entity named in `exclude.entities`
 - Do not be tempted to use a `domains` or an `entity_globs` configuration on the `include` list as this will flip the whole config into allowlist mode.
   All sensors that are not explicitly listed in the recorder configuration (e.g. inverter data) then won't match any include rule, so they're excluded, along with nearly everything else.
 

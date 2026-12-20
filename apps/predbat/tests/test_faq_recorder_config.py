@@ -46,6 +46,11 @@ HISTORY_CALL_RE = re.compile(r"(?:get_history_(?:wrapper|with_now_attrs)|load_pr
 # Predbat's own entities, written as self.prefix + ".name" / "sensor." + self.prefix + "_name"
 OWN_DOMAIN_RE = re.compile(r'self\.prefix\s*\+\s*"\.([a-z0-9_]+)"')
 OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+)"')
+# A history reader bound to a local name first (read = self.load_previous_value_from_ha), then called
+# as read(self.prefix + ".name"), which is how control_failures and control_failures_total are restored
+HISTORY_ALIAS_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*=\s*self\.(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha)\s*$", re.M)
+# history_minute_data(".name", days) adds self.prefix itself, so its argument is only the suffix
+HISTORY_SUFFIX_RE = re.compile(r'history_minute_data\(\s*"\.([a-z0-9_]+)"')
 
 
 def _load_recorder_example():
@@ -67,11 +72,16 @@ def _entities_read_from_history():
             continue
         with open(os.path.join(SOURCE_DIR, name), "r") as handle:
             source = handle.read()
-        for argument in HISTORY_CALL_RE.findall(source):
+        arguments = HISTORY_CALL_RE.findall(source)
+        for alias in set(HISTORY_ALIAS_RE.findall(source)):
+            arguments += re.findall(r"\b{}\(\s*([^,)]+)".format(re.escape(alias)), source)
+        for argument in arguments:
             for match in OWN_DOMAIN_RE.findall(argument):
                 entities.add("{}.{}".format(PREFIX, match))
             for match in OWN_SENSOR_RE.findall(argument):
                 entities.add("sensor.{}_{}".format(PREFIX, match))
+        for match in HISTORY_SUFFIX_RE.findall(source):
+            entities.add("{}.{}".format(PREFIX, match))
     return entities
 
 
