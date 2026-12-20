@@ -24,14 +24,14 @@ pred_bat:
   # XXX: This is a configuration template, delete this line once you edit your configuration
   template: True
 
-  load_today: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_household_load_today_energy)'
-  import_today: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_today_energy_imported_from_grid)'
-  export_today: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_today_energy_fed_into_grid)'
-  pv_today: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_pv_today_energy_generation)'
-  pv_power: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_total_pv_power)'
-  grid_power: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_grid_power_net)'
+  load_today: 're:(sensor\.solis(_[a-z0-9_]+)?_household_load_today_energy)'
+  import_today: 're:(sensor\.solis(_[a-z0-9_]+)?_today_energy_imported_from_grid)'
+  export_today: 're:(sensor\.solis(_[a-z0-9_]+)?_today_energy_fed_into_grid)'
+  pv_today: 're:(sensor\.solis(_[a-z0-9_]+)?_pv_today_energy_generation)'
+  pv_power: 're:(sensor\.solis(_[a-z0-9_]+)?_total_pv_power)'
+  grid_power: 're:(sensor\.solis(_[a-z0-9_]+)?_grid_power_net)'
   grid_power_invert: true
-  load_power: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_household_load_power)'
+  load_power: 're:(sensor\.solis(_[a-z0-9_]+)?_household_load_power)'
 
   # Sets the maximum period of zero load before the gap is filled, default 30 minutes
   # To disable set it to 1440
@@ -92,8 +92,8 @@ pred_bat:
   soc_max: 32
 
   # ---- Battery state ----
-  battery_power: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_battery_power_net)'
-  soc_percent: 're:(sensor\.solis(_[a-z0-9]{2}[a-z0-9]{1,6})?_battery_soc)'
+  battery_power: 're:(sensor\.solis(_[a-z0-9_]+)?_battery_power_net)'
+  soc_percent: 're:(sensor\.solis(_[a-z0-9_]+)?_battery_soc)'
 
   # ---- Solis Remote Dispatch via Pho3niX90/solis_modbus ----
   # Function Map 1 supports charge, discharge and battery hold;

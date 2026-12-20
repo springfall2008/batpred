@@ -939,17 +939,46 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
 
 ## Solis local
 
-Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus integration](https://github.com/Pho3niX90/solis_modbus).
+Uses a custom inverter definition to integrate locally via
+[Pho3niX90's Modbus integration](https://github.com/Pho3niX90/solis_modbus).
 
-The integration's **RC Force Charge/Discharge** select has no hold option, and with it on `None` the inverter runs in self-use and ignores the RC force powers.
-So Predbat holds the battery (Hold for car, Hold for iBoost, and holding at a charge target) by selecting `Solis RC Force Battery Discharge` with the RC force discharge power at 0W.
-This has been confirmed to hold the battery during car charging on a Solis RAI-3K-48ES-5G ([#6772](https://github.com/springfall2008/batpred/issues/6772)).
-It is expected to stop the battery charging from solar for the length of the hold, the same trade-off as on Sigenergy; that part has not yet been checked on Solis hardware.
+The template uses the inverter's Remote Dispatch interface to control
+battery charging and discharging without modifying the inverter's
+Time of Use schedules or normal storage mode.
 
-If your `apps.yaml` came from an earlier copy of the template, add its `charge_freeze_service` and set `charge_discharge_with_rate: true` in the `inverter:` block.
-Without them, the battery keeps discharging while Predbat reports a hold.
-Always add both together: `charge_discharge_with_rate: true` is what sets the discharge power to 0W when SoC is just above a charge target (within 1%).
-With only `charge_freeze_service`, the inverter is put into force discharge at full power in that band and exports, which is worse than adding neither.
+### Requirements
+
+Remote Dispatch V02 or later is required. Check the **Dispatch Function Map**
+sensor in the Solis Modbus integration, which should report 2 or higher.
+
+Set the inverter's normal storage mode to Self-Use and ensure that
+RC Force Charge/Discharge is set to None.
+
+### Operation
+
+- **Charge and Export** use Remote Dispatch battery power commands,
+  with the target SoC enforced by the inverter.
+- **Freeze Charge** uses Self-Consumption with battery discharge and
+  grid charging disabled. This is intended to allow surplus solar
+  generation to continue charging the battery during a hold.
+- **Freeze Export** uses Feed-in Priority, preferentially exporting
+  surplus solar generation before charging the battery.
+
+Predbat refreshes active dispatch commands on each execution cycle.
+A 10-minute failsafe returns the inverter to its normal operating mode
+if Predbat stops issuing commands.
+
+### Upgrading from the previous RC template
+
+If your `apps.yaml` uses the RC Force Charge/Discharge select, replace
+the inverter definition and associated control services with those
+from the updated template, retaining your installation-specific
+battery capacity, power limits and sensor configuration.
+
+Remove the existing `charge_rate` and `discharge_rate` entity definitions.
+Power is now passed directly to the Remote Dispatch service.
+
+Do not use RC Force Charge/Discharge and Remote Dispatch concurrently.
 
 ## Sunsynk inverters
 
