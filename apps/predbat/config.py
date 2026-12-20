@@ -1018,6 +1018,12 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "octopus_intelligent_ignore_unplugged",
         "friendly_name": "Ignore Intelligent slots when car is unplugged",
         "description": "Ignores Intelligent Octopus charging slots when Predbat knows the car is not connected.",
@@ -3003,6 +3009,7 @@ APPS_SCHEMA = {
     # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
     "web_username": {"type": "string|integer", "description": "Login name for the web interface's settings pages, used with web_password."},
     "web_password": {"type": "string|integer", "description": "Password for the web interface's settings pages, used with web_username. Keep it in secrets.yaml."},
+    "web_bind": {"type": "string", "empty": False, "description": "Network address the built-in web server listens on; defaults to all interfaces (0.0.0.0). Set 127.0.0.1 to allow only the same host."},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
@@ -3193,7 +3200,7 @@ APPS_SCHEMA = {
     "solcast_host": {"type": "string", "empty": False, "description": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint."},
     "solcast_poll_hours": {"type": "float", "zero": False, "description": "Minimum hours between direct Solcast forecast downloads, used to stay within API request limits."},
     "solcast_sites": {"type": "string_list", "description": "Solcast rooftop site resource IDs to download and combine into the PV forecast."},
-    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant energy entity containing today's total forecast solar generation in kWh, used by Overview and forecast comparison views."},
+    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant sensor for today's solar forecast in kWh. Forecast comparisons use this sensor. Overview uses it only when Predbat's own forecast is unavailable."},
     # DC array size in kWp, capping how far the p90 cloud model may extrapolate above the forecast.
     # Auto-detected from the forecast_solar / open_meteo_forecast arrays; set here only for sources
     # that declare no array size, such as Solcast and the HA integrations.
@@ -3206,6 +3213,10 @@ APPS_SCHEMA = {
         "sensor_type": "float",
         "transient_ok": True,
         "description": "Home Assistant energy entity for each EV charger, used for today's charging total on Overview.",
+    },
+    "load_exclude_energy": {
+        "type": "dict",
+        "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
     "car_charging_status": {

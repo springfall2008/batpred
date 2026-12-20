@@ -833,6 +833,13 @@ class WebInterface(ComponentBase):
         return username_ok and password_ok
 
     @web.middleware
+    async def cross_site_middleware(self, request, handler):
+        """Refuse changes a browser sends on behalf of another site (cross-site request forgery), with or without a login."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return web.Response(status=403, text="Cross-site request refused")
+        return await handler(request)
+
+    @web.middleware
     async def auth_middleware(self, request, handler):
         """Ask for the web login on protected requests, and pass everything else straight through."""
         if self.web_auth_enabled() and self.web_auth_required(request) and not self.web_auth_valid(request):
@@ -1084,11 +1091,11 @@ class WebInterface(ComponentBase):
     async def start(self):
         # Start the web server
         if self.web_auth_enabled():
-            app = web.Application(middlewares=[self.auth_middleware])
+            app = web.Application(middlewares=[self.cross_site_middleware, self.auth_middleware])
             if not (self.web_username and self.web_password):
                 self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
         else:
-            app = web.Application()
+            app = web.Application(middlewares=[self.cross_site_middleware])
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
@@ -1187,7 +1194,7 @@ class WebInterface(ComponentBase):
 
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", self.web_port)
+        site = web.TCPSite(runner, self.get_arg("web_bind", default="0.0.0.0", indirect=False), self.web_port)
         await site.start()
 
         print("Web interface started")
@@ -3206,7 +3213,9 @@ chart.render();
                     "temperature_unit": weather_temperature_unit or "",
                 }
 
-            pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
+            pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))
+            if pv_forecast_today is None:
+                pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
             missing_values = (None, "unknown", "unavailable", "")
 
@@ -4372,11 +4381,17 @@ chart.render();
         today_history = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_today", 2, required=False))
 
         def rates_with_current_value(entity_id):
-            results = dict(self.get_entity_results(entity_id))
+            results = self.get_entity_results(entity_id)
             current = _optional_float(self.get_state_wrapper(entity_id=entity_id, default=None))
-            if current is not None:
-                results[now_str] = current
-            return results
+            if current is None:
+                return dict(results)
+            # The live rate goes in at now, replacing a published point at the same instant, and the series is put
+            # back in time order: a point added at the end makes the chart draw a line from the last future slot back
+            # to now, which an area series then fills against. Times are compared as times, not text: on a clock
+            # change day the published times keep midnight's UTC offset while now has the new one
+            merged = {stamp: value for stamp, value in results.items() if strptime_aware(stamp, TIME_FORMAT) != self.now_utc}
+            merged[now_str] = current
+            return dict(sorted(merged.items(), key=lambda item: strptime_aware(item[0], TIME_FORMAT)))
 
         series = {
             # `results` contains only tariff changes for flat tariffs. Adding
@@ -5158,7 +5173,8 @@ chart.render();
         """Render the legacy charts interface."""
         args = request.query
         chart = args.get("chart", "Battery")
-        self.default_page = "./charts?chart={}".format(chart)
+        # default_page is later written into a JS string and an href, so the reflected chart name is percent-encoded (reflected XSS)
+        self.default_page = "./charts?chart={}".format(urllib.parse.quote(str(chart), safe=""))
         text = self.get_header("Predbat Charts", refresh=60 * 5)
         text += "<body>\n"
         text += web_helper.get_charts_css()
@@ -8009,6 +8025,15 @@ document.addEventListener('DOMContentLoaded', function() {
         current_path = args.get("path", ".")
         view_file = args.get("file", None)
 
+        # The query and file names are reflected into this page, so every one is escaped (reflected XSS)
+        def esc(value):
+            """Escape a value for HTML text."""
+            return html_module.escape(str(value))
+
+        def url(value):
+            """Encode a value for a query string inside an HTML attribute."""
+            return html_module.escape(urllib.parse.quote(str(value), safe="/."))
+
         # Security check - prevent directory traversal attacks
         # Normalize the path and ensure it's within the current working directory
         base_dir = os.path.realpath(os.getcwd())
@@ -8041,7 +8066,7 @@ document.addEventListener('DOMContentLoaded', function() {
         accumulated_path = "."
         for part in path_parts:
             accumulated_path = os.path.join(accumulated_path, part).replace("\\", "/")
-            text += f' / <a href="./browse?path={accumulated_path}" class="breadcrumb-item">{part}</a>'
+            text += f' / <a href="./browse?path={url(accumulated_path)}" class="breadcrumb-item">{esc(part)}</a>'
 
         text += "</div>\n"
         text += "</div>\n"
@@ -8068,10 +8093,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     text += f'<div class="file-viewer">\n'
                     text += f'<div class="file-header">\n'
-                    text += f"<h3>Viewing: {view_file}</h3>\n"
+                    text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={current_path}&file={view_file}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
-                    text += f'<a href="./browse?path={current_path}" class="back-button">← Back to Directory</a>\n'
+                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
 
@@ -8089,13 +8114,13 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<pre class="{syntax_class}">{content}</pre>\n'
                     text += f"</div>\n"
                 else:
-                    text += f'<div class="error">File not found: {view_file}</div>\n'
+                    text += f'<div class="error">File not found: {esc(view_file)}</div>\n'
             except PermissionError:
-                text += f'<div class="error">Permission denied: {view_file}</div>\n'
+                text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {view_file}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error reading file: {str(e)}</div>\n'
+                text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
             # Directory listing mode
             try:
@@ -8157,11 +8182,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if item["type"] == "parent":
                         icon = '<span class="mdi mdi-arrow-up-bold"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "parent-dir"
                     elif item["type"] == "directory":
                         icon = '<span class="mdi mdi-folder"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "directory"
                     else:
                         # File icons based on extension
@@ -8179,11 +8204,11 @@ document.addEventListener('DOMContentLoaded', function() {
                         else:
                             icon = '<span class="mdi mdi-file-outline"></span>'
 
-                        link_target = f"./browse?path={current_path}&file={item['name']}"
+                        link_target = f"./browse?path={url(current_path)}&amp;file={url(item['name'])}"
                         css_class = "file"
 
                     text += f'<tr class="{css_class}">\n'
-                    text += f'<td><a href="{link_target}">{icon} {item["name"]}</a></td>\n'
+                    text += f'<td><a href="{link_target}">{icon} {esc(item["name"])}</a></td>\n'
                     text += f'<td>{item["size"]}</td>\n'
                     text += f'<td>{item["modified"]}</td>\n'
                     text += f"</tr>\n"
@@ -8195,7 +8220,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += '<div class="error">Permission denied accessing directory</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error listing directory: {str(e)}</div>\n'
+                text += f'<div class="error">Error listing directory: {esc(e)}</div>\n'
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)

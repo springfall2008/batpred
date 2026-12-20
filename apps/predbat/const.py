@@ -147,6 +147,12 @@ GE_CLOUD_STATUS_POLL_MINUTES = 5
 GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED = (5, 10, 15, 30)
 INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES = 60  # Minimum gap between repeats of the moderate-skew warning, per inverter, so it doesn't fire every 5-minute cycle
 BATTERY_SIZE_RETRY_MINUTES = 60  # Gap between retries of a battery size estimate that found nothing today, so an overnight charge is used the same morning
+# With no soc_max configured, a measured battery size above BATTERY_SIZE_ESTIMATE_MAX_KWH is thrown away as implausible (#6454):
+# a charge history that starts mid-charge or a mis-scaled power sensor can read 1000x too large. Larger batteries must set soc_max
+BATTERY_SIZE_ESTIMATE_MAX_KWH = 100
+# Most SoC levels the charge optimiser tries per window: its step grows above best_soc_step once soc_max / best_soc_step would
+# exceed this, so a huge soc_max cannot make every window try tens of thousands of levels (#6454)
+CHARGE_SOC_STEPS_MAX = 100
 
 # battery_temperature_charge_curve / battery_temperature_discharge_curve - how a manual temperature curve is looked up
 BATTERY_TEMPERATURE_CURVE_TEMP_MAX = 30  # Warmest degree battery_temperature_*_curve is looked up (and learned) at; a warmer reading uses this degree. Fox fleet BMS limits still rise up to ~25-30 degrees

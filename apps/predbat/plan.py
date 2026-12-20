@@ -20,6 +20,8 @@ call to the C++ prediction kernel, which is where the threading now lives.
 
 from datetime import datetime, timedelta, timezone
 from const import (
+    CHARGE_SOC_STEPS_MAX,
+    CAR_CHARGING_NOW_POWER_W,
     CURTAIL_EXPORT_BLOCK,
     CURTAIL_EXPORT_OFF,
     CURTAIL_MODE_NAMES,
@@ -253,9 +255,24 @@ class Plan:
         self.dashboard_item(
             self.prefix + ".load_energy_last_period",
             state=dp3(self.load_last_period),
-            attributes={"friendly_name": "Last period load", "state_class": "measurement", "unit_of_measurement": "kW", "icon": "mdi:home-lightning-bolt", "status": self.load_last_status},
+            attributes={
+                "friendly_name": "Last period load",
+                "state_class": "measurement",
+                "unit_of_measurement": "kW",
+                "icon": "mdi:home-lightning-bolt",
+                "status": self.load_last_status,
+                "excluded": dp3(self.load_last_period_excluded),
+            },
         )
-        self.log("Dynamic load last period {:.2f}kW, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(self.load_last_period, self.load_last_status, threshold_battery, dp1(threshold_car)))
+        self.log(
+            "Dynamic load last period {:.2f}kW{}, status {}, threshold_battery {}kWh, threshold_car {}kWh,".format(
+                self.load_last_period,
+                " (of which {:.2f}kW is load_exclude_energy)".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "",
+                self.load_last_status,
+                threshold_battery,
+                dp1(threshold_car),
+            )
+        )
 
         self.dynamic_load_baseline = {}
 
@@ -265,7 +282,8 @@ class Plan:
         # incrementing kWh series, so sum its per-minute increments over the same period as
         # load_last_period. If the sensor has no current increment, retain the planned-slot fallback
         # below for a charger whose energy sensor is lagging.
-        load_last_period_energy = self.load_last_period / 60 * PREDICT_STEP
+        # The forecast leaves the load_exclude_energy loads out, so the baseline does too
+        load_last_period_energy = (self.load_last_period - self.load_last_period_excluded) / 60 * PREDICT_STEP
         # Planned car energy is also an upper-bound estimate for a sensor that has not caught up
         # yet. Calculate it over the same trailing period as load_last_period, including partial
         # slot overlaps, then convert the per-minute kW values to kWh.
@@ -389,17 +407,38 @@ class Plan:
 
         previous is the last status, from dynamic_load(): an unconfirmed reading leaves a "low" or "baseline"
         status as it was, so a counter step is not a status change and does not force a re-plan.
+
+        The "high" test leaves out the load_exclude_energy loads: a high status sets a floor on a forecast that leaves
+        them out. The live reading that confirms it is only a check against a counter step, and is an instant, not
+        a 5-minute average like the excluded share, so it is compared as measured. The "low" test, which the car
+        check reads, keeps the measured load (see Fetch.load_last_period_exclude()).
         """
         threshold_battery = self.battery_rate_max_discharge * MINUTE_WATT / 1000
-        if self.load_last_period >= threshold_battery:
+        load_for_forecast = self.load_last_period - self.load_last_period_excluded
+        if load_for_forecast >= threshold_battery:
             _, live_load = self.dynamic_load_car_live_load()
             if live_load is not None and live_load < threshold_battery * 0.9:
-                self.log("Dynamic load last period {:.2f}kW is high but live load {:.2f}kW does not confirm it".format(self.load_last_period, live_load))
+                self.log("Dynamic load last period {:.2f}kW{} is high but live load {:.2f}kW does not confirm it".format(load_for_forecast, " (less load_exclude_energy)" if self.load_last_period_excluded > 0 else "", live_load))
                 return previous if previous in ("low", "baseline") else "baseline"
             return "high"
         if (self.load_last_period < (threshold_battery * 0.9)) and (self.load_last_period < self.dynamic_load_car_low_kw()):
             return "low"
         return "baseline"
+
+    def dynamic_load_car_confirm_charging(self):
+        """
+        Whether the load over the last PREDICT_STEP confirms a car is charging (#6769).
+
+        With car_charging_energy set, that is the car energy alone: the house load also holds a cooker, a hot tub or
+        a heat pump, none of which is a car charging. As the car's own reading, it needs only the car_charging_now
+        power (CAR_CHARGING_NOW_POWER_W), not car_charging_threshold, which is set to tell a car from house load and
+        is above what some cars draw. Without it the house load stands in at car_charging_threshold, less the
+        load_exclude_energy loads the user has said are not a car.
+        """
+        if self.car_charging_energy:
+            car_kw = sum(self.get_from_incrementing(self.car_charging_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+            return car_kw >= CAR_CHARGING_NOW_POWER_W / 1000
+        return self.load_last_period - self.load_last_period_excluded >= self.car_charging_threshold_kw()
 
     def dynamic_load_car_low_kw(self):
         """
@@ -927,9 +966,11 @@ class Plan:
                 # hot tub also gives; keeping the cheap rate needs load at the car's own charging rate.
                 # A charge seen to start in this half hour is not one that stopped before it, so that confirms
                 # in the first minutes too - otherwise a dispatch over by then could never confirm (GH#6354)
+                # Only car load confirms (#6769): with car_charging_energy set, its own energy is all that is looked
+                # at; without it, the house load less the loads the user has named as not a car (load_exclude_energy)
                 if car_n in self.dynamic_load_car_sensors or self.dynamic_load_any_car_charging_now():
                     seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES or self.dynamic_load_car_fresh_start(minute, dispatch_end) else None
-                elif self.load_last_period >= self.car_charging_threshold_kw():
+                elif self.dynamic_load_car_confirm_charging():
                     seen_minute = self.minutes_now - 1
                 else:
                     seen_minute = None
@@ -2964,118 +3005,127 @@ class Plan:
             self.plan_last_updated = self.now_utc
             self.plan_last_updated_minutes = self.minutes_now
 
-        # Final simulation of base
-        metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction(
-            self.charge_limit, self.charge_window, self.export_window, self.export_limits, False, save="base" if publish else None, end_record=self.end_record
-        )
-        # And base 10
-        (
-            metricb10,
-            import_kwh_batteryb10,
-            import_kwh_houseb10,
-            export_kwhb10,
-            soc_minb10,
-            socb10,
-            soc_min_minuteb10,
-            battery_cycle10,
-            metric_keep10,
-            final_iboost10,
-            final_carbon_g10,
-        ) = self.run_prediction(
-            self.charge_limit,
-            self.charge_window,
-            self.export_window,
-            self.export_limits,
-            True,
-            save="base10" if publish else None,
-            end_record=self.end_record,
-        )
+        # The runs from here on publish the plan, so they use the rates with saving sessions valued at their real reward (#2090)
+        if publish:
+            self.saving_display_begin()
 
-        if self.calculate_best:
-            # Final simulation of best, do 10% and normal scenario
+        try:
+            # Final simulation of base
+            metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction(
+                self.charge_limit, self.charge_window, self.export_window, self.export_limits, False, save="base" if publish else None, end_record=self.end_record
+            )
+            # And base 10
             (
-                best_metric10,
-                import_kwh_battery10,
-                import_kwh_house10,
-                export_kwh10,
-                soc_min10,
-                soc10,
-                soc_min_minute10,
+                metricb10,
+                import_kwh_batteryb10,
+                import_kwh_houseb10,
+                export_kwhb10,
+                soc_minb10,
+                socb10,
+                soc_min_minuteb10,
                 battery_cycle10,
                 metric_keep10,
                 final_iboost10,
                 final_carbon_g10,
             ) = self.run_prediction(
-                self.charge_limit_best,
-                self.charge_window_best,
-                self.export_window_best,
-                self.export_limits_best,
+                self.charge_limit,
+                self.charge_window,
+                self.export_window,
+                self.export_limits,
                 True,
-                save="best10" if publish else None,
+                save="base10" if publish else None,
                 end_record=self.end_record,
             )
-            # PV90 on the final plan too, so the plan table can show all three scenarios (#5871). Run before
-            # the nominal run, which must stay last as it leaves the expected-case state behind
-            if publish and self.pv_metric90_weight > 0:
-                self.run_prediction(
+
+            if self.calculate_best:
+                # Final simulation of best, do 10% and normal scenario
+                (
+                    best_metric10,
+                    import_kwh_battery10,
+                    import_kwh_house10,
+                    export_kwh10,
+                    soc_min10,
+                    soc10,
+                    soc_min_minute10,
+                    battery_cycle10,
+                    metric_keep10,
+                    final_iboost10,
+                    final_carbon_g10,
+                ) = self.run_prediction(
                     self.charge_limit_best,
                     self.charge_window_best,
                     self.export_window_best,
                     self.export_limits_best,
-                    PV_SCENARIO_PV90,
-                    save="best90",
+                    True,
+                    save="best10" if publish else None,
                     end_record=self.end_record,
                 )
-            elif publish:
-                self.predict_soc_best90 = {}
-                self.predict_metric_best90 = {}
-            (
-                best_metric,
-                import_kwh_battery,
-                import_kwh_house,
-                export_kwh,
-                soc_min,
-                soc,
-                soc_min_minute,
-                battery_cycle,
-                metric_keep,
-                final_iboost,
-                final_carbon_g,
-            ) = self.run_prediction(
-                self.charge_limit_best,
-                self.charge_window_best,
-                self.export_window_best,
-                self.export_limits_best,
-                False,
-                save="best" if publish else None,
-                end_record=self.end_record,
-            )
-            # round charge_limit_best (kWh) to 3 decimal places
-            self.charge_limit_best = [dp3(elem) for elem in self.charge_limit_best]
-
-            self.log(
-                "Best charging limit SoC's {}kWh, export {}kWh gives import battery {}kWh, house {}kWh, export {}kWh, metric {}{}, metric10 {}{}".format(
-                    self.charge_limit_best, self.export_limits_best, dp2(import_kwh_battery), dp2(import_kwh_house), dp2(export_kwh), dp2(best_metric), curr, dp2(best_metric10), curr
+                # PV90 on the final plan too, so the plan table can show all three scenarios (#5871). Run before
+                # the nominal run, which must stay last as it leaves the expected-case state behind
+                if publish and self.pv_metric90_weight > 0:
+                    self.run_prediction(
+                        self.charge_limit_best,
+                        self.charge_window_best,
+                        self.export_window_best,
+                        self.export_limits_best,
+                        PV_SCENARIO_PV90,
+                        save="best90",
+                        end_record=self.end_record,
+                    )
+                elif publish:
+                    self.predict_soc_best90 = {}
+                    self.predict_metric_best90 = {}
+                (
+                    best_metric,
+                    import_kwh_battery,
+                    import_kwh_house,
+                    export_kwh,
+                    soc_min,
+                    soc,
+                    soc_min_minute,
+                    battery_cycle,
+                    metric_keep,
+                    final_iboost,
+                    final_carbon_g,
+                ) = self.run_prediction(
+                    self.charge_limit_best,
+                    self.charge_window_best,
+                    self.export_window_best,
+                    self.export_limits_best,
+                    False,
+                    save="best" if publish else None,
+                    end_record=self.end_record,
                 )
-            )
+                # round charge_limit_best (kWh) to 3 decimal places
+                self.charge_limit_best = [dp3(elem) for elem in self.charge_limit_best]
 
-            # Publish charge and export window best
-            if publish:
-                self.publish_charge_limit(self.charge_limit_best, self.charge_window_best, best=True, soc=self.predict_soc_best)
-                self.publish_export_limit(self.export_window_best, self.export_limits_best, best=True)
-                # Only when cancelling for export is on: the slots it cancels have just changed, and the fetch-time publish covers the rest
-                if self.car_cancel_enabled():
-                    self.publish_car_plan(after_plan=True)
+                self.log(
+                    "Best charging limit SoC's {}kWh, export {}kWh gives import battery {}kWh, house {}kWh, export {}kWh, metric {}{}, metric10 {}{}".format(
+                        self.charge_limit_best, self.export_limits_best, dp2(import_kwh_battery), dp2(import_kwh_house), dp2(export_kwh), dp2(best_metric), curr, dp2(best_metric10), curr
+                    )
+                )
 
-                # Compute marginal energy cost matrix (what-if extra load scenarios)
-                self.calculate_marginal_costs()
+                # Publish charge and export window best
+                if publish:
+                    self.publish_charge_limit(self.charge_limit_best, self.charge_window_best, best=True, soc=self.predict_soc_best)
+                    self.publish_export_limit(self.export_window_best, self.export_limits_best, best=True)
+                    # Only when cancelling for export is on: the slots it cancels have just changed, and the fetch-time publish covers the rest
+                    if self.car_cancel_enabled():
+                        self.publish_car_plan(after_plan=True)
 
-                # HTML data
-                text = self.short_textual_plan(soc_min, soc_min_minute, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record)
-                text_lines = text.split("\n")
-                for line in text_lines:
-                    self.log(line)
-                self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True, curtail_control=True)
+                    # Compute marginal energy cost matrix (what-if extra load scenarios)
+                    self.calculate_marginal_costs()
+
+                    # HTML data
+                    text = self.short_textual_plan(soc_min, soc_min_minute, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record)
+                    text_lines = text.split("\n")
+                    for line in text_lines:
+                        self.log(line)
+                    self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True, curtail_control=True)
+
+        finally:
+            # And the planner's own rates are back in force for everything after publishing, even if publishing failed
+            self.saving_display_end()
 
         # Record planning duration for SLO metrics
         self.plan_last_duration_seconds = time.time() - plan_start_time
@@ -3167,13 +3217,8 @@ class Plan:
         # Signed weighted average across the simulated scenarios. Unlike the previous downside-only
         # clamp this lets a better-than-nominal scenario pull the metric down, which is what gives
         # PV90 a gradient at all - PV90 is nearly always cheaper than nominal.
-        weight10 = self.pv_metric10_weight
-        weight90 = self.pv_metric90_weight if metric90 is not None else 0.0
-        weight_total = weight10 + weight90
-        if weight_total > 1.0:
-            weight10 = weight10 / weight_total
-            weight90 = weight90 / weight_total
-        metric = (1.0 - weight10 - weight90) * metric + weight10 * metric10 + weight90 * (metric90 if metric90 is not None else 0.0)
+        weight_nominal, weight10, weight90 = self.pv_scenario_weights(metric90 is not None)
+        metric = weight_nominal * metric + weight10 * metric10 + weight90 * (metric90 if metric90 is not None else 0.0)
 
         # Carbon metric
         if self.carbon_enable:
@@ -3186,6 +3231,31 @@ class Plan:
         metric += battery_cycle * self.metric_battery_cycle + metric_keep
 
         return dp4(metric), dp4(battery_value)
+
+    def pv_scenario_weights(self, with_pv90):
+        """
+        The weights compute_metric() blends the nominal, PV10 and PV90 scenarios with, as (nominal, pv10, pv90)
+
+        with_pv90 is whether the PV90 scenario was simulated: without it its weight collapses into the nominal
+        weight. PV10 and PV90 are scaled down together if they add up to more than 1.
+        """
+        weight10 = self.pv_metric10_weight
+        weight90 = self.pv_metric90_weight if with_pv90 else 0.0
+        weight_total = weight10 + weight90
+        if weight_total > 1.0:
+            weight10 = weight10 / weight_total
+            weight90 = weight90 / weight_total
+        return 1.0 - weight10 - weight90, weight10, weight90
+
+    def charge_soc_step(self):
+        """
+        Return the SoC step in kWh the charge optimiser moves by between candidate levels.
+
+        This is best_soc_step, raised once soc_max / best_soc_step would exceed CHARGE_SOC_STEPS_MAX so a very large soc_max
+        (a battery size estimate 1000x too large, #6454) cannot make every window try tens of thousands of levels. Any
+        battery up to best_soc_step * CHARGE_SOC_STEPS_MAX (25 kWh at the default 0.25) is unchanged.
+        """
+        return max(self.best_soc_step, self.soc_max / CHARGE_SOC_STEPS_MAX)
 
     def optimise_charge_limit(self, window_n, record_charge_windows, charge_limit, charge_window, export_window, export_limits, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """
@@ -3200,7 +3270,7 @@ class Plan:
         best_metric_plan = 9999999
         best_cost = 0
         best_import = 0
-        best_soc_step = self.best_soc_step
+        best_soc_step = self.charge_soc_step()
         best_keep = 0
         best_cycle = 0
         best_carbon = 0
@@ -5863,7 +5933,7 @@ class Plan:
             # optimise_charge_limit's grid and threshold for this window: its step doubles for a window of one plan
             # interval or less, and the improvement it asks scales with the window's length
             window_size = charge_window["end"] - charge_window["start"]
-            soc_step = self.best_soc_step * 2 if window_size <= self.plan_interval_minutes else self.best_soc_step
+            soc_step = self.charge_soc_step() * 2 if window_size <= self.plan_interval_minutes else self.charge_soc_step()
             min_improvement = self.metric_min_improvement * window_size / float(self.plan_interval_minutes)
             # Only raise a charge the plan already makes; opening a new one is the levels pass's call
             if held_limit <= self.reserve or (top - held_limit) < soc_step:
@@ -6468,12 +6538,21 @@ class Plan:
             import_kwh_h0 = pred.import_kwh_h0
             predict_export = pred.predict_export
 
+            if save == "best":
+                # The chosen plan's import/export running totals, to value saving sessions against their baseline (#2090)
+                self.import_kwh_time_best = import_kwh_time
+                self.export_kwh_time_best = export_kwh_time
+            elif save == "saving":
+                # A plan's running totals, to cost it against the saving session baselines (choose_saving_session_plan())
+                self.import_kwh_time_saving = import_kwh_time
+                self.export_kwh_time_saving = export_kwh_time
             if save == "best" or save == "compare" or save == "yesterday":
                 self.predict_soc_best = pred.predict_soc_best
                 self.predict_iboost_best = pred.predict_iboost_best
                 self.predict_metric_best = pred.predict_metric_best
                 self.predict_carbon_best = pred.predict_carbon_best
                 self.predict_clipped_best = pred.predict_clipped_best
+                self.predict_export_best = pred.predict_export_best
                 self.predict_car_hold_best = pred.predict_car_hold_best
             elif save == "best10":
                 self.predict_soc_best10 = pred.predict_soc_best

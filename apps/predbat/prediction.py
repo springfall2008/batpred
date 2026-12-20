@@ -681,6 +681,8 @@ class Prediction(PredictionBatch):
         self.predict_iboost_best = {}
         self.predict_carbon_best = {}
         self.predict_clipped_best = {}
+        # Cumulative grid export kWh at each relative minute, for the plan rows' per-slot export_kwh
+        self.predict_export_best = {}
         # Relative minutes whose step held the battery for a charging car - the plan table's "Hold for car"
         self.predict_car_hold_best = {}
         self.iboost_running = False
@@ -990,6 +992,7 @@ class Prediction(PredictionBatch):
                     self.predict_iboost_best[minute] = round(iboost_today_kwh, 2)
                     self.predict_carbon_best[minute] = round(carbon_g, 0)
                     self.predict_clipped_best[minute] = round(clipped_today, 2)
+                    self.predict_export_best[minute] = round(export_kwh, 3)
             else:
                 stamp = ""
 

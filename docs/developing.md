@@ -491,6 +491,10 @@ If you don't see the banner, go to your fork's page, use the branch drop-down to
 Alternatively, go to the Pull requests tab of `springfall2008/batpred`, click New pull request, then "compare across forks" and choose
 your fork and your branch.
 
+By opening a pull request you agree that your contribution is made under clause 8 of the [Predbat licence](https://github.com/springfall2008/batpred/blob/main/License.md):
+the copyright in it passes to the project owner, who may include it in versions of Predbat that are licensed to others.
+Only submit work that you wrote yourself, or that you have the right to submit, and say in the PR if it includes code from another project and under which licence.
+
 The PR should describe the work you've done in a way that
 makes it easy for someone to review your work, and either
 add comments or approve it. A good description covers:

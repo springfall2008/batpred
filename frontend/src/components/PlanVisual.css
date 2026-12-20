@@ -515,7 +515,10 @@
  */
 .plan-timeline-soc-title {
   position: relative;
-  z-index: 2;
+  /* Above the Now line, with a backing so the line passes behind the text */
+  z-index: 6;
+  width: fit-content;
+  background: var(--color-surface);
   margin: 12px 0 0 44px;
   color: var(--color-text-muted);
   font-size: 0.75rem;
@@ -652,8 +655,10 @@
 
 .plan-timeline-now span {
   position: absolute;
-  top: -17px;
-  left: 4px;
+  /* Below the SOC chart, so it doesn't cover the time labels at the top */
+  bottom: -8px;
+  left: 0;
+  transform: translateX(-50%);
   padding: 0.05rem 0.22rem;
   border-radius: 3px;
   background: var(--color-text);
