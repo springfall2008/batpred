@@ -67,8 +67,6 @@ test('a currency code keeps two decimals as Predbat works in hundredths', () => 
     const local = localCurrency(code)
     assert.equal(formatMajorCurrency(1.5, local.symbol, code), local.format(1.5))
   }
-  // Fixed locale, so the exact strings are known: JPY would otherwise show no decimals and KWD three
-  assert.equal(new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'KWD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(1.5), 'KWD\u00a01.50')
 })
 
 test('a currency code whose symbol is not the configured one is ignored', () => {

@@ -976,7 +976,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         configured = self.args.get("currency_code")
         code = normalise_currency_code(configured)
         if configured and not code and configured != self.currency_code_invalid:
-            self.log("Warn: currency_code {} in apps.yaml is not a three-letter ISO 4217 code such as GBP - using Home Assistant's currency instead".format(configured))
+            self.log("Warn: currency_code {} in apps.yaml is not a three-letter ISO 4217 code such as GBP - ignoring it".format(configured))
         self.currency_code_invalid = configured if configured and not code else None
         if not code and hasattr(self.ha_interface, "get_currency"):
             code = normalise_currency_code(self.ha_interface.get_currency())
