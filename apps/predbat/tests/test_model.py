@@ -1488,10 +1488,10 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("battery_discharge_freeze2", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=99, battery_soc=10, set_export_freeze_only=True)
     failed |= simple_scenario("battery_discharge_freeze_only", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=0, battery_soc=10, set_export_freeze_only=True)
 
-    # Force discharge with PV and calculate_export_on_pv Off: the switch is deprecated and no longer adds a penalty, so the
-    # export is scored like any other (GH#6841). It used to add 24 * 0.5 * export_rate * 5 to metric_keep.
+    # Force discharge with PV: scored like any other export, nothing is added to metric_keep. The removed
+    # calculate_export_on_pv switch used to add 24 * 0.5 * export_rate * 5 here when Off (GH#6841).
     failed |= simple_scenario(
-        "battery_discharge_pv_no_export_on_pv1",
+        "battery_discharge_pv_export_on_pv1",
         my_predbat,
         0,
         0.5,
@@ -1501,14 +1501,13 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         discharge=0,
         battery_soc=100,
         assert_keep=0,
-        calculate_export_on_pv=False,
     )
-    # A paid export event (100p) with the switch Off: the old penalty grew with the reward (24 * 0.5 * 100 * 5 = 6000p)
-    # and froze the battery through the event; now nothing is added to metric_keep (GH#6841)
+    # A paid export event (100p) with PV: the removed penalty grew with the reward (24 * 0.5 * 100 * 5 = 6000p)
+    # and froze the battery through the event; nothing is added to metric_keep (GH#6841)
     event_export_rate = 100.0
     reset_rates(my_predbat, import_rate, event_export_rate)
     failed |= simple_scenario(
-        "battery_discharge_pv_no_export_on_pv_event",
+        "battery_discharge_pv_export_on_pv_event",
         my_predbat,
         0,
         0.5,
@@ -1518,12 +1517,11 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         discharge=0,
         battery_soc=100,
         assert_keep=0,
-        calculate_export_on_pv=False,
     )
     reset_rates(my_predbat, import_rate, export_rate)
-    # No force discharge window: pv_ac is exported but battery_draw=0 so no penalty
+    # No force discharge window: PV charges the battery, nothing is added to metric_keep
     failed |= simple_scenario(
-        "battery_discharge_pv_no_export_on_pv2",
+        "battery_discharge_pv_export_on_pv2",
         my_predbat,
         0,
         0.5,
@@ -1532,7 +1530,6 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         with_battery=True,
         battery_soc=10,
         assert_keep=0,
-        calculate_export_on_pv=False,
     )
     if failed:
         return failed
@@ -2361,6 +2358,54 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     )
     # pv_ac_limit must NOT apply to hybrid inverters (PV is DC-coupled, clipping handled by inverter_limit)
     failed |= simple_scenario("pv_ac_limit_hybrid_ignored", my_predbat, 0, 2.0, assert_final_metric=-export_rate * 24, assert_final_soc=24, with_battery=True, hybrid=True, pv_ac_limit=1.5, assert_clipped=0)
+
+    # Site import limit (#5490): the battery charges only with the grid import left after the house and car
+    failed |= simple_scenario("site_import_limit_none", my_predbat, 0, 0, assert_final_metric=import_rate * 20, assert_final_soc=20, with_battery=True, charge=20, battery_size=20)
+    failed |= simple_scenario("site_import_limit_battery", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    failed |= simple_scenario("site_import_limit_house", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 12), assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75)
+    failed |= simple_scenario("site_import_limit_house_over", my_predbat, 1.0, 0, assert_final_metric=import_rate * 24, assert_final_soc=0, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    failed |= simple_scenario("site_import_limit_car", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 6 + 6), assert_final_soc=6, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75, charge_car=0.25)
+    failed |= simple_scenario(
+        "site_import_limit_car_bypass",
+        my_predbat,
+        0.25,
+        0,
+        # A car outside the CT clamp is not costed as house import, but it still uses the site's import limit
+        assert_final_metric=import_rate * (6 + 6),
+        assert_final_soc=6,
+        with_battery=True,
+        charge=20,
+        battery_size=20,
+        site_import_limit=0.75,
+        charge_car=0.25,
+        car_energy_reported_load=False,
+    )
+    failed |= simple_scenario("site_import_limit_hybrid_pv", my_predbat, 0, 0.5, assert_final_metric=import_rate * 6, assert_final_soc=18, with_battery=True, charge=20, battery_size=20, hybrid=True, site_import_limit=0.25)
+    # A limit above everything changes nothing; one exactly at the house load leaves the battery no grid charge
+    failed |= simple_scenario("site_import_limit_not_binding", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 20), assert_final_soc=20, with_battery=True, charge=20, battery_size=20, site_import_limit=5.0)
+    failed |= simple_scenario("site_import_limit_equal_house", my_predbat, 0.5, 0, assert_final_metric=import_rate * 12, assert_final_soc=0, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
+    # Inverter losses: 0.5 kW of grid headroom stores 0.45 kW
+    failed |= simple_scenario("site_import_limit_inverter_loss", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=10.8, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5, inverter_loss=0.9)
+    # Discharging and exporting are never touched by an import limit
+    failed |= simple_scenario("site_import_limit_discharge", my_predbat, 0, 0, assert_final_metric=-export_rate * 10, assert_final_soc=0, with_battery=True, discharge=0, battery_soc=10, site_import_limit=0.5)
+    # Battery covering the house in ECO mode is not charging, so it is untouched too
+    failed |= simple_scenario("site_import_limit_eco_house", my_predbat, 0.5, 0, assert_final_metric=0, assert_final_soc=10 - 0.5 * 20, with_battery=True, battery_soc=10, battery_size=20, site_import_limit=0.25, end_record=20 * 60)
+
+    # ECO mode charging from spare PV is the inverter's own choice and it only sees its own CT clamp, so a car outside it
+    # does not stop the battery taking the 0.75 kW of PV the house does not use
+    failed |= simple_scenario(
+        "site_import_limit_eco_pv_car_bypass",
+        my_predbat,
+        0.25,
+        1.0,
+        assert_final_metric=0,
+        assert_final_soc=0.75 * 24,
+        with_battery=True,
+        battery_size=100,
+        site_import_limit=0.25,
+        charge_car=0.5,
+        car_energy_reported_load=False,
+    )
 
     # Low power charging must not make the plan more expensive when the charge window overlaps PV production.
     # The planner costs every charge window at the full charge rate as low power is only applied to the final
