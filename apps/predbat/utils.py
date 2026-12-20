@@ -330,9 +330,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
@@ -500,6 +502,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",

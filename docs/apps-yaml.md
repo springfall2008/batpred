@@ -961,7 +961,7 @@ e.g.
   load_history_fill_enable: false
 ```
 
-See [Load filtering warning in FAQ's](faq.md#i-see-repeated-log-messages-warn-found-1-periods-of-zero-load-with-power-data-filling-using-power-integration).
+See [Load filtering warning in the FAQ](faq.md#why-does-predbat-warn-about-periods-of-zero-load-with-power-data).
 
 ## iBoost energy
 
