@@ -26,12 +26,7 @@ export function formatMinorCurrency(value: number | null, symbol: string, code?:
   if (value === null || !Number.isFinite(value)) {
     return '—'
   }
-  if (code) {
-    return formatMajorCurrency(value / 100, symbol, code)
-  }
-
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${symbol}${(Math.abs(value) / 100).toFixed(2)}`
+  return formatMajorCurrency(value / 100, symbol, code)
 }
 
 /** Compare the selected base and optimised forecast totals. */

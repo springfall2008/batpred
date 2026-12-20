@@ -293,7 +293,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
             ticks: {
               color: textColour,
               callback(value) {
-                return `${value}${data.currency_unit}`
+                return formatMinorCurrency(Number(value), data.currency_symbol, data.currency_code)
               }
             }
           }
