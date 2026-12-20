@@ -142,8 +142,17 @@ INVERTER_WRITE_DEGRADED_INTERVAL = 300
 # steady skew showed up only as expensive grid import at the edges of every window - see #4989/#4927.
 INVERTER_CLOCK_SKEW_RESTART_MINUTES = 30
 INVERTER_CLOCK_SKEW_WARN_MINUTES = 5
+# GE Cloud status poll interval, ge_cloud_status_poll_minutes (#6471): the default, and the values allowed (each divides a 30-minute slot)
+GE_CLOUD_STATUS_POLL_MINUTES = 5
+GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED = (5, 10, 15, 30)
 INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES = 60  # Minimum gap between repeats of the moderate-skew warning, per inverter, so it doesn't fire every 5-minute cycle
 BATTERY_SIZE_RETRY_MINUTES = 60  # Gap between retries of a battery size estimate that found nothing today, so an overnight charge is used the same morning
+# With no soc_max configured, a measured battery size above BATTERY_SIZE_ESTIMATE_MAX_KWH is thrown away as implausible (#6454):
+# a charge history that starts mid-charge or a mis-scaled power sensor can read 1000x too large. Larger batteries must set soc_max
+BATTERY_SIZE_ESTIMATE_MAX_KWH = 100
+# Most SoC levels the charge optimiser tries per window: its step grows above best_soc_step once soc_max / best_soc_step would
+# exceed this, so a huge soc_max cannot make every window try tens of thousands of levels (#6454)
+CHARGE_SOC_STEPS_MAX = 100
 
 # battery_temperature_charge_curve / battery_temperature_discharge_curve - how a manual temperature curve is looked up
 BATTERY_TEMPERATURE_CURVE_TEMP_MAX = 30  # Warmest degree battery_temperature_*_curve is looked up (and learned) at; a warmer reading uses this degree. Fox fleet BMS limits still rise up to ~25-30 degrees
@@ -201,8 +210,12 @@ INVERTER_LIMIT_DEFAULT_W = 7500.0  # Standing inverter AC limit when the user ha
 EXPORT_LIMIT_DEFAULT_W = 99999.0  # Standing export limit when the user has not configured export_limit - effectively unlimited
 PREDBAT_MAX_CARS = 8  # Matches PK_MAX_CARS in prediction_kernel.cpp and the car_charging_rate/_1../_7 config items - the hard ceiling on num_cars
 # A car_charging_now sensor that reports a charging power (in W, after unit conversion) rather than
-# on/off counts as charging from this power: above a charger's standby draw, below the smallest charge
-CAR_CHARGING_NOW_POWER_W = 200
+# on/off counts as charging from this power: above a charger's standby draw (a GivEnergy charger has read 270W while
+# suspended), below the smallest charge (about 1.4kW at 6A)
+CAR_CHARGING_NOW_POWER_W = 500
+# Default state words that mean a car is planned to charge / is charging (car_charging_planned_response / car_charging_now_response)
+CAR_CHARGING_PLANNED_RESPONSE = ["yes", "on", "enable", "true"]
+CAR_CHARGING_NOW_RESPONSE = ["yes", "on", "enable", "true", "charging"]
 # Planned Octopus dispatch sources the user asks for by hand - never cheap-rate slots, and, like every planned dispatch, dropped while Smart Control is off (#5339)
 OCTOPUS_MANUAL_DISPATCH_SOURCES = ("bump-charge", "BOOST")
 # A manually tracked car with no charge recorded keeps counting from up to this long ago, for energy its charger's history records late
@@ -332,3 +345,7 @@ MCP_DEFAULT_SECRET = "predbat_mcp_secret"
 
 # Names of the temperature scales, after temperature_scale() has stripped degree marks and case
 TEMPERATURE_SCALES = {"c": "C", "celsius": "C", "f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
+
+# A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is stopped before
+# whoever drives it (Octopus, say) starts the charge; binary_sensor.predbat_car_charging_cancelled turns on as early
+FORCE_HOLD_LEAD_MINUTES = 5
