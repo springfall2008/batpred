@@ -44,7 +44,7 @@
   min-width: 100%;
   table-layout: auto;
   border-collapse: collapse;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
 }
 
 .plan-debug-notice {
@@ -79,7 +79,7 @@
 }
 
 .plan-table td {
-  padding: 0.55rem 0.7rem;
+  padding: 0.4rem 0.55rem;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
   color: var(--color-text-secondary);
   vertical-align: middle;
