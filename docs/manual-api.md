@@ -163,3 +163,139 @@ entities:
 
 You simply enter the date, start time, end time and load percentage adjustment (e.g. 0.5=50%), then click the 'Execute' button.
 The load adjustment details will be sent to the Predbat manual API and you will see the load change and a small +/- symbol against the export rate in the Predbat plan.
+
+## Updating additional house load forecasts
+
+Named entries configured with [house_load_additional_forecast](apps-yaml-forecasts.md#additional-house-load-forecast) can be updated from a Home Assistant automation using **select.predbat_load_forecast_delta_api**. This uses Home Assistant's standard **select.select_option** action, so it is visible in Developer Tools and automations.
+
+For example, to schedule a dishwasher load:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
+```
+
+The **energy** value is the total kWh across the full duration. Predbat divides it across the generated plan slots.
+
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes the forecast after its finish time. If you want the same forecast again, send the select command again.
+
+When a one-shot forecast is received, Predbat fixes its start time and stores it in the selector option, so the window survives Home Assistant or Predbat restarts and does not move at midnight. The forecast expires at the end of that window.
+An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
+
+A **start_time** of just a time, such as `13:00`, means the next 13:00 window that has not finished, which is today if it is still to come. To schedule a load on a later day, put the day in front of the time in the same format as the manual override selectors, for example `dishwasher?start_time=Mon 13:00&duration=2&energy=1.2`. Use the three-letter day names Mon, Tue, Wed, Thu, Fri, Sat and Sun. Predbat uses that day's window if it has not finished yet, which includes one running now. If the window has already finished, it uses the same day next week.
+
+Predbat only plans as far ahead as [forecast_hours](apps-yaml.md#forecast_hours), which defaults to 48 hours. A load that starts further ahead is kept, and is planned once it comes within range. A day can only be given in the **start_time** of an API command. Give **end_time** as a time only, or use **duration**. A daily `house_load_additional_forecast` entry in `apps.yaml` with a day in its **start_time** is rejected.
+
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
+These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
+
+Use `enabled: false` in `apps.yaml` to keep static load injection profiles visible but inactive. An automation turns one on by sending an API forecast with the same name that includes `enabled=true` (for example `heating?enabled=true`); a command without it keeps the profile disabled.
+
+A command removed with square brackets, for example `[heating?start_time=17:00&duration=2&energy=2]`, is matched by name, so it does not need to repeat the arguments exactly.
+
+For advanced cases, you can use **slot_energy** instead when you want to set kWh per Predbat plan slot directly. With the default 30-minute plan interval, `slot_energy: 0.5` adds 0.5kWh to each slot for two hours.
+
+You can also include **weighting** to model a higher load at the start of a cycle:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2&weighting=2|2|*"
+```
+
+With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. Use `|` as the weighting separator when sending commands through **select.predbat_load_forecast_delta_api**, because Home Assistant select options are stored as comma-separated values internally.
+
+## Manual API Sample Script
+
+The following script is one example of how the manual API can be wrapped behind a friendly script interface in home assistant. The script provides the ability to schedule an additional house forecast load. It optionally also allows overriding the start time and day of week, along with the duration in half-hour increments.
+
+It can be added into home assistant by creating a new script and choosing edit in YAML from the toast menu and pasting the contents below.
+
+The script has an example set of named loads. You should change these to suit your setup. Modify the selector options for `load_type` near the bottom of the script to include the case-insensitive names of loads you defined in `apps.yaml`.
+
+```yaml
+sequence:
+  - variables:
+      option: >-
+        {% set mode = (load_type if load_type is defined else '???') | lower %}
+        {% set start = start_time if start_time is defined else '???' %}
+        {% set duration = (run_duration | float ) if run_duration is defined else '???' %}
+        {% set dow = "" if day_of_week is not defined or day_of_week == "Default" else ("%s " | format(day_of_week[:3])) %}
+        {% if mode == '???' or start == '???' %}
+          {{ "???" }}
+        {% else %}
+          {% set time = ':'.join((start_time).split(':')[:2]) %}
+          {% if duration != '???' %}
+            {{ "%s?enabled=true&start_time=%s%s&duration=%.2f" | format(mode, dow, time, duration) }}
+          {% else %}
+            {{ "%s?enabled=true&start_time=%s%s" | format(mode, dow, time) }}
+          {% endif %}
+        {% endif %}
+  - if:
+      - condition: template
+        value_template: '{{ option != "???" }}'
+    then:
+      - action: select.select_option
+        metadata: {}
+        target:
+          entity_id: select.predbat_load_forecast_delta_api
+        data:
+          option: '{{ option }}'
+    else:
+      - stop: Missing or invalid script parameter.
+        error: true
+fields:
+  load_type:
+    selector:
+      select:
+        options:
+          - Dishwasher
+          - Washing
+          - Drying
+          - Oven
+    default: Washing
+    required: true
+    name: Load Type
+  start_time:
+    selector:
+      time: {}
+    name: Start Time
+    default: '13:00:00'
+    required: true
+  day_of_week:
+    selector:
+      select:
+        options:
+          - Default
+          - Monday
+          - Tuesday
+          - Wednesday
+          - Thursday
+          - Friday
+          - Saturday
+          - Sunday
+    name: Day of Week
+    default: Default
+    required: false
+  run_duration:
+    selector:
+      number:
+        min: 0.5
+        max: 5
+        step: 0.5
+        unit_of_measurement: h
+    name: Run Duration
+    required: false
+alias: Schedule Load
+description: ''
+icon: mdi:lightning-bolt
+```
+
+The template file `example_named_loads.yaml` provides an example lovelace card which will list the currently queued named loads along with providing the option to unschedule them. Finally the card also includes a button to show the script to allow scheduling a load - it assumes the script is called `script.schedule_load`.
+
+![IMAGE](images/example_named_loads.png)

@@ -123,8 +123,10 @@ def parse_run_order(stdout):
             order.append(match.group(1))
             continue
         if " PASSED in " in line or " FAILED in " in line:
+            # From the "****" on: a serial run puts its time column and [N/M] in front of each test's lines
+            body = line[line.find("**** ") :] if "**** " in line else line
             for name in order:
-                if name not in finished and (line.startswith(f"**** {name}:") or line.startswith(f"**** Test {name} ") or line.startswith(f"**** ERROR: Test {name} ")):
+                if name not in finished and (body.startswith(f"**** {name}:") or body.startswith(f"**** Test {name} ") or body.startswith(f"**** ERROR: Test {name} ")):
                     finished.add(name)
 
     failed_name = None
