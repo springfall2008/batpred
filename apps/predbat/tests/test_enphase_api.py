@@ -1282,6 +1282,27 @@ def test_run_login_failure_after_startup_stays_alive_on_cache():
     assert run_async(api.run(120, False)) is False, "nothing cached: a failure"
 
 
+def test_run_login_cooldown_logged_once_per_cooldown():
+    """After start-up run() calls login() every minute; a cooldown is logged once, not on every cycle it suppresses, and a new cooldown once more."""
+    api = MockEnphaseAPI()
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]  # restored from the cache
+    api.set_http_response("/login/login.json", 401, None)
+
+    def suppressed():
+        """The cooldown lines logged so far."""
+        return [line for line in api.log_messages if "Login suppressed by cooldown" in line]
+
+    assert run_async(api.run(60, False)) is True and api.login_reject_count == 1
+    for seconds in (120, 180, 240):
+        assert run_async(api.run(seconds, False)) is True
+    assert len(suppressed()) == 1, suppressed()
+    assert api.login_reject_count == 1, "no login attempted during the cooldown"
+    api.login_cooldown_until = None  # the cooldown expires: the next attempt is rejected and starts a new one
+    for seconds in (300, 360, 420):
+        assert run_async(api.run(seconds, False)) is True
+    assert api.login_reject_count == 2 and len(suppressed()) == 2, (api.login_reject_count, suppressed())
+
+
 def test_run_no_battery_returns_false_without_raising():
     """A PV-only site (no controllable battery) must not crash automatic_config - run() returns False."""
     api = MockEnphaseAPI()
@@ -2880,8 +2901,9 @@ def test_enphase_opts_in_when_schedules_arrive_later():
 
 def test_enphase_ignore_pv_skips_pv():
     """enphase_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml."""
-    assert _discovery_enphase(ignore_pv=True)._automatic_options() == {"skip_settings": ("pv_today", "pv_power")}
-    assert _discovery_enphase()._automatic_options() == {}
+    # The site id names Enphase's entities (predbat_enphase_<site>_...), so a hand-written copy of them is taken over by it
+    assert _discovery_enphase(ignore_pv=True)._automatic_options() == {"skip_settings": ("pv_today", "pv_power"), "match_account_ids": True}
+    assert _discovery_enphase()._automatic_options() == {"match_account_ids": True}
 
 
 def test_enphase_no_coordinator_warns_once():
@@ -2904,9 +2926,9 @@ def test_enphase_run_without_dtg_is_an_error():
     assert opt_ins == []
     api.schedules[DISCOVERY_SITE]["dtg"]["supported"] = True
     assert run_async(api.run(120, True)) is True
-    assert opt_ins == [{}], opt_ins
+    assert opt_ins == [{"match_account_ids": True}], opt_ins
     assert run_async(api.run(180, False)) is True
-    assert opt_ins == [{}], "asked once only"
+    assert opt_ins == [{"match_account_ids": True}], "asked once only"
 
 
 def test_accept_enphase_one_site():
@@ -3228,6 +3250,7 @@ def run_enphase_api_tests(my_predbat):
     test_run_single_site_publishes_once()
     test_run_startup_login_failure_keeps_startup_backoff()
     test_run_login_failure_after_startup_stays_alive_on_cache()
+    test_run_login_cooldown_logged_once_per_cooldown()
     test_run_no_battery_returns_false_without_raising()
     test_login_transient_rejection_not_fatal()
     test_login_guard_rails()

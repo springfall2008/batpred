@@ -27,6 +27,8 @@ import copy
 from datetime import datetime
 import json
 
+from utils import normalise_currency_code
+
 
 class MockHAInterface:
     """Minimal stand-in for the HA interface, used by the standalone CLI harnesses.
@@ -74,6 +76,7 @@ class MockBase:
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)
         self.load_reading_at = {}
         self.currency_symbols = "£p"
+        self.currency_code = None
         self.arg_errors = {}
         self.args = {key: value for key, value in kwargs.items() if value is not None}
         # What the user wrote in apps.yaml, as PredBat keeps it before any component configures anything: the
@@ -81,6 +84,11 @@ class MockBase:
         self.args_from_apps_yaml = copy.deepcopy(self.args)
         self.apps_yaml_override_warned = set()
         self.ha_interface = MockHAInterface()
+
+    def get_currency_code(self):
+        """As PredBat.get_currency_code() with no Home Assistant: the apps.yaml currency_code, or None"""
+        self.currency_code = normalise_currency_code(self.args.get("currency_code"))
+        return self.currency_code
 
     def log(self, message, quiet=True):
         """Print a timestamped log line.
