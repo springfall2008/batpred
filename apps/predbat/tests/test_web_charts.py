@@ -288,6 +288,55 @@ def run_web_charts_tests(my_predbat):
         if rates_data["currency_symbol"] != "€" or rates_data["currency_unit"] != "c":
             print(f"  ERROR: rates chart currency metadata is incorrect: {rates_data}")
             failed += 1
+
+        # The live rate at now goes in time order, not after the last future slot: a point out of order makes the
+        # chart draw a line from the end of the forecast back to now, and the Export area fills against it
+        before = (my_predbat.now_utc - timedelta(minutes=30)).strftime(TIME_FORMAT)
+        after = (my_predbat.now_utc + timedelta(minutes=30)).strftime(TIME_FORMAT)
+        later = (my_predbat.now_utc + timedelta(hours=5)).strftime(TIME_FORMAT)
+        now_key = my_predbat.now_utc.strftime(TIME_FORMAT)
+        for entity in (".rates", ".rates_export"):
+            my_predbat.dashboard_values[my_predbat.prefix + entity] = {"state": 13.5, "attributes": {"results": {before: 12.0, after: 14.0, later: 16.0}}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5):
+            rates_data = web.get_rates_chart_data()
+        for name in ("import", "export"):
+            if list(rates_data["series"][name]) != [before, now_key, after, later]:
+                print(f"  ERROR: {name} rates should be in time order with now in place, got {list(rates_data['series'][name])}")
+                failed += 1
+
+        # On a clock change day the published times keep midnight's offset while now has the new one: 01:30+0000
+        # is after 02:00+0100 (01:00 UTC), though it sorts before it as text
+        clock_now = datetime(2026, 3, 29, 2, 0, tzinfo=timezone(timedelta(hours=1)))
+        early = datetime(2026, 3, 29, 0, 30, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        same_instant = datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        late = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc).strftime(TIME_FORMAT)
+        for entity, results in ((".rates", {early: 12.0, late: 14.0}), (".rates_export", {early: 5.0, same_instant: 6.0, late: 7.0})):
+            my_predbat.dashboard_values[my_predbat.prefix + entity] = {"state": 13.5, "attributes": {"results": results}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        clock_key = clock_now.strftime(TIME_FORMAT)
+        if list(rates_data["series"]["import"]) != [early, clock_key, late]:
+            print(f"  ERROR: rates with mixed UTC offsets should be in time order, got {list(rates_data['series']['import'])}")
+            failed += 1
+        # ... and the live rate replaces a published point at the same instant written with the old offset
+        if rates_data["series"]["export"] != {early: 5.0, clock_key: 13.5, late: 7.0}:
+            print(f"  ERROR: the live rate should replace the point at the same instant, got {rates_data['series']['export']}")
+            failed += 1
+
+        # With every published point before now the live rate goes last, and with no live rate the series is a copy
+        # of the published one, unchanged
+        past = {early: 12.0, same_instant.replace("01:00", "00:45"): 13.0}
+        my_predbat.dashboard_values[my_predbat.prefix + ".rates"] = {"state": 13.5, "attributes": {"results": past}}
+        with patch.object(web, "get_state_wrapper", return_value=13.5), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        if list(rates_data["series"]["import"]) != list(past) + [clock_key]:
+            print(f"  ERROR: the live rate should follow published points that are all in the past, got {list(rates_data['series']['import'])}")
+            failed += 1
+        with patch.object(web, "get_state_wrapper", return_value=None), patch.object(type(web), "now_utc", new=property(lambda _self: clock_now)):
+            rates_data = web.get_rates_chart_data()
+        if rates_data["series"]["import"] != past or rates_data["series"]["import"] is past:
+            print(f"  ERROR: with no live rate the series should be an unchanged copy, got {rates_data['series']['import']}")
+            failed += 1
     finally:
         my_predbat.dashboard_values = original_dashboard_values
         my_predbat.currency_symbols = original_currency_symbols
@@ -383,6 +432,7 @@ def run_web_charts_tests(my_predbat):
     try:
         history_stamp = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
         my_predbat.currency_symbols = ["€", "c"]
+        my_predbat.currency_code = "EUR"
         web.get_history_wrapper = lambda entity, *args, **kwargs: [] if ".savings_total_" in entity else [[{"state": 125, "last_updated": history_stamp}]]
         for entity, value in total_entities.items():
             my_predbat.ha_interface.dummy_items[entity] = {"state": value, "attributes": {}}
@@ -401,7 +451,7 @@ def run_web_charts_tests(my_predbat):
         if savings_data["totals"] != {"predbat": 3.01, "pv_battery": 4.5}:
             print(f"  ERROR: current savings totals are missing from chart JSON: {savings_data}")
             failed += 1
-        if savings_data["currency_symbol"] != "€":
+        if savings_data["currency_symbol"] != "€" or savings_data.get("currency_code") != "EUR":
             print(f"  ERROR: savings chart currency metadata is incorrect: {savings_data}")
             failed += 1
 
@@ -416,6 +466,7 @@ def run_web_charts_tests(my_predbat):
             failed += 1
     finally:
         my_predbat.currency_symbols = original_currency_symbols
+        my_predbat.currency_code = None
         web.get_history_wrapper = original_history_wrapper
         for entity, value in original_total_states.items():
             if value is None:
