@@ -928,6 +928,10 @@ You need to have a Solar Assistant installation <https://solar-assistant.io>
 
 Growatt has two popular series of inverters, SPA and SPH. Copy the template that matches your model from templates over the top of your `apps.yaml`, and edit inverter and battery settings as required. Yours may have different entity IDs on Home Assistant.
 
+Turn **switch.predbat_inverter_set_charge_before** off (it is only shown in [expert mode](customisation.md#expert-mode)).
+Predbat starts a charge by calling `charge_start_service`, which puts the inverter's work mode into `Battery first`, and with this switch on it does that up to 30 minutes before the charge is due.
+The inverter then starts charging the battery from the grid straight away, before the cheaper rate begins. With the switch off, Predbat changes the work mode when the charge starts ([#6780](https://github.com/springfall2008/batpred/pull/6780)).
+
 ## Hanchu ESS Cloud
 
 **Experimental**
