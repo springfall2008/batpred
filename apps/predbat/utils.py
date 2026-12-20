@@ -69,6 +69,13 @@ PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
 
 
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
+
+
 def available_cpu_count():
     """Return how many CPUs this process may actually use.
 
@@ -330,9 +337,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
@@ -500,6 +509,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",
@@ -2385,6 +2396,30 @@ def round_out_to_period(start_minutes, end_minutes, period=30):
     period takes the whole of it. Octopus prices and bills a dispatch by whole half hours.
     """
     return (start_minutes // period) * period, ((end_minutes + period - 1) // period) * period
+
+
+def merge_car_slots(slots):
+    """
+    Merge time-sorted car slots that run back to back at the same rate and price into one slot.
+
+    With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
+    """
+    merged = []
+    for slot in slots:
+        if merged:
+            last = merged[-1]
+            last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
+            rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
+                last["end"] = slot["end"]
+                last["kwh"] = dp3(last["kwh"] + slot["kwh"])
+                last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))
+                continue
+        merged.append(dict(slot))
+    return merged
 
 
 def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_period=None):
