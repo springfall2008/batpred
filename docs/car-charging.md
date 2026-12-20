@@ -384,6 +384,20 @@ You can optionally name cars in the modern Overview's EV card using **car_names*
     - 'Family EV'
 ```
 
+#### Multiple cars and a site import limit
+
+With [site_import_limit](apps-yaml-inverter.md#site_import_limit) set, the cars share what the house load leaves under the limit in car-number order:
+
+- Car 0 is planned first, at its **car_charging_rate** wherever there is room.
+- Car 1 is then planned against whatever car 0 leaves in each slot: where there is not enough room it is planned at a lower rate or moves into other cheap slots.
+
+Later cars follow the same way, and the battery charges with what is left after all of them.
+
+You choose the priority by which car you configure as car 0. A car on Octopus Intelligent, whose slots Predbat cannot move, is usually best as car 0, so the cars after it are planned around it. Its own slots are not capped, so the house plus that car can still go over the limit.
+
+Predbat does not enforce the limit or split the power between the cars itself - your chargers' load balancing or your own automations decide that,
+so on nights when more than one car charges the real split may differ from the plan.
+
 #### One charger shared by more than one car
 
 A single charger sensor listed for both cars shows both cars as plugged in (in **car_charging_planned**) or charging (in **car_charging_now**) whenever either one is.
