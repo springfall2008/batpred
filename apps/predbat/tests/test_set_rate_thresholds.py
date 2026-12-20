@@ -1077,7 +1077,7 @@ def test_car_windows_follow_each_cars_own_max_price(my_predbat):
         print("ERROR: car 1's threshold matches the shared one, so it should reuse low_rates_tariff rather than scan again")
         failed = True
 
-    # Both call sites, the live plan and the tariff comparison, must hand each car its own list
+    # All three call sites, the live plan, the tariff comparison and the site import limit recap, must hand each car its own list
     failed |= _check_car_plan_call_sites(my_predbat, averages)
 
     # Two cars sharing one cap behave as before: both get the shared windows
