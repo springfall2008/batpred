@@ -8,7 +8,8 @@
 
 """Sunsynk Connect cloud API integration for Predbat.
 
-Registers each discovered Sunsynk inverter as a ``SunsynkCloud`` Predbat inverter,
+Registers each discovered Sunsynk inverter as a ``SunsynkCloud`` Predbat inverter - a
+parallel master/slave group as one, driven through its master (see parallel_groups) -
 publishing monitoring sensors and DEYE-style schedule control entities. Predbat drives
 those entities through the generic Inverter class; this module derives the Sunsynk work
 mode internally and applies it by read-modify-write of the System Mode settings group
@@ -25,9 +26,11 @@ import os
 import hashlib
 import json
 import time
+from datetime import datetime
 import aiohttp
 import yaml
-from component_base import ComponentBase
+from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, WRITTEN_TUNING, slot_value
+from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -46,6 +49,8 @@ from sunsynk_const import (
     SUNSYNK_TELEMETRY,
     SUNSYNK_ENERGY,
     SUNSYNK_TELEMETRY_NEGATE,
+    SUNSYNK_GRID_POWER_CT_FIELD,
+    SUNSYNK_GRID_POWER_FALLBACK_FIELD,
     SUNSYNK_CAPACITY_AH_FIELD,
     SUNSYNK_CHARGE_VOLT_FIELD,
     SUNSYNK_CHARGE_CURRENT_FIELDS,
@@ -79,7 +84,24 @@ from sunsynk_const import (
     SUNSYNK_CACHE_CONFIG,
     SUNSYNK_CACHE_RATINGS,
     SUNSYNK_CACHE_CONTROL,
+    SUNSYNK_CACHE_APPLIED_PAYLOAD,
+    SUNSYNK_CACHE_BATTERY_ENERGY,
+    SUNSYNK_CACHE_GRID_ENERGY,
+    SUNSYNK_EQUIP_MODE_FIELD,
+    SUNSYNK_PARALLEL_FIELD,
+    SUNSYNK_BMS_CURRENT_FIELD,
+    SUNSYNK_BMS_VOLT_FIELD,
+    SUNSYNK_BMS_LINK_FIELDS,
+    SUNSYNK_PARALLEL_SUMMED_POWER,
+    SUNSYNK_PARALLEL_SUMMED_ENERGY,
+    SUNSYNK_PARALLEL_BATTERY_ENERGY,
+    SUNSYNK_BATTERY_INTEGRATE_MAX_GAP,
+    SUNSYNK_GRID_CT_MISSING_POLLS,
+    SUNSYNK_SLAVE_STARTUP_RETRIES,
+    SUNSYNK_UNIT_CHARGE_CURRENT_FIELD,
+    SUNSYNK_BMS_LIMIT_MAX_AGE_DAYS,
     SUNSYNK_RESTORE_MAX_CONTROL,
+    SUNSYNK_RESTORE_MAX_CONTROL_ACTIVE,
     encode_setting,
     rsa_encrypt_pkcs1v15,
 )
@@ -99,8 +121,22 @@ SUNSYNK_CAPABILITIES = {
 }
 
 
+# Settings whose apps.yaml value wins over the inverter's, as the previous automatic configuration bound them with
+# set_arg_auto(overwrite=False). soc_max_fallback was bound that way too, but is reported tuning (bindings.WRITTEN_TUNING),
+# whose user value the coordinator keeps already.
+SUNSYNK_KEEP_USER_SETTINGS = ("battery_size_power",)
+# inverter_type values of a slot written by hand for a Sunsynk inverter (compared ignoring case): the HA template's SK, or SunsynkCloud
+SUNSYNK_INVERTER_TYPES = ("SK", "SunsynkCloud")
+
+
 class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
     """Sunsynk Connect cloud API component."""
+
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
+    automatic_no_inverter_warned = False  # Warned that there is no inverter Predbat can drive
+    automatic_options_sent = None  # The allow_automatic_config() options last sent, so a change is sent again
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
 
     # Trace every API request/response while the Sunsynk integration beds in. Nobody on
     # the project has a Sunsynk account, so a tester's log is the only evidence available
@@ -145,14 +181,32 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.inverter_sn_filter = inverter_sn if isinstance(inverter_sn, list) else ([inverter_sn] if inverter_sn else [])
         self.battery_nominal_voltage = float(battery_nominal_voltage) if battery_nominal_voltage else 0.0
         self.device_list = []
+        # {sn: {"equip_mode", "plant"}} from the inverter list, for every serial on the account
+        self.device_roles = {}
         self.device_detail = {}
         self.device_values = {}
         self.device_settings = {}
         self.device_energy = {}
+        # {sn: "ct" | "pac"} - which field sourced that unit's grid_power this poll
+        self.grid_power_source = {}
+        # {sn: W} - this poll's CT reading (limiterTotalPower), positive on export, whether or not grid_power used it
+        self.grid_power_ct = {}
         self.device_rated_power = {}
+        # {sn: {"amps", "seen"}} - the highest BMS charge limit seen; the live one tapers as the bank fills
+        self.bms_charge_limit_max = {}
         self.local_schedule = {}
         self.applied_payload = {}
         self.settle_count = {}
+        # {master sn: {"date", "charge", "discharge", "time", "power"}} - a parallel group's battery energy today
+        self.battery_energy = {}
+        # {driven sn: {"date", "export", "import", "time", "power"}} - the site's grid energy today, integrated from the CT (GH#6542)
+        self.grid_energy = {}
+        # {driven sn: polls in a row} - polls since a started CT integrator last got a CT reading
+        self.grid_ct_missing = {}
+        # Parallel-group conditions already warned about, so each is logged once
+        self._parallel_warned = set()
+        # First-cycle attempts so far that waited for a parallel slave's battery reading
+        self._slave_startup_waits = 0
         # Serials Predbat has actually been asked to drive, i.e. ones whose write button
         # has been pressed at least once. run() only re-applies a schedule for these, so a
         # startup cycle can never clobber an inverter before there is a plan to apply.
@@ -216,7 +270,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         envelope, and the login response nests access_token/refresh_token one level down
         inside `data`, so a Sunsynk bearer token — full control of the user's inverter —
         was written to the log verbatim. api_debug defaults to True precisely so testers
-        paste raw traffic into GitHub issues, and docs/components.md promises that traffic
+        paste raw traffic into GitHub issues, and docs/components-inverters.md promises that traffic
         comes "with credentials redacted".
         """
         if isinstance(payload, dict):
@@ -373,7 +427,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         while attempt < SUNSYNK_RETRIES:
             self.debug_api(method, url, body if body is not None else params)
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with self.http_session(timeout=timeout) as session:
                     async with session.request(method, url, headers=headers, params=params, json=body) as response:
                         if response.status != 200:
                             self.log(f"Warn: Sunsynk {method} {path} returned HTTP {response.status}")
@@ -474,6 +528,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """
         serials = []
         seen = set()
+        roles = {}
         self.discovery_ok = False
         for page in range(1, SUNSYNK_MAX_DISCOVERY_PAGES + 1):
             params = {"page": str(page), "limit": str(SUNSYNK_PAGE_SIZE), "type": "-2", "status": "-1"}
@@ -496,6 +551,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                     seen.add(serial)
                     serials.append(serial)
                     new_serials += 1
+                    plant = info.get("plant") if isinstance(info.get("plant"), dict) else {}
+                    roles[serial] = {"equip_mode": str(info.get(SUNSYNK_EQUIP_MODE_FIELD) or ""), "plant": str(plant.get("id") or "")}
             if new_serials == 0:
                 # A page that adds nothing new can never close the gap to `total`, however
                 # large that gap is reported to be - continuing would spin indefinitely.
@@ -505,9 +562,24 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 break
         else:
             self.log(f"Warn: Sunsynk device discovery stopped after the {SUNSYNK_MAX_DISCOVERY_PAGES}-page safety cap with {len(serials)} serial(s) found; the account may hold more inverters than were discovered")
+        if self.discovery_ok:
+            # A failed discovery keeps the roles already known, as refresh_static keeps the list.
+            self.device_roles = roles
         if self.inverter_sn_filter:
             wanted = {str(sn).lower() for sn in self.inverter_sn_filter}
-            serials = [sn for sn in serials if sn.lower() in wanted]
+            # A configured master brings its plant's slaves with it: they carry half the site's
+            # grid and PV flows, and the user configured the inverter they see, not the group.
+            wanted_plants = {roles[sn]["plant"] for sn in serials if sn.lower() in wanted and self._role_letter(roles[sn]["equip_mode"]) == "M"}
+            if not any(self._role_letter(role["equip_mode"]) for role in roles.values()):
+                # Roles only reach discovery through the list; without them a slave cannot be told apart here.
+                named_plants = {roles[sn]["plant"] for sn in serials if sn.lower() in wanted and roles[sn]["plant"]}
+                left_out = [sn for sn in serials if sn.lower() not in wanted and roles[sn]["plant"] in named_plants]
+                if left_out:
+                    self._warn_parallel_once(
+                        ("no_roles", tuple(left_out)),
+                        f"Warn: Sunsynk inverter list carries no parallel roles, so {', '.join(left_out)} in the same plant as sunsynk_inverter_sn is not polled; if it is a parallel slave, add its serial to sunsynk_inverter_sn too",
+                    )
+            serials = [sn for sn in serials if sn.lower() in wanted or (self._role_letter(roles[sn]["equip_mode"]) == "S" and roles[sn]["plant"] in wanted_plants)]
         self.device_list = serials
         return serials
 
@@ -540,9 +612,48 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 value = -value
             # Preserve integers as integers so SOC publishes as 62 rather than 62.0.
             values[leaf] = int(value) if float(value).is_integer() and leaf in ("soc",) else value
+
+        # grid_power reads the external CT (limiterTotalPower, GH#6068), not pac: on
+        # export pac is the inverter's own grid-port reading and overstates export by
+        # the grid-side house load. Fall back to pac when the CT field is missing, or
+        # reads 0 while pac is live - a site with no CT/limiter fitted. The telemetry
+        # loop above already mapped grid_power from the CT, so only those two cases
+        # need fixing here; both fields share the sign convention (negative on export),
+        # so the negation applies to whichever one sourced the value.
+        grid_payload = responses.get("grid") or {}
+        ct_raw = grid_payload.get(SUNSYNK_GRID_POWER_CT_FIELD)
+        pac_raw = grid_payload.get(SUNSYNK_GRID_POWER_FALLBACK_FIELD)
+        pac = self._as_float(pac_raw) if pac_raw is not None else None
+        falls_back_to_pac = pac is not None and (ct_raw is None or (self._as_float(ct_raw) == 0 and pac != 0))
+        if falls_back_to_pac:
+            values["grid_power"] = -pac
+            if ct_raw is not None:
+                # A zero CT reading is ambiguous: no CT/limiter fitted, or the net
+                # flow is zero at this poll because the grid-side load absorbs the
+                # port export. Say so once rather than silently reintroducing the
+                # over-read for that poll.
+                self._warn_parallel_once(
+                    ("grid_ct_zero_fallback", sn),
+                    f"Warn: Sunsynk {sn} limiterTotalPower reads 0 while pac is live, so grid_power falls back to pac - either no CT/limiter is fitted, or the net flow is zero at this poll",
+                )
+
+        # Which field sourced grid_power decides how a parallel group combines it
+        # (see _group_grid_power): a CT reading already is the site flow, while a
+        # pac reading is only that unit's share.
+        if "grid_power" in values:
+            self.grid_power_source[sn] = "pac" if falls_back_to_pac else "ct"
+        else:
+            self.grid_power_source.pop(sn, None)
+        # The daily export total is integrated from the CT itself (GH#6542), including a poll
+        # where grid_power fell back to pac: once a CT is known to be fitted, its 0 is the meter's figure.
+        if ct_raw is not None:
+            self.grid_power_ct[sn] = -self._as_float(ct_raw)
+        else:
+            self.grid_power_ct.pop(sn, None)
+
         # Ratings inputs are kept raw on device_values so the derivations below can read them.
         battery = responses.get("battery") or {}
-        for field in (SUNSYNK_CAPACITY_AH_FIELD, SUNSYNK_CHARGE_VOLT_FIELD) + SUNSYNK_CHARGE_CURRENT_FIELDS:
+        for field in (SUNSYNK_CAPACITY_AH_FIELD, SUNSYNK_CHARGE_VOLT_FIELD, SUNSYNK_BMS_CURRENT_FIELD) + SUNSYNK_CHARGE_CURRENT_FIELDS + SUNSYNK_BMS_LINK_FIELDS:
             if field in battery and battery[field] is not None:
                 values[field] = self._as_float(battery[field])
         self.device_values[sn] = values
@@ -567,6 +678,265 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         if data:
             self.device_settings[sn] = data
         return data
+
+    @staticmethod
+    def _role_letter(equip_mode):
+        """Return "M" or "S" for an inverter-list equipMode such as "M1"/"S2", else ""."""
+        letter = str(equip_mode or "").strip().upper()[:1]
+        return letter if letter in ("M", "S") else ""
+
+    def _unit_role(self, sn):
+        """Return a unit's parallel role, "M", "S" or "" - from the inverter list, else the settings read."""
+        role = self._role_letter(self.device_roles.get(sn, {}).get("equip_mode"))
+        if role:
+            return role
+        settings = self.device_settings.get(sn, {})
+        if str(settings.get(SUNSYNK_PARALLEL_FIELD, "")) == "1":
+            return {"1": "M", "0": "S"}.get(str(settings.get(SUNSYNK_EQUIP_MODE_FIELD, "")), "")
+        return ""
+
+    def _has_bms_link(self, sn):
+        """Return True when the unit reports its own battery-management link (a non-zero bmsVolt or bmsSoc)."""
+        values = self.device_values.get(sn, {})
+        return any(self._as_float(values.get(field)) > 0 for field in SUNSYNK_BMS_LINK_FIELDS)
+
+    def battery_power_bms(self, sn):
+        """Return the battery power the BMS itself measures, -bmsCurrent x bmsVolt in W, or None without a BMS link.
+
+        This is what find_battery_size() integrates (bound as battery_size_power), not battery_power.
+        The battery endpoint's "power" is the inverter's own current x voltage, and that current
+        reads 7.3% above bmsCurrent on two real installs, part of why the estimate from "power" ran 11% high.
+        The BMS counts SoC with its own current, so integrating that against SoC gives the size the
+        SoC percentages are actually a share of. It is not used as battery_power because bmsCurrent
+        is whole amps - fine for the sustained charges the estimator looks at, coarse at idle.
+        Negated like the parallel group's battery power: bmsCurrent is positive while charging.
+        """
+        values = self.device_values.get(sn, {})
+        current = values.get(SUNSYNK_BMS_CURRENT_FIELD)
+        volts = self._as_float(values.get(SUNSYNK_BMS_VOLT_FIELD))
+        if not self._has_bms_link(sn) or current is None or volts <= 0:
+            return None
+        return round(-self._as_float(current) * volts)
+
+    def _warn_parallel_once(self, key, message):
+        """Log a parallel-group warning the first time its condition is seen."""
+        if key not in self._parallel_warned:
+            self._parallel_warned.add(key)
+            self.log(message)
+
+    def parallel_groups(self):
+        """Return {master sn: [slave sns]} for the parallel groups among the polled units.
+
+        A slave is paired with the master of its plant. When a plant has more than one master
+        (two standalone inverters, or a standalone beside a group), the one whose settings read
+        says parallel is chosen; if that still leaves more than one, the slave cannot be placed
+        and is left unpaired. A slave with its own BMS link has its own battery, so it is not
+        this topology and stays a separate inverter.
+        """
+        masters = {}
+        slaves = {}
+        for sn in self.device_list:
+            plant = self.device_roles.get(sn, {}).get("plant", "")
+            role = self._unit_role(sn)
+            if role == "M":
+                masters.setdefault(plant, []).append(sn)
+            elif role == "S" and not self._has_bms_link(sn):
+                slaves.setdefault(plant, []).append(sn)
+        groups = {}
+        for plant, members in slaves.items():
+            candidates = masters.get(plant, [])
+            if len(candidates) > 1:
+                candidates = [sn for sn in candidates if str(self.device_settings.get(sn, {}).get(SUNSYNK_PARALLEL_FIELD, "")) == "1"]
+            if len(candidates) == 1:
+                groups.setdefault(candidates[0], []).extend(members)
+        return groups
+
+    @property
+    def inverter_list(self):
+        """The serials Predbat drives as inverters: standalone units and group masters, never a slave.
+
+        A slave that cannot be paired is left out too, with a warning: its battery readings are
+        not its own, and writing to it would fight the master that sets it. With a serial filter,
+        a unit the filter does not name is never driven: it is only polled because a named
+        master pulled in its plant's slaves, and one with its own battery is not in the group.
+        """
+        paired = {sn for members in self.parallel_groups().values() for sn in members}
+        wanted = {str(sn).lower() for sn in self.inverter_sn_filter}
+        driven = []
+        for sn in self.device_list:
+            if sn in paired:
+                continue
+            if self._unit_role(sn) == "S" and not self._has_bms_link(sn):
+                self._warn_parallel_once(("unpaired", sn), f"Warn: Sunsynk parallel slave {sn} could not be paired with its master, so its grid and PV flows are not counted; configure the master's serial too")
+                continue
+            if wanted and sn.lower() not in wanted:
+                self._warn_parallel_once(("unnamed", sn), f"Sunsynk: parallel slave {sn} has its own battery and is not in sunsynk_inverter_sn, so it is monitored but not controlled")
+                continue
+            driven.append(sn)
+        return driven
+
+    def _group_members(self, sn):
+        """Return every serial in sn's parallel group, master first - just [sn] for a standalone unit."""
+        return [sn] + self.parallel_groups().get(sn, [])
+
+    def _sum_members(self, members, source, leaf):
+        """Sum one leaf across members, or return None when any member did not report it."""
+        readings = [source.get(member, {}).get(leaf) for member in members]
+        if any(reading is None for reading in readings):
+            return None
+        return round(sum(readings), 3)
+
+    def _group_grid_power(self, members):
+        """Return a parallel group's grid_power, or None when it must be withheld.
+
+        A CT-sourced reading (limiterTotalPower) already is the whole site's flow,
+        so the first unit reporting one - the master, members being master-first -
+        supplies it and it is never summed. A pac reading is only that unit's own
+        share, so when every reporting member fell back to pac the shares are
+        summed, like PV and load; a share one member did not report withholds the
+        total rather than publishing the master's share. A unit whose source was
+        never recorded (values set without a poll, as in tests) reads as CT, the
+        primary mapping.
+        """
+        ct_members = [member for member in members if "grid_power" in self.device_values.get(member, {}) and self.grid_power_source.get(member, "ct") == "ct"]
+        if ct_members:
+            return self.device_values[ct_members[0]]["grid_power"]
+        return self._sum_members(members, self.device_values, "grid_power")
+
+    def group_values(self, sn):
+        """Return the telemetry Predbat sees for inverter sn - for a group master, the whole group's.
+
+        SoC, voltage and temperature are the master's (the slave mirrors them); PV and load
+        are summed, a value one unit did not report being withheld rather than published as
+        the master's share. Grid is the master's site-wide CT reading when it came from
+        the CT (GH#6068), never summed; when every member fell back to pac the per-unit
+        shares are summed instead (see _group_grid_power). Battery power is the
+        whole bank from the master's BMS, -bmsCurrent x voltage: the master's own power is
+        only its share, and the slave's is garbage.
+        """
+        values = self.device_values.get(sn, {})
+        members = self._group_members(sn)
+        if len(members) == 1:
+            return values
+        group = {leaf: value for leaf, value in values.items() if leaf in SUNSYNK_TELEMETRY and leaf not in SUNSYNK_PARALLEL_SUMMED_POWER}
+        for leaf in SUNSYNK_PARALLEL_SUMMED_POWER:
+            total = self._sum_members(members, self.device_values, leaf)
+            if total is not None:
+                group[leaf] = total
+        grid_power = self._group_grid_power(members)
+        if grid_power is not None:
+            group["grid_power"] = grid_power
+        else:
+            group.pop("grid_power", None)
+        volts = self._as_float(values.get("battery_voltage"))
+        if self._has_bms_link(sn) and values.get(SUNSYNK_BMS_CURRENT_FIELD) is not None and volts > 0:
+            group["battery_power"] = round(-self._as_float(values.get(SUNSYNK_BMS_CURRENT_FIELD)) * volts)
+        else:
+            self._warn_parallel_once(("no_bms", sn), f"Warn: Sunsynk parallel master {sn} reports no bmsCurrent, so battery power is the master's share only")
+        return group
+
+    def group_energy(self, sn):
+        """Return the daily energy counters Predbat sees for inverter sn - for a group master, the whole group's.
+
+        PV, import, export and load are summed across members. The battery's come from integrating
+        the group's battery power (see _integrate_group_battery): every unit's own counters follow
+        that unit's share, and the slave's are garbage. On a site with a CT, export comes from
+        integrating the CT (see _integrate_grid_ct), for a standalone inverter too: etodayTo is the
+        inverter port's count, which includes house load wired on the grid side (GH#6542).
+        """
+        members = self._group_members(sn)
+        if len(members) == 1:
+            group = dict(self.device_energy.get(sn, {}))
+        else:
+            group = {}
+            for leaf in SUNSYNK_PARALLEL_SUMMED_ENERGY:
+                total = self._sum_members(members, self.device_energy, leaf)
+                if total is not None:
+                    group[leaf] = total
+            state = self.battery_energy.get(sn, {})
+            for leaf, key in SUNSYNK_PARALLEL_BATTERY_ENERGY.items():
+                group[leaf] = self._integrated_today(state, key)
+        if sn in self.grid_energy:
+            group["export_today"] = self._integrated_today(self.grid_energy[sn], "export")
+        return group
+
+    def _integrated_today(self, state, key):
+        """Return an integrator's total for key, or 0.0 when its day is not today (local)."""
+        return round(state.get(key, 0.0), 3) if state.get("date") == self.now_utc_exact.date().isoformat() else 0.0
+
+    def _integrate_power(self, totals, sn, power, now, positive_key, negative_key):
+        """Add the energy since the last reading to totals[sn]'s two directions for today.
+
+        Trapezoidal, split at a sign change so the two directions are kept apart (positive power
+        adds to positive_key). A gap longer than SUNSYNK_BATTERY_INTEGRATE_MAX_GAP is skipped
+        rather than filled with a stale reading. The day restarts at local midnight, keeping only
+        the part of the interval after it.
+        """
+        state = totals.get(sn)
+        today = now.date().isoformat()
+        if not state:
+            totals[sn] = {"date": today, positive_key: 0.0, negative_key: 0.0, "time": now.isoformat(), "power": power}
+            return
+        try:
+            last_time = datetime.fromisoformat(state["time"])
+        except (KeyError, TypeError, ValueError):
+            last_time = None
+        last_power = self._as_float(state.get("power"))
+        hours = (now - last_time).total_seconds() / 3600.0 if last_time else -1
+        if state.get("date") != today:
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            state.update({"date": today, positive_key: 0.0, negative_key: 0.0})
+            if 0 < hours <= SUNSYNK_BATTERY_INTEGRATE_MAX_GAP / 60.0:
+                after = (now - midnight).total_seconds() / 3600.0
+                state[positive_key if power > 0 else negative_key] += abs(power) * min(after, hours) / 1000.0
+        elif 0 < hours <= SUNSYNK_BATTERY_INTEGRATE_MAX_GAP / 60.0:
+            if last_power * power >= 0:
+                average = (last_power + power) / 2.0
+                state[positive_key if average > 0 else negative_key] += abs(average) * hours / 1000.0
+            else:
+                crossing = hours * abs(last_power) / (abs(last_power) + abs(power))
+                state[positive_key if last_power > 0 else negative_key] += abs(last_power) / 2.0 * crossing / 1000.0
+                state[positive_key if power > 0 else negative_key] += abs(power) / 2.0 * (hours - crossing) / 1000.0
+        state["time"] = now.isoformat()
+        state["power"] = power
+
+    def _integrate_group_battery(self, sn, power, now):
+        """Add the battery energy since the last reading to group sn's totals for today (positive power is discharge)."""
+        self._integrate_power(self.battery_energy, sn, power, now, "discharge", "charge")
+
+    def _site_ct_power(self, sn, polled):
+        """Return this poll's site-wide CT reading for driven inverter sn (positive on export), or None without one.
+
+        The CT measures the whole site, so in a parallel group any member's reading is the site's;
+        the first non-zero one is taken, in case a member that cannot see the CT reports 0.
+        Only members polled this cycle count, so a failed poll never supplies a stale reading.
+        """
+        readings = [self.grid_power_ct[member] for member in self._group_members(sn) if member in polled and member in self.grid_power_ct]
+        if not readings:
+            return None
+        return next((reading for reading in readings if reading != 0), 0.0)
+
+    def _integrate_grid_ct(self, sn, polled, now):
+        """Integrate the site's CT reading into grid_energy[sn], reporting whether its state changed and needs saving.
+
+        Integration starts at the first non-zero CT reading, the proof that a CT is fitted; a site
+        without one reads 0 throughout and keeps publishing etodayTo. Once started, the state is
+        persisted, so a restart does not flip the published counter back to etodayTo.
+        If the CT field then stops arriving, the total stops advancing (falling back to etodayTo would
+        bring back its over-read), so that is logged once per outage, after SUNSYNK_GRID_CT_MISSING_POLLS polls.
+        """
+        power = self._site_ct_power(sn, polled)
+        if power is None and sn in self.grid_energy:
+            missing = self.grid_ct_missing.get(sn, 0) + 1
+            self.grid_ct_missing[sn] = missing
+            if missing == SUNSYNK_GRID_CT_MISSING_POLLS:
+                self.log(f"Warn: Sunsynk {sn} has not reported its grid CT (limiterTotalPower) for {missing} polls, so export_today is no longer being counted and will read 0 from midnight until the CT reports again")
+            return False
+        self.grid_ct_missing.pop(sn, None)
+        if power is None or (sn not in self.grid_energy and power == 0):
+            return False
+        self._integrate_power(self.grid_energy, sn, power, now, "export", "import")
+        return True
 
     def nominal_pack_voltage(self, charge_volts):
         """Infer the pack's nominal voltage from its BMS charge target.
@@ -615,10 +985,43 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         # maxChargeCurrentLimit 0.0 alongside chargeCurrentLimit 216.0, which derived a rate
         # of 0 and made automatic_config skip battery_rate_max entirely.
         amps = next((amp for amp in (self._as_float(values.get(field)) for field in SUNSYNK_CHARGE_CURRENT_FIELDS) if amp > 0), 0.0)
+        # The live limit tapers as the bank fills (to 0 when full), so the highest seen is the rating.
+        amps = max(amps, self._as_float(self.bms_charge_limit_max.get(sn, {}).get("amps")))
+        # The BMS limit is what the bank will accept, but each inverter has its own battery current
+        # cap (batteryMaxCurrentCharge) and that - summed across a parallel group - is what it
+        # actually charges at; see the constant. Unknown on any member leaves the BMS limit alone.
+        members = self._group_members(sn)
+        unit_caps = [self._as_float(self.device_settings.get(member, {}).get(SUNSYNK_UNIT_CHARGE_CURRENT_FIELD)) for member in members]
+        if all(cap > 0 for cap in unit_caps):
+            amps = min(amps, sum(unit_caps)) if amps > 0 else sum(unit_caps)
         volts = self.nominal_pack_voltage(values.get(SUNSYNK_CHARGE_VOLT_FIELD))
         if amps <= 0 or volts <= 0:
             return 0.0
         return amps * volts
+
+    def _note_bms_charge_limit(self, sn, now):
+        """Keep the highest BMS charge limit sn has reported, returning True when the saved record changed.
+
+        A maximum not seen again for SUNSYNK_BMS_LIMIT_MAX_AGE_DAYS resets to the live value, so a
+        battery swapped for a smaller one is relearned. Seeing the maximum again refreshes it, and
+        counts as a change once a day so the saved copy's age stays roughly true.
+        """
+        values = self.device_values.get(sn, {})
+        live = next((amp for amp in (self._as_float(values.get(field)) for field in SUNSYNK_CHARGE_CURRENT_FIELDS) if amp > 0), 0.0)
+        if live <= 0:
+            return False
+        entry = self.bms_charge_limit_max.get(sn) or {}
+        try:
+            seen = datetime.fromisoformat(entry["seen"])
+        except (KeyError, TypeError, ValueError):
+            seen = None
+        stale = seen is None or (now - seen).total_seconds() > SUNSYNK_BMS_LIMIT_MAX_AGE_DAYS * 86400
+        stored = self._as_float(entry.get("amps"))
+        if not stale and live < stored:
+            return False
+        changed = stale or live != stored or (now - seen).total_seconds() > 86400
+        self.bms_charge_limit_max[sn] = {"amps": live, "seen": now.isoformat()}
+        return changed
 
     def inverter_limit(self, sn):
         """Return the inverter's AC power rating in watts, or 0 when unknown.
@@ -627,8 +1030,12 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         pvMaxLimit: despite that setting's "Inverter Power Limiter" label in the app, Sunsynk
         documents it as an EXPORT cap, so the inverter can still deliver its full rating to
         the house. See export_limit.
+
+        A parallel group's is the sum of its members' ratings, and unknown (0) while any member's
+        is, rather than understated.
         """
-        return self.device_rated_power.get(sn, 0.0)
+        ratings = [self.device_rated_power.get(member, 0.0) for member in self._group_members(sn)]
+        return sum(ratings) if all(rating > 0 for rating in ratings) else 0.0
 
     def export_limit(self, sn):
         """Return the maximum export power in watts, or 0 when unknown.
@@ -639,8 +1046,16 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
         Bounded by the inverter rating too: whatever the setting nominally allows, the
         inverter cannot export more AC than it can produce.
+
+        pvMaxLimit is per unit (a parallel pair with 4600 on each exported 5.76 kW), so a group's
+        is the sum of each member's own capped figure, and unknown (0) while any member's is.
         """
-        limits = [value for value in (self.inverter_limit(sn), self._as_float(self.device_settings.get(sn, {}).get(SUNSYNK_EXPORT_LIMIT_FIELD))) if value > 0]
+        limits = [self._unit_export_limit(member) for member in self._group_members(sn)]
+        return sum(limits) if all(limit > 0 for limit in limits) else 0.0
+
+    def _unit_export_limit(self, sn):
+        """Return one unit's export cap: the lower of its pvMaxLimit and its rating, or 0 when neither is known."""
+        limits = [value for value in (self.device_rated_power.get(sn, 0.0), self._as_float(self.device_settings.get(sn, {}).get(SUNSYNK_EXPORT_LIMIT_FIELD))) if value > 0]
         return min(limits) if limits else 0.0
 
     def battery_reserve_min(self, sn):
@@ -922,6 +1337,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """Compare two settings payloads for change detection."""
         return dict(a or {}) == dict(b or {})
 
+    @writes
     async def apply_settings(self, sn, schedule, current_soc, force=False):
         """Read, modify and write the settings object for one inverter.
 
@@ -1084,13 +1500,21 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         return f"{domain}.{self.prefix}_sunsynk_{sn.lower()}_{leaf}"
 
     async def publish_data(self):
-        """Publish monitoring sensors for each inverter."""
+        """Publish monitoring sensors for each inverter - a group's on its master - and a slave's own readings."""
         units = {"soc": "%", "battery_power": "W", "grid_power": "W", "pv_power": "W", "load_power": "W", "temperature": "°C", "battery_voltage": "V"}
+        driven = self.inverter_list
         for sn in self.device_list:
-            values = self.device_values.get(sn, {})
+            if sn not in driven:
+                self._publish_slave_data(sn, units)
+                continue
+            values = self.group_values(sn)
             for leaf, unit in units.items():
                 if leaf in values:
                     self.dashboard_item(self._sensor_name(sn, leaf), state=values[leaf], attributes={"unit_of_measurement": unit, "friendly_name": f"Sunsynk {sn} {leaf.replace('_', ' ').title()}"}, app="sunsynk")
+
+            bms_power = self.battery_power_bms(sn)
+            if bms_power is not None:
+                self.dashboard_item(self._sensor_name(sn, "battery_power_bms"), state=bms_power, attributes={"unit_of_measurement": "W", "friendly_name": f"Sunsynk {sn} Battery Power (BMS)"}, app="sunsynk")
 
             # Ratings are published only when actually derivable. An arg pointing at a
             # sensor that never appears is worse than an absent arg, which the user can
@@ -1113,13 +1537,32 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
             # Daily energy counters feed Predbat's load/import/export history learning.
             # They reset at midnight; minute_data/clean_incrementing_reverse absorb that.
-            for leaf, value in self.device_energy.get(sn, {}).items():
+            for leaf, value in self.group_energy(sn).items():
                 self.dashboard_item(
                     self._sensor_name(sn, leaf),
                     state=value,
                     attributes={"unit_of_measurement": "kWh", "device_class": "energy", "state_class": "measurement", "friendly_name": f"Sunsynk {sn} {leaf.replace('_', ' ').title()}"},
                     app="sunsynk",
                 )
+
+    def _publish_slave_data(self, sn, units):
+        """Publish a parallel slave's own raw readings, marked as such, for diagnosis only.
+
+        Nothing is bound to them: the slave's flows are already in its master's sensors, and its
+        battery readings are not its own. No ratings are published for it either.
+        """
+        master = next((master for master, members in self.parallel_groups().items() if sn in members), None)
+        marker = {"parallel_role": "slave", "parallel_master": master}
+        for leaf, unit in units.items():
+            if leaf in self.device_values.get(sn, {}):
+                self.dashboard_item(self._sensor_name(sn, leaf), state=self.device_values[sn][leaf], attributes={"unit_of_measurement": unit, "friendly_name": f"Sunsynk {sn} (parallel slave) {leaf.replace('_', ' ').title()}", **marker}, app="sunsynk")
+        for leaf, value in self.device_energy.get(sn, {}).items():
+            self.dashboard_item(
+                self._sensor_name(sn, leaf),
+                state=value,
+                attributes={"unit_of_measurement": "kWh", "device_class": "energy", "state_class": "measurement", "friendly_name": f"Sunsynk {sn} (parallel slave) {leaf.replace('_', ' ').title()}", **marker},
+                app="sunsynk",
+            )
 
     async def publish_schedule_settings_ha(self, sn):
         """Publish the charge/export schedule control entities for one inverter."""
@@ -1199,7 +1642,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         which would send a control write to the wrong inverter.
         """
         text = str(entity_id).lower()
-        for sn in self.device_list:
+        # Never a parallel slave: it has no control entities, and a write to it would fight its master.
+        for sn in self.inverter_list:
             if f"_sunsynk_{sn.lower()}_" in text:
                 return sn
         return None
@@ -1252,6 +1696,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 window["enable"] = self._to_bool(value, window.get("enable", False))
             return
 
+    @writes
     async def apply_schedule(self, sn, force=False):
         """Apply the locally held schedule for one inverter."""
         schedule = self.local_schedule.get(sn)
@@ -1264,6 +1709,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """Return True when Predbat is in read-only mode and must not write to the inverter."""
         return self.get_state_wrapper(f"switch.{self.prefix}_set_read_only", default="off") == "on"
 
+    @writes
     async def _reconcile_control(self, sn):
         """Re-apply sn's schedule if Predbat already controls it, unforced (matches deye.py's _reconcile_control).
 
@@ -1281,6 +1727,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         except Exception as error:
             self.log(f"Warn: Sunsynk schedule apply failed for {sn}: {error}")
 
+    @writes
     async def _handle_control_event(self, entity_id, value):
         """Route one control-entity event to the right inverter and apply it."""
         sn = self._sn_from_entity(entity_id)
@@ -1308,14 +1755,17 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.update_local_schedule(sn, entity_id, value)
         await self.publish_schedule_settings_ha(sn)
 
+    @writes
     async def select_event(self, entity_id, value):
         """Handle a select entity change."""
         await self._handle_control_event(entity_id, value)
 
+    @writes
     async def number_event(self, entity_id, value):
         """Handle a number entity change."""
         await self._handle_control_event(entity_id, value)
 
+    @writes
     async def switch_event(self, entity_id, service):
         """Handle a switch entity service call."""
         await self._handle_control_event(entity_id, service)
@@ -1376,7 +1826,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
     async def save_static(self):
         """Persist discovery results, which change only when the hardware does."""
-        await self.save_cache(SUNSYNK_CACHE_STATIC, {"device_list": self.device_list, "device_detail": self.device_detail})
+        await self.save_cache(SUNSYNK_CACHE_STATIC, {"device_list": self.device_list, "device_detail": self.device_detail, "device_roles": self.device_roles})
 
     async def save_config(self):
         """Persist the last-read settings object, the baseline for read-modify-write."""
@@ -1384,18 +1834,25 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
     async def save_ratings(self):
         """Persist derived ratings so automatic_config can map args at startup."""
-        await self.save_cache(SUNSYNK_CACHE_RATINGS, {"device_rated_power": self.device_rated_power})
+        await self.save_cache(SUNSYNK_CACHE_RATINGS, {"device_rated_power": self.device_rated_power, "bms_charge_limit_max": self.bms_charge_limit_max})
+
+    async def save_battery_energy(self):
+        """Persist parallel groups' battery energy today, so a restart does not zero the day."""
+        await self.save_cache(SUNSYNK_CACHE_BATTERY_ENERGY, {"battery_energy": self.battery_energy})
+
+    async def save_grid_energy(self):
+        """Persist the CT-integrated grid energy today, so a restart neither zeroes the day nor falls back to etodayTo."""
+        await self.save_cache(SUNSYNK_CACHE_GRID_ENERGY, {"grid_energy": self.grid_energy})
 
     async def save_control(self):
-        """Persist the applied-payload cache used for write change detection, and control_active.
+        """Persist the payload and ownership caches separately.
 
-        Without control_active surviving a restart, _reconcile_control() stays
-        gated off for every inverter until a fresh battery_schedule_charge_write event happens to
-        arrive - silently skipping every write, including one meant to stop an export already in
-        progress - until something unrelated re-arms it. alphaess.py's save_control/restore_state
-        already persists control_active for exactly this reason; this mirrors it.
+        The payload cache is a short-lived write-detection cache; control_active is a separate
+        ownership flag that survives longer so _reconcile_control() can resume automatic
+        re-application after a restart or outage.
         """
-        await self.save_cache(SUNSYNK_CACHE_CONTROL, {"applied_payload": self.applied_payload, "control_active": sorted(self.control_active)})
+        await self.save_cache(SUNSYNK_CACHE_APPLIED_PAYLOAD, {"applied_payload": self.applied_payload})
+        await self.save_cache(SUNSYNK_CACHE_CONTROL, {"control_active": sorted(self.control_active)})
 
     async def restore_state(self):
         """Restore cached state at startup and seed each tier's clock from its file age.
@@ -1427,8 +1884,11 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         if static:
             self.device_list = static.get("device_list", []) or []
             self.device_detail = static.get("device_detail", {}) or {}
+            self.device_roles = static.get("device_roles", {}) or {}
             age = await self.age_cache(SUNSYNK_CACHE_STATIC)
-            if age is not None:
+            # A cache written before parallel roles were recorded cannot say which units are
+            # slaves, so it is left stale and discovery re-runs on the first tick.
+            if age is not None and "device_roles" in static:
                 self.mark_refreshed("static", age)
 
         config = await self.load_cache(SUNSYNK_CACHE_CONFIG)
@@ -1441,37 +1901,55 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         ratings = await self.load_cache(SUNSYNK_CACHE_RATINGS)
         if ratings:
             self.device_rated_power = ratings.get("device_rated_power", {}) or {}
+            self.bms_charge_limit_max = ratings.get("bms_charge_limit_max", {}) or {}
 
-        # Bounded: restoring this asserts the inverter still holds what Predbat last wrote.
-        # A redundant write is cheap; a skipped one lets the battery diverge from the plan.
-        # control_active is restored alongside applied_payload, not just it: control_active is
-        # what actually lets _reconcile_control() write at all, so restoring
-        # applied_payload without it would still leave every inverter silently unmanaged after a
-        # restart. Past the age bound both are dropped together, so a stale cache still forces a
-        # fresh write-button press to recommit, rather than trusting old control state indefinitely.
-        control_age = await self.age_cache(SUNSYNK_CACHE_CONTROL)
-        if control_age is not None and control_age <= SUNSYNK_RESTORE_MAX_CONTROL:
-            control = await self.load_cache(SUNSYNK_CACHE_CONTROL)
-            self.applied_payload = control.get("applied_payload", {}) or {}
-            stored_active = control.get("control_active")
-            if isinstance(stored_active, list):
-                self.control_active = set(stored_active)
-            else:
-                # A cache written before this key existed carries applied_payload alone. Restoring
-                # that half on its own would preserve the very bug this fix is for through the one
-                # restart that installs the fix, so infer the missing half from applied_payload.
-                # Its keys are a safe lower bound and cannot arm an inverter Predbat never drove:
-                # apply_settings is only reached through the write button, which adds to
-                # control_active first, or through _reconcile_control(), which is
-                # already gated on it. The reverse is not true - a press whose write returned False
-                # leaves control_active set with no applied_payload entry - so this restores a
-                # subset, never a superset, and control_enable/read-only still gate every write.
-                self.control_active = set(self.applied_payload.keys())
-        elif control_age is not None:
-            self.log(f"Info: Sunsynk control cache is {control_age:.1f} minutes old (limit {SUNSYNK_RESTORE_MAX_CONTROL}), forcing a rewrite")
+        # Kept whatever its age: each total carries its own date, and a stale day reads as 0.
+        energy = await self.load_cache(SUNSYNK_CACHE_BATTERY_ENERGY)
+        if isinstance(energy.get("battery_energy"), dict):
+            self.battery_energy = energy["battery_energy"]
+        grid = await self.load_cache(SUNSYNK_CACHE_GRID_ENERGY)
+        if isinstance(grid.get("grid_energy"), dict):
+            self.grid_energy = grid["grid_energy"]
+
+        await self._restore_control_state()
 
         if not self._restore_had_error:
             self._cache_restored = True
+
+    async def _restore_control_state(self):
+        """Restore the short-lived applied payload and longer-lived control ownership."""
+        payload_age = await self.age_cache(SUNSYNK_CACHE_APPLIED_PAYLOAD)
+        payload = await self.load_cache(SUNSYNK_CACHE_APPLIED_PAYLOAD)
+        applied = payload.get("applied_payload", {})
+
+        control_age = await self.age_cache(SUNSYNK_CACHE_CONTROL)
+        control = await self.load_cache(SUNSYNK_CACHE_CONTROL)
+        stored_active = control.get("control_active")
+
+        # legacy applied_payload was stored in the control cache, so if the payload cache is
+        # missing but the control cache has it, restore it from there.
+        if "applied_payload" not in payload and "applied_payload" in control:
+            legacy_payload = control["applied_payload"]
+            if isinstance(legacy_payload, dict):
+                applied = legacy_payload
+            if payload_age is None:
+                payload_age = control_age
+
+        payload_is_fresh = payload_age is not None and payload_age <= SUNSYNK_RESTORE_MAX_CONTROL
+        self.applied_payload = applied if payload_is_fresh and isinstance(applied, dict) else {}
+        if payload_age is not None and not payload_is_fresh:
+            self.log(f"Info: Sunsynk control payload cache is {payload_age:.1f} minutes old (limit {SUNSYNK_RESTORE_MAX_CONTROL}), forcing a rewrite")
+
+        ownership_is_fresh = control_age is not None and control_age <= SUNSYNK_RESTORE_MAX_CONTROL_ACTIVE
+        if not ownership_is_fresh:
+            self.control_active = set()
+            if control_age is not None:
+                self.log(f"Info: Sunsynk control ownership cache is {control_age:.1f} minutes old (limit {SUNSYNK_RESTORE_MAX_CONTROL_ACTIVE}), requiring a fresh write")
+        elif isinstance(stored_active, list):
+            self.control_active = set(stored_active)
+        elif isinstance(applied, dict):
+            # Legacy caches inferred ownership from payload keys before control_active existed.
+            self.control_active = set(applied)
 
     def tier_expired(self, tier, ttl_minutes):
         """Return True if a tier has never run or is older than its TTL."""
@@ -1485,82 +1963,283 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self._tier_refreshed[tier] = time.time() - (age_minutes * 60.0)
 
     async def automatic_config(self):
-        """Register every discovered inverter as a SunsynkCloud Predbat inverter."""
-        devices = [sn.lower() for sn in self.device_list]
-        if not devices:
-            self.log("Warn: Sunsynk automatic_config found no inverters")
-            return
-        self.set_arg_auto("inverter_type", ["SunsynkCloud" for _ in devices])
-        self.set_arg_auto("num_inverters", len(devices))
-        self.set_arg_auto("soc_percent", [self._sensor_name(sn, "soc") for sn in devices])
-        self.set_arg_auto("battery_power", [self._sensor_name(sn, "battery_power") for sn in devices])
-        self.set_arg_auto("grid_power", [self._sensor_name(sn, "grid_power") for sn in devices])
-        # Own the sign flags rather than leaving them to whatever else configured this
-        # install. base.args is shared and NOT namespaced per inverter type, so a component
-        # that legitimately inverts its own grid sensor - teslemetry sets grid_power_invert
-        # True, fox does the same - leaves that key set for every inverter index, and a
-        # Sunsynk inverter that never claims it inherits the flip. The published sensor is
-        # then correct and inverter.py negates it again, so an export reads as an import and
-        # the power-flow arrow points the wrong way.
-        #
-        # All three are False because publish_data already emits Predbat's conventions:
-        # grid negative on import (SUNSYNK_TELEMETRY_NEGATE), battery positive on discharge
-        # and load positive, each confirmed live. Set explicitly, not left to the default,
-        # so the value cannot depend on which components happen to share the install.
-        for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg_auto(flag, [False for _ in devices])
-        self.set_arg_auto("load_power", [self._sensor_name(sn, "load_power") for sn in devices])
-        self.set_arg_auto("battery_temperature", [self._sensor_name(sn, "temperature") for sn in devices])
-        if not self.automatic_ignore_pv:
-            self.set_arg_auto("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
+        """Hand the Sunsynk inverters to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        # Only map an arg when EVERY inverter reports the underlying value. An arg aimed at
-        # a sensor that is never published is worse than an absent arg, which the user can
-        # fill in via apps.yaml.
+        Sunsynk writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what
+        each driven inverter's record names (a parallel group as one, on its master) into a slot after any configured by
+        hand. The records bind an energy total only when every driven inverter reports it, and a rating per inverter: one
+        that reports none falls back to the user's value at its slot. sunsynk_automatic_ignore_pv leaves pv_today and
+        pv_power to apps.yaml, and a battery_size_power apps.yaml gives is kept, as before. The lines the previous
+        configuration logged for what it could not bind are logged once, on opting in.
+
+        Returns True once opted in, so run() stops asking; an inverter found later is configured from that later report.
+        False with automatic off; with no inverter Predbat can drive (one Warn, and run() then reports the component as
+        failing); or with no coordinator (one Warn). Never raises.
+        """
+        if not self.automatic:
+            return False
+        if not self.inverter_list:
+            if not self.automatic_no_inverter_warned:
+                self.automatic_no_inverter_warned = True
+                self.log("Warn: Sunsynk: automatic configuration found no inverter Predbat can drive")
+            return False
+        options = self._automatic_options()
+        if self.allow_automatic_config(**options):
+            self.automatic_options_sent = options
+            self._legacy_bindings(log=self.log)
+            self.log("Sunsynk: discovery configures the inverters from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Sunsynk: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _counters_every_device_reports(self):
+        """The SUNSYNK_ENERGY totals every driven inverter has reported (its sticky _discovery_sensor_bindings()), in SUNSYNK_ENERGY order.
+
+        The records bind a total only when every driven inverter has it: the coordinator sums the inverters' totals, so
+        one bound for some inverters only would be a partial total that under-counts the load history (maintainer, 7 Dec
+        2026). battery_charge_today and battery_discharge_today are not summed settings, but follow the same rule, as
+        the previous configuration did.
+        """
+        driven = self.inverter_list
+        if not driven:
+            return []
+        bound = [set(self._discovery_sensor_bindings(sn)) for sn in driven]
+        return [leaf for leaf in SUNSYNK_ENERGY if all(leaf in settings for settings in bound)]
+
+    def _automatic_options(self):
+        """The options Sunsynk opts in to the discovery coordinator with, as allow_automatic_config() keywords.
+
+        skip_settings holds pv_today and pv_power under sunsynk_automatic_ignore_pv, and every energy total not every
+        driven inverter reports: the records bind such a total for no inverter, and a skipped setting is left as args
+        hold it - the user's own value - where an unbound summed setting would otherwise be cleared and leave Predbat with
+        no load data. keep_user_settings keeps an apps.yaml battery_size_power, as the previous configuration bound it
+        with overwrite=False (soc_max_fallback was too, but is reported tuning, kept already).
+        """
+        skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
+        complete = self._counters_every_device_reports()
+        skip |= {leaf for leaf in SUNSYNK_ENERGY if leaf not in complete}
+        return {"skip_settings": self._skip_order(skip), "keep_user_settings": SUNSYNK_KEEP_USER_SETTINGS}
+
+    @staticmethod
+    def _skip_order(skip):
+        """skip_settings as a tuple in one fixed order (pv_today, pv_power, then the other energy totals), so equal sets compare equal."""
+        order = ["pv_today", "pv_power"] + [leaf for leaf in SUNSYNK_ENERGY if leaf != "pv_today"]
+        return tuple(setting for setting in order if setting in skip)
+
+    def _refresh_automatic_options(self, before_report=False):
+        """Once opted in, send the coordinator new options when they have changed (an energy total joining or leaving skip_settings).
+
+        run() calls it twice around refresh_discovery(), as Growatt does. Before the report (before_report) it only adds
+        skips: a report that stops binding a total never reaches the coordinator before the total is skipped. After the
+        report it sends the options as they are, so a skip is removed only once the report that binds the total is
+        filed: removed first, Coordinator.allow_automatic() would run a pass on the previous report, which binds the
+        total for no inverter, and delete the user's total in between.
+        """
+        if self.automatic_options_sent is None:
+            return
+        options = self._automatic_options()
+        if before_report:
+            options = dict(options, skip_settings=self._skip_order(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))
+        if options != self.automatic_options_sent:
+            if self.allow_automatic_config(**options):
+                self.automatic_options_sent = options
+
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, one entry per driven inverter.
+
+        Pure: it writes nothing. {} with no inverter Predbat can drive. An energy total and each rating were bound only
+        when every driven inverter reported it; soc_max_fallback and battery_size_power were bound with overwrite=False.
+        With log (a callable) it logs the lines the previous automatic_config() logged for what it could not bind.
+        """
+        log = log if callable(log) else (lambda message: None)
+        driven = self.inverter_list
+        devices = [sn.lower() for sn in driven]
+        if not devices:
+            return {}
+        bindings = {"inverter_type": ["SunsynkCloud" for _ in devices], "num_inverters": len(devices)}
+        for arg, leaf in (("soc_percent", "soc"), ("battery_power", "battery_power"), ("grid_power", "grid_power")):
+            bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
+        # All three False: publish_data already emits Predbat's conventions (grid negative on import, battery positive
+        # on discharge, load positive), so the flags are claimed rather than inherited from another component's
+        for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
+            bindings[flag] = [False for _ in devices]
+        bindings["load_power"] = [self._sensor_name(sn, "load_power") for sn in devices]
+        bindings["battery_temperature"] = [self._sensor_name(sn, "temperature") for sn in devices]
+        if not self.automatic_ignore_pv:
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
         for leaf in SUNSYNK_ENERGY:
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
-            if all(leaf in self.device_energy.get(sn, {}) for sn in self.device_list):
-                self.set_arg_auto(leaf, [self._sensor_name(sn, leaf) for sn in devices])
+            if all(leaf in self.group_energy(sn) for sn in driven):
+                bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
             else:
-                self.log(f"Warn: Sunsynk not every inverter reports {leaf}, it must be set manually in apps.yaml")
+                log(f"Warn: Sunsynk not every inverter reports {leaf}, it must be set manually in apps.yaml")
+        # The capacity was bound as soc_max_fallback, never as soc_max: Sunsynk's "capacity" is the Batt Capacity
+        # setting typed in at commissioning, not measured, so an apps.yaml soc_max wins and Predbat's estimate replaces it
+        if all(self.battery_capacity(sn) > 0 for sn in driven):
+            bindings["soc_max_fallback"] = [self._sensor_name(sn, "battery_capacity") for sn in devices]
+        else:
+            log("Warn: Sunsynk no battery capacity available for every inverter, Predbat will estimate the battery size from charge history - set soc_max manually in apps.yaml to use a known size")
+        if all(self.battery_power_bms(sn) is not None for sn in driven):
+            bindings["battery_size_power"] = [self._sensor_name(sn, "battery_power_bms") for sn in devices]
+        else:
+            log("Warn: Sunsynk not every inverter reports BMS current and voltage, so the battery size is estimated from battery_power, which can read several percent high - set soc_max manually in apps.yaml to use a known size")
+        if all(self.battery_rate_max(sn) > 0 for sn in driven):
+            bindings["battery_rate_max"] = [self._sensor_name(sn, "battery_rate_max") for sn in devices]
+        else:
+            log("Warn: Sunsynk no battery charge-current limit available, battery_rate_max must be set manually in apps.yaml")
+        if all(self.inverter_limit(sn) > 0 for sn in driven):
+            bindings["inverter_limit"] = [self._sensor_name(sn, "inverter_limit") for sn in devices]
+        else:
+            log("Warn: Sunsynk no ratePower reported, inverter_limit must be set manually in apps.yaml")
+        # pvMaxLimit is the export cap despite its "Inverter Power Limiter" label in the app (SUNSYNK_EXPORT_LIMIT_FIELD)
+        if all(self.export_limit(sn) > 0 for sn in driven):
+            bindings["export_limit"] = [self._sensor_name(sn, "export_limit") for sn in devices]
+        else:
+            log("Warn: Sunsynk no export power limit available, export_limit must be set manually in apps.yaml")
+        if all(self.battery_reserve_min(sn) > 0 for sn in driven):
+            bindings["battery_min_soc"] = [self._sensor_name(sn, "battery_reserve_min") for sn in devices]
+        controls = (
+            ("reserve", "number", "battery_schedule_reserve"),
+            ("charge_start_time", "select", "battery_schedule_charge_start_time"),
+            ("charge_end_time", "select", "battery_schedule_charge_end_time"),
+            ("charge_limit", "number", "battery_schedule_charge_soc"),
+            ("charge_rate", "number", "battery_schedule_charge_power"),
+            ("scheduled_charge_enable", "switch", "battery_schedule_charge_enable"),
+            ("discharge_start_time", "select", "battery_schedule_export_start_time"),
+            ("discharge_end_time", "select", "battery_schedule_export_end_time"),
+            ("discharge_target_soc", "number", "battery_schedule_export_soc"),
+            ("discharge_rate", "number", "battery_schedule_export_power"),
+            ("scheduled_discharge_enable", "switch", "battery_schedule_export_enable"),
+            ("schedule_write_button", "switch", "battery_schedule_charge_write"),
+        )
+        for arg, domain, leaf in controls:
+            bindings[arg] = [self._control_name(domain, sn, leaf) for sn in devices]
+        return bindings
 
-        if all(self.battery_capacity(sn) > 0 for sn in self.device_list):
-            self.set_arg_auto("soc_max", [self._sensor_name(sn, "battery_capacity") for sn in devices])
-        else:
-            self.log("Warn: Sunsynk no battery capacity available for every inverter, soc_max must be set manually in apps.yaml")
-        if all(self.battery_rate_max(sn) > 0 for sn in self.device_list):
-            self.set_arg_auto("battery_rate_max", [self._sensor_name(sn, "battery_rate_max") for sn in devices])
-        else:
-            self.log("Warn: Sunsynk no battery charge-current limit available, battery_rate_max must be set manually in apps.yaml")
-        if all(self.inverter_limit(sn) > 0 for sn in self.device_list):
-            self.set_arg_auto("inverter_limit", [self._sensor_name(sn, "inverter_limit") for sn in devices])
-        else:
-            self.log("Warn: Sunsynk no ratePower reported, inverter_limit must be set manually in apps.yaml")
-        # Without this Predbat falls back to inverter.py's effectively unlimited 99999W
-        # default and plans exports the inverter simply clips. pvMaxLimit is the export cap
-        # despite its "Inverter Power Limiter" label in the app - a G98/G99 site capped at
-        # 3.68kW behind a much larger inverter is exactly the case this protects.
-        # See SUNSYNK_EXPORT_LIMIT_FIELD.
-        if all(self.export_limit(sn) > 0 for sn in self.device_list):
-            self.set_arg_auto("export_limit", [self._sensor_name(sn, "export_limit") for sn in devices])
-        else:
-            self.log("Warn: Sunsynk no export power limit available, export_limit must be set manually in apps.yaml")
-        if all(self.battery_reserve_min(sn) > 0 for sn in self.device_list):
-            self.set_arg_auto("battery_min_soc", [self._sensor_name(sn, "battery_reserve_min") for sn in devices])
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave the inverters; log and return one line per difference.
 
-        self.set_arg_auto("reserve", [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices])
-        self.set_arg_auto("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg_auto("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg_auto("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg_auto("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg_auto("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg_auto("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg_auto("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg_auto("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg_auto("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg_auto("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th driven inverter, found in discovery_slot_map() by its device_id (slots, the coordinator's per-record list,
+        is accepted for the interface and not needed). An inverter with no slot that is not on standby is one Warn line.
+        Per-inverter settings are compared at that slot, the invert flags as bools; num_inverters not at all, as
+        hand-configured slots now keep their place. Only what the previous configuration bound is compared, so a rating
+        now bound for the inverters that report it is not. A summed setting is compared by content. Where apps.yaml gives
+        a slot a value for a setting whose user value wins (SUNSYNK_KEEP_USER_SETTINGS and the reported tuning) it is one
+        Info line, not compared. A slot configured by hand as a Sunsynk inverter is a Warn (_check_manual_sunsynk_slots()).
+        With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Sunsynk: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_sunsynk_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as a Sunsynk inverter beside the inverters discovery configures.
+
+        A hand-written slot whose entities name an inverter's serial - the previous automatic configuration saved into
+        apps.yaml, say - is taken over by discovery (bindings._matches()), so a slot still here names none: typically one
+        left over from the Home Assistant Sunsynk template (templates/sunsynk.yaml, inverter_type SK), whose entities
+        name no serial. It may still be the same inverter, counted twice and driven twice until it is removed from
+        apps.yaml; the previous automatic configuration overwrote it. Never taken over (maintainer, 8 Dec 2026). Keep this
+        warning when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in {name.lower() for name in SUNSYNK_INVERTER_TYPES}:
+                self._warn_check(
+                    warnings,
+                    "Warn: Sunsynk: inverter slot {} is configured by hand as {} beside the Sunsynk inverter(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _user_value(self, setting, slot):
+        """The apps.yaml value the coordinator keeps for setting at slot, or None.
+
+        A single value is the user's for every slot for a kept setting, but inverter 0's only for reported tuning
+        (bindings.WRITTEN_TUNING), as the coordinator decides it.
+        """
+        value = self.apps_yaml_value(setting)
+        if value is not None and not isinstance(value, (list, tuple)):
+            return value if setting not in WRITTEN_TUNING or slot == 0 else None
+        return slot_value(value, slot)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, sn in enumerate(self.inverter_list):
+            device_id = "sunsynk:{}".format(sn)
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: Sunsynk: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(sn))
+        if slots:
+            self._check_manual_sunsynk_slots(warnings, set(slot_of.values()), args)
+
+        user_wins = set(SUNSYNK_KEEP_USER_SETTINGS) | set(WRITTEN_TUNING)
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Sunsynk: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Sunsynk: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+                continue
+            single = self.apps_yaml_value(setting)
+            for index, slot in sorted(slots.items()):
+                expected = slot_value(value, index)
+                actual = slot_value(live, slot)
+                if setting == "soc_max_fallback" and single is not None and not isinstance(single, (list, tuple)):
+                    # Reported tuning bound with overwrite=False: the previous configuration kept a single apps.yaml value whole,
+                    # for every inverter, where the coordinator gives it to inverter 0 only (a kept setting's single value is every slot's)
+                    expected = single
+                if setting in user_wins:
+                    user = self._user_value(setting, slot)
+                    if user is not None:
+                        self._log_check_once("Info: Sunsynk: {}[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(setting, slot, user))
+                        continue
+                if setting in INVERT_SETTINGS:
+                    expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                if actual != expected:
+                    self._warn_check(warnings, "Warn: Sunsynk: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Sunsynk: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     def _discovery_ratings(self, sn):
         """The figures one inverter reports about itself, keyed by Predbat setting name in Predbat's units.
@@ -1574,7 +2253,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         soc_max is deliberately NOT a rating: Sunsynk reports amp-hours, and battery_capacity() turns
         them into kWh with a pack voltage Predbat infers from chargeVolt or the user sets
         (sunsynk_battery_nominal_voltage). A derived or user-overridden figure is an entity only (D14),
-        so soc_max appears in entities, bound to the battery_capacity sensor. The Ah the battery
+        so soc_max_fallback appears in entities, bound to the battery_capacity sensor - soc_max itself is
+        never bound, see automatic_config(). The Ah the battery
         endpoint returned is reported as the descriptive battery_capacity_ah. That endpoint is re-read
         every poll and can omit the field, so the last Ah seen is kept (_discovery_battery_ratings)
         rather than thinning the report on a partial poll; nothing is reported for an inverter whose
@@ -1587,9 +2267,10 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         if rated_w > 0:
             ratings["inverter_limit"] = rated_w
         settings = self.device_settings.get(sn, {})
-        export_cap = self._as_float(settings.get(SUNSYNK_EXPORT_LIMIT_FIELD))
-        if export_cap > 0:
-            ratings["export_limit"] = export_cap
+        # pvMaxLimit is per unit, so a parallel group's configured cap is its members' total.
+        export_caps = [self._as_float(self.device_settings.get(member, {}).get(SUNSYNK_EXPORT_LIMIT_FIELD)) for member in self._group_members(sn)]
+        if all(cap > 0 for cap in export_caps):
+            ratings["export_limit"] = sum(export_caps)
         import_cap = self._as_float(settings.get(SUNSYNK_IMPORT_LIMIT_FIELD))
         if import_cap > 0:
             ratings["import_limit"] = import_cap
@@ -1605,10 +2286,10 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
     def _discovery_sensor_bindings(self, sn):
         """The sensor-backed settings automatic_config() binds only once a value is reported: {setting: (sensor leaf, unit)}.
 
-        automatic_config() binds each of these only when every inverter reports the value, using the
-        accessor named beside it here. A record describes its own device, not the fleet (spec D10), so
-        this is the per-device half of that test: an inverter's record carries its own sensors whatever
-        the other inverters report, and the coordinator applies whatever fleet rule it keeps.
+        The previous automatic configuration bound each of these only when every inverter reported the value,
+        using the accessor named beside it here. A record describes its own device (spec D10), so this is
+        the per-device half of that test: the ratings stay per inverter, and _discovery_entities() applies
+        the fleet rule to the energy totals only (_counters_every_device_reports()).
         automatic_ignore_pv does not remove pv_today either - that is the user's opt-out, which the
         coordinator applies (D11).
 
@@ -1618,7 +2299,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """
         seen = self._discovery_sensors.setdefault(sn, set())
         candidates = {
-            "soc_max": ("battery_capacity", "kWh", self.battery_capacity(sn) > 0),
+            "soc_max_fallback": ("battery_capacity", "kWh", self.battery_capacity(sn) > 0),
+            "battery_size_power": ("battery_power_bms", "W", self.battery_power_bms(sn) is not None),
             "battery_rate_max": ("battery_rate_max", "W", self.battery_rate_max(sn) > 0),
             "inverter_limit": ("inverter_limit", "W", self.inverter_limit(sn) > 0),
             # This sensor's state is export_limit(), the lower of pvMaxLimit and the rating - that is the
@@ -1628,7 +2310,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             "battery_min_soc": ("battery_reserve_min", "%", self.battery_reserve_min(sn) > 0),
         }
         for leaf in SUNSYNK_ENERGY:
-            candidates[leaf] = (leaf, "kWh", leaf in self.device_energy.get(sn, {}))
+            candidates[leaf] = (leaf, "kWh", leaf in self.group_energy(sn))
         bindings = {}
         for setting, (leaf, unit, reported) in candidates.items():
             if reported:
@@ -1637,8 +2319,11 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 bindings[setting] = (leaf, unit)
         return bindings
 
-    def _discovery_entities(self, sn):
-        """Every setting automatic_config() binds for one inverter, as discovery entity descriptors.
+    def _discovery_entities(self, sn, counters):
+        """Every setting the record binds for one inverter, as discovery entity descriptors.
+
+        counters is _counters_every_device_reports(): an energy total is bound only when every driven inverter has
+        reported it (the fleet rule the coordinator cannot apply to a summed total), while ratings stay per inverter.
 
         Entity ids come from the same _sensor_name()/_control_name() calls automatic_config() makes, so
         the two cannot drift; tests/test_sunsynk_config.py checks they agree both ways. Sensors are read
@@ -1681,6 +2366,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             "pv_power": sensor("pv_power", "W"),
         }
         for setting, (leaf, unit) in self._discovery_sensor_bindings(sn).items():
+            if setting in SUNSYNK_ENERGY and setting not in counters:
+                continue
             entities[setting] = sensor(leaf, unit)
         return entities
 
@@ -1696,17 +2383,19 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         "SunsynkCloud" with no further test, binding PV and battery entities for each. Nothing
         Sunsynk returns tells a PV-only unit from a hybrid, so neither can this: every record
         carries inverter_type "SunsynkCloud" and functions solar and battery, mirroring
-        automatic_config() as the source of truth. No device is excluded here either: discovery
-        and automatic_config() both register every serial, so there is no excluded-device case to
-        mirror.
+        automatic_config() as the source of truth. The only units left out are parallel slaves,
+        exactly as automatic_config() leaves them out (see inverter_list).
 
         Each record carries SUNSYNK_CAPABILITIES, the entities automatic_config() binds for that
         inverter (_discovery_entities) and its ratings under Predbat's setting names
         (_discovery_ratings). Together they rebuild the SunsynkCloud INVERTER_DEF row
         (coordinator.inverter_definition()), which tests/test_sunsynk_config.py proves.
 
-        Deliberately not reported: model, firmware and any station ID - none is held, and Sunsynk
-        has no station grouping at all.
+        A parallel group is one record, on its master, listing every member in serials; its slaves
+        get no record of their own, as automatic_config() registers none for them.
+
+        Deliberately not reported: model, firmware and any station ID - none is held. Sunsynk's
+        plant id is used only to pair a group's members.
 
         Returns None when no inverter has been discovered yet.
         """
@@ -1714,17 +2403,21 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             return None
 
         inverters = []
-        for sn in self.device_list:
+        counters = self._counters_every_device_reports()
+        for sn in self.inverter_list:
+            members = self._group_members(sn)
             inverters.append(
                 inverter_record(
                     "sunsynk:{}".format(sn),
+                    connection="cloud",
                     inverter_type="SunsynkCloud",
                     composition="direct",
+                    serials=members if len(members) > 1 else None,
                     functions=["solar", "battery"],
                     capabilities=dict(SUNSYNK_CAPABILITIES),
                     hardware_ids={"serial": sn},
                     ratings=self._discovery_ratings(sn),
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, counters),
                 )
             )
 
@@ -1795,6 +2488,11 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 continue
             if settings:
                 got_any = True
+            if sn not in self.inverter_list:
+                # A parallel slave takes its settings from its master and Predbat never writes
+                # to it, so its changes are the master's echoing through, not someone else's.
+                continue
+            if settings:
                 self.note_external_change(sn, previous, settings)
             # Track whether the inverter has caught up with the last write. Latency of a
             # few minutes is normal; persistent divergence is worth surfacing.
@@ -1814,12 +2512,30 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         to prevent. Mirrors deye.py's refresh_live.
         """
         got_any = False
+        polled = set()
         for sn in self.device_list:
             try:
                 if await self.fetch_device_data(sn):
                     got_any = True
+                    polled.add(sn)
             except Exception as error:
                 self.log(f"Warn: Sunsynk telemetry poll failed for {sn}: {error}")
+        # A parallel group's battery energy is integrated from its BMS power, from fresh readings only.
+        now = self.now_utc_exact
+        integrated = False
+        for master in self.parallel_groups():
+            power = self.group_values(master).get("battery_power")
+            if master in polled and power is not None:
+                self._integrate_group_battery(master, power, now)
+                integrated = True
+        if integrated:
+            await self.save_battery_energy()
+        # Each driven inverter's daily export is integrated from the site's CT (GH#6542).
+        if any([self._integrate_grid_ct(sn, polled, now) for sn in self.inverter_list if sn in polled]):
+            await self.save_grid_energy()
+        # Track each unit's highest BMS charge limit; it is saved with the ratings it feeds.
+        if any([self._note_bms_charge_limit(sn, now) for sn in polled]):
+            await self.save_ratings()
         if got_any:
             self.mark_refreshed("live")
         return got_any
@@ -1860,7 +2576,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         if self.tier_expired("live", SUNSYNK_TTL_LIVE):
             live_ok = await self.refresh_live()
 
-        for sn in self.device_list:
+        for sn in self.inverter_list:
             # Read the control entities EVERY tick, the first one included. Home Assistant
             # retains them across a Predbat restart, so on a restart they already hold the
             # live plan; seeding local_schedule from _empty_schedule() and publishing that
@@ -1885,7 +2601,11 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         # exactly the installs whose dump most needs to say what hardware was found. (Sunsynk's
         # automatic_config() does not raise - the early return is the reason.) refresh_discovery()
         # owns the compare/retry/guard loop and never raises.
+        # Growatt's order around the report: a newly incomplete energy total is skipped before the report that stops
+        # binding it, and a newly complete one taken out of the skips only after the report that binds it (_refresh_automatic_options())
+        self._refresh_automatic_options(before_report=True)
         self.refresh_discovery()
+        self._refresh_automatic_options()
 
         if first and not live_ok:
             # Startup has not really succeeded without telemetry: automatic_config() runs on
@@ -1897,7 +2617,25 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             return False
 
         if first and self.automatic:
-            await self.automatic_config()
+            # A slave's battery reading decides whether it is grouped or its own inverter, and
+            # automatic_config() runs once, so it waits for every slave - a bounded number of times.
+            unread = [sn for sn in self.device_list if self._unit_role(sn) == "S" and not any(field in self.device_values.get(sn, {}) for field in SUNSYNK_BMS_LINK_FIELDS)]
+            if unread and self._slave_startup_waits < SUNSYNK_SLAVE_STARTUP_RETRIES:
+                self._slave_startup_waits += 1
+                # Clear the live clock, or the retry would find the tier fresh and not poll the slave again.
+                self._tier_refreshed.pop("live", None)
+                self.log(f"Warn: Sunsynk is waiting for parallel slave {', '.join(unread)} to report its battery before configuring (attempt {self._slave_startup_waits} of {SUNSYNK_SLAVE_STARTUP_RETRIES})")
+                return False
+            if unread:
+                self.log(f"Warn: Sunsynk parallel slave {', '.join(unread)} has not reported its battery, so it is treated as sharing its master's; restart Predbat if it has a battery of its own")
+
+        # Asked every cycle past the start-up deferrals until this component has opted in to the discovery coordinator.
+        # No inverter Predbat can drive is an error (maintainer, 8 Dec 2026): the report is filed above, and returning
+        # False here keeps the component unhealthy and retried.
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
+            if not self.automatic_config_done and not self.inverter_list:
+                return False
         self.update_success_timestamp()
         return True
 
@@ -1922,6 +2660,10 @@ APPS_YAML_CREDENTIAL_KEYS = {
     "sunsynk_inverter_sn": "inverter_sn",
 }
 
+# What OAuthMixin needs to refresh an expired oauth token: the Supabase edge function's URL and
+# key, read from the environment, and the instance id, read from base.args["user_id"].
+APPS_YAML_OAUTH_REFRESH_KEYS = ("supabase_url", "supabase_key", "user_id")
+
 
 def load_apps_yaml_credentials(path):
     """Read Sunsynk credentials out of a real apps.yaml for the standalone CLI.
@@ -1932,8 +2674,9 @@ def load_apps_yaml_credentials(path):
     raises ValueError with the reason when the file cannot supply a usable account - the
     caller is a CLI, and a precise refusal beats a half-built client failing at login.
 
-    Only the keys in APPS_YAML_CREDENTIAL_KEYS are read, and none of their values are ever
-    printed: the CLI reports the serial and the region, never the token.
+    Only the keys in APPS_YAML_CREDENTIAL_KEYS are read, plus the oauth refresh settings in
+    APPS_YAML_OAUTH_REFRESH_KEYS (returned under "oauth_refresh"), and none of their values are
+    ever printed: the CLI reports the serial and the region, never the token.
     """
     try:
         with open(path, "r") as handle:
@@ -1954,12 +2697,30 @@ def load_apps_yaml_credentials(path):
     if credentials.get("token_expires_at") is not None:
         # yaml parses an ISO timestamp into a datetime; _parse_expiry wants the string back.
         credentials["token_expires_at"] = str(credentials["token_expires_at"])
+    refresh = {key: str(config[key]) for key in APPS_YAML_OAUTH_REFRESH_KEYS if config.get(key) not in (None, "")}
+    if refresh:
+        credentials["oauth_refresh"] = refresh
     if credentials.get("auth_method") == "oauth":
         if not credentials.get("key"):
             raise ValueError(f"{path} selects the oauth flow but carries no sunsynk_key token")
     elif not (credentials.get("username") and credentials.get("password")):
         raise ValueError(f"{path} has neither an oauth token nor a sunsynk_username/sunsynk_password pair")
     return credentials
+
+
+def apply_oauth_refresh_settings(mock_base, refresh):
+    """Put apps.yaml's oauth refresh settings where OAuthMixin reads them: the environment and base.args.
+
+    Without them the standalone CLI cannot refresh an expired token - the refresh is skipped with
+    "SUPABASE_URL or SUPABASE_KEY not set" and every API call then fails with HTTP 401.
+    """
+    refresh = refresh or {}
+    if refresh.get("supabase_url"):
+        os.environ["SUPABASE_URL"] = refresh["supabase_url"]
+    if refresh.get("supabase_key"):
+        os.environ["SUPABASE_KEY"] = refresh["supabase_key"]
+    if refresh.get("user_id"):
+        mock_base.args["user_id"] = refresh["user_id"]
 
 
 def _build_sunsynk(mock_base, args):  # pragma: no cover
@@ -1980,6 +2741,9 @@ def _build_sunsynk(mock_base, args):  # pragma: no cover
     # singled out without editing apps.yaml.
     if args.serial:
         credentials["inverter_sn"] = args.serial
+    apply_oauth_refresh_settings(mock_base, credentials.pop("oauth_refresh", None))
+    if credentials.get("auth_method") == "oauth" and not (os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY") and mock_base.args.get("user_id")):
+        print("Warning: the oauth token cannot be refreshed without supabase_url, supabase_key and user_id in apps.yaml - expect HTTP 401 once it expires")
     return SunsynkAPI(
         mock_base,
         username=credentials.pop("username", args.username),
@@ -1995,7 +2759,9 @@ def _build_sunsynk(mock_base, args):  # pragma: no cover
         # apply_settings/apply_schedule for a serial already in control_active, which
         # starts empty on every fresh CLI process - so the default path stays read-only.
         control_enable=True,
-        automatic=False,
+        # --automatic runs automatic_config() on the first cycle, as a live install does;
+        # MockBase.set_arg prints every setting it binds with the referenced entity's state.
+        automatic=bool(args.automatic),
     )
 
 
@@ -2176,8 +2942,13 @@ async def test_sunsynk_api(args):  # pragma: no cover
         return
 
     serials = client.device_list
+    driven = client.inverter_list
+    groups = client.parallel_groups()
     failures = []
-    print(f"Inverters: {serials}")
+    print(f"Polled: {serials}")
+    print(f"Inverters: {driven}")
+    for master, slaves in groups.items():
+        print(f"Parallel group: master {master}, slave(s) {slaves}")
     for sn in serials:
         print(f"\n--- {sn} detail ---")
         print(json.dumps(client.device_detail.get(sn, {}), indent=2, default=str))
@@ -2186,7 +2957,17 @@ async def test_sunsynk_api(args):  # pragma: no cover
         if args.dump_settings:
             print(f"\n--- {sn} settings ---")
             print(json.dumps(client.device_settings.get(sn, {}), indent=2, default=str))
-        print(f"\nDerived: capacity={client.battery_capacity(sn):.2f} kWh, rate_max={client.battery_rate_max(sn):.0f} W, floor={client.battery_reserve_min(sn)}%")
+        if sn not in driven:
+            # Never written to: a slave takes its settings from its master (GH#5594).
+            master = next((master for master, slaves in groups.items() if sn in slaves), None)
+            print(f"\n{sn} is a parallel slave of {master}: its flows are counted in the master's, and it is never written to")
+            continue
+        if sn in groups:
+            print(f"\n--- {sn} group telemetry (published) ---")
+            print(json.dumps({**client.group_values(sn), **client.group_energy(sn)}, indent=2, default=str))
+        print(
+            f"\nDerived: capacity={client.battery_capacity(sn):.2f} kWh, rate_max={client.battery_rate_max(sn):.0f} W, inverter_limit={client.inverter_limit(sn):.0f} W, export_limit={client.export_limit(sn):.0f} W, floor={client.battery_reserve_min(sn)}%"
+        )
         if args.write_test:
             # A deliberately harmless schedule: a self-use day at the inverter's own floor.
             schedule = {
@@ -2233,6 +3014,7 @@ def main():  # pragma: no cover
     parser.add_argument("--region", default="sunsynk", choices=sorted(SUNSYNK_REGIONS), help="API region")
     parser.add_argument("--auth-method", default="password", choices=["password", "password_legacy"], help="Login flow: RSA-encrypted (default) or the pre-2025 plaintext one")
     parser.add_argument("--serial", default=None, help="Restrict to one inverter serial")
+    parser.add_argument("--automatic", action="store_true", help="Run automatic_config() on the first cycle and print the Predbat settings it binds (writes nothing to the inverter)")
     parser.add_argument("--dump-settings", action="store_true", help="Print the full settings object")
     parser.add_argument("--write-test", action="store_true", help="Build a harmless self-use payload and offer to send it")
     parser.add_argument("--tou-test", action="store_true", help="Write a padded TOU programme to the inverter, verify the read-back, then restore the original (asks first)")

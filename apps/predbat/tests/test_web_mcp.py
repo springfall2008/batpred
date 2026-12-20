@@ -23,8 +23,11 @@ from datetime import datetime, timedelta
 
 import agent_tools
 import web
+from aiohttp import web as aiohttp_web
+from aiohttp.test_utils import make_mocked_request
 from web import WebInterface
 from web_mcp import (
+    PredbatMCPServer,
     MCPServerWrapper,
     LOG_FILTER_TYPES,
     MCP_LOG_DEFAULT_LINES,
@@ -51,6 +54,22 @@ class FakeRequest:
     def __init__(self, query=None):
         """Store the query string a handler will read."""
         self.query = query or {}
+
+
+class JsonRpcRequest:
+    """A request stand-in exposing what the MCP JSON-RPC handler reads: a method and a body, or a parse failure."""
+
+    def __init__(self, body=None, method="POST", parse_error=None):
+        """Store the body, method and parse error a handler will meet."""
+        self.body = body
+        self.method = method
+        self.parse_error = parse_error
+
+    async def json(self):
+        """Return the body, or raise the parse error it was given."""
+        if self.parse_error is not None:
+            raise self.parse_error
+        return self.body
 
 
 def _stamp(minutes_ago):
@@ -1019,6 +1038,117 @@ def test_web_api_log_unchanged(my_predbat):
     return failed
 
 
+def test_mcp_oauth_routes(my_predbat):
+    """The OAuth route table answers the RFC 9728 /mcp-scoped metadata probe and the CORS
+    preflight requests on the token/register endpoints, rather than letting them fall through to the
+    404 default route and failing claude.ai's handshake (#3807).
+    """
+    failed = False
+    print("**** Testing MCP OAuth route table ****")
+
+    server = PredbatMCPServer.__new__(PredbatMCPServer)
+    server.log = my_predbat.log
+    app = aiohttp_web.Application()
+    server.add_routes(app)
+
+    def resolve(method, path):
+        """Return the handler the router picks for method and path."""
+        request = make_mocked_request(method, path, headers={"Host": "predbat.example:8199"}, app=app)
+        return asyncio.run(app.router.resolve(request)).handler, request
+
+    expected = [
+        ("GET", "/.well-known/oauth-protected-resource/mcp", server.oauth_protected_resource_metadata),
+        ("OPTIONS", "/.well-known/oauth-protected-resource/mcp", server.handle_options),
+        ("GET", "/.well-known/oauth-protected-resource", server.oauth_protected_resource_metadata),
+        ("GET", "/.well-known/oauth-authorization-server/mcp", server.oauth_metadata_mcp),
+        ("OPTIONS", "/oauth/token", server.handle_options),
+        ("OPTIONS", "/token", server.handle_options),
+        ("OPTIONS", "/oauth/register", server.handle_options),
+        ("OPTIONS", "/register", server.handle_options),
+        ("POST", "/oauth/token", server.oauth_token),
+        ("POST", "/oauth/register", server.oauth_register),
+        ("POST", "/mcp", server.html_mcp_post),
+        ("GET", "/no-such-path", server.default_route),
+    ]
+    for method, path, handler in expected:
+        got, _ = resolve(method, path)
+        if got != handler:
+            print("  ERROR: {} {} routed to {}, expected {}".format(method, path, getattr(got, "__name__", got), handler.__name__))
+            failed = True
+
+    print("Test: the /mcp-scoped metadata probe returns the protected resource metadata")
+    handler, request = resolve("GET", "/.well-known/oauth-protected-resource/mcp")
+    if handler == server.oauth_protected_resource_metadata:
+        response = asyncio.run(handler(request))
+        data = json.loads(response.text)
+        if response.status != 200 or data.get("authorization_servers") != ["http://predbat.example:8199"]:
+            print("  ERROR: unexpected metadata response {} {}".format(response.status, data))
+            failed = True
+
+    print("Test: the token endpoint preflight carries CORS headers")
+    handler, request = resolve("OPTIONS", "/oauth/token")
+    response = asyncio.run(handler(request))
+    if response.status != 200 or response.headers.get("Access-Control-Allow-Origin") != "*" or "POST" not in response.headers.get("Access-Control-Allow-Methods", ""):
+        print("  ERROR: token preflight returned {} with headers {}".format(response.status, dict(response.headers)))
+        failed = True
+
+    return failed
+
+
+def test_mcp_wrapper_jsonrpc_routing(my_predbat):
+    """The wrapper routes JSON-RPC methods per the MCP protocol, and answers malformed requests with JSON-RPC errors instead of raising."""
+    failed = False
+    print("**** Testing MCP wrapper JSON-RPC routing ****")
+    wrapper = MCPServerWrapper(my_predbat, log_func=my_predbat.log)
+
+    async def route(body, method="POST", parse_error=None):
+        """Send one JSON-RPC body through handle_request and return the response."""
+        return await wrapper.handle_request(JsonRpcRequest(body=body, method=method, parse_error=parse_error))
+
+    print("Test: initialize answers with the server's identity")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+    if result.get("result", {}).get("protocolVersion") != "2024-11-05" or result.get("id") != 1:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: tools/list answers with the tool catalogue")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+    if not isinstance(result.get("result", {}).get("tools"), list):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: notifications/initialized answers with an empty success")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": None, "method": "notifications/initialized"}))
+    if result != {"jsonrpc": "2.0", "id": None, "result": {}}:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: an unknown method gets method not found")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 3, "method": "bogus/method"}))
+    if result.get("error", {}).get("code") != -32601 or "bogus/method" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a non-POST request is refused")
+    result = asyncio.run(route({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, method="GET"))
+    if result.get("error", {}).get("code") != -32600 or "GET not supported" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a body that is not a JSON object gets an internal error, not a crash")
+    result = asyncio.run(route([1, 2]))
+    if result.get("error", {}).get("code") != -32603:
+        print("  ERROR: {}".format(result))
+        failed = True
+
+    print("Test: a body that fails to parse gets a parse error")
+    result = asyncio.run(route(None, parse_error=ValueError("not json at all")))
+    if result.get("error", {}).get("code") != -32700 or "Parse error" not in result.get("error", {}).get("message", ""):
+        print("  ERROR: {}".format(result))
+        failed = True
+    return failed
+
+
 def run_web_mcp_tests(my_predbat):
     """Run every MCP log/apps.yaml test, returning True if any of them failed."""
     failed = False
@@ -1041,6 +1171,8 @@ def run_web_mcp_tests(my_predbat):
     failed |= test_log_encoding(my_predbat)
     failed |= test_mcp_tools_list(my_predbat)
     failed |= test_web_api_log_unchanged(my_predbat)
+    failed |= test_mcp_oauth_routes(my_predbat)
+    failed |= test_mcp_wrapper_jsonrpc_routing(my_predbat)
     return failed
 
 
@@ -1219,7 +1351,7 @@ def _fat_log(now):
     stamp = now.replace(microsecond=0)
     lines = [
         "{}: Info: short line before".format(stamp - timedelta(minutes=3)),
-        "{}: OctopusAPI: Fetched saving sessions data from GraphQL API: {}".format(stamp - timedelta(minutes=2), "x" * 20000),
+        "{}: OctopusAPI: GraphQL response for get-saving-sessions (status 200): {}".format(stamp - timedelta(minutes=2), "x" * 20000),
         "{}: Info: short line after".format(stamp - timedelta(minutes=1)),
     ]
     return "\n".join(lines) + "\n"

@@ -16,6 +16,7 @@ published car plan or an Octopus Intelligent dispatch. Those come only from the 
 or from Octopus. A slot added from car_charging_now drove binary_sensor.predbat_car_charging_slot,
 which an automation uses to start the charger, so the charge kept itself going into peak rates.
 """
+
 import copy
 
 from const import CAR_CHARGING_LIMIT_UNCAPPED, PREDICT_STEP
@@ -66,6 +67,7 @@ STATE_FIELDS = (
     "car_charging_battery_size",
 )
 IOG_SENSOR = "binary_sensor.octopus_intelligent_slot_test"
+SAVED_ARGS = ("car_charging_now", "octopus_intelligent_slot", "car_charging_now_response")
 
 
 def _check(name, condition, detail=""):
@@ -326,7 +328,8 @@ def _power(my_predbat, state, unit="kW"):
 def _run_power(my_predbat):
     """
     car_charging_now can be a charging power sensor (some chargers, e.g. Wallbox, have no "charging"
-    sensor): a number is a power, converted to watts from its unit, and 200W or more is charging.
+    sensor): a number is a power, converted to watts from its unit, and 500W or more is charging - above a
+    charger's standby draw (a GivEnergy charger reads 270W while suspended), below the smallest charge.
     """
     failed = False
     print("Test 19: the car_charging_now parser")
@@ -337,8 +340,9 @@ def _run_power(my_predbat):
         ("on", True),
         ("off", False),
         ("Charging", False),
-        (250.0, True),
-        (150.0, False),
+        (500.0, True),
+        (499.0, False),
+        ("270", False),
         ("7200", True),
         ("0", False),
         (None, None),
@@ -361,10 +365,10 @@ def _run_power(my_predbat):
     failed |= _check("t20 live 100W is not charging", my_predbat.car_charging_now_reading(0) is False, "")
 
     print("Test 21: a power sensor with no unit is taken as watts")
-    _power(my_predbat, "250", unit=None)
-    failed |= _check("t21 250W", my_predbat.car_charging_now_reading(0) is True, "")
-    _power(my_predbat, "150", unit=None)
-    failed |= _check("t21 150W", my_predbat.car_charging_now_reading(0) is False, "")
+    _power(my_predbat, "600", unit=None)
+    failed |= _check("t21 600W", my_predbat.car_charging_now_reading(0) is True, "")
+    _power(my_predbat, "450", unit=None)
+    failed |= _check("t21 450W", my_predbat.car_charging_now_reading(0) is False, "")
 
     print("Test 22: the poll replans when the power crosses the threshold, not when it just moves")
     _car(my_predbat, True)
@@ -377,23 +381,49 @@ def _run_power(my_predbat):
     return failed
 
 
+def _run_default_response(my_predbat):
+    """
+    With car_charging_now_response unset, a charger status sensor reading "Charging" (e.g. a Zappi's
+    plug_status) counts as charging. It did not before (GH#5335), so the Octopus Intelligent check
+    cancelled the car's dispatch while it charged and the house battery lost the dispatch rate.
+    """
+    failed = False
+    print("Test 23: the default car_charging_now_response accepts a charger's Charging status")
+    _car(my_predbat, False)
+    my_predbat.args.pop("car_charging_now_response", None)
+    for state, expected in (("Charging", True), ("EV Connected", False), ("on", True), ("off", False)):
+        _sensor(my_predbat, state)
+        my_predbat.get_car_charging_planned()
+        failed |= _check("t23 cycle {!r}".format(state), my_predbat.car_charging_now == [expected], "now {}".format(my_predbat.car_charging_now))
+        failed |= _check("t23 live {!r}".format(state), my_predbat.car_charging_now_reading(0) is expected, "")
+
+    print("Test 24: a car_charging_now_response set in apps.yaml replaces the default rather than adding to it")
+    my_predbat.args["car_charging_now_response"] = ["yes", "on", "true"]
+    _sensor(my_predbat, "Charging")
+    my_predbat.get_car_charging_planned()
+    failed |= _check("t24 Charging not in the set list", my_predbat.car_charging_now == [False], "now {}".format(my_predbat.car_charging_now))
+    _sensor(my_predbat, None)
+    return failed
+
+
 def test_car_charging_now(my_predbat):
     """
     car_charging_now holds the battery and feeds the model, but never adds a car slot.
     """
     print("*** Running test: car_charging_now")
     saved_state = {field: copy.deepcopy(getattr(my_predbat, field, None)) for field in STATE_FIELDS}
-    saved_args = {key: copy.deepcopy(my_predbat.args[key]) for key in ("car_charging_now", "octopus_intelligent_slot") if key in my_predbat.args}
+    saved_args = {key: copy.deepcopy(my_predbat.args[key]) for key in SAVED_ARGS if key in my_predbat.args}
     try:
         failed = _run_plan(my_predbat)
         failed |= _run_poll(my_predbat)
         failed |= _run_dynamic(my_predbat)
         failed |= _run_iog(my_predbat)
         failed |= _run_power(my_predbat)
+        failed |= _run_default_response(my_predbat)
     finally:
         for field, value in saved_state.items():
             setattr(my_predbat, field, value)
-        for key in ("car_charging_now", "octopus_intelligent_slot"):
+        for key in SAVED_ARGS:
             if key in saved_args:
                 my_predbat.args[key] = saved_args[key]
             else:

@@ -19,11 +19,13 @@ Assistant entity writes with polling validation.
 
 import math
 import os
+import re
 import time
 import pytz
 from datetime import datetime, timedelta
 from config import INVERTER_DEF, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
 from const import (
+    GE_CLOUD_STATUS_POLL_MINUTES,
     MINUTE_WATT,
     TIME_FORMAT,
     TIME_FORMAT_OCTOPUS,
@@ -31,6 +33,8 @@ from const import (
     INVERTER_TEST,
     TIME_FORMAT_SECONDS,
     INVERTER_MAX_RETRY,
+    INVERTER_WRITE_BACKOFF_FAILURES,
+    INVERTER_WRITE_DEGRADED_INTERVAL,
     EXPORT_MODE_TARGET,
     EXPORT_MODE_IDLE,
     FULL_EXPORT_POWER,
@@ -39,13 +43,26 @@ from const import (
     INVERTER_CLOCK_SKEW_RESTART_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES,
+    BATTERY_SIZE_ESTIMATE_MAX_KWH,
+    BATTERY_SIZE_RETRY_MINUTES,
     INVERTER_LIMIT_DEFAULT_W,
     EXPORT_LIMIT_DEFAULT_W,
 )
+from battery_curve import BatteryCurve
 from control_ledger import generation_from_state, OWNED, UNOWNED
-from utils import calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, dp4, is_entity_id, time_string_to_stamp, minute_data, minute_data_state, window2minutes, pack_export_limit
+from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware
 
 TIME_FORMAT_HMS = "%H:%M:%S"
+
+# Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
+# inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
+READING_INTERVAL_COMPONENT = {"GEC": "gecloud", "GEE": "gecloud"}
+
+# What a missing energy_control_switch stops Predbat enforcing on a Solis, for write_solis_energy_control() to warn about (#5857)
+SOLIS_MISSING_SWITCH_WARN_MINUTES = 60
+SOLIS_MISSING_SWITCH_CHARGE = "Predbat cannot make sure the inverter allows grid charging"
+SOLIS_MISSING_SWITCH_DISCHARGE = "Predbat cannot set timed discharge, so a forced export or an export hold cannot be enforced"
+SOLIS_MISSING_SWITCH_HOLD = "a freeze or hold cannot be enforced: outside a Battery Reserve mode the battery keeps discharging, and where Predbat raises the reserve with grid charging allowed the inverter imports from the grid to reach it"
 
 # Sentinel for "this side has committed nothing yet", distinct from any real commit key a caller
 # might use - including None, which adjust_charge_window() can legitimately produce for an unset
@@ -53,7 +70,27 @@ TIME_FORMAT_HMS = "%H:%M:%S"
 _NOT_COMMITTED = object()
 
 
-class Inverter:
+def within_fuzzy(value, target, fuzzy, fuzzy_below=None):
+    """
+    Whether a numeric read counts as target: within fuzzy either side, or within fuzzy_below when it is
+    short of target and fuzzy_below is given - for a value the device rounds down (#5324).
+    """
+    if fuzzy_below is not None and value < target:
+        return target - value <= fuzzy_below
+    return abs(value - target) <= fuzzy
+
+
+def calibration_reported(value):
+    """
+    True when a battery_calibration reading means a calibration cycle is running.
+
+    Shared by refresh_config(), which caches the result per plan cycle, and the control-failure
+    monitor's 60s poll, which must see a calibration that starts between plan runs.
+    """
+    return value in ("on", "On", "true", "True", True)
+
+
+class Inverter(BatteryCurve):
     """Unified inverter control abstraction for multiple brands.
 
     Provides a common interface for controlling GivEnergy, Fox ESS, Solis,
@@ -62,14 +99,20 @@ class Inverter:
     REST API and Home Assistant entity writes with polling validation.
     """
 
+    # Write retry policy, set per type from INVERTER_DEF by refresh_config(). Declared here too so an
+    # Inverter built without __init__ (the test stubs) gets the default policy: INVERTER_MAX_RETRY
+    # attempts per write and no per-control backoff. Only GWMQTT sets anything else.
+    inv_write_max_retry = INVERTER_MAX_RETRY
+    inv_write_backoff = False
+
     def self_test(self, minutes_now):
         self.base.log("======= INVERTER CONTROL SELF TEST START ========")
         self.adjust_battery_target(99, False)
         self.adjust_battery_target(100, False)
         self.adjust_charge_rate(215)
-        self.adjust_charge_rate(self.battery_rate_max_charge)
+        self.adjust_charge_rate(self.battery_rate_max_charge * MINUTE_WATT)
         self.adjust_discharge_rate(220)
-        self.adjust_discharge_rate(self.battery_rate_max_discharge)
+        self.adjust_discharge_rate(self.battery_rate_max_discharge * MINUTE_WATT)
         self.adjust_reserve(100)
         self.adjust_reserve(6)
         self.adjust_reserve(4)
@@ -122,61 +165,18 @@ class Inverter:
         component can be active at once, so naming whichever happened to be checked first sends
         the user to look at credentials for hardware they may not even own. Falls back to the
         active component names when the type has no display name.
-
-        An unset type is not a statement about the hardware. With inverter_type absent from
-        apps.yaml the type is "GE" only because nothing said otherwise, so naming GivEnergy told
-        the Solis owner in #4990 to go and check credentials for hardware they do not own. The
-        active components are the better answer there, and INVERTER_DEF is consulted only if there
-        are none - a defaulted type with no component is a bare apps.yaml setup, where "GivEnergy"
-        at least matches the behaviour Predbat is actually using.
-
-        Whether the type is unset is re-derived at message time rather than taken from a
-        constructor snapshot: a component's automatic_config() writes inverter_type into
-        base.args once discovery succeeds, and Inverter objects outlive that, so a startup-time
-        flag goes stale in both directions (#4990).
         """
         components = getattr(self.base, "components", None)
         names = components.inverter_source_names() if components else []
-        if self.inverter_type_is_assumed() and names:
-            return ", ".join(names)
         name = INVERTER_DEF.get(self.inverter_type, {}).get("name", None)
         if name:
             return name
         return ", ".join(names) if names else self.inverter_type
 
-    def inverter_type_is_assumed(self):
-        """Whether inverter_type is currently unset, so GE is Predbat's assumption not a choice.
-
-        Deliberately re-derived from base.args every time rather than remembered from Inverter
-        construction: components write inverter_type into base.args after discovery (each one's
-        automatic_config()), while Inverter objects persist across cycles, so a snapshot taken at
-        construction would keep asserting "no inverter_type is set" long after Solis had been
-        discovered and configured (#4990).
-        """
-        return "inverter_type" not in self.base.args
-
-    def inverter_type_assumed_name(self):
-        """Display name of the assumed inverter type, for user-facing messages."""
-        return INVERTER_DEF.get(self.inverter_type, {}).get("name", None) or self.inverter_type
-
     def inverter_source_hint(self):
         """
-        What the user should go and check when a configured source returns no data.
-
-        Normally that is the named source's credentials. When inverter_type was never set there is
-        no credential Predbat can point at with any confidence, so it says so and lists the
-        inverter components that ARE configured together with whether each is in error - on #4990
-        a SolisCloud comms failure surfaced as "check the GivEnergy credentials", naming neither
-        the real component nor the real fault. The assumed type is named from INVERTER_DEF rather
-        than hardcoded, so the wording follows whatever the default actually is.
+        What the user should go and check when a configured source returns no data: the named source's credentials.
         """
-        components = getattr(self.base, "components", None)
-        status = components.inverter_source_status() if components else []
-        if self.inverter_type_is_assumed() and status:
-            listed = "; ".join(status)
-            return "no inverter_type is set in apps.yaml so {} ({}) is assumed - configured inverter components: {} - set inverter_type to match your inverter, and check any component reported above as in error".format(
-                self.inverter_type_assumed_name(), self.inverter_type, listed
-            )
         return "check the {} credentials and that the account still has this inverter attached".format(self.inverter_source_name())
 
     def _poll_after_write(self, entity_id, matched, refresh=True, required_unit=None):
@@ -296,7 +296,17 @@ class Inverter:
         Create a missing inverter argument which will be assigned to a dummy entity
         """
         if (arg not in self.base.args) or (not isinstance(self.base.args[arg], list)):
-            self.base.args[arg] = [default, default, default, default]
+            # Padded with None rather than the default, for the same reason as the short-list branch
+            # below: the caller overwrites [self.id] with its dummy entity straight afterwards, so a
+            # bare default left in another inverter's slot reads back as "configured" there too - and
+            # rate_controls() then takes a sibling's default number for a bound entity (#5359)
+            single_value = self.base.args.get(arg)
+            self.base.args[arg] = [default if i == self.id else None for i in range(4)]
+            if self.id > 0 and single_value is not None:
+                # A single apps.yaml value is inverter 0's (see user_configured_entity()), so another
+                # inverter making its dummy must not throw it away - inverter 0 would lose its own
+                # entity and read and write the default in its place
+                self.base.args[arg][0] = single_value
         elif len(self.base.args[arg]) <= self.id:
             # A list that stops short of this inverter is just as missing for it as no list at all,
             # and every caller assigns into [self.id] straight afterwards - so a short one raised
@@ -310,6 +320,49 @@ class Inverter:
             # key is genuinely unconfigured. A bare value there reads back as an entity id and is
             # then looked up as one.
             self.base.args[arg] = self.base.args[arg] + [None] * (self.id + 1 - len(self.base.args[arg]))
+
+    def user_configured_entity(self, arg):
+        """
+        The entity id the user gave this inverter for arg in apps.yaml, or None.
+
+        "Set in apps.yaml" is judged from args_from_apps_yaml, the snapshot taken before Predbat's
+        own defaulting touches args: apps.yaml must name an entity (or a re: pattern) for this
+        inverter. The entity itself is read from the live args, which by now has any re: pattern
+        resolved, and is never Predbat's own dummy for this slot - so a dummy written on an earlier
+        refresh never counts, even behind a pattern that matched nothing. A bare placeholder such as
+        '00:00:00', an unmatched pattern, or a malformed value gives None.
+        """
+        raw = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg)
+        if isinstance(raw, list):
+            # Per inverter: a list naming inverter 0 only says nothing about inverter 1, whose live
+            # slot may by now hold the dummy an earlier refresh wrote there
+            raw = raw[self.id] if self.id < len(raw) else None
+        elif self.id > 0:
+            # A single value is inverter 0's, which create_missing_arg() keeps in slot 0
+            raw = None
+        # Judged on what apps.yaml itself says, not just that it said something: a placeholder such as
+        # Sofar's '00:00:00' is set, but the live slot holds Predbat's own dummy from the first cycle on
+        if not (isinstance(raw, str) and (is_entity_id(raw) or raw.startswith("re:"))):
+            return None
+        value = self.base.args.get(arg)
+        if isinstance(value, list):
+            value = value[self.id] if self.id < len(value) else None
+        if not is_entity_id(value) or value.startswith("re:"):
+            return None
+        # A re: pattern that matched nothing leaves the slot empty, so from the second cycle on it holds
+        # the dummy Predbat wrote there - under whichever inverter type was current at the time
+        if self._is_predbat_dummy(value, arg):
+            return None
+        return value
+
+    def _is_predbat_dummy(self, entity_id, arg=None):
+        """True when entity_id is this inverter's create_entity() dummy, sensor.<prefix>_<type>_<id>_<arg>.
+
+        The type is left open: a dummy keeps the name of whichever inverter type was current when it
+        was written. With no arg, a dummy for any setting matches.
+        """
+        name = re.escape(arg) if arg else ".+"
+        return bool(re.fullmatch(r"sensor\.{}_.+_{}_{}".format(re.escape(self.base.prefix), self.id, name), entity_id))
 
     def __init__(self, base, id=0, quiet=False):
         """
@@ -333,6 +386,13 @@ class Inverter:
         # used to be reseeded every cycle because the object itself was rebuilt every cycle).
         self.count_register_writes = 0
         self.created_attributes = {}
+        # Set once an invalid battery_scaling read has been warned about, so a source that keeps
+        # reading invalid warns once rather than every cycle (#5368); cleared by a valid read.
+        self.battery_scaling_invalid_warned = False
+        # Set once battery_min_soc naming a reserve entity has been warned about (#4013); cleared when it no longer does
+        self.battery_min_soc_is_reserve_warned = False
+        # What a missing energy_control_switch stops Predbat enforcing -> when it was last warned about (#5857)
+        self.solis_energy_control_missing_warned = {}
         # Commit-once state, keyed by scope - see commit_needed(). Each entry is the last state that
         # scope actually committed to this inverter; a scope absent from the dict has committed
         # nothing yet in this run, so its next call commits once. commit_pending marks a scope whose
@@ -348,6 +408,14 @@ class Inverter:
         # the new value back afterwards. Callers take the difference across their own writes to
         # learn whether something outside Predbat had changed what they manage - see commit_needed().
         self.registers_moved = 0
+        # Per-control write backoff state, keyed by entity_id - see _write_attempts().
+        self.write_backoff = {}
+        # The last eco toggle problem adjust_inverter_mode() warned about, so it is said once rather than every
+        # cycle (#4909). Set here, not in refresh_config(), which runs every cycle and would reset it each time.
+        self.eco_toggle_warned = None
+        # The last charge and discharge rate set, in W, keyed "charge"/"discharge", for an inverter with
+        # no rate entity of its own - see rate_without_entity().
+        self.rate_last_set = {}
 
         self._init_attribute_defaults()
 
@@ -376,6 +444,8 @@ class Inverter:
         # them their standing defaults unconditionally before anything can read them, so a seed
         # would be dead code duplicating the same two constants (#5126 review).
         self.inverter_time = None
+        # Kept across refreshes so a GE Cloud component that is briefly not running (a restart) does not reset it
+        self.inv_reading_interval_s = None
         self.reserve_percent = None
         self.reserve_percent_current = None
         self.battery_scaling = None
@@ -408,6 +478,27 @@ class Inverter:
         # second source of truth for it - this seed is only "not read yet", and set_current_from_power()
         # checks for that explicitly rather than silently dividing by a placeholder.
         self.battery_power = 0
+        self.battery_power_valid = False  # True only when update_status() actually read battery_power
+        # Whether update_status() read the charge/discharge rate back as exactly 0, before the prediction
+        # minimum and scaling are applied to charge_rate_now/discharge_rate_now - a balancing hold has to
+        # read back as one, or the next pass releases it.
+        self.charge_rate_is_zero = False
+        self.discharge_rate_is_zero = False
+        # The rate balancing has seen this inverter really deliver when it fell short of its configured
+        # rate, as [watts, seen_at epoch seconds], or None. Learned and aged by utils.learn_rate_ceilings().
+        self.balance_ceiling_charge = None
+        self.balance_ceiling_discharge = None
+        # The rates execute_plan() last wrote, in W, which the control-failure monitor judges against;
+        # None until written (and in Monitor mode, where nothing is)
+        self.requested_charge_w = None
+        self.requested_discharge_w = None
+        # Whether execute_plan() held this inverter at its reserve with a zero discharge rate last cycle (reserve_via_discharge_rate)
+        self.reserve_hold_active = False
+        # Directions ("charge", "discharge") mimic_target_soc is holding at 0 A on the timed current, which
+        # set_current_from_power() then writes as 0 A for every caller (#5972). See hold_current_at_zero()
+        self.current_holds = set()
+        # The holds this execute_plan() cycle's mimic_target_soc renewed; any other is released at the end of the loop
+        self.current_holds_renewed = set()
         self.battery_voltage = None
         self.pv_power = 0
         self.load_power = 0
@@ -440,25 +531,36 @@ class Inverter:
             # read as valid, rather than inventing one; only fall back to 1.0 if nothing valid has
             # ever been read for this inverter.
             last_known = self.base.get_arg("battery_scaling_last_known", default=1.0, index=self.id)
-            self.log("Warn: Inverter {} battery_scaling read as {} which is not a valid scaling factor, retaining last known value {} for this cycle".format(self.id, self.battery_scaling, last_known))
+            level = "Info" if self.battery_scaling_invalid_warned else "Warn"
+            self.battery_scaling_invalid_warned = True
+            self.log("{}: Inverter {} battery_scaling read as {} which is not a valid scaling factor, retaining last known value {} for this cycle".format(level, self.id, self.battery_scaling, last_known))
             self.battery_scaling = last_known
         else:
+            self.battery_scaling_invalid_warned = False
             self.base.set_arg("battery_scaling_last_known", self.battery_scaling, index=self.id)
         self.battery_scaling_config = self.battery_scaling
 
-        self.inverter_type = self.base.get_arg("inverter_type", "GE", indirect=False, index=self.id)
-        # An assumed type is not a chosen one. The user-facing "source returned no data" warnings
-        # must not name it as though the user had picked it (#4990); those messages re-derive the
-        # fact at message time (inverter_type_is_assumed) because discovery can set the type later.
-        if self.inverter_type_is_assumed():
-            self.log(
-                "Warn: Inverter {}: inverter_type is not set in apps.yaml, assuming {} ({}) - if this is not correct, set inverter_type to match your inverter, see the documentation".format(self.id, self.inverter_type_assumed_name(), self.inverter_type)
-            )
+        self.inverter_type = self.base.get_arg("inverter_type", None, indirect=False, index=self.id)
+        # There is no assumed type: a GE default overrode a custom setup's entities (#4822) and sent a
+        # Solis owner to check GivEnergy credentials (#4990). While an inverter component is active it
+        # may still write the type once discovery succeeds, so that case says it is waiting - but the
+        # component may have automatic configuration turned off, so it also says how to set the type.
+        if not self.inverter_type:
+            if self.inverter_source_active():
+                names = ", ".join(self.base.components.inverter_source_names())
+                message = "Inverter {}: inverter_type is not set yet - waiting for {} to configure this inverter - or set inverter_type in apps.yaml to match your inverter".format(self.id, names)
+            else:
+                message = "Inverter {}: inverter_type is not set in apps.yaml - set inverter_type to match your inverter, see the documentation".format(self.id)
+            self.base.log("Error: " + message)
+            self.base.record_status("Error: " + message, had_errors=True)
+            raise ValueError(message)
 
         # Read user defined inverter type
         if "inverter" in self.base.args:
             if self.inverter_type not in INVERTER_DEF:
                 INVERTER_DEF[self.inverter_type] = INVERTER_DEF["GE"].copy()
+                # GivEnergy's rate quantisation is a fact about its hardware, not a default for other inverters
+                INVERTER_DEF[self.inverter_type].pop("rate_step_percent_of_capacity", None)
 
             inverter_def = self.base.args["inverter"]
             if isinstance(inverter_def, list):
@@ -479,8 +581,24 @@ class Inverter:
             self.log("Note: Inverter {}: Using inverter type {} - not all features are available on all Inverter types".format(self.id, self.inverter_type))
 
         # Load inverter brand definitions
-        self.reserve_max = self.base.get_arg("inverter_reserve_max", 100)
+        # One value for every inverter (as documented) or a per-inverter list (#5369, single_value_ok)
+        self.reserve_max = self.base.get_arg("inverter_reserve_max", 100, index=self.id)
         self.inv_has_mqtt_api = INVERTER_DEF[self.inverter_type]["has_mqtt_api"]
+        # How often a new reading arrives when that is slower than the 1-minute fetch, else None: a GE Cloud inverter is
+        # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
+        # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
+        # (the component rounds some values that args would accept, and reads the setting only when it starts). While the
+        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
+        reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
+        if reading_component:
+            components = getattr(self.base, "components", None)
+            component = components.get_component(reading_component) if components else None
+            if component:
+                self.inv_reading_interval_s = component.status_poll_seconds
+            elif not self.inv_reading_interval_s:
+                self.inv_reading_interval_s = GE_CLOUD_STATUS_POLL_MINUTES * 60
+        else:
+            self.inv_reading_interval_s = None
         self.inv_mqtt_topic = self.base.get_arg("mqtt_topic", "Sofar2mqtt")
         self.inv_output_charge_control = INVERTER_DEF[self.inverter_type]["output_charge_control"]
         self.inv_charge_control_immediate = INVERTER_DEF[self.inverter_type]["charge_control_immediate"]
@@ -490,6 +608,19 @@ class Inverter:
         self.inv_has_target_soc = INVERTER_DEF[self.inverter_type]["has_target_soc"]
         self.inv_has_reserve_soc = INVERTER_DEF[self.inverter_type]["has_reserve_soc"]
         self.inv_has_timed_pause = INVERTER_DEF[self.inverter_type]["has_timed_pause"]
+        # True when a reserve above the SoC makes the battery charge from the grid to reach it, so a
+        # hold on reserve must not lead the SoC. Defaults False so an inverter type has to opt in.
+        self.inv_reserve_above_soc_charges_from_grid = INVERTER_DEF[self.inverter_type].get("reserve_above_soc_charges_from_grid", False)
+        # True when no reserve between 80 and 100 is honoured (a Powerwall, GH#6046), so above 80% a hold that must not
+        # discharge at all can only ask for 100. Defaults False so an inverter type has to opt in.
+        self.inv_reserve_full_only_above_80 = INVERTER_DEF[self.inverter_type].get("reserve_full_only_above_80", False)
+        # Shortest export window the device can act on (a Powerwall needs 10 minutes, GH#6434). Defaults to the
+        # optimiser's own 5 minute step so an inverter type has to opt in.
+        self.inv_min_export_minutes = int(INVERTER_DEF[self.inverter_type].get("min_export_minutes", 5))
+        # True when an inverter with no reserve register can hold the reserve with a zero discharge rate, which
+        # stops discharge but still lets PV charge the battery (Sigenergy, #5358). Defaults False so an inverter
+        # type has to opt in.
+        self.inv_reserve_via_discharge_rate = INVERTER_DEF[self.inverter_type].get("reserve_via_discharge_rate", False)
         self.inv_charge_time_format = INVERTER_DEF[self.inverter_type]["charge_time_format"]
         self.inv_charge_time_entity_is_option = INVERTER_DEF[self.inverter_type]["charge_time_entity_is_option"]
         self.inv_clock_time_format = INVERTER_DEF[self.inverter_type]["clock_time_format"]
@@ -505,11 +636,42 @@ class Inverter:
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]
         self.inv_write_and_poll_sleep = INVERTER_DEF[self.inverter_type]["write_and_poll_sleep"]
+        # Only take effect when a row sets them explicitly - currently only GWMQTT does
+        self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
+        self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
         self.inv_has_idle_time = INVERTER_DEF[self.inverter_type]["has_idle_time"]
         self.inv_can_span_midnight = INVERTER_DEF[self.inverter_type]["can_span_midnight"]
+        # A device can restrict its own profile via a can_span_midnight attribute on its charge
+        # start time entity, e.g. a same-day EMS behind a Hub whose other inverters can span
+        # midnight. It may only restrict: an attribute never loosens a profile that cannot span.
+        time_entity = self.base.get_arg("charge_start_time", indirect=False, index=self.id)
+        # Some templates give a fixed time rather than an entity, which has no attributes to read
+        if is_entity_id(time_entity) and self.base.get_state_wrapper(time_entity, attribute="can_span_midnight") is False:
+            self.inv_can_span_midnight = False
         self.inv_charge_discharge_with_rate = INVERTER_DEF[self.inverter_type].get("charge_discharge_with_rate", False)
         self.inv_target_soc_used_for_discharge = INVERTER_DEF[self.inverter_type].get("target_soc_used_for_discharge", True)
         self.inv_has_solis_energy_control = INVERTER_DEF[self.inverter_type].get("has_solis_energy_control", False)
+        # The charge_rate entity can carry the step itself, for a type that covers more than one brand: the
+        # hub is GWMQTT whatever it drives, and marks only its GivEnergy inverters. The row's value stands otherwise
+        self.inv_rate_step_percent_of_capacity = INVERTER_DEF[self.inverter_type].get("rate_step_percent_of_capacity", 0)
+        rate_entity = self.base.get_arg("charge_rate", indirect=False, index=self.id)
+        if rate_entity:
+            try:
+                rate_step = float(self.base.get_state_wrapper(rate_entity, attribute="step_percent_of_capacity"))
+            except (ValueError, TypeError):
+                rate_step = 0
+            if 0 < rate_step <= 100:
+                self.inv_rate_step_percent_of_capacity = rate_step
+        # The rate entity can also say that its rate only limits charging from the grid, as on the GivEnergy
+        # 3-phase units: with no pause register either, a zero charge rate leaves PV filling the battery, so
+        # Freeze Export cannot be carried out and must not be planned (#5082)
+        for rate_arg in ["charge_rate", "charge_rate_percent"]:
+            grid_only_entity = self.base.get_arg(rate_arg, indirect=False, index=self.id)
+            if grid_only_entity and str(self.base.get_state_wrapper(grid_only_entity, attribute="grid_charge_only")).lower() in ["true", "on", "1"]:
+                if self.inv_support_discharge_freeze:
+                    self.log("Inverter {} charge rate only limits grid charging and cannot stop solar charging - Freeze Export is not supported".format(self.id))
+                self.inv_support_discharge_freeze = False
+                break
 
         # If it's not a GE inverter then turn Quiet off
         if self.inverter_type != "GE":
@@ -562,7 +724,7 @@ class Inverter:
         # cycles (#4712), this has to be the one place that clears it too, or a real device leaving
         # calibration would leave Predbat stuck thinking it never did.
         was_in_calibration = self.in_calibration
-        self.in_calibration = self.base.get_arg("battery_calibration", default=None, index=self.id) in ("on", "On", "true", "True", True)
+        self.in_calibration = calibration_reported(self.base.get_arg("battery_calibration", default=None, index=self.id))
         if self.in_calibration and not was_in_calibration:
             self.log("Warn: Inverter {} is in calibration mode, Predbat will not function correctly and will be disabled".format(self.id))
         elif was_in_calibration and not self.in_calibration:
@@ -582,6 +744,7 @@ class Inverter:
         self.battery_rate_max_discharge = min(inverter_limit_discharge, self.battery_rate_max_raw) / MINUTE_WATT
         inverter_limit_export = self.base.get_arg("inverter_limit_export", inverter_limit_discharge, index=self.id, required_unit="W")
         self.battery_rate_max_export = min(inverter_limit_export, self.battery_rate_max_raw) / MINUTE_WATT
+        # One value for every inverter (as documented) or a per-inverter list (#5369, single_value_ok)
         self.battery_rate_min = min(self.base.get_arg("inverter_battery_rate_min", 0, index=self.id, required_unit="W"), self.battery_rate_max_raw) / MINUTE_WATT
 
         # Track and update battery size (if automatic)
@@ -638,7 +801,8 @@ class Inverter:
         self.reserve_min = int(self.base.get_arg("set_reserve_min" + reserve_min_postfix))
 
         # Min soc setting
-        battery_min_soc = self.base.get_arg("battery_min_soc", default=max(self.reserve_min, 4), index=self.id)
+        min_soc_is_reserve = self.battery_min_soc_is_reserve()
+        battery_min_soc = max(self.reserve_min, 4) if min_soc_is_reserve else self.base.get_arg("battery_min_soc", default=max(self.reserve_min, 4), index=self.id)
 
         # Get current reserve value. GivTCPComponent publishes the reserve entity's state straight
         # from Battery_Power_Reserve, so this reads the same number the REST snapshot used to carry
@@ -658,6 +822,13 @@ class Inverter:
         else:
             register_bounds = ", register accepts {} to {}".format("{}%".format(device_min) if device_min is not None else "any", "{}%".format(device_max) if device_max is not None else "any")
         self.base.log("Inverter {} Reserve min: {}%, battery_min: {}%{}".format(self.id, self.reserve_min, dp0(battery_min_soc), register_bounds))
+
+        # Publish the floor as set_reserve_min's min too, so a UI driven by the entity's attributes stops
+        # offering values the raise above reverts a cycle later (GH#5995). Unlike that raise it follows the
+        # floor back down. Only a bound battery_min_soc counts here, as the default above is derived from reserve_min.
+        bound_min_soc = 0 if min_soc_is_reserve else self.base.get_arg("battery_min_soc", default=0, index=self.id)
+        reserve_floor = max(bound_min_soc, device_min or 0)
+        self.base.expose_config_min("set_reserve_min" + reserve_min_postfix, reserve_floor)
         if (self.base.set_reserve_enable and self.inv_has_reserve_soc) or not self.inv_has_reserve_soc:
             self.reserve_percent = self.reserve_min
         else:
@@ -683,6 +854,11 @@ class Inverter:
             self.inverter_limit = self.base.get_arg("inverter_limit", self.inverter_limit * MINUTE_WATT, index=self.id, required_unit="W") / MINUTE_WATT
         if "export_limit" in self.base.args:
             self.export_limit = self.base.get_arg("export_limit", self.export_limit * MINUTE_WATT, index=self.id, required_unit="W") / MINUTE_WATT
+        # A site can be barred from exporting battery energy while still exporting spare solar, e.g. a Powerwall
+        # left at Tesla's Solar Only export permission (GH#5710). Only an explicit off or false bars it, so a
+        # missing or unavailable entity leaves export planning as it was.
+        battery_export = self.base.get_arg("battery_export_permitted", None, index=self.id)
+        self.inv_battery_export_permitted = str(battery_export).lower() not in ["off", "false"]
 
         # Log inverter details
         if not quiet:
@@ -715,8 +891,21 @@ class Inverter:
             self.base.args["scheduled_discharge_enable"][self.id] = self.create_entity("scheduled_discharge_enable", "on")
 
         if not self.inv_has_reserve_soc:
-            self.create_missing_arg("reserve", self.reserve)
-            self.base.args["reserve"][self.id] = self.create_entity("reserve", self.reserve, device_class=None, uom="%", icon="mdi:battery-lock")
+            # The dummy is a percentage, read back above as reserve_percent_current, so it is seeded with
+            # reserve_percent - seeding it with the kWh self.reserve fed kWh to the balancer as a percent (#5850)
+            self.create_missing_arg("reserve", self.reserve_percent)
+            reserve_entity = self.create_entity("reserve", self.reserve_percent, device_class=None, uom="%", icon="mdi:battery-lock")
+            self.base.args["reserve"][self.id] = reserve_entity
+            # create_entity() keeps a state that already exists, so a dummy an earlier version seeded in kWh
+            # would never be corrected. There is no device-side reserve to preserve: Predbat owns this value,
+            # and the only writes it makes here (adjust_reserve(0), clamped up to reserve_percent) are this number
+            if self.base.get_arg("reserve", default=None, index=self.id, required_unit="%") != self.reserve_percent:
+                self.base.set_state_wrapper(reserve_entity, state=self.reserve_percent, attributes=self.created_attributes[reserve_entity])
+                # The read near the top of this pass took the stale value, so take it again rather than report it
+                # for a whole cycle. Only on a write: with a literal reserve (GH#5003) the new dummy already reads back
+                # equal, so the literal still stands as the current reserve
+                self.reserve_percent_current = max(self.base.get_arg("reserve", default=battery_min_soc, index=self.id, required_unit="%"), battery_min_soc)
+                self.reserve_current = dp2(self.soc_max * self.reserve_percent_current / 100.0)
 
         if not self.inv_has_target_soc:
             self.create_missing_arg("charge_limit", 100)
@@ -735,11 +924,19 @@ class Inverter:
             self.base.args["inverter_mode"][self.id] = self.create_entity("inverter_mode", "Eco")
 
         if self.inv_charge_time_format != "HH:MM:SS":
+            # Some formats (H M) decompose the write into separate hour/minute entities and never
+            # expect the user to set this directly; others (no time window at all) ship a bare
+            # placeholder string. Either way Predbat needs somewhere to read/write for its own window
+            # bookkeeping. But if the user has genuinely pointed this at a real entity - a custom
+            # inverter definition using a non-HH:MM:SS format together with a real time window, e.g.
+            # #4738 - that's the one to use, not a self-created dummy that silently discards it.
             for x in ["charge", "discharge"]:
                 for y in ["start", "end"]:
                     entity_name = f"{x}_{y}_time"
+                    # Read before create_missing_arg(), which turns a single value into a list of defaults
+                    configured = self.user_configured_entity(entity_name)
                     self.create_missing_arg(entity_name, "23:59:00")
-                    self.base.args[entity_name][self.id] = self.create_entity(entity_name, "23:59:00")
+                    self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "23:59:00")
 
         # Create dummy idle time entities
         if not self.inv_has_idle_time:
@@ -787,20 +984,48 @@ class Inverter:
         # trimmed mean is recovered too; otherwise today_key is present in the recovered history (so the
         # recalculation below is skipped) while the live-only state read returns None, silently disabling
         # battery_scaling_auto for the rest of the day.
-        trimmed_mean_state = self.base.load_previous_value_from_ha(soc_max_sensor_name)
+        # With no measurement in the history the state is only the nominal capacity it was published
+        # with. That is harmless while a nominal is configured (the scaling comes out at 1.0), but with
+        # soc_max unset it is an old configured size read back as a measurement - e.g. a Sunsynk
+        # installer-entered Batt Capacity bound as soc_max before soc_max_fallback existed.
+        has_measurement = any(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in existing_history.values())
+        trimmed_mean_state = self.base.load_previous_value_from_ha(soc_max_sensor_name) if has_measurement or (self.nominal_capacity and self.nominal_capacity > 0) else None
         try:
             trimmed_mean = float(trimmed_mean_state) if trimmed_mean_state is not None else None
         except (ValueError, TypeError):
             trimmed_mean = None
 
-        if today_key not in existing_history:
-            # Only calculate once per day to save compute resources
+        # A day whose calculation found nothing is retried hourly rather than left until tomorrow: the
+        # first cycle after midnight UTC comes before an overnight charge, so a None stored then would
+        # skip that night's charge for a whole day. The attempt time is kept on the sensor, as a new
+        # Inverter is built every cycle and the history already survives a restart there.
+        retry_due = False
+        # A mean above BATTERY_SIZE_ESTIMATE_MAX_KWH with no nominal was stored before find_battery_size capped its samples
+        # (#6454). Planning with it for the rest of the day is what broke the plan, so drop it and measure again today
+        if (not self.nominal_capacity or self.nominal_capacity <= 0) and trimmed_mean and trimmed_mean > BATTERY_SIZE_ESTIMATE_MAX_KWH:
+            self.log("Warn: Inverter {} stored battery size {:.2f} kWh is implausible with no soc_max configured, measuring again".format(self.id, trimmed_mean))
+            trimmed_mean = None
+            retry_due = True
+        if today_key in existing_history and existing_history[today_key] is None:
+            last_attempt = self.base.load_previous_value_from_ha(soc_max_sensor_name, attribute="last_attempt")
+            try:
+                retry_due = (self.base.now_utc - datetime.fromisoformat(str(last_attempt))).total_seconds() >= BATTERY_SIZE_RETRY_MINUTES * 60
+            except (ValueError, TypeError):
+                retry_due = True
+
+        if today_key not in existing_history or retry_due:
+            # Only calculate once per day (or hourly until it succeeds) to save compute resources
             found_size = self.find_battery_size(self.nominal_capacity)
             if found_size and found_size > 0:
                 trimmed_mean = self.update_soc_max_calculated_sensor(found_size, self.nominal_capacity)
             else:
                 # Store None to prevent recalculation every cycle when data is unavailable
                 self.update_soc_max_calculated_sensor(None, self.nominal_capacity)
+        elif self.base.get_state_wrapper(soc_max_sensor_name) is None and all(isinstance(key, str) and (value is None or (type(value) in (int, float) and math.isfinite(value))) for key, value in existing_history.items()):
+            # Recorder has today's result, but a restart removed the live sensor.
+            # Preserve the recorded state as the planning mean; an all-None history
+            # publishes the nominal capacity but returns no newly calculated mean.
+            self.update_soc_max_calculated_sensor(existing_history[today_key], self.nominal_capacity, attempted=False)
 
         if self.base.battery_scaling_auto and trimmed_mean and trimmed_mean > 0:
             if self.nominal_capacity > 0:
@@ -813,31 +1038,47 @@ class Inverter:
                 self.soc_max = dp3(self.nominal_capacity * new_scaling)
                 self.log("Info: Inverter {} battery_scaling_auto set scaling {:.3f} (mean {:.2f} kWh, nominal {:.2f} kWh) resulting in soc_max {:.3f} kWh".format(self.id, new_scaling, trimmed_mean, self.nominal_capacity, self.soc_max))
             else:
-                # No nominal configured - use trimmed mean directly without clamping
+                # No nominal configured - use trimmed mean directly without clamping. It is not written
+                # back to soc_max: the next cycle would read it as configured, so the clamp and the
+                # find_battery_size plausibility band would hold every later estimate to the first one.
+                # Each cycle recovers the mean from the sensor instead.
                 self.soc_max = dp3(trimmed_mean)
                 self.nominal_capacity = self.soc_max
                 self.battery_scaling = 1.0
-                self.base.set_arg("soc_max", self.soc_max, index=self.id)
                 self.base.set_arg("soc_max_nominal", 0.0, index=self.id)
                 self.log("Info: Inverter {} battery_scaling_auto using measured mean {:.2f} kWh (no nominal configured)".format(self.id, trimmed_mean))
 
         # Final fallback if soc_max is still not determined
         if not self.soc_max or self.soc_max <= 0:
-            self.log("Warn: Inverter {} unable to determine battery size, using 8 kWh default for this cycle, you must set soc_max in apps.yaml or wait until enough data is collected to estimate battery size".format(self.id))
-            self.soc_max = 8.0
+            # A driver that knows a likely size but not a trustworthy one (Sunsynk's installer-entered
+            # Batt Capacity) binds soc_max_fallback rather than soc_max, so it is planned with only
+            # until find_battery_size() has a figure, and never becomes the nominal whose plausibility
+            # band would reject the very charges that show it is wrong.
+            try:
+                soc_max_fallback = float(self.base.get_arg("soc_max_fallback", default=0.0, index=self.id))
+            except (ValueError, TypeError):
+                soc_max_fallback = 0.0
+            if soc_max_fallback > 0 and math.isfinite(soc_max_fallback):
+                self.soc_max = dp3(soc_max_fallback * self.battery_scaling)
+                self.log("Info: Inverter {} battery size not yet estimated from charge history, using soc_max_fallback {:.2f} kWh for this cycle".format(self.id, self.soc_max))
+            else:
+                self.log("Warn: Inverter {} unable to determine battery size, using 8 kWh default for this cycle, you must set soc_max in apps.yaml or wait until enough data is collected to estimate battery size".format(self.id))
+                self.soc_max = 8.0
             self.nominal_capacity = self.soc_max
             # Intentionally do NOT persist the fallback into the soc_max / soc_max_nominal args:
             # caching 8.0 would override a configured (but momentarily unavailable) source and pin
             # soc_max to 8 kWh until restart. Leaving the args intact lets the next cycle re-read the
             # real source (or restore soc_max_nominal) and recover automatically.
 
-    def update_soc_max_calculated_sensor(self, found_size, nominal_capacity=0):
+    def update_soc_max_calculated_sensor(self, found_size, nominal_capacity=0, attempted=True):
         """
         Update the soc_max_calculated sensor with a new data point and return the trimmed mean.
 
         Stores one data point per calendar day (keyed by date string) and keeps the 7 most-recent days.
         The sensor state is the trimmed mean (min and max dropped when >= 3 samples, plain average otherwise).
         nominal_capacity is stored as a sensor attribute (0 if not configured).
+        attempted records now as the last_attempt attribute that paces retries of a day that found
+        nothing; pass False when only republishing a recorded result, which keeps the previous one.
         Returns the trimmed mean or None if no data.
         """
         if self.id > 0:
@@ -848,6 +1089,7 @@ class Inverter:
         history = self.base.load_previous_value_from_ha(sensor_name, attribute="history") or {}
         if not isinstance(history, dict):
             history = {}
+        last_attempt = self.base.now_utc.isoformat() if attempted else self.base.load_previous_value_from_ha(sensor_name, attribute="last_attempt")
 
         today_key = str(self.base.now_utc.date())
         history[today_key] = round(found_size, 3) if found_size is not None else None
@@ -856,8 +1098,15 @@ class Inverter:
         sorted_keys = sorted(history.keys(), reverse=True)[:7]
         history = {k: history[k] for k in sorted_keys}
 
-        # Filter out None entries (days where calculation failed) before computing the mean
+        # Filter out None entries (days where calculation failed) before computing the mean. With no nominal configured, a
+        # day stored above BATTERY_SIZE_ESTIMATE_MAX_KWH is also left out: it was recorded before find_battery_size capped
+        # its samples (#6454) and would otherwise stay in the mean for a week
         values = [v for v in history.values() if v is not None]
+        if nominal_capacity <= 0:
+            implausible = [v for v in values if v > BATTERY_SIZE_ESTIMATE_MAX_KWH]
+            if implausible:
+                self.log("Warn: Inverter {} battery size tracking ignoring implausible stored sizes {} kWh (above {} kWh with no soc_max configured)".format(self.id, implausible, BATTERY_SIZE_ESTIMATE_MAX_KWH))
+                values = [v for v in values if v <= BATTERY_SIZE_ESTIMATE_MAX_KWH]
         if not values:
             self.log("Inverter {} battery size tracking: found_size None, history {}, no valid data for mean calculation".format(self.id, history))
             self.base.dashboard_item(
@@ -865,6 +1114,7 @@ class Inverter:
                 state=nominal_capacity if nominal_capacity > 0 else "unknown",
                 attributes={
                     "history": history,
+                    "last_attempt": last_attempt,
                     "nominal_capacity": round(nominal_capacity, 3),
                     "degradation_percent": None,
                     "configured_degradation": round((1 - self.battery_scaling) * 100, 2),
@@ -896,6 +1146,7 @@ class Inverter:
             state=dp2(trimmed_mean),
             attributes={
                 "history": history,
+                "last_attempt": last_attempt,
                 "nominal_capacity": round(nominal_capacity, 3),
                 "degradation_percent": round(degradation * 100, 2),
                 "configured_degradation": round((1 - self.battery_scaling) * 100, 2),
@@ -911,10 +1162,18 @@ class Inverter:
     def find_battery_size(self, nominal_capacity=0):
         """
         Given SOC Percent and battery power figure out the approximate battery size in kWh
+
+        When no period is usable and the SoC fell by 3% or more during most of the periods the battery power read as
+        charging, the warning says the power sensor probably has the wrong sign (battery_power_invert).
         """
         soc_percent_sensor = self.base.get_arg("soc_percent", indirect=False, index=self.id)
         soc_kw_sensor = self.base.get_arg("soc_kw", indirect=False, index=self.id)
-        battery_power_sensor = self.base.get_arg("battery_power", indirect=False, index=self.id)
+        # battery_size_power, when a driver or the user sets it, is a battery-side power reading
+        # better suited to measuring capacity than battery_power (e.g. Sunsynk's BMS power, which
+        # counts against the same current the BMS's SoC does). Same sign convention and invert flag.
+        battery_size_power_sensor = self.base.get_arg("battery_size_power", indirect=False, index=self.id)
+        battery_power_setting = "battery_size_power" if battery_size_power_sensor else "battery_power"
+        battery_power_sensor = battery_size_power_sensor or self.base.get_arg("battery_power", indirect=False, index=self.id)
         battery_power_invert = self.base.get_arg("battery_power_invert", False, index=self.id)
 
         if (soc_percent_sensor or soc_kw_sensor) and battery_power_sensor:
@@ -992,6 +1251,8 @@ class Inverter:
 
             estimate_battery_sizes = []
             rejected_battery_sizes = {}
+            # Periods read as charging (battery power negative) over which the SoC went down by 3% or more: a discharge, so a sign problem
+            soc_fell_count = 0
 
             # Find continuous charging periods and calculate battery size from energy/SoC relationship
             # Data is indexed backwards: minute 0 = now, minute N = N minutes ago
@@ -1001,7 +1262,8 @@ class Inverter:
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
             plausible_min = capacity_reference * 0.65 if capacity_reference else 0
-            plausible_max = capacity_reference * 1.20 if capacity_reference else 0
+            # With no nominal there is nothing to check a sample against, so cap it: one sample read 1000x too large (#6454) became the planned size and the plan could not finish
+            plausible_max = capacity_reference * 1.20 if capacity_reference else BATTERY_SIZE_ESTIMATE_MAX_KWH
             reference_for_energy = capacity_reference or size_hint
             min_power_added_kwh = max(0.5, min(1.0, reference_for_energy * 0.04)) if reference_for_energy else 0.5
 
@@ -1100,6 +1362,9 @@ class Inverter:
                         )
 
                         if percent_change < 10:
+                            if percent_change <= -3:
+                                # A fall of a point or two is SoC jitter or lag; only a clear fall counts towards the sign hint
+                                soc_fell_count += 1
                             reject_battery_sample("soc_change_too_small")
                             continue
 
@@ -1190,325 +1455,22 @@ class Inverter:
                 )
                 return average_battery_size
             else:
-                self.log("Warn: Inverter {} Unable to find any suitable charge periods to estimate battery size, rejected samples {}".format(self.id, rejected_battery_sizes))
+                rejected_total = sum(rejected_battery_sizes.values())
+                sign_hint = ""
+                if soc_fell_count * 2 > rejected_total:
+                    # A real charge raises the SoC, so most "charges" lowering it means the power reading has the wrong sign
+                    sign_hint = " - the SoC fell during {} of the {} periods where {} said the battery was charging, so {} probably has the wrong sign (Predbat expects it negative while charging): try setting battery_power_invert to {}".format(
+                        soc_fell_count,
+                        rejected_total,
+                        battery_power_setting,
+                        battery_power_setting,
+                        "false" if battery_power_invert else "true",
+                    )
+                self.log("Warn: Inverter {} Unable to find any suitable charge periods to estimate battery size, rejected samples {}{}".format(self.id, rejected_battery_sizes, sign_hint))
                 return None
         else:
             self.log("Warn: Inverter {} unable to estimate battery size from soc_percent and battery_power data".format(self.id))
         return None
-
-    def find_charge_curve(self, discharge):
-        """
-        Find expected charge curve
-        """
-        curve_type = "charge"
-        if discharge:
-            curve_type = "discharge"
-
-        predbat_status_sensor = self.base.prefix + ".status"
-
-        if "soc_percent" in self.base.args:
-            soc_kwh_sensor = self.base.get_arg("soc_percent", indirect=False, index=self.id)
-            soc_kwh_percent = True
-            soc_label = "soc_percent"
-        else:
-            soc_kwh_percent = False
-            soc_label = "soc_kwh"
-            soc_kwh_sensor = self.base.get_arg("soc_kw", indirect=False, index=self.id)
-
-        if discharge:
-            charge_rate_sensor = self.base.get_arg("discharge_rate", indirect=False, index=self.id)
-            curve_label = "empty"
-        else:
-            charge_rate_sensor = self.base.get_arg("charge_rate", indirect=False, index=self.id)
-            curve_label = "full"
-
-        battery_power_sensor = self.base.get_arg("battery_power", indirect=False, index=self.id)
-        battery_power_invert = self.base.get_arg("battery_power_invert", False, index=self.id)
-
-        final_curve = {}
-        final_curve_count = {}
-        soc_kwh = []
-        charge_rate = []
-        battery_power = []
-        predbat_status = []
-
-        if discharge:
-            max_power = int(self.battery_rate_max_discharge * MINUTE_WATT)
-        else:
-            max_power = int(self.battery_rate_max_charge * MINUTE_WATT)
-
-        max_power_scaled = max_power * 0.95
-
-        if soc_kwh_sensor and charge_rate_sensor and battery_power_sensor and predbat_status_sensor:
-            battery_power_sensor = battery_power_sensor.replace("number.", "sensor.")  # Workaround as old template had number.
-            self.log("Inverter {} Looking for {} curve with sensors {}, {}, {} and {}".format(self.id, curve_type, soc_kwh_sensor, charge_rate_sensor, predbat_status_sensor, battery_power_sensor))
-            if soc_kwh_percent:
-                soc_kwh_data = self.base.get_history_wrapper(entity_id=soc_kwh_sensor, days=self.base.max_days_previous, required=False)
-            else:
-                soc_kwh_data = self.base.get_history_wrapper(entity_id=soc_kwh_sensor, days=self.base.max_days_previous, required=False)
-            charge_rate_data = self.base.get_history_wrapper(entity_id=charge_rate_sensor, days=self.base.max_days_previous, required=False)
-            battery_power_data = self.base.get_history_wrapper(entity_id=battery_power_sensor, days=self.base.max_days_previous, required=False)
-            predbat_status_data = self.base.get_history_wrapper(entity_id=predbat_status_sensor, days=self.base.max_days_previous, required=False)
-
-            if soc_kwh_data and charge_rate_data and battery_power_data and predbat_status_data:
-                if soc_kwh_percent:
-                    # If its in percent convert to kWh
-                    soc_kwh, ignore_io = minute_data(
-                        soc_kwh_data[0],
-                        self.base.max_days_previous,
-                        self.base.now_utc,
-                        "state",
-                        "last_updated",
-                        backwards=True,
-                        clean_increment=False,
-                        smoothing=False,
-                        divide_by=1.0,
-                        scale=self.battery_scaling,
-                        required_unit="%",
-                        can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
-                    )
-                    for entry in soc_kwh:
-                        soc_kwh[entry] = dp4(soc_kwh[entry] * self.soc_max / 100.0)
-                else:
-                    soc_kwh, ignore_io = minute_data(
-                        soc_kwh_data[0],
-                        self.base.max_days_previous,
-                        self.base.now_utc,
-                        "state",
-                        "last_updated",
-                        backwards=True,
-                        clean_increment=False,
-                        smoothing=False,
-                        divide_by=1.0,
-                        scale=self.battery_scaling,
-                        required_unit="kWh",
-                        can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
-                    )
-                charge_rate, ignore_io = minute_data(
-                    charge_rate_data[0],
-                    self.base.max_days_previous,
-                    self.base.now_utc,
-                    "state",
-                    "last_updated",
-                    backwards=True,
-                    clean_increment=False,
-                    smoothing=False,
-                    divide_by=1.0,
-                    scale=1.0,
-                    required_unit="W",
-                    can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
-                )
-                predbat_status = minute_data_state(predbat_status_data[0], self.base.max_days_previous, self.base.now_utc, "state", "last_updated")
-                for minute in predbat_status:
-                    status = predbat_status[minute]
-                    if "," in status:
-                        # If there are multiple statuses take the first one
-                        predbat_status[minute] = status.split(",")[0].strip()
-                battery_power, ignore_io = minute_data(
-                    battery_power_data[0],
-                    self.base.max_days_previous,
-                    self.base.now_utc,
-                    "state",
-                    "last_updated",
-                    backwards=True,
-                    clean_increment=False,
-                    smoothing=False,
-                    divide_by=1.0,
-                    scale=1.0,
-                    required_unit="W",
-                    can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
-                )
-                if battery_power_invert:
-                    # Invert the battery power if required
-                    for minute in battery_power:
-                        battery_power[minute] = -battery_power[minute]
-                min_len = min(len(soc_kwh), len(charge_rate), len(predbat_status), len(battery_power))
-                self.log("Inverter {} Looking for {} curve, have found {} days of history data, max days {}".format(self.id, curve_type, dp1(min_len / 60 / 24.0), self.base.max_days_previous))
-
-                soc_percent = {}
-                for minute in range(0, min_len):
-                    soc_percent[minute] = calc_percent_limit(soc_kwh.get(minute, 0), self.soc_max)
-
-                if discharge:
-                    search_range = range(5, 20, 1)
-                else:
-                    search_range = range(99, 85, -1)
-
-                # Find 100% end points. The exact-match checks below ("Charging" / "Exporting",
-                # "Discharging") deliberately exclude "Cross-charging" minutes - during genuine
-                # cross-charging another inverter is simultaneously drawing/feeding power at the
-                # same time, so this inverter's battery_power reading isn't a clean single-inverter
-                # charge/discharge sample and would corrupt the learned curve if included.
-                for data_point in search_range:
-                    for minute in range(1, min_len):
-                        # Start trigger is when the SoC just increased above the data point
-                        previous_point = soc_percent.get(minute - 1, 0)
-                        if (
-                            not discharge
-                            and previous_point > data_point
-                            and soc_percent.get(minute, 0) == data_point
-                            and predbat_status.get(minute - 1, "") == "Charging"
-                            and predbat_status.get(minute, "") == "Charging"
-                            and predbat_status.get(minute + 1, "") == "Charging"
-                            and charge_rate.get(minute - 1, 0) >= max_power_scaled
-                            and charge_rate.get(minute, 0) >= max_power_scaled
-                            and battery_power.get(minute, 0) < 0
-                        ) or (
-                            discharge
-                            and previous_point < data_point
-                            and soc_percent.get(minute, 0) == data_point
-                            and predbat_status.get(minute - 1, "") in ["Exporting", "Discharging"]
-                            and predbat_status.get(minute, "") in ["Exporting", "Discharging"]
-                            and predbat_status.get(minute + 1, "") in ["Exporting", "Discharging"]
-                            and charge_rate.get(minute - 1, 0) >= max_power_scaled
-                            and charge_rate.get(minute, 0) >= max_power_scaled
-                            and battery_power.get(minute, 0) > 0
-                        ):
-                            total_power = 0
-                            total_count = 0
-                            # Find a period where charging was at full rate and the SoC just drops below the data point
-                            for target_minute in range(minute, min_len):
-                                this_soc = soc_percent.get(target_minute, 0)
-                                if not discharge and (predbat_status.get(target_minute, "") != "Charging" or charge_rate.get(target_minute, 0) < max_power_scaled or battery_power.get(target_minute, 0) >= 0):
-                                    break
-                                if discharge and (predbat_status.get(target_minute, "") not in ["Exporting", "Discharging"] or charge_rate.get(target_minute, 0) < max_power_scaled or battery_power.get(target_minute, 0) <= 0):
-                                    break
-
-                                if (discharge and (this_soc > data_point)) or (not discharge and (this_soc < data_point)):
-                                    if total_power == 0:
-                                        # No power data, so skip this data point
-                                        break
-                                    if discharge:
-                                        this_soc -= 1
-                                    else:
-                                        this_soc += 1
-                                    # So the power for this data point average has been stored, it's possible we spanned more than one data point
-                                    # if not all SoC %'s are represented for this battery size
-                                    from_soc = soc_kwh.get(minute, 0)
-                                    to_soc = soc_kwh.get(target_minute, 0)
-                                    soc_charged = from_soc - to_soc
-                                    average_power = total_power / total_count
-                                    charge_curve = round(min(average_power / max_power / self.base.battery_loss, 1.0), 2)
-                                    if self.base.debug_enable:
-                                        self.log(
-                                            "Curve Percent: {}-{} at {} took {} minutes charged {} curve {} average_power {}".format(
-                                                data_point,
-                                                this_soc,
-                                                self.base.time_abs_str(self.base.minutes_now - minute),
-                                                total_count,
-                                                round(soc_charged, 2),
-                                                charge_curve,
-                                                average_power,
-                                            )
-                                        )
-                                    # Store data points
-                                    if discharge:
-                                        store_range = range(this_soc, previous_point, -1)
-                                    else:
-                                        store_range = range(this_soc, previous_point)
-
-                                    for point in store_range:
-                                        if point not in final_curve:
-                                            final_curve[point] = charge_curve
-                                            final_curve_count[point] = 1
-                                        else:
-                                            final_curve[point] += charge_curve
-                                            final_curve_count[point] += 1
-
-                                    break
-                                else:
-                                    # Store data for this minute of the period, so total_power/total_count
-                                    # below is the mean power across the whole SoC step rather than the
-                                    # reading at the single minute the step was triggered on
-                                    total_power += abs(battery_power.get(target_minute, 0))
-                                    total_count += 1
-                if final_curve:
-                    # Average the data points
-                    for index in final_curve:
-                        if final_curve_count[index] > 0:
-                            final_curve[index] = dp2(final_curve[index] / final_curve_count[index])
-
-                    self.log("Inverter {} {} curve before adjustment is: {}".format(self.id, curve_type, final_curve))
-
-                    # Find info for gap filling
-                    found_required = False
-                    if discharge:
-                        fill_range = range(4, 21, 1)
-                        value = min(final_curve.values())
-                    else:
-                        value = max(final_curve.values())
-                        fill_range = range(85, 101)
-
-                    # Pick the first value point for fill below
-                    for point in fill_range:
-                        if point in final_curve:
-                            value = final_curve[point]
-                            break
-
-                    # Fill gaps
-                    for point in fill_range:
-                        if point not in final_curve:
-                            final_curve[point] = value
-                            found_required = True
-                        else:
-                            value = final_curve[point]
-
-                    if found_required:
-                        # Scale curve to 1.0
-                        rate_scaling = 0
-
-                        # Work out the maximum power to use as a scale factor
-                        for index in final_curve:
-                            rate_scaling = max(final_curve[index], rate_scaling)
-
-                        # Scale the curve
-                        if rate_scaling > 0:
-                            for index in final_curve:
-                                final_curve[index] = round(final_curve[index] / rate_scaling, 2)
-
-                        # If we have the correct data then output it
-                        if rate_scaling > 0:
-                            if discharge:
-                                text = "  battery_discharge_power_curve:\n"
-                            else:
-                                text = "  battery_charge_power_curve:\n"
-                            keys = sorted(final_curve.keys())
-                            keys.reverse()
-                            first = True
-                            for key in keys:
-                                if (final_curve[key] < 1.0 or first) and final_curve[key] > 0.0:
-                                    text += "    {} : {}\n".format(key, final_curve[key])
-                                    first = False
-                            if self.base.battery_charge_power_curve_auto:
-                                self.log("Info: Inverter {} curve automatically computed as:\n".format(self.id) + text)
-                            else:
-                                self.log("Info: Inverter {} {} curve can be entered into apps.yaml or set to auto:\n".format(self.id, curve_type) + text)
-                            rate_scaling = round(rate_scaling, 2)
-                            if discharge:
-                                if rate_scaling != self.base.battery_rate_max_scaling_discharge:
-                                    self.log("Info: Inverter {} Consider setting in HA: input_number.battery_rate_max_scaling_discharge: {} - currently {}".format(self.id, rate_scaling, self.base.battery_rate_max_scaling_discharge))
-                            else:
-                                if rate_scaling != self.base.battery_rate_max_scaling:
-                                    self.log("Info: Inverter {} Consider setting in HA: input_number.battery_rate_max_scaling: {} - currently {}".format(self.id, rate_scaling, self.base.battery_rate_max_scaling))
-                            return final_curve
-                        else:
-                            self.log("Info: Inverter {} Found incorrect battery {} curve (was 0), maybe try again when you have more data.".format(self.id, curve_type))
-                    else:
-                        self.log("Warn: Inverter {} Found incomplete battery {} curve (no data points), maybe try again when you have more data.".format(self.id, curve_type))
-                else:
-                    self.log(
-                        "Info: Cannot find battery {} curve (no full rate {} cycle to {} found in history), battery may not have been fully charged/discharged at max rate recently - this is normal in cost-optimised operation".format(
-                            curve_type, curve_type, curve_label
-                        )
-                    )
-            else:
-                self.log(
-                    "Warn: Inverter {} Cannot find battery {} curve (missing history), one of the required settings for {}, {}_rate, battery_power and predbat.status do not have history, check apps.yaml".format(self.id, curve_type, soc_label, curve_type)
-                )
-                self.log("Warn: Inverter {} Sensor history data lengths: {} {}, {}_rate {}, battery_power {}, predbat_status {}".format(self.id, soc_label, len(soc_kwh), curve_type, len(charge_rate), len(battery_power), len(predbat_status)))
-        else:
-            self.log("Warn: Inverter {} Cannot find battery {} curve (settings missing), one of the required settings for {}, {}_rate and battery_power are missing from apps.yaml".format(self.id, curve_type, soc_label, curve_type))
-        return {}
 
     def create_entity(self, entity_name, value, uom=None, device_class=None, icon=None):
         """
@@ -1569,6 +1531,7 @@ class Inverter:
         """
 
         self.battery_power = 0
+        self.battery_power_valid = False
         self.pv_power = 0
         self.load_power = 0
         self.grid_power = 0
@@ -1580,6 +1543,10 @@ class Inverter:
         # sleep inside the main planning loop whenever GivTCP was slow.
         self.charge_rate_now = self.get_current_charge_rate() / MINUTE_WATT
         self.discharge_rate_now = self.get_current_discharge_rate() / MINUTE_WATT
+        # Keep the hardware hold separate from prediction's minimum/scaled rate. Once a held
+        # battery stops moving power, balancing needs this zero to keep the hold in place.
+        self.charge_rate_is_zero = self.charge_rate_now == 0
+        self.discharge_rate_is_zero = self.discharge_rate_now == 0
 
         self.charge_enable_time = self.base.get_arg("scheduled_charge_enable", "on", index=self.id) == "on"
         self.discharge_enable_time = self.base.get_arg("scheduled_discharge_enable", "off", index=self.id) == "on"
@@ -1598,8 +1565,20 @@ class Inverter:
         else:
             self.soc_percent = calc_percent_limit(self.soc_kw, self.soc_max)
 
-        # Battery power
-        self.battery_power = self.base.get_arg("battery_power", default=0.0, index=self.id, required_unit="W")
+        # Battery power. Read with no default so a reading that is not there can be told apart from a
+        # real 0W: an unconfigured or unavailable sensor still becomes 0W as it always has (with the
+        # same warning get_arg gives for an unparseable value), but battery_power_valid is False, so
+        # the control-failure monitor does not judge that 0W as an idle battery.
+        battery_power = self.base.get_arg("battery_power", default=None, index=self.id, required_unit="W")
+        try:
+            self.battery_power = float(battery_power)
+            self.battery_power_valid = math.isfinite(self.battery_power)
+        except (TypeError, ValueError):
+            if battery_power is not None:
+                self.base.log("Warn: Return bad float value {} from {} using default {}".format(battery_power, "battery_power", 0.0))
+                self.base.record_status("Warn: Return bad float value {} from {}".format(battery_power, "battery_power"), had_errors=True)
+            self.battery_power = 0.0
+            self.battery_power_valid = False
         if self.base.get_arg("battery_power_invert", default=False, index=self.id):
             # If battery power is inverted then invert it
             self.battery_power = -self.battery_power
@@ -1884,12 +1863,14 @@ class Inverter:
         if INVERTER_TEST:
             self.self_test(minutes_now)
 
-    def mimic_target_soc(self, current_charge_limit, discharge=False):
+    def mimic_target_soc(self, current_charge_limit, discharge=False, freeze=False):
         """
         Function to turn on/off charging based on the current SoC and the set charge limit
 
         Parameters:
             current_charge_limit (float): The target SoC (State of Charge) limit for charging.
+            discharge (bool): The target is for a forced export rather than a charge.
+            freeze (bool): A freeze charge, which holds at the target even at 100%.
 
         Returns:
             None
@@ -1901,49 +1882,93 @@ class Inverter:
             if current_charge_limit == 100:
                 self.alt_charge_discharge_enable("eco", True)  # ECO Mode
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("discharge", discharge_power)
+                    self.release_current_to("discharge", discharge_power)
             elif self.soc_percent < float(current_charge_limit):
                 self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is less than Target SoC {current_charge_limit}. Grid Discharge disabled.")
+                # A hold is left to end_current_hold_cycle(): it releases it, and restores the current unless the rate pass will
                 self.alt_charge_discharge_enable("discharge", False)
             elif self.soc_percent == float(current_charge_limit):  # If SoC target is reached
                 if self.inv_output_charge_control == "current":
                     self.alt_charge_discharge_enable("discharge", True)
-                    self.set_current_from_power("discharge", (0))  # Set charge current to zero (i.e hold SoC)
+                    self.hold_current_at_zero("discharge")  # Set discharge current to zero (i.e hold SoC)
                 else:
                     self.alt_charge_discharge_enable("discharge", False)
             else:
                 self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is greater than Target SoC {current_charge_limit}. Grid Discharge enabled.")
                 self.alt_charge_discharge_enable("discharge", True)
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("discharge", discharge_power)
+                    self.release_current_to("discharge", discharge_power)
                     self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is greater than Target SoC {current_charge_limit}. Grid Discharge enabled, amp rate written to inverter.")
         else:
             if current_charge_limit == 0:
                 self.alt_charge_discharge_enable("eco", True)  # ECO Mode
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("charge", charge_power)  # Write previous current setting to inverter
+                    self.release_current_to("charge", charge_power)  # Write previous current setting to inverter
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("discharge", discharge_power)  # Reset discharge power too
+                    self.release_current_to("discharge", discharge_power)  # Reset discharge power too
             elif self.soc_percent > float(current_charge_limit):
                 # If current SoC is above Target SoC, turn Grid Charging off
                 self.alt_charge_discharge_enable("charge", False)
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("charge", (0))  # Set charge current to zero (i.e hold SoC)
+                    self.hold_current_at_zero("charge")  # Set charge current to zero (i.e hold SoC)
                 self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is greater than Target SoC {current_charge_limit}. Grid Charge disabled.")
+            elif not freeze and current_charge_limit >= 100 and self.soc_percent == float(current_charge_limit):
+                # At a 100% target keep charging and let the battery stop itself: soc_percent rounds 99.5% up to 100, so a
+                # hold here would stop the top-up and flip-flop as SoC drifts across 99.5%, as adjust_charge_immediate() does not (#6501)
+                self.alt_charge_discharge_enable("charge", True)
+                if self.inv_output_charge_control == "current":
+                    self.release_current_to("charge", charge_power)
             elif self.soc_percent == float(current_charge_limit):  # If SoC target is reached
                 self.alt_charge_discharge_enable("charge", True)  # Make sure charging is on
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("charge", (0))  # Set charge current to zero (i.e hold SoC)
+                    self.hold_current_at_zero("charge")  # Set charge current to zero (i.e hold SoC)
                     self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is same as Target SoC {current_charge_limit}. Grid Charge enabled, Amps rate set to 0.")
             else:
                 # If we drop below the target, turn grid charging back on and make sure the charge current is correct
                 self.alt_charge_discharge_enable("charge", True)
                 if self.inv_output_charge_control == "current":
-                    self.set_current_from_power("charge", charge_power)  # Write previous current setting to inverter
+                    self.release_current_to("charge", charge_power)  # Write previous current setting to inverter
                     self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is less than Target SoC {current_charge_limit}. Grid Charge enabled, amp rate written to inverter.")
                 self.base.log(
                     f"Inverter {self.id} Current SoC {self.soc_percent}% is less than Target SoC {current_charge_limit}. Grid charging enabled with charge current set to {self.base.get_arg('timed_charge_current', index=self.id, default=65):0.2f}"
                 )
+
+    def battery_min_soc_is_reserve(self):
+        """
+        Return True, with a warning, when this inverter's battery_min_soc names a reserve entity.
+
+        battery_min_soc is a floor that refresh_config() raises set_reserve_min to and never lowers. If
+        it names a reserve entity, it reads back whatever Predbat last wrote to that reserve: a hold
+        writes the current SoC there, so every hold ratchets the floor up for good (GH#4013, where it
+        climbed from 8% to 97% over one overnight charge). That binding can never be a real floor, so
+        the caller treats battery_min_soc as unset. Any inverter's reserve counts, as a floor copied
+        across inverters reads back the first one's holds just the same - but only the reserve entries
+        of inverters that exist, as Predbat never writes the rest (older Growatt Solar Assistant
+        templates list a second reserve entity for one inverter, and point battery_min_soc at it).
+
+        Warns, on the status sensor too, on the first cycle only, then logs at Info, so a lasting
+        misconfiguration does not bury other warnings.
+        """
+        min_soc_entity = self.base.get_arg("battery_min_soc", indirect=False, index=self.id)
+        if not is_entity_id(min_soc_entity):
+            self.battery_min_soc_is_reserve_warned = False
+            return False
+        reserve_entities = self.base.get_arg("reserve", indirect=False)
+        if isinstance(reserve_entities, list):
+            reserve_entities = reserve_entities[: max(int(self.base.get_arg("num_inverters", 1)), 1)]
+        else:
+            reserve_entities = [reserve_entities]
+        if min_soc_entity.lower() not in [entity.lower() for entity in reserve_entities if isinstance(entity, str)]:
+            self.battery_min_soc_is_reserve_warned = False
+            return False
+        message = "Inverter {} battery_min_soc is set to {}, which is a reserve entity; ignoring battery_min_soc. Point it at a fixed minimum or remove it from apps.yaml, and lower set_reserve_min if it was raised".format(self.id, min_soc_entity)
+        if self.battery_min_soc_is_reserve_warned:
+            self.base.log("Info: " + message)
+        else:
+            self.base.log("Warn: " + message)
+            self.base.record_status("Warn: " + message, had_errors=True)
+        self.battery_min_soc_is_reserve_warned = True
+        return True
 
     def reserve_device_bounds(self):
         """
@@ -2026,20 +2051,39 @@ class Inverter:
         else:
             self.base.log("Inverter {} Current reserve is {}%, already at target".format(self.id, dp0(current_reserve)))
 
+    def rate_controls(self, rate_arg):
+        """
+        Which of a rate's two controls this inverter uses: (watts, percent) for "charge_rate" or "discharge_rate".
+
+        Asked of this inverter's own entry rather than of whether the setting exists at all: a fleet can mix
+        inverters with a power register and ones with only the percentage (GivEnergy 3-phase), leaving each
+        setting bound for some inverters and empty for the rest (#5359). An inverter bound to neither keeps
+        the answer the setting's presence used to give, so a missing entity is still reported when written.
+        """
+        percent_arg = rate_arg + "_percent"
+        has_watts = rate_arg in self.base.args
+        has_percent = percent_arg in self.base.args
+        bound_watts = bool(has_watts and self.base.get_arg(rate_arg, indirect=False, index=self.id))
+        bound_percent = bool(has_percent and self.base.get_arg(percent_arg, indirect=False, index=self.id))
+        if bound_watts != bound_percent:
+            return bound_watts, bound_percent
+        return has_watts, has_percent
+
     def get_current_discharge_rate(self):
         """
         Get the current discharge rate in watts
         """
 
-        if "discharge_rate_percent" in self.base.args:
+        # A rate Predbat holds is read back from what it set, as this inverter has no percentage of its own to read
+        if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
             current_rate = int(self.base.get_arg("discharge_rate_percent", index=self.id, default=100.0, required_unit="%") * self.battery_rate_max_raw / 100)
         else:
-            current_rate = self.base.get_arg("discharge_rate", index=self.id, default=self.battery_rate_max_raw, required_unit="W")
+            current_rate = self.rate_or_last_set("discharge")
 
         try:
             current_rate = int(current_rate)
         except (ValueError, TypeError):
-            self.base.log("Error: Inverter {} charge discharge {} is not a number, setting to {}W".format(current_rate, self.id, self.battery_rate_max_raw))
+            self.base.log("Error: Inverter {} discharge rate {} is not a number, setting to {}W".format(self.id, current_rate, self.battery_rate_max_raw))
             current_rate = self.battery_rate_max_raw
 
         return current_rate
@@ -2048,17 +2092,116 @@ class Inverter:
         """
         Get the current charge rate in watts
         """
-        if "charge_rate_percent" in self.base.args:
+        # A rate Predbat holds is read back from what it set, as this inverter has no percentage of its own to read
+        if self.rate_controls("charge_rate")[1] and not self.rate_without_entity("charge"):
             current_rate = self.base.get_arg("charge_rate_percent", index=self.id, default=100.0, required_unit="%") * self.battery_rate_max_raw / 100
         else:
-            current_rate = self.base.get_arg("charge_rate", index=self.id, default=self.battery_rate_max_raw, required_unit="W")
+            current_rate = self.rate_or_last_set("charge")
         try:
             current_rate = int(current_rate)
         except (ValueError, TypeError):
-            self.base.log("Error: Inverter {} charge rate {} is not a number, setting to {}W".format(current_rate, self.id, self.battery_rate_max_raw))
+            self.base.log("Error: Inverter {} charge rate {} is not a number, setting to {}W".format(self.id, current_rate, self.battery_rate_max_raw))
             current_rate = self.battery_rate_max_raw
 
         return current_rate
+
+    def rate_without_entity(self, direction):
+        """
+        Whether Predbat holds this inverter's charge or discharge rate itself, having nowhere else to store it.
+
+        True for a "power" inverter that is sent its rate as {power} by a start or freeze service in this direction, with
+        neither a rate entity nor a rate percentage for this direction: a script-driven inverter such as
+        the Solax SX4 template (#3311). Without those services nothing applies a rate Predbat held, so
+        reading one back would claim a rate the inverter never got. "current" inverters get a rate entity
+        of their own, and a "none" inverter (Sofar over MQTT, Solar Assistant, Tesla) is left as it was.
+        """
+        if self.inv_output_charge_control != "power" or not services_send_power(self.base.args, direction, self.id):
+            return False
+        # This inverter's own percentage entry, not the setting's presence: in a mixed fleet it can be bound for
+        # another inverter only (#5359). rate_controls() falls back to that presence for an inverter bound to
+        # neither control, which would read this one's empty entry as 100% and send the maximum as {power}.
+        if self.base.get_arg(direction + "_rate_percent", indirect=False, index=self.id, default=None):
+            return False
+        # A plain number is not somewhere to store a rate: in a mixed fleet create_missing_arg() fills the
+        # other inverters' entries with a "current" inverter's default, which is not this inverter's rate
+        return not is_entity_id(self.base.get_arg(direction + "_rate", indirect=False, index=self.id, default=None))
+
+    def rate_changed(self, current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
+        """
+        Whether adjust_charge_rate()/adjust_discharge_rate() treat new_rate as a change from current_rate.
+
+        Outside the deadband (within_fuzzy()) it is, as for a rate register; a small change is held, so a
+        start service's {power} - part of its dedup - does not re-send the script every cycle. A rate
+        Predbat holds itself also treats any move to or from 0 as a change: 0 holds the battery, so it is a
+        different state rather than a slightly different rate, and on a 10kW battery (a 500W deadband) a
+        400W low power charge straight after an export would otherwise stay at the export's 0. A register
+        is left out: one that stores a small rate as 0 (GivEnergy's whole-percent step, a *_rate_percent
+        under 1%) would be rewritten every cycle.
+        """
+        if held_by_predbat and (current_rate == 0) != (new_rate == 0):
+            return True
+        return not within_fuzzy(current_rate, new_rate, fuzzy, fuzzy_below)
+
+    def rate_or_last_set(self, direction):
+        """
+        This inverter's charge or discharge rate in W, from its rate entity, or the rate last set when Predbat holds it.
+
+        With nothing to read back (rate_without_entity()), falling back to battery_rate_max sent the
+        maximum as the start script's {power} however low the planned rate was. Predbat chose the rate
+        itself, so it is held on this object instead, which outlives the plan cycle (#5126). It is lost
+        on a restart, which reads this direction's maximum until the next rate is set. That is the maximum
+        after inverter_limit_charge/discharge, not the raw battery_rate_max: a limit within the deadband
+        of the raw maximum would otherwise never be taken as a change, and {power} would stay above it.
+
+        adjust_charge_rate()/adjust_discharge_rate() move it as they would a register - see rate_changed().
+        """
+        if self.rate_without_entity(direction):
+            rate_max = self.battery_rate_max_charge if direction == "charge" else self.battery_rate_max_discharge
+            return self.rate_last_set.get(direction, int(rate_max * MINUTE_WATT))
+        return self.base.get_arg(direction + "_rate", index=self.id, default=self.battery_rate_max_raw, required_unit="W")
+
+    def rate_tolerances(self, rate_max):
+        """
+        (fuzzy, fuzzy_below) in watts for checking a charge/discharge rate read-back against the rate written.
+
+        fuzzy is 5% of rate_max - the rate ceiling, battery_rate_max_charge/discharge per minute. On an
+        inverter that stores the rate coarsely, fuzzy_below widens a read-back SHORT of the rate to one
+        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
+        13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
+        re-writing it ten times every cycle (#5324). Some units round to the nearest percent instead
+        (#6688), so a read-back can also land up to half a step over. A strict export cap is written on a
+        whole step (adjust_discharge_rate), so it confirms. An ordinary rate is covered only while fuzzy
+        exceeds half a step, i.e. while rate_max is above about 10% of nominal capacity in watts: below
+        that (a low inverter limit, or a large battery on a small inverter) a read-back rounded up is still
+        rejected and re-written every cycle. A rate held a whole step up (134W) is still written down to a
+        0W hold.
+
+        Deliberately relaxed rather than predicting the exact read-back, which would need Predbat's
+        capacity to match the inverter's to the watt. The cost is a ~1W boundary: a short read-back can
+        miss by just under one step plus 1W of read-back truncation, so a request landing exactly one step
+        above the held rate is taken as already set and the rate stays one step low - the same error the
+        rounding makes anyway. The step is only as right as nominal_capacity; GivTCP supplies its own.
+        """
+        fuzzy = rate_max * MINUTE_WATT / 20
+        fuzzy_below = None
+        step = self.rate_step_watts()
+        if step:
+            fuzzy_below = max(fuzzy, step + 1)
+        return fuzzy, fuzzy_below
+
+    def rate_step_watts(self):
+        """
+        The watts one hardware rate step holds, or 0 on an inverter that takes its rate to the watt.
+
+        Only an inverter that stores its rate as a whole percent of nominal capacity has a step: the GE row
+        sets rate_step_percent_of_capacity, and GWMQTT marks it on the charge_rate entity of its GivEnergy
+        units only. Every other type leaves it 0 (a custom type copied from GE drops it), so the callers'
+        step handling - rate_tolerances(), limit_export_rate() and the strict cap in adjust_discharge_rate() -
+        does nothing there.
+        """
+        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
+            return self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        return 0
 
     def adjust_charge_rate(self, new_rate, notify=True):
         """
@@ -2084,16 +2227,28 @@ class Inverter:
         new_rate = int(new_rate + 0.5)
         current_rate = self.get_current_charge_rate()
 
-        if abs(current_rate - new_rate) > (self.battery_rate_max_charge * MINUTE_WATT / 20):
+        held_by_predbat = self.rate_without_entity("charge")
+        fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_charge)
+        if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current charge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
-            if "charge_rate" in self.base.args:
-                self.write_and_poll_value("charge_rate", self.base.get_arg("charge_rate", indirect=False, index=self.id, required_unit="W"), new_rate, fuzzy=(self.battery_rate_max_charge * MINUTE_WATT / 20), required_unit="W")
-            if "charge_rate_percent" in self.base.args:
+            write_watts, write_percent = self.rate_controls("charge_rate")
+            if write_watts and not held_by_predbat:
+                self.write_and_poll_value(
+                    "charge_rate",
+                    self.base.get_arg("charge_rate", indirect=False, index=self.id, required_unit="W"),
+                    new_rate,
+                    fuzzy=fuzzy,
+                    required_unit="W",
+                    fuzzy_below=fuzzy_below,
+                )
+            if write_percent and not held_by_predbat:
                 self.write_and_poll_value("charge_rate_percent", self.base.get_arg("charge_rate_percent", indirect=False, index=self.id, required_unit="%"), min(int(new_rate / self.battery_rate_max_raw * 100), 100), fuzzy=5, required_unit="%")
 
             if notify and self.base.set_inverter_notify:
                 self.base.call_notify(f"{self.base.prefix.capitalize()}: Inverter {self.id} charge rate changes to {new_rate}W at {self.base.time_now_str()}")
             self.mqtt_message(topic="set/charge_rate", payload=new_rate)
+            if held_by_predbat:
+                self.rate_last_set["charge"] = new_rate
 
         # Re-assert the timed current register on every call, not just when charge_rate itself
         # changes - it's a separate register that can drift/reset independently (#4415). Mirrors
@@ -2103,9 +2258,110 @@ class Inverter:
         if self.inv_output_charge_control == "current":
             self.set_current_from_power("charge", new_rate)
 
-    def adjust_discharge_rate(self, new_rate, notify=True):
+    def hold_current_at_zero(self, direction):
         """
-        Adjust discharging rate
+        Hold direction ("charge" or "discharge") at 0 A on the timed current, for mimic_target_soc.
+
+        On an inverter with no target SoC whose rate is controlled by current (GS), the timed current is the only
+        hold there is. Several writers set that current from the rate: the #4415 re-assert in adjust_charge_rate()
+        and adjust_discharge_rate() (from apply_inverter_rates() after mimic_target_soc, and from the 60 s
+        rebalance), and enable_charge_discharge_with_time_current() when a window or forced export is enabled
+        (before mimic_target_soc). They wrote the full current over the hold (#5972), so the hold is recorded in
+        current_holds and set_current_from_power() writes 0 A for a held direction whatever it is asked for.
+        Holding also renews the hold for this cycle: see start_current_hold_cycle(). The rate itself
+        (charge_rate / discharge_rate) is left alone.
+        """
+        self.current_holds.add(direction)
+        self.current_holds_renewed.add(direction)
+        self.set_current_from_power(direction, 0)
+
+    def release_current_to(self, direction, power):
+        """
+        End any hold on direction and write its timed current from power, for mimic_target_soc (#5972).
+        """
+        self.release_current_holds([direction])
+        self.set_current_from_power(direction, power)
+
+    def start_current_hold_cycle(self):
+        """
+        Begin an execute_plan() cycle: a hold now lasts past end_current_hold_cycle() only if mimic_target_soc renews it.
+
+        The holds themselves stay in force through the cycle, so a writer that runs before mimic_target_soc does not
+        lift a hold mimic_target_soc is about to keep - that briefly wrote the full current every cycle, and two
+        register writes per held cycle (#5972).
+        """
+        self.current_holds_renewed = set()
+
+    def end_current_hold_cycle(self, rate_pass_writes=(), read_only=False):
+        """
+        End an execute_plan() cycle's per-inverter pass: release every hold mimic_target_soc did not renew.
+
+        Covers the ways a hold stops being renewed in control: the plan moved on without mimic_target_soc running,
+        and Monitor or Control-SoC-only, which write no rates. A direction in rate_pass_writes is only released, as
+        apply_inverter_rates() is about to write its planned rate and so its current - restoring it here as well
+        would be a second register write. Any other direction has its current restored from the rate, as
+        get_current_charge_rate() / get_current_discharge_rate() read it, so 0 A is not stranded on the inverter.
+
+        In read-only (read_only, including an Axle event, which switches to read-only with no reset) nothing is
+        written and the holds stay as they are, as every other setting does: Predbat does not touch the inverter.
+        The first control cycle afterwards renews or releases them, and switching read-only on from Home Assistant
+        forces a reset that releases them first.
+
+        A hold is kept while battery_voltage is unknown, as set_current_from_power() could write neither the restore
+        nor the rate pass's re-assert.
+        """
+        if read_only:
+            return
+        for direction in sorted(self.current_holds - self.current_holds_renewed):
+            if not self.battery_voltage:
+                # Neither this restore nor the rate pass's re-assert can write a current without a voltage
+                self.base.log("Warn: Inverter {} {} current hold at 0 A can not be restored while battery_voltage is {}, keeping it".format(self.id, direction, self.battery_voltage))
+                continue
+            self.current_holds.discard(direction)
+            if self.inv_output_charge_control != "current":
+                # The inverter type changed under a persisted object: it has no timed current to restore
+                continue
+            if direction in rate_pass_writes:
+                self.base.log("Inverter {} {} current hold at 0 A no longer renewed, the rate pass restores the current".format(self.id, direction))
+                continue
+            power = self.get_current_charge_rate() if direction == "charge" else self.get_current_discharge_rate()
+            self.base.log("Inverter {} {} current hold at 0 A no longer renewed, restoring the current from {}W".format(self.id, direction, power))
+            self.set_current_from_power(direction, power)
+
+    def release_current_holds(self, directions=("charge", "discharge")):
+        """
+        Drop the holds on directions, so the writes that follow restore the current from the rate.
+
+        For paths that take the inverter out of Predbat's hold control and then write the full rates themselves:
+        reset_inverter(), per direction it rewrites, the calibration pass in execute_plan(), and mimic_target_soc's
+        own releases (#5972). While battery_voltage is unknown the holds are kept: set_current_from_power() could not
+        write the current that follows, and dropping the hold would leave 0 A on the inverter with nothing to restore it.
+        """
+        if not self.battery_voltage:
+            if self.current_holds.intersection(directions):
+                self.base.log("Warn: Inverter {} battery_voltage is {}, keeping its 0 A current holds {}".format(self.id, self.battery_voltage, sorted(self.current_holds)))
+            return
+        for direction in directions:
+            self.current_holds.discard(direction)
+
+    def limit_export_rate(self, watts):
+        """Turn an export ceiling below the smallest useful setting into a stop."""
+        has_rate_entity = any(is_entity_id(self.base.get_arg(arg, indirect=False, index=self.id, default=None)) for arg in ("discharge_rate", "discharge_rate_percent"))
+        if not (has_rate_entity or self.inv_output_charge_control == "current" or self.rate_without_entity("discharge")):
+            return 0
+        minimum = max(1, self.battery_rate_min * MINUTE_WATT)
+        if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
+            minimum = max(minimum, self.battery_rate_max_raw / 100)
+        minimum = max(minimum, self.rate_step_watts())
+        if self.inv_output_charge_control == "current":
+            if not self.battery_voltage:
+                return 0
+            minimum = max(minimum, self.battery_voltage * 10**-self.inv_current_dp)
+        return watts if watts >= minimum else 0
+
+    def adjust_discharge_rate(self, new_rate, notify=True, strict_limit=False):
+        """
+        Adjust discharging rate, with an exact upper limit when protecting export headroom.
 
         Inverter Class Parameters
         =========================
@@ -2125,16 +2381,45 @@ class Inverter:
         new_rate = int(new_rate + 0.5)
         current_rate = self.get_current_discharge_rate()
 
-        if abs(current_rate - new_rate) > (self.battery_rate_max_discharge * MINUTE_WATT / 20):
+        held_by_predbat = self.rate_without_entity("discharge")
+        fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_discharge)
+        if strict_limit:
+            # Keep the allowance for devices that round down, but never accept a higher setting.
+            fuzzy_below = fuzzy if fuzzy_below is None else fuzzy_below
+            fuzzy = 0
+            step = self.rate_step_watts() if self.inv_output_charge_control != "current" else 0
+            if step:
+                # A ceiling between two steps can be held one step up, which the zero tolerance above rejects
+                # and so stops the export every cycle (#6688). Write the step at or below the ceiling instead,
+                # and accept any read-back up to the ceiling itself: the inverter rounds that percent against
+                # its own capacity, which can sit a little off Predbat's. Current control floors its own amps
+                # register instead (set_current_from_power)
+                ceiling = new_rate
+                new_rate = int(math.floor(ceiling / step + 1e-9) * step)
+                fuzzy = ceiling - new_rate
+        applied = True
+        if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current discharge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
-            if "discharge_rate" in self.base.args:
-                self.write_and_poll_value("discharge_rate", self.base.get_arg("discharge_rate", indirect=False, index=self.id), new_rate, fuzzy=(self.battery_rate_max_discharge * MINUTE_WATT / 20), required_unit="W")
-            if "discharge_rate_percent" in self.base.args:
-                self.write_and_poll_value("discharge_rate_percent", self.base.get_arg("discharge_rate_percent", indirect=False, index=self.id, required_unit="%"), min(int(new_rate / self.battery_rate_max_raw * 100), 100), fuzzy=5, required_unit="%")
+            write_watts, write_percent = self.rate_controls("discharge_rate")
+            if write_watts and not held_by_predbat:
+                applied = self.write_and_poll_value(
+                    "discharge_rate",
+                    self.base.get_arg("discharge_rate", indirect=False, index=self.id),
+                    new_rate,
+                    fuzzy=fuzzy,
+                    required_unit="W",
+                    fuzzy_below=fuzzy_below,
+                )
+            if write_percent and not held_by_predbat:
+                entity = self.base.get_arg("discharge_rate_percent", indirect=False, index=self.id, required_unit="%")
+                percent = min(int(new_rate / self.battery_rate_max_raw * 100), 100)
+                applied = self.write_and_poll_value("discharge_rate_percent", entity, percent, fuzzy=0 if strict_limit else 5, required_unit="%") and applied
 
             if notify and self.base.set_inverter_notify:
                 self.base.call_notify(f"{self.base.prefix.capitalize()}: Inverter {self.id} discharge rate changes to {new_rate}W at {self.base.time_now_str()}")
             self.mqtt_message(topic="set/discharge_rate", payload=new_rate)
+            if held_by_predbat:
+                self.rate_last_set["discharge"] = new_rate
 
         # Re-assert the timed current register on every call, not just when discharge_rate itself
         # changes - it's a separate register that can drift/reset independently (#4415). Mirrors
@@ -2142,9 +2427,10 @@ class Inverter:
         # every cycle and let write_and_poll_value()'s own read-compare decide whether a write is
         # actually needed, which is a no-op when nothing has drifted.
         if self.inv_output_charge_control == "current":
-            self.set_current_from_power("discharge", new_rate)
+            applied = self.set_current_from_power("discharge", new_rate, strict_limit=strict_limit) and applied
+        return applied
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         """
         Adjust the battery charging target SoC % in GivTCP
 
@@ -2200,11 +2486,28 @@ class Inverter:
         # Inverters that need on/off controls rather than target SoC
         if not self.inv_has_target_soc:
             if isCharging:
-                self.mimic_target_soc(soc)
+                self.mimic_target_soc(soc, freeze=isFreezeCharge)
             elif isExporting:
                 self.mimic_target_soc(soc, discharge=True)
             else:
                 self.mimic_target_soc(0)
+
+    def _ledger_for(self, entity_id):
+        """The control ledger to use for this entity, or None when the ledger must not judge it.
+
+        A dummy from create_entity() - sensor.<prefix>_<type>_<id>_<name>, matched on its name so an
+        apps.yaml that names one directly is covered too - carries Predbat's own intent and nothing
+        else writes it; the inverter's real setting lives elsewhere. It changes under Predbat's own
+        hand: create_entity() re-seeding a default after Home Assistant has restarted and lost the
+        state, or refresh_config() putting the reserve dummy back. The ledger read either as somebody
+        else changing the setting, so Predbat's dummies are kept out of it altogether.
+
+        Other sensors stay in: templates point controls at integration and template sensors
+        (solaredge charge_limit, sunsynk charge_rate) that do report a real device setting.
+        """
+        if self._is_predbat_dummy(entity_id):
+            return None
+        return self.base.control_ledger
 
     def _ledger_generation(self, entity_id):
         """Return the entity's observation generation, or None if it exposes no timing metadata.
@@ -2256,6 +2559,57 @@ class Inverter:
         self.base.record_status(message, had_errors=True)
         return False
 
+    def _write_attempts(self, name, entity_id, new_value):
+        """
+        How many times to send a write of new_value to this control before giving up on it.
+
+        Normally inv_write_max_retry. For inverter types with write_backoff set, a control whose
+        write of this same target has failed INVERTER_WRITE_BACKOFF_FAILURES times in a row is
+        degraded: re-sending a burst every cycle can swamp a device that applies writes slowly and
+        one at a time, which only makes the read-back lag further behind. A degraded control gets a
+        single attempt, at most once per INVERTER_WRITE_DEGRADED_INTERVAL seconds; in between it
+        gets 0, so the caller only checks the read it already took and, if that still differs,
+        reports the failure as usual. A different target is new work and gets the full ladder at once.
+        """
+        if not self.inv_write_backoff:
+            return self.inv_write_max_retry
+        state = self.write_backoff.get(entity_id)
+        if state is not None and state["value"] != new_value:
+            if state["failures"] >= INVERTER_WRITE_BACKOFF_FAILURES:
+                self.base.log(f"Inverter {self.id} {name} target changed to {new_value}, retrying writes normally again")
+            del self.write_backoff[entity_id]
+            state = None
+        if state is None or state["failures"] < INVERTER_WRITE_BACKOFF_FAILURES:
+            return self.inv_write_max_retry
+        now = time.monotonic()
+        if state.get("published_at") is not None and now - state["published_at"] < INVERTER_WRITE_DEGRADED_INTERVAL:
+            return 0
+        state["published_at"] = now
+        return 1
+
+    def _write_backoff_result(self, name, entity_id, new_value, verified):
+        """
+        Record whether a write to this control verified, for _write_attempts().
+
+        Logged once when a control drops to a single attempt per write and once when it recovers.
+        """
+        if not self.inv_write_backoff:
+            return
+        state = self.write_backoff.get(entity_id)
+        if verified:
+            if state is not None and state["failures"] >= INVERTER_WRITE_BACKOFF_FAILURES:
+                self.base.log(f"Inverter {self.id} {name} write verified, retrying writes normally again")
+            self.write_backoff.pop(entity_id, None)
+            return
+        if state is None or state["value"] != new_value:
+            state = {"value": new_value, "failures": 0}
+            self.write_backoff[entity_id] = state
+        state["failures"] += 1
+        if state["failures"] == INVERTER_WRITE_BACKOFF_FAILURES:
+            # This failing call has just published, so the degraded interval runs from now
+            state["published_at"] = time.monotonic()
+            self.base.log(f"Warn: Inverter {self.id} write of {new_value} to {name} has failed {state['failures']} times in a row, sending it at most once every {INVERTER_WRITE_DEGRADED_INTERVAL} seconds until it verifies")
+
     def write_and_poll_switch(self, name, entity_id, new_value):
         """
         GivTCP Workaround, keep writing until correct
@@ -2284,7 +2638,7 @@ class Inverter:
 
         raw_state = self.base.get_state_wrapper(entity_id=entity_id)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not switch_matched(raw_state):
@@ -2300,10 +2654,12 @@ class Inverter:
             # weaker but sufficient evidence.
             if ledger is not None:
                 ledger.record_ownership_from_read(entity_id, name, raw_state, now=time.time(), generation=self._ledger_generation(entity_id))
+            self._write_backoff_result(name, entity_id, new_value, True)
             return True
 
+        attempts = self._write_attempts(name, entity_id, new_value)
         retry = 0
-        while not switch_matched(raw_state) and retry < INVERTER_MAX_RETRY:
+        while not switch_matched(raw_state) and retry < attempts:
             retry += 1
             if domain == "sensor":
                 if new_value:
@@ -2328,6 +2684,7 @@ class Inverter:
             # like a change - PredBat accusing somebody else of its own successful write.
             if ledger is not None:
                 ledger.record_write(entity_id, name, raw_state, now=time.time(), generation=self._ledger_generation(entity_id))
+            self._write_backoff_result(name, entity_id, new_value, True)
             return True
         else:
             self.base.log("Warn: Inverter {} Trying to write {} to {} didn't complete got {}".format(self.id, name, new_value, self.base.get_state_wrapper(entity_id=entity_id)))
@@ -2336,11 +2693,13 @@ class Inverter:
             # confirmation would report the next read of a control we have just failed to set.
             if ledger is not None:
                 ledger.clear(entity_id)
+            self._write_backoff_result(name, entity_id, new_value, False)
             return False
 
-    def write_and_poll_value(self, name, entity_id, new_value, fuzzy=0, ignore_fail=False, required_unit=None):
+    def write_and_poll_value(self, name, entity_id, new_value, fuzzy=0, ignore_fail=False, required_unit=None, fuzzy_below=None):
         # Modified to cope with sensor entities and writing strings
         # Re-written to minimise writes
+        # fuzzy_below, when given, replaces fuzzy for a read short of new_value - for a value the device rounds down
         if not self.check_write_entity("write_and_poll_value", name, entity_id, new_value):
             return False
         domain, entity_name = entity_id.split(".")
@@ -2370,20 +2729,21 @@ class Inverter:
             state = value_state(state)
             if isinstance(new_value, str):
                 return state == new_value
-            return abs(state - new_value) <= fuzzy
+            return within_fuzzy(state, new_value, fuzzy, fuzzy_below)
 
         raw_state = self.base.get_state_wrapper(entity_id, required_unit=required_unit)
         current_state = value_state(raw_state, warn=True)
         matched = value_matched(raw_state)
 
-        ledger = self.base.control_ledger
+        ledger = self._ledger_for(entity_id)
         if ledger is not None:
             self._ledger_observe(ledger, name, entity_id, raw_state)
             if not matched:
                 ledger.note_write_attempt(entity_id)
 
+        attempts = self._write_attempts(name, entity_id, new_value) if not matched else 0
         retry = 0
-        while (not matched) and (retry < INVERTER_MAX_RETRY):
+        while (not matched) and (retry < attempts):
             retry += 1
             if domain == "sensor":
                 self.base.set_state_wrapper(entity_id, state=new_value, attributes=self.created_attributes.get(entity_id, {}), required_unit=required_unit)
@@ -2404,12 +2764,13 @@ class Inverter:
             current_state = value_state(raw_state)
             matched = value_matched(raw_state)
 
-        if retry == 0:
+        if retry == 0 and matched:
             self.base.log(f"Inverter {self.id} write_and_poll_value: No write needed for {name}: {new_value} == {current_state} fuzzy {fuzzy}")
             # Re-arm - see write_and_poll_switch() for why this early return would otherwise leave
             # the control unwatched for good once ownership had been dropped.
             if ledger is not None:
                 ledger.record_ownership_from_read(entity_id, name, raw_state, fuzzy=fuzzy, now=time.time(), generation=self._ledger_generation(entity_id))
+            self._write_backoff_result(name, entity_id, new_value, True)
             return True
         elif matched:
             self.base.log(f"Inverter {self.id} write_and_poll_value: Wrote {new_value} to {name}, successfully now {current_state}")
@@ -2421,12 +2782,14 @@ class Inverter:
             # 0.0 read-back would otherwise be stored as a confirmed owned value.
             if ledger is not None:
                 ledger.record_write(entity_id, name, raw_state, fuzzy=fuzzy, now=time.time(), generation=self._ledger_generation(entity_id))
+            self._write_backoff_result(name, entity_id, new_value, True)
             return True
         else:
             self.base.log(f"Warn: Inverter {self.id} Trying to write {new_value} to {name} didn't complete got {current_state}")
             self.base.record_status(f"Warn: Inverter {self.id} write to {name} failed", had_errors=True)
             if ledger is not None:
                 ledger.clear(entity_id)
+            self._write_backoff_result(name, entity_id, new_value, False)
             return False
 
     def write_and_poll_option(self, name, entity_id, new_value, ignore_fail=False):
@@ -2459,7 +2822,15 @@ class Inverter:
             if old_value != new_value:
                 ledger.note_write_attempt(entity_id)
 
-        for _retry in range(INVERTER_MAX_RETRY):
+        attempts = self._write_attempts(name, entity_id, new_value)
+        if attempts == 0 and old_value == new_value:
+            # A degraded control between publishes that already reads back as wanted
+            self.base.log("Inverter {} {} already reads {}".format(self.id, name, new_value))
+            if ledger is not None:
+                ledger.record_ownership_from_read(entity_id, name, old_value, now=time.time(), generation=self._ledger_generation(entity_id))
+            self._write_backoff_result(name, entity_id, new_value, True)
+            return True
+        for _retry in range(attempts):
             if entity_base == "time":
                 service = entity_base + "/set_value"
                 self.base.call_service_wrapper(service, time=new_value, entity_id=entity_id)
@@ -2482,11 +2853,13 @@ class Inverter:
                     self.registers_moved += 1
                 if ledger is not None:
                     ledger.record_write(entity_id, name, old_value, now=time.time(), generation=self._ledger_generation(entity_id))
+                self._write_backoff_result(name, entity_id, new_value, True)
                 return True
         self.base.log("Warn: Inverter {} Trying to write {} to {} didn't complete got {}".format(self.id, name, new_value, self.base.get_state_wrapper(entity_id, refresh=True)))
         self.base.record_status("Warn: Inverter {} write to {} failed".format(self.id, name), had_errors=True)
         if ledger is not None:
             ledger.clear(entity_id)
+        self._write_backoff_result(name, entity_id, new_value, False)
         return False
 
     def write_hm_time_part(self, name, new_time):
@@ -2608,7 +2981,38 @@ class Inverter:
             inverter_mode                      string
 
         """
-        inverter_mode_configured = "inverter_mode" in self.base.args
+        if self.inv_has_ge_eco_toggle:
+            entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
+            # The eco toggle can only be turned on and off through a switch (or an input_boolean standing in for
+            # one). A mode select, sensor or fixed value bound in its place cannot be switched, so every write would
+            # fail: skip it (and the window sleep below) and say why once rather than every cycle (#4909)
+            problem = None
+            missing = entity_id is None or entity_id == ""
+            if missing:
+                if "inverter_mode" in self.base.args:
+                    # An empty entry in a configured inverter_mode is deliberate: in a fleet with an eco switch, GE
+                    # Cloud leaves one for a 3-phase inverter, which has no eco mode, and for one that exports at full
+                    # power with eco left on, whose eco ensure_full_power_eco() holds on. Neither has anything to
+                    # write or warn about
+                    self.eco_toggle_warned = None
+                    return
+                # Not configured at all - including a site whose inverters are all 3-phase, as GE Cloud then sets none
+                problem = "No entity_id for ECO Toggle, inverter_mode should be set to xxx_enable_eco_mode (not needed on a GivEnergy 3-phase inverter, which has no eco mode)"
+            elif not is_entity_id(entity_id):
+                problem = "ECO Toggle inverter_mode is the fixed value {} rather than a switch, so eco mode cannot be changed - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode".format(entity_id)
+            elif entity_id.split(".")[0] not in ["switch", "input_boolean"]:
+                problem = "ECO Toggle inverter_mode {} is not a switch so cannot be turned on or off - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode (GivEnergy 3-phase)".format(entity_id)
+            if problem:
+                if problem != self.eco_toggle_warned:
+                    self.log("Warn: Inverter {} adjust_inverter_mode: {}".format(self.id, problem))
+                self.eco_toggle_warned = problem
+                # A wrong entity means eco mode can never be controlled, so the status keeps showing it every cycle;
+                # for a missing inverter_mode only the log says so, as on main
+                if not missing:
+                    self.base.record_status("Warn: Inverter {} inverter_mode {} cannot be used as an ECO Toggle, set it to the xxx_enable_eco_mode switch".format(self.id, entity_id), had_errors=True)
+                return
+            self.eco_toggle_warned = None
+
         if changed_start_end:
             # XXX: Workaround for GivTCP window state update time to take effort
             self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
@@ -2635,16 +3039,11 @@ class Inverter:
         # Change inverter mode
         if old_inverter_mode != new_inverter_mode:
             self.log("Inverter {} current mode is {} and new target is {} has_ge_eco_toggle {}".format(self.id, old_inverter_mode, new_inverter_mode, self.inv_has_ge_eco_toggle))
-            entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
             if self.inv_has_ge_eco_toggle:
                 # GE has an eco toggle rather than a mode, so we write the opposite of the force export to the eco toggle
-                if entity_id:
-                    self.write_and_poll_switch("inverter_mode", entity_id, new_inverter_mode == "on")
-                else:
-                    if not inverter_mode_configured:
-                        self.log("Warn: Inverter {} adjust_inverter_mode: No entity_id for ECO Toggle, inverter_mode should be set to xxx_enable_eco_mode".format(self.id))
-                    return
+                self.write_and_poll_switch("inverter_mode", entity_id, new_inverter_mode == "on")
             else:
+                entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
                 self.write_and_poll_option("inverter_mode", entity_id, new_inverter_mode)
 
             # Notify
@@ -2733,7 +3132,7 @@ class Inverter:
                 self.write_and_poll_option("idle_end_time", idle_end_time_id, idle_end)
                 self.idle_end_minutes = idle_end_minutes
 
-    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None):
+    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None, discharge_rate_limit=None):
         """
         Adjust force export on/off and set the time window correctly
 
@@ -2938,8 +3337,12 @@ class Inverter:
         # Force export, turn it on after we change the window
         if force_export:
             self.adjust_inverter_mode(force_export, changed_start_end=times_changed)
-            if not self.inv_has_charge_enable_time and (self.inv_output_charge_control == "current"):
-                if self.inv_charge_control_immediate:
+            if self.inv_output_charge_control == "current":
+                if discharge_rate_limit is not None:
+                    # Some schedule commits clear the current register. Restore it without rounding up.
+                    if not self.set_current_from_power("discharge", discharge_rate_limit, strict_limit=True):
+                        return False
+                elif not self.inv_has_charge_enable_time and self.inv_charge_control_immediate:
                     self.enable_charge_discharge_with_time_current("discharge", True)
 
         # Notify
@@ -3023,7 +3426,7 @@ class Inverter:
             # adjust_charge_immediate / adjust_export_immediate instead.
             solax_modes = SOLAX_SOLIS_MODES_NEW if self.base.get_arg("solax_modbus_new", True) else SOLAX_SOLIS_MODES
             new_switch = 35 if (enable or direction == "eco") else 33
-            self.write_solis_energy_control(new_switch, solax_modes, f"{direction} {enable}", warn_missing=(direction == "charge" and enable))
+            self.write_solis_energy_control(new_switch, solax_modes, f"{direction} {enable}", missing_warning={"charge": SOLIS_MISSING_SWITCH_CHARGE, "discharge": SOLIS_MISSING_SWITCH_DISCHARGE}.get(direction) if enable else None)
 
         # MQTT
         if direction == "charge" and enable:
@@ -3036,19 +3439,27 @@ class Inverter:
         else:
             self.mqtt_message("set/auto", payload="true")
 
-    def write_solis_energy_control(self, new_switch, solax_modes, reason, warn_missing=False):
+    def write_solis_energy_control(self, new_switch, solax_modes, reason, missing_warning=None):
         """
         Put the Solis Energy Storage Control Switch on mode value new_switch, writing only when it differs.
 
         solax_modes maps the Solax Modbus plugin's option names to their values, which differ between the
         pre-FB00 and FB00 plugins. A switch state the table does not know (e.g. unavailable) counts as a
-        difference. With no energy_control_switch configured nothing is written, and warn_missing says
-        whether that deserves a warning - only while charging, when a switch without grid charging stops it.
+        difference. With no energy_control_switch configured nothing is written, and missing_warning, when
+        given, says what that stops Predbat enforcing: a charge (a switch without grid charging stops it), or
+        on FB00 a freeze or hold (the raised reserve only holds with the Battery Reserve bit, and grid charging must
+        be off). Each is a warning at most every SOLIS_MISSING_SWITCH_WARN_MINUTES and Info in between, so it stays
+        visible without a warning every cycle (#5857).
         """
         entity_id = self.base.get_arg("energy_control_switch", indirect=False, index=self.id)
         if not entity_id:
-            if warn_missing:
-                self.base.log(f"Warn: Inverter {self.id} energy_control_switch is not set in apps.yaml, so Predbat cannot make sure the inverter allows grid charging")
+            if missing_warning:
+                last_warned = self.solis_energy_control_missing_warned.get(missing_warning)
+                # A clock set back since the last warning counts as the interval having passed
+                level = "Info" if last_warned is not None and timedelta(0) <= (self.base.now_utc - last_warned) < timedelta(minutes=SOLIS_MISSING_SWITCH_WARN_MINUTES) else "Warn"
+                if level == "Warn":
+                    self.solis_energy_control_missing_warned[missing_warning] = self.base.now_utc
+                self.base.log(f"{level}: Inverter {self.id} energy_control_switch is not set in apps.yaml, so {missing_warning}")
             return
 
         old_mode = str(self.base.get_state_wrapper(entity_id, ""))
@@ -3092,7 +3503,7 @@ class Inverter:
             else:
                 self.set_current_from_power(direction, 0)
 
-    def set_current_from_power(self, direction, power):
+    def set_current_from_power(self, direction, power, strict_limit=False):
         """
         Set the timed charge/discharge current setting by converting power to current.
 
@@ -3100,7 +3511,13 @@ class Inverter:
         the power target itself changes - this register can drift or get reset independently
         (#4415). write_and_poll_value() already no-ops when the live value already matches, so
         this is cheap when nothing has drifted.
+
+        A direction mimic_target_soc holds at 0 A (current_holds) is written as 0 A whatever power is asked
+        for, so no other writer of the register lifts the hold (#5972). mimic_target_soc releases the hold
+        before it writes a real current itself.
         """
+        if direction in self.current_holds:
+            power = 0
         if not self.battery_voltage:
             # None when update_status() has not run yet, so there is no real reading - a caller reached
             # the charge/discharge rate path before the inverter's own state was ever fetched - or a 0
@@ -3109,8 +3526,10 @@ class Inverter:
             # entity is genuinely absent).
             self.log("Warn: Inverter {} battery_voltage is {}, skipping current calculation for {}".format(self.id, self.battery_voltage, direction))
             return
-        new_current = round(power / self.battery_voltage, self.inv_current_dp)
-        self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=1)
+        current = power / self.battery_voltage
+        steps_per_amp = 10**self.inv_current_dp
+        new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
+        return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
@@ -3201,7 +3620,8 @@ class Inverter:
         # is raised. Exporting cycles drive it from adjust_export_immediate, and GS from mimic_target_soc instead.
         if self.inv_has_target_soc and self.inv_has_solis_energy_control:
             reason = "freeze or hold" if freeze else "charge" if target_soc > 0 else "idle"
-            self.write_solis_energy_control(17 if freeze else 49, SOLAX_SOLIS_MODES_FB00, reason, warn_missing=(target_soc > 0 and not freeze))
+            missing_warning = SOLIS_MISSING_SWITCH_HOLD if freeze else SOLIS_MISSING_SWITCH_CHARGE if target_soc > 0 else None
+            self.write_solis_energy_control(17 if freeze else 49, SOLAX_SOLIS_MODES_FB00, reason, missing_warning=missing_warning)
 
         service_data_stop = {"device_id": self.base.get_arg("device_id", index=self.id, default="")}
         extra_data = {"charge_start_time": self.base.get_arg("charge_start_time", index=self.id, default="00:00:00"), "charge_end_time": self.base.get_arg("charge_end_time", index=self.id, default="00:00:00")}
@@ -3228,11 +3648,17 @@ class Inverter:
                 # producing repeated short full-rate import bursts (batpred#4424/#4432).
                 if not self.call_service_template("charge_freeze_service", service_data, domain="charge", extra_data=extra_data):
                     self.call_service_template("charge_stop_service", service_data_stop, domain="charge")
-            elif target_soc == self.soc_percent:
+            elif target_soc == self.soc_percent and target_soc < 100:
+                # Not at a 100% target: soc_percent rounds 99.5% up to 100, so freezing there stops the BMS top-up and
+                # flip-flops with charging as SoC drifts across 99.5%; keep charging and let the battery stop itself (#6501)
                 if not self.call_service_template("charge_freeze_service", service_data, domain="charge", extra_data=extra_data):
                     self.call_service_template("charge_start_service", service_data, domain="charge", extra_data=extra_data)
             elif not self.inv_has_target_soc and target_soc < self.soc_percent:
-                self.call_service_template("charge_stop_service", service_data_stop, domain="charge")
+                # Software-controlled charging can overshoot between updates. Hold with the
+                # configured freeze service, as at equality, instead of resuming house discharge.
+                # Without a freeze service, preserve the existing stop fallback.
+                if not self.call_service_template("charge_freeze_service", service_data, domain="charge", extra_data=extra_data):
+                    self.call_service_template("charge_stop_service", service_data_stop, domain="charge")
             else:
                 self.call_service_template("charge_start_service", service_data, domain="charge", extra_data=extra_data)
         else:
@@ -3608,13 +4034,15 @@ class Inverter:
             self.sleep(self.inv_write_and_poll_sleep)
             state = self.base.get_state_wrapper(entity_id, refresh=True)
             try:
-                time_pressed = datetime.strptime(state, TIME_FORMAT_SECONDS)
+                time_pressed = strptime_aware(state, TIME_FORMAT_SECONDS)
             except Exception as e:
                 self.base.log(f"Inverter {self.id} Error parsing timestamp for {entity_id}: {e}")
                 continue
 
             now_local = datetime.now(local_tz)
-            if (now_local - time_pressed).seconds < 10:
+            # total_seconds(), not .seconds: .seconds is normalised into [0, 86399], so a stamp a
+            # second ahead of our clock read as ~86399s stale and a days-old one read as fresh (batpred#5694).
+            if abs((now_local - time_pressed).total_seconds()) < 10:
                 self.base.log(f"Inverter {self.id} successfully pressed button {entity_id}")
                 # Counted for the same reason as the toggle-button path above (batpred#4712).
                 self.count_register_writes += 1

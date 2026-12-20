@@ -20,16 +20,25 @@ Evidence is car_charging_now when it is a real entity (2 minute grace), otherwis
 when the car is inside the CT clamp (10 minute grace), otherwise nothing. Only slots Octopus
 Intelligent charging built are affected - Predbat-led charging is never cancelled.
 """
+
 import copy
-from datetime import timedelta
+import shutil
+import tempfile
+from datetime import datetime, timedelta
+
+from tests.test_infra import run_async, MockStorageComponents, make_test_storage
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 SENSOR = "binary_sensor.car_charging_now_test"
+SENSOR_1 = "binary_sensor.car_charging_now_test_1"
+LOAD_POWER = ["sensor.load_power_test_0", "sensor.load_power_test_1"]
+LOAD_POWER_EXTRA = "sensor.load_power_test_bypass"
 
 STATE_FIELDS = (
     "num_cars",
     "minutes_now",
     "now_utc_real",
+    "now_utc",
     "car_charging_slots",
     "car_energy_reported_load",
     "car_charging_threshold",
@@ -38,6 +47,12 @@ STATE_FIELDS = (
     "metric_dynamic_load_adjust",
     "octopus_intelligent_dynamic",
     "dynamic_load_car_run",
+    "dynamic_load_car_charge_from",
+    "dynamic_load_car_confirmed",
+    "dynamic_load_car_confirmed_periods",
+    "octopus_slots_planned",
+    "octopus_slots_held",
+    "dynamic_load_car_saved",
     "octopus_slots",
     "io_adjusted",
     "rate_max_base",
@@ -46,6 +61,7 @@ STATE_FIELDS = (
     "update_pending",
     "dynamic_load_car_since",
     "dynamic_load_car_cancelled",
+    "car_cancelled_for_export",
     "dynamic_load_car_sensors",
     "dynamic_load_car_warned",
     "dynamic_load_car_warned_iog_off",
@@ -54,6 +70,8 @@ STATE_FIELDS = (
     "dynamic_load_car_stripped",
     "load_minutes",
     "octopus_intelligent_trust_slots",
+    "car_force_hold_until",
+    "plan_replace_forced",
 )
 
 
@@ -75,13 +93,14 @@ def _at(my_predbat, minute, seconds=0):
     return my_predbat.now_utc_real
 
 
-def _cycle(my_predbat, minute, seconds=0, slots=None, save=True):
+def _cycle(my_predbat, minute, seconds=0, slots=None, save=True, read_at=None):
     """
-    One fetch cycle for car 0: rebuild its slots, then run the early (pre-rates) check.
+    One fetch cycle for car 0: rebuild its slots, then run the early (pre-rates) check. The sensors are read
+    at read_at, by default at the cycle's own clock rather than the wall clock.
     """
     _at(my_predbat, minute, seconds)
     my_predbat.car_charging_slots = [copy.deepcopy(slots if slots is not None else _slots())] + [[] for _ in range(my_predbat.num_cars - 1)]
-    return my_predbat.dynamic_load_car_check(save=save)
+    return my_predbat.dynamic_load_car_check(save=save, read_at=read_at if read_at is not None else my_predbat.now_utc_real)
 
 
 def _sensor(my_predbat, state):
@@ -105,12 +124,19 @@ def _reset(my_predbat):
     my_predbat.metric_dynamic_load_adjust = False
     my_predbat.octopus_intelligent_dynamic = True
     my_predbat.dynamic_load_car_run = {}
+    my_predbat.dynamic_load_car_charge_from = {}
+    my_predbat.dynamic_load_car_confirmed = {}
+    my_predbat.dynamic_load_car_confirmed_periods = {}
+    my_predbat.octopus_slots_planned = {}
+    my_predbat.octopus_slots_held = {}
+    my_predbat.dynamic_load_car_saved = {}
     my_predbat.car_energy_reported_load = False
     my_predbat.car_charging_threshold = 3.0 / 60.0
     my_predbat.battery_rate_max_discharge = 5.0 / 60.0
     my_predbat.load_last_period = 3.0
     my_predbat.dynamic_load_car_since = {}
     my_predbat.dynamic_load_car_cancelled = {}
+    my_predbat.car_cancelled_for_export = {}
     my_predbat.dynamic_load_car_effective = {}
     my_predbat.update_pending = False
     my_predbat.octopus_intelligent_trust_slots = True
@@ -151,8 +177,12 @@ def _run(my_predbat):
         failed |= _check("t1 first sighting", not changed and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
         changed = _cycle(my_predbat, 841, 30)
         failed |= _check("t1 inside grace", not changed and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        # Nothing withdrawn yet, so the incumbent plan is still comparable and must compete on its metric
+        failed |= _check("t1 no forced replace inside grace", not my_predbat.plan_replace_forced, "forced {}".format(my_predbat.plan_replace_forced))
         changed = _cycle(my_predbat, 842, 10)
         failed |= _check("t1 after grace", changed and _kwh(my_predbat) == [0, 0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        # The dispatch rate has gone, so the plan made at it must not be kept on its metric (#6361)
+        failed |= _check("t1 cancel forces the next replan to take the new plan", my_predbat.plan_replace_forced, "forced {}".format(my_predbat.plan_replace_forced))
         changed = _cycle(my_predbat, 845)
         failed |= _check("t1 stays cancelled without a second replan", (not changed) and _kwh(my_predbat) == [0, 0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
 
@@ -161,6 +191,10 @@ def _run(my_predbat):
         _sensor(my_predbat, "on")
         changed = _cycle(my_predbat, 847)
         failed |= _check("t2 resume", changed and _kwh(my_predbat) == [3.5, 3.5] and not my_predbat.dynamic_load_car_cancelled.get(0, False), "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        # Resuming restores the rate, so a replan competes normally - calculate_plan() clears the flag, not the check
+        my_predbat.plan_replace_forced = False
+        _cycle(my_predbat, 848)
+        failed |= _check("t2 resumed car does not force a replace", not my_predbat.plan_replace_forced, "forced {}".format(my_predbat.plan_replace_forced))
 
         # Leaving the slots resets, even though the car is still not charging
         print("Test 3: leaving the car slots resets the cancellation")
@@ -358,13 +392,72 @@ def _run(my_predbat):
         failed |= _run_poll(my_predbat)
         failed |= _run_untrusted(my_predbat)
         failed |= _run_kwh_cancelled(my_predbat)
+        failed |= _run_confirmed_half_hour(my_predbat)
+        failed |= _run_short_dispatch(my_predbat)
+        failed |= _run_persistence(my_predbat)
+        failed |= _run_any_car(my_predbat)
     finally:
         if had_sensor:
             my_predbat.args["car_charging_now"] = saved_sensor
         else:
             my_predbat.args.pop("car_charging_now", None)
         my_predbat.ha_interface.dummy_items.pop(SENSOR, None)
+        my_predbat.ha_interface.dummy_items.pop(SENSOR_1, None)
 
+    return failed
+
+
+def _sensors(my_predbat, state_0, state_1):
+    """
+    Two cars, each with its own car_charging_now entity reporting the given state.
+    """
+    my_predbat.num_cars = 2
+    my_predbat.args["car_charging_now"] = [SENSOR, SENSOR_1]
+    my_predbat.ha_interface.dummy_items[SENSOR] = state_0
+    my_predbat.ha_interface.dummy_items[SENSOR_1] = state_1
+    my_predbat.dynamic_load_car_refresh_sensors()
+
+
+def _run_any_car(my_predbat):
+    """
+    Any car charging confirms an Octopus car's dispatch. Octopus links the dispatch to one car, but with
+    two chargers Predbat cannot tell which one that car is plugged into - automatic charger set-up
+    numbers them by serial - so the car it calls 0 can read idle while the dispatch's car charges on
+    the charger it calls 1 (#5726).
+    """
+    failed = False
+
+    print("Test 70: another car charging keeps an Octopus car's dispatch")
+    _reset(my_predbat)
+    _sensors(my_predbat, "off", "on")
+    _cycle(my_predbat, 840, 10)
+    changed = _cycle(my_predbat, 845)
+    failed |= _check("t70 not cancelled", (not changed) and _kwh(my_predbat) == [3.5, 3.5] and not my_predbat.dynamic_load_car_cancelled.get(0, False), "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    failed |= _check("t70 no grace clock", my_predbat.dynamic_load_car_since.get(0) is None, "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+    # The half hour is confirmed as the car's own sensor would confirm it, keeping the house's cheap rate to its end
+    expected = my_predbat.midnight_utc + timedelta(minutes=870)
+    failed |= _check("t70 half hour confirmed", my_predbat.dynamic_load_car_confirmed.get(0) == expected, "confirmed {}".format(my_predbat.dynamic_load_car_confirmed.get(0)))
+
+    print("Test 71: another car charging resumes a cancelled dispatch")
+    _reset(my_predbat)
+    _sensors(my_predbat, "off", "off")
+    _cycle(my_predbat, 840, 10)
+    _cycle(my_predbat, 845)
+    failed |= _check("t71 cancelled while both idle", _kwh(my_predbat) == [0, 0], "kwh {}".format(_kwh(my_predbat)))
+    my_predbat.ha_interface.dummy_items[SENSOR_1] = "on"
+    changed = _cycle(my_predbat, 850)
+    failed |= _check("t71 resumed", changed and _kwh(my_predbat) == [3.5, 3.5] and not my_predbat.dynamic_load_car_cancelled.get(0, False), "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+    print("Test 72: another car charging confirms a car with no sensor of its own")
+    _reset(my_predbat)
+    _sensors(my_predbat, "off", "on")
+    my_predbat.args["car_charging_now"] = ["off", SENSOR_1]
+    my_predbat.dynamic_load_car_refresh_sensors()
+    my_predbat.octopus_intelligent_trust_slots = False
+    changed = _cycle(my_predbat, 840, 10)
+    failed |= _check("t72 trusted", not my_predbat.dynamic_load_car_cancelled.get(0, True) and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+    my_predbat.num_cars = 1
     return failed
 
 
@@ -888,15 +981,952 @@ def _run_kwh_cancelled(my_predbat):
     return failed
 
 
+def _run_confirmed_half_hour(my_predbat):
+    """
+    A car seen charging in a dispatch that then stops part-way through a half hour - it reached its
+    planned kWh - still has its slots cancelled, but the house keeps the cheap rate to the end of that
+    half hour, which Octopus bills off-peak once the dispatch has started (GH#5316). Later half hours of
+    the dispatch lose it as before.
+    """
+    failed = False
+    saved_low_rate = my_predbat.args.get("octopus_slot_low_rate", None)
+    saved_slot_max = my_predbat.args.get("octopus_slot_max", None)
+    try:
+        print("Test 40: a car that charged then stopped in a half hour keeps that half hour cheap")
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        my_predbat.forecast_minutes = 2 * 24 * 60
+        my_predbat.args["octopus_slot_low_rate"] = True
+        my_predbat.args["octopus_slot_max"] = 48
+        my_predbat.rate_min_base = 4.0
+        my_predbat.rate_max_base = 30.0
+        # One dispatch 06:30-07:30, as Octopus plans a long one
+        slots = [{"start": 390, "end": 450, "kwh": 3.0, "octopus": True}]
+        _cycle(my_predbat, 395, slots=slots)
+        failed |= _check("t40 charging trusted", not my_predbat.dynamic_load_car_cancelled.get(0, False))
+        _sensor(my_predbat, "off")
+        _cycle(my_predbat, 402, slots=slots)
+        logged = []
+        saved_log = my_predbat.log
+        my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+        try:
+            changed = _cycle(my_predbat, 404, 30, slots=slots)
+        finally:
+            my_predbat.log = saved_log
+        keep_logs = [message for message in logged if "keeping the dispatch rate until" in message]
+        failed |= _check("t40 logs the kept half hour", len(keep_logs) == 1, "logged {}".format(logged))
+        failed |= _check("t40 car's slots still cancelled", changed and my_predbat.dynamic_load_car_cancelled.get(0) and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t40 strip from 07:00", my_predbat.dynamic_load_car_strip_from(0) == 420, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+
+        rates = {minute: 10.0 for minute in range(0, 2 * 24 * 60)}
+        rates = my_predbat.rate_add_io_slots(0, rates, [_dispatch(my_predbat, 390, 450)])
+        failed |= _check("t40 rest of the half hour cheap", all(rates[minute] == 4.0 for minute in range(400, 420)), "rates {}".format(sorted(set(rates[minute] for minute in range(400, 420)))))
+        failed |= _check("t40 next half hour not cheap", all(rates[minute] == 10.0 for minute in range(420, 450)), "rates {}".format(sorted(set(rates[minute] for minute in range(420, 450)))))
+
+        my_predbat.octopus_slots = [[_dispatch(my_predbat, 390, 450)]]
+        rates = {minute: 25.0 for minute in range(0, 2 * 24 * 60)}
+        my_predbat.io_adjusted = {}
+        for minute in range(390, 450):
+            rates[minute] = 7.0
+            my_predbat.io_adjusted[minute] = True
+        rates = my_predbat.dynamic_load_car_strip_feed_rates(rates)
+        failed |= _check("t40 feed keeps the rest of the half hour", rates[410] == 7.0 and my_predbat.io_adjusted.get(410), "rate {}".format(rates[410]))
+        failed |= _check("t40 feed strips the next half hour", rates[425] == 30.0 and 425 not in my_predbat.io_adjusted, "rate {}".format(rates[425]))
+
+        print("Test 41: once that half hour is over the rate is stripped from now")
+        _cycle(my_predbat, 425, slots=slots)
+        failed |= _check("t41 strip from now", my_predbat.dynamic_load_car_strip_from(0) == 425, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+        rates = {minute: 10.0 for minute in range(0, 2 * 24 * 60)}
+        rates = my_predbat.rate_add_io_slots(0, rates, [_dispatch(my_predbat, 390, 450)])
+        failed |= _check("t41 rest of the dispatch not cheap", all(rates[minute] == 10.0 for minute in range(425, 450)), "rates {}".format(sorted(set(rates[minute] for minute in range(425, 450)))))
+        _cycle(my_predbat, 460, slots=slots)
+        failed |= _check("t41 nothing stripped once the dispatch is over", my_predbat.dynamic_load_car_strip_from(0) is None, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+
+        print("Test 42: a comparison run does not record the confirmation")
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 395, slots=slots, save=False)
+        failed |= _check("t42 not recorded", my_predbat.dynamic_load_car_confirmed.get(0) is None, "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+
+        print("Test 43: the load test confirms the half hour its reading covers, not the one it is read in")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        # Dispatch 06:30-08:00; the car charges until 07:00, and the 07:00:20 cycle reads 06:55-07:00's load
+        long_slots = [{"start": 390, "end": 480, "kwh": 6.0, "octopus": True}]
+        my_predbat.load_last_period = 4.0
+        _cycle(my_predbat, 420, 20, slots=long_slots)
+        failed |= _check("t43 confirms 06:30-07:00", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        my_predbat.load_last_period = 0.5
+        _cycle(my_predbat, 425, slots=long_slots)
+        changed = _cycle(my_predbat, 435, slots=long_slots)
+        failed |= _check("t43 cancelled", changed and my_predbat.dynamic_load_car_cancelled.get(0), "changed {}".format(changed))
+        failed |= _check("t43 07:00-07:30 not kept", my_predbat.dynamic_load_car_strip_from(0) == 435, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+
+        print("Test 44: load that is not low but below the car's charging rate trusts the slot without keeping the half hour")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        # 2.8 kW: not low (the car threshold here is 3 kW, low is under 85% of it) - a cooker, not a car
+        my_predbat.load_last_period = 2.8
+        _cycle(my_predbat, 400, slots=long_slots)
+        failed |= _check("t44 trusted", not my_predbat.dynamic_load_car_cancelled.get(0, False) and _kwh(my_predbat) == [6.0], "kwh {}".format(_kwh(my_predbat)))
+        failed |= _check("t44 not confirmed", my_predbat.dynamic_load_car_confirmed.get(0) is None, "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+
+        print("Test 45: trust Off - a dispatch that ends part-way through the half hour the car charged in keeps it cheap")
+        _reset(my_predbat)
+        my_predbat.octopus_intelligent_trust_slots = False
+        _sensor(my_predbat, "on")
+        # Octopus shortens the dispatch to 06:30-06:45 as the car finishes, so by 06:46 the car is outside any
+        # dispatch and, with trust Off, back to not trusted
+        short_slots = [{"start": 390, "end": 405, "kwh": 1.3, "octopus": True}]
+        _cycle(my_predbat, 395, slots=short_slots)
+        failed |= _check("t45 charging trusted", not my_predbat.dynamic_load_car_cancelled.get(0, False))
+        _sensor(my_predbat, "off")
+        _cycle(my_predbat, 406, slots=short_slots)
+        failed |= _check("t45 untrusted outside the dispatch", my_predbat.dynamic_load_car_cancelled.get(0) is True, "cancelled {}".format(my_predbat.dynamic_load_car_cancelled))
+        failed |= _check("t45 strip from 07:00", my_predbat.dynamic_load_car_strip_from(0) == 420, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+        rates = {minute: 10.0 for minute in range(0, 2 * 24 * 60)}
+        rates = my_predbat.rate_add_io_slots(0, rates, [_dispatch(my_predbat, 390, 405)])
+        failed |= _check("t45 rest of the half hour cheap", all(rates[minute] == 4.0 for minute in range(405, 420)), "rates {}".format(sorted(set(rates[minute] for minute in range(405, 420)))))
+
+        print("Test 46: the 15 second poll confirms the half hour too, between plan cycles")
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        # The dispatch starts at 06:31, after the 06:30 cycle, and the car has stopped again by the 06:35 one:
+        # only the poll ever sees it charging
+        late_slots = [{"start": 391, "end": 450, "kwh": 3.0, "octopus": True}]
+        _cycle(my_predbat, 390, slots=late_slots)
+        failed |= _check("t46 not confirmed before the dispatch", my_predbat.dynamic_load_car_confirmed.get(0) is None, "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        my_predbat.dynamic_load_car_poll(now=my_predbat.midnight_utc + timedelta(minutes=392))
+        failed |= _check("t46 poll confirms 06:30-07:00", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        _sensor(my_predbat, "off")
+        my_predbat.dynamic_load_car_poll(now=my_predbat.midnight_utc + timedelta(minutes=394, seconds=30))
+        changed = _cycle(my_predbat, 397, slots=late_slots)
+        failed |= _check("t46 cancelled", changed and my_predbat.dynamic_load_car_cancelled.get(0), "changed {}".format(changed))
+        failed |= _check("t46 strip from 07:00", my_predbat.dynamic_load_car_strip_from(0) == 420, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+
+        print("Test 47: two cancelled cars - a half hour one of them charged in stays cheap whatever the other's dispatch covers")
+        _reset(my_predbat)
+        _at(my_predbat, 404)
+        my_predbat.num_cars = 2
+        # Both cars have a 06:30-07:30 dispatch and both are cancelled; only car 0 was seen charging, until 06:41
+        my_predbat.dynamic_load_car_effective = {0: True, 1: True}
+        my_predbat.dynamic_load_car_confirmed = {0: my_predbat.midnight_utc + timedelta(minutes=420)}
+        failed |= _check(
+            "t47 strip from", my_predbat.dynamic_load_car_strip_from(0) == 420 and my_predbat.dynamic_load_car_strip_from(1) == 400, "strip from {} {}".format(my_predbat.dynamic_load_car_strip_from(0), my_predbat.dynamic_load_car_strip_from(1))
+        )
+        both = [_dispatch(my_predbat, 390, 450)]
+        rates = {minute: 10.0 for minute in range(0, 2 * 24 * 60)}
+        rates = my_predbat.rate_add_io_slots(1, rates, both)
+        failed |= _check("t47 car 1 alone gives no cheap rate", all(rates[minute] == 10.0 for minute in range(400, 450)), "rates {}".format(sorted(set(rates[minute] for minute in range(400, 450)))))
+        rates = my_predbat.rate_add_io_slots(0, rates, both)
+        failed |= _check(
+            "t47 car 0 keeps its half hour cheap", all(rates[minute] == 4.0 for minute in range(400, 420)) and all(rates[minute] == 10.0 for minute in range(420, 450)), "rates {}".format(sorted(set(rates[minute] for minute in range(400, 450))))
+        )
+
+        my_predbat.octopus_slots = [both, both]
+        rates = {minute: 25.0 for minute in range(0, 2 * 24 * 60)}
+        my_predbat.io_adjusted = {}
+        for minute in range(390, 450):
+            rates[minute] = 7.0
+            my_predbat.io_adjusted[minute] = True
+        rates = my_predbat.dynamic_load_car_strip_feed_rates(rates)
+        failed |= _check("t47 feed keeps the rest of the half hour", rates[410] == 7.0 and my_predbat.io_adjusted.get(410), "rate {}".format(rates[410]))
+        failed |= _check("t47 feed strips the next half hour", rates[425] == 30.0 and 425 not in my_predbat.io_adjusted, "rate {}".format(rates[425]))
+        # A third car that is not cancelled at all is still trusted for its own dispatch, as before
+        my_predbat.num_cars = 3
+        my_predbat.octopus_slots = [both, both, [_dispatch(my_predbat, 420, 450)]]
+        for minute in range(390, 450):
+            rates[minute] = 7.0
+            my_predbat.io_adjusted[minute] = True
+        rates = my_predbat.dynamic_load_car_strip_feed_rates(rates)
+        failed |= _check("t47 a trusted car's dispatch is kept", rates[425] == 7.0 and my_predbat.io_adjusted.get(425), "rate {}".format(rates[425]))
+
+        print("Test 48: a charging reading in the first 2 minutes of a half hour trusts the slot but does not confirm the half hour")
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 410, slots=slots)
+        failed |= _check("t48 06:30-07:00 confirmed", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        # The car stopped at 06:59:50 but the sensor still shows it charging at 07:00:05 and 07:01:50
+        for seconds in (5, 110):
+            _cycle(my_predbat, 420, seconds, slots=slots)
+            failed |= _check("t48 trusted at 07:00:{:02d}".format(seconds), not my_predbat.dynamic_load_car_cancelled.get(0, False))
+            failed |= _check("t48 07:00-07:30 not confirmed at {}s".format(seconds), my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        _sensor(my_predbat, "off")
+        _cycle(my_predbat, 422, 30, slots=slots)
+        changed = _cycle(my_predbat, 425, slots=slots)
+        failed |= _check("t48 cancelled", changed and my_predbat.dynamic_load_car_cancelled.get(0), "changed {}".format(changed))
+        failed |= _check("t48 stripped from now", my_predbat.dynamic_load_car_strip_from(0) == 425, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+        # Still charging 2 minutes in is the car, not the sensor lagging
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 422, slots=slots)
+        failed |= _check("t48 confirmed 2 minutes in", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=450), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+    finally:
+        for key, value in (("octopus_slot_low_rate", saved_low_rate), ("octopus_slot_max", saved_slot_max)):
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
+    return failed
+
+
+def _run_short_dispatch(my_predbat):
+    """
+    A one-minute dispatch is only given the cheap rate in a half hour the car was seen charging in
+    (OCTOPUS_SLOT_MIN_MINUTES). Every confirmed half hour is kept, not only the latest, so the blip's half
+    hour stays cheap once a later one is confirmed too - otherwise the day's cost would step up.
+    """
+    failed = False
+    saved_low_rate = my_predbat.args.get("octopus_slot_low_rate", None)
+    saved_slot_max = my_predbat.args.get("octopus_slot_max", None)
+    try:
+        print("Test 55: a car seen charging in a one-minute dispatch makes its half hour cheap")
+        _reset(my_predbat)
+        _sensor(my_predbat, "on")
+        my_predbat.forecast_minutes = 2 * 24 * 60
+        my_predbat.args["octopus_slot_low_rate"] = True
+        my_predbat.args["octopus_slot_max"] = 48
+        my_predbat.rate_min_base = 4.0
+        my_predbat.rate_max_base = 30.0
+        blip = [_dispatch(my_predbat, 853, 854)]
+        rates = my_predbat.rate_add_io_slots(0, {minute: 10.0 for minute in range(0, 2 * 24 * 60)}, blip)
+        failed |= _check("t55 not cheap before the car is seen", all(rates[minute] == 10.0 for minute in range(840, 870)), "rates {}".format(sorted(set(rates[minute] for minute in range(840, 870)))))
+
+        # The 15 second poll catches the car charging at 14:13:20, inside the blip
+        my_predbat.car_charging_slots = [[{"start": 853, "end": 854, "kwh": 0.1, "octopus": True}]]
+        my_predbat.octopus_slots_planned = {0: blip}
+        my_predbat.now_utc = my_predbat.midnight_utc + timedelta(minutes=850)  # the last cycle's clock
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 853, 20))
+        failed |= _check("t55 half hour confirmed", my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+        # ...and holds it, as no 5 minute cycle sees the blip running and Octopus lists it as completed only later
+        failed |= _check("t55 half hour held by the poll", my_predbat.midnight_utc + timedelta(minutes=840) in my_predbat.octopus_slots_held.get(0, {}), "held {}".format(my_predbat.octopus_slots_held))
+        print("Test 55b: the held half hour keeps the blip cheap once it has gone from the planned dispatches")
+        _at(my_predbat, 855)
+        my_predbat.now_utc = my_predbat.midnight_utc + timedelta(minutes=855)
+        held = my_predbat.octopus_held_dispatches(0, [], [])
+        rates = my_predbat.rate_add_io_slots(0, {minute: 10.0 for minute in range(0, 2 * 24 * 60)}, held)
+        failed |= _check("t55b held half hour cheap", len(held) == 1 and all(rates[minute] == 4.0 for minute in range(840, 870)), "held {} rates {}".format(held, sorted(set(rates[minute] for minute in range(840, 870)))))
+        my_predbat.octopus_slots_planned = {}
+        my_predbat.octopus_slots_held = {}
+
+        # Charging again in a later dispatch confirms 15:00-15:30 as well, without losing 14:00-14:30
+        _cycle(my_predbat, 905, slots=[{"start": 900, "end": 930, "kwh": 3.0, "octopus": True}])
+        failed |= _check("t55 latest confirmation moved on", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=930), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        rates = my_predbat.rate_add_io_slots(0, {minute: 10.0 for minute in range(0, 2 * 24 * 60)}, blip + [_dispatch(my_predbat, 960, 961)])
+        failed |= _check("t55 completed blip still cheap", all(rates[minute] == 4.0 for minute in range(840, 870)), "rates {}".format(sorted(set(rates[minute] for minute in range(840, 870)))))
+        failed |= _check("t55 later unconfirmed blip not cheap", all(rates[minute] == 10.0 for minute in range(960, 990)), "rates {}".format(sorted(set(rates[minute] for minute in range(960, 990)))))
+
+        print("Test 56: confirmed half hours older than two days are dropped")
+        old = my_predbat.midnight_utc - timedelta(days=3)
+        my_predbat.dynamic_load_car_confirmed_periods[0].add(old)
+        _cycle(my_predbat, 910, slots=[{"start": 900, "end": 930, "kwh": 3.0, "octopus": True}])
+        failed |= _check("t56 old half hour pruned", old not in my_predbat.dynamic_load_car_confirmed_periods[0], "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+
+        # A sensor reading in the first DYNAMIC_LOAD_CAR_CONFIRM_MINUTES of a half hour can still show a car that
+        # stopped just before the boundary, so it does not confirm - unless the sensor was seen to go from idle to
+        # charging since the boundary, which a stopped car's sensor never does (GH#6354)
+        def confirmed_after(slots, readings):
+            """
+            Reset, then poll car 0 at each (minute, seconds, sensor state) in turn with slots, and return whether
+            14:00-14:30 was confirmed.
+            """
+            _reset(my_predbat)
+            my_predbat.car_charging_slots = [slots]
+            for minute, seconds, state in readings:
+                _sensor(my_predbat, state)
+                my_predbat.dynamic_load_car_poll(_at(my_predbat, minute, seconds))
+            return my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set())
+
+        one_minute = [{"start": 840, "end": 841, "kwh": 0.1, "octopus": True}]
+        two_minute = [{"start": 840, "end": 842, "kwh": 0.2, "octopus": True}]
+        print("Test 57: a charge seen starting since the boundary confirms in the first 2 minutes")
+        failed |= _check("t57 14:00-14:01 idle 14:00:10, charging 14:00:30", confirmed_after(one_minute, [(840, 10, "off"), (840, 30, "on")]))
+        failed |= _check("t57 14:00-14:02 idle to 14:01:30, charging 14:01:45 (the #6354 log)", confirmed_after(two_minute, [(840, 15, "off"), (841, 30, "off"), (841, 45, "on")]))
+        failed |= _check("t57 14:00-14:01 idle 13:59:45, charging 14:00:00", confirmed_after(one_minute, [(839, 45, "off"), (840, 0, "on")]))
+        failed |= _check("t57 14:00-14:03 idle 14:00:10, charging 14:01:30", confirmed_after([{"start": 840, "end": 843, "kwh": 0.3, "octopus": True}], [(840, 10, "off"), (841, 15, "off"), (841, 30, "on")]))
+
+        print("Test 57b: the car must be seen inside the dispatch - a reading after it ends does not confirm")
+        failed |= _check("t57b 14:00-14:02 not confirmed at 14:02:30", not confirmed_after(two_minute, [(840, 15, "off"), (842, 30, "on")]))
+
+        print("Test 57c: a sensor still showing a car that stopped before the boundary does not confirm")
+        # A separate 13:30-13:59 dispatch: the car stops at 13:59 but the sensor still reads charging at 14:00:30
+        lagging = [{"start": 810, "end": 839, "kwh": 3.0, "octopus": True}] + one_minute
+        failed |= _check("t57c charging since 13:58:30 not confirmed at 14:00:30", not confirmed_after(lagging, [(838, 0, "off"), (838, 30, "on"), (840, 30, "on")]))
+        # ...the same for a dispatch running across the boundary, whatever its slots now say
+        failed |= _check("t57c 13:50-14:01 charging since 13:50 not confirmed at 14:00:30", not confirmed_after(one_minute, [(830, 0, "off"), (830, 30, "on"), (840, 30, "on")]))
+
+        print("Test 57d: with no idle reading since Predbat started, the guard stays")
+        failed |= _check("t57d charging at the first reading not confirmed at 14:00:30", not confirmed_after(one_minute, [(840, 30, "on")]))
+        failed |= _check("t57d ...but still confirmed from 14:02", confirmed_after([{"start": 840, "end": 843, "kwh": 0.3, "octopus": True}], [(842, 15, "on")]))
+
+        print("Test 57e: an unavailable reading is no evidence of the car going idle")
+        failed |= _check("t57e unavailable then charging not confirmed at 14:00:30", not confirmed_after(one_minute, [(840, 10, "unavailable"), (840, 30, "on")]))
+
+        print("Test 57f: once confirmed, a 14:00-14:02 dispatch is no longer too short to be cheap (GH#6354)")
+        _reset(my_predbat)
+        my_predbat.car_charging_slots = [list(two_minute)]
+        failed |= _check("t57f too short before the car is seen", my_predbat.dispatch_too_short(0, 840, 842))
+        confirmed_after(two_minute, [(840, 15, "off"), (841, 30, "off"), (841, 45, "on")])
+        failed |= _check("t57f cheap once seen inside it", not my_predbat.dispatch_too_short(0, 840, 842))
+
+        def two_cars_confirmed_after(readings):
+            """
+            Reset to two cars, car 0 with a 14:00-14:01 dispatch, poll at each (minute, seconds, car 0 state, car 1
+            state) in turn, and return whether car 0's 14:00-14:30 was confirmed.
+            """
+            _reset(my_predbat)
+            for minute, seconds, state_0, state_1 in readings:
+                _sensors(my_predbat, state_0, state_1)
+                my_predbat.car_charging_slots = [list(one_minute), []]
+                my_predbat.dynamic_load_car_poll(_at(my_predbat, minute, seconds))
+            return my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set())
+
+        print("Test 57g: car 1 seen starting confirms car 0's dispatch in the same poll")
+        # The dispatch's car can be on the charger Predbat calls 1 (dynamic_load_any_car_charging_now())
+        failed |= _check("t57g confirmed at car 1's first charging reading", two_cars_confirmed_after([(840, 10, "off", "off"), (840, 25, "off", "on")]))
+
+        print("Test 57h: any car seen starting will do, even with another charging since before the boundary")
+        failed |= _check("t57h car 1 charging throughout, car 0 starts at 14:00:30", two_cars_confirmed_after([(840, 10, "off", "on"), (840, 30, "on", "on")]))
+        failed |= _check("t57h car 1 charging throughout, car 0 idle: not confirmed", not two_cars_confirmed_after([(840, 10, "off", "on"), (840, 30, "off", "on")]))
+
+        print("Test 57i: after a gap in the readings, the first charging reading is not a fresh start")
+        failed |= _check("t57i idle 13:58, next reading charging 14:00:30", not confirmed_after(one_minute, [(838, 0, "off"), (840, 30, "on")]))
+
+        print("Test 57j: starts are judged on the clock-skewed clock the half hour is judged on")
+        saved_skew = my_predbat.args.get("clock_skew", None)
+        try:
+            my_predbat.args["clock_skew"] = -1
+            # Real 14:00:10 / 14:00:30 is 13:59:10 / 13:59:30 skewed: a start before the boundary
+            failed |= _check("t57j start before the skewed boundary not confirmed", not confirmed_after(one_minute, [(840, 10, "off"), (840, 30, "on"), (841, 10, "on")]))
+            failed |= _check("t57j start after the skewed boundary confirmed", confirmed_after(one_minute, [(841, 10, "off"), (841, 30, "on")]))
+        finally:
+            if saved_skew is None:
+                my_predbat.args.pop("clock_skew", None)
+            else:
+                my_predbat.args["clock_skew"] = saved_skew
+
+        print("Test 57k: the cycle on the boundary confirms a start it reads, dated when it read it")
+        # Poll idle at 13:59:45; the 14:00 cycle reads the sensor at 14:00:20, after its fetch, and the car has started
+        confirmed_after(one_minute, [(839, 45, "off")])
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 840, 0, slots=one_minute, read_at=my_predbat.midnight_utc + timedelta(minutes=840, seconds=20))
+        failed |= _check("t57k start dated at the reading", my_predbat.dynamic_load_car_charge_from[0]["from"] == my_predbat.midnight_utc + timedelta(minutes=840, seconds=20), "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        failed |= _check("t57k confirmed by the cycle", my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+        # ...and a later poll still counts it, though the poll waited while the cycle planned
+        _sensor(my_predbat, "on")
+        my_predbat.dynamic_load_car_confirmed_periods = {}
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 50))
+        failed |= _check("t57k ...and the first poll after the plan", my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+
+        print("Test 57k2: a cycle whose clock is not the wall clock (plan_once, a replay) records no starts")
+        confirmed_after(one_minute, [(839, 45, "off")])
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 840, 0, slots=one_minute, read_at=my_predbat.midnight_utc + timedelta(days=1, minutes=840, seconds=20))
+        failed |= _check("t57k2 start unrecorded", not my_predbat.dynamic_load_car_charge_from[0]["charging"], "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        failed |= _check("t57k2 not confirmed", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+        # ...but keeps an idle reading, dated by the earlier of the two clocks: a plan time ahead of the wall clock must
+        # not make an idle reading taken at 13:59:00 look as though it was taken after the boundary
+        confirmed_after(one_minute, [])
+        _sensor(my_predbat, "off")
+        _cycle(my_predbat, 840, 5, slots=one_minute, read_at=my_predbat.midnight_utc + timedelta(minutes=839))
+        failed |= _check("t57k2 idle dated by the earlier clock", my_predbat.dynamic_load_car_charge_from[0]["idle_at"] == my_predbat.midnight_utc + timedelta(minutes=839), "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        _sensor(my_predbat, "on")
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 30))
+        failed |= _check(
+            "t57k2 ...so a charge 90s after it is not fresh", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods)
+        )
+
+        print("Test 57k3: a start the cycle reads after the dispatch has ended does not confirm it")
+        # Poll idle at 14:00:10; a cycle begins at 14:00:15, inside the 14:00-14:01 dispatch, but its fetch is slow and
+        # reads the car charging only at 14:02:30
+        confirmed_after(one_minute, [(840, 10, "off")])
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 840, 15, slots=one_minute, read_at=my_predbat.midnight_utc + timedelta(minutes=842, seconds=30))
+        failed |= _check("t57k3 not confirmed", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+
+        print("Test 57k4: by default the cycle dates its readings by the wall clock")
+        confirmed_after(one_minute, [])
+        _sensor(my_predbat, "off")
+        my_predbat.now_utc_real = datetime.now(my_predbat.local_tz) - timedelta(seconds=1)
+        my_predbat.dynamic_load_car_check()
+        failed |= _check(
+            "t57k4 live cycle dated after its own clock",
+            my_predbat.dynamic_load_car_charge_from[0]["idle_at"] > my_predbat.midnight_utc + timedelta(minutes=my_predbat.dynamic_load_car_minute(my_predbat.now_utc_real)),
+            "state {}".format(my_predbat.dynamic_load_car_charge_from),
+        )
+        my_predbat.now_utc_real = datetime.now(my_predbat.local_tz) - timedelta(days=1)
+        my_predbat.dynamic_load_car_check()
+        failed |= _check(
+            "t57k4 replayed cycle dated by its own clock",
+            my_predbat.dynamic_load_car_charge_from[0]["idle_at"] == my_predbat.midnight_utc + timedelta(minutes=my_predbat.dynamic_load_car_minute(my_predbat.now_utc_real)),
+            "state {}".format(my_predbat.dynamic_load_car_charge_from),
+        )
+
+        print("Test 57l: the cycle that plans on the boundary bridges the poll's pause with its idle reading")
+        # Poll idle at 13:59:45; the 14:00 cycle reads idle and plans until 14:01:10 with the poll paused; the car
+        # started at 14:00:20 and the first poll after the plan sees it charging at 14:01:15, inside 14:00-14:02
+        two_minute_cycle = [{"start": 840, "end": 842, "kwh": 0.2, "octopus": True}]
+        confirmed_after(two_minute_cycle, [(839, 45, "off")])
+        _cycle(my_predbat, 840, 0, slots=two_minute_cycle)
+        _sensor(my_predbat, "on")
+        my_predbat.car_charging_slots = [list(two_minute_cycle)]
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 841, 15))
+        failed |= _check("t57l confirmed after the plan", my_predbat.midnight_utc + timedelta(minutes=870) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        failed |= _check("t57l ...but not without the cycle's idle reading", not confirmed_after(two_minute_cycle, [(839, 45, "off"), (841, 15, "on")]))
+
+        print("Test 57m: a car seen starting that has since stopped no longer counts")
+        # Car 1 starts at 14:00:15 and stops by 14:00:30; car 0's sensor still shows a charge that ended before 14:00.
+        # The confirmation car 1's start gave at 14:00:15 is cleared to see what the 14:00:30 poll alone decides
+        two_cars_confirmed_after([(840, 0, "on", "off"), (840, 15, "on", "on")])
+        for state_1 in ("off", "unavailable"):
+            my_predbat.dynamic_load_car_confirmed_periods = {}
+            my_predbat.dynamic_load_car_charge_from[1] = {"entity": my_predbat.dynamic_load_car_sensors[1], "charging": True, "idle_at": None, "from": my_predbat.midnight_utc + timedelta(minutes=840, seconds=15)}
+            _sensors(my_predbat, "on", state_1)
+            my_predbat.car_charging_slots = [list(one_minute), []]
+            my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 30))
+            failed |= _check(
+                "t57m car 1 now {} does not confirm car 0".format(state_1),
+                my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()),
+                "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods),
+            )
+
+        print("Test 57n: readings of a sensor the car no longer uses do not count")
+        # Car 0 is seen starting at 14:00:15 on its old sensor (no dispatch yet), then car_charging_now is changed to an
+        # entity still showing a charge that ended before 14:00, and a 14:00-14:01 dispatch is listed
+        _reset(my_predbat)
+        my_predbat.car_charging_slots = [[]]
+        _sensor(my_predbat, "off")
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 5))
+        _sensor(my_predbat, "on")
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 15))
+        my_predbat.args["car_charging_now"] = SENSOR_1
+        my_predbat.ha_interface.dummy_items[SENSOR_1] = "on"
+        my_predbat.dynamic_load_car_refresh_sensors()
+        my_predbat.car_charging_slots = [list(one_minute)]
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 30))
+        failed |= _check("t57n changed sensor not confirmed at 14:00:30", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        # ...nor does the old sensor's idle reading make the new one's first charging reading a start
+        _reset(my_predbat)
+        my_predbat.car_charging_slots = [list(one_minute)]
+        _sensor(my_predbat, "off")
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 5))
+        my_predbat.args["car_charging_now"] = SENSOR_1
+        my_predbat.ha_interface.dummy_items[SENSOR_1] = "on"
+        my_predbat.dynamic_load_car_refresh_sensors()
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 15))
+        failed |= _check("t57n old sensor's idle reading does not count", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "state {}".format(my_predbat.dynamic_load_car_charge_from))
+
+        print("Test 57o: readings from before dynamic load was switched off do not count once it is back on")
+        confirmed_after(one_minute, [(840, 5, "off")])
+        my_predbat.octopus_intelligent_dynamic = False
+        _cycle(my_predbat, 840, 20, slots=one_minute)
+        failed |= _check("t57o switched off clears the readings", my_predbat.dynamic_load_car_charge_from == {}, "state {}".format(my_predbat.dynamic_load_car_charge_from))
+        my_predbat.octopus_intelligent_dynamic = True
+        _sensor(my_predbat, "on")
+        my_predbat.car_charging_slots = [list(one_minute)]
+        my_predbat.dynamic_load_car_poll(_at(my_predbat, 840, 40))
+        failed |= _check(
+            "t57o charging after switching back on not a fresh start", my_predbat.midnight_utc + timedelta(minutes=870) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()), "state {}".format(my_predbat.dynamic_load_car_charge_from)
+        )
+    finally:
+        for key, value in (("octopus_slot_low_rate", saved_low_rate), ("octopus_slot_max", saved_slot_max)):
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
+    return failed
+
+
+def _restart(my_predbat):
+    """
+    Lose the in-memory dispatch-check state, as a restart does, then restore it from storage.
+    """
+    my_predbat.dynamic_load_car_confirmed = {}
+    my_predbat.dynamic_load_car_confirmed_periods = {}
+    my_predbat.dynamic_load_car_since = {}
+    my_predbat.dynamic_load_car_cancelled = {}
+    my_predbat.dynamic_load_car_run = {}
+    my_predbat.dynamic_load_car_charge_from = {}
+    my_predbat.dynamic_load_car_saved = {}
+    # reset() clears it at start-up, before the state is restored
+    my_predbat.plan_replace_forced = False
+    my_predbat.dynamic_load_car_load()
+
+
+def _run_persistence(my_predbat):
+    """
+    The dispatch-check state is saved to storage whenever it changes and restored after a restart, so a
+    restart part-way through a dispatch neither loses the kept half hour (GH#5316) nor restarts the start
+    band or the cancellation. The grace period does start again, as after any stretch with no evidence.
+    """
+    failed = False
+    saved_components = my_predbat.components
+    tmpdir = tempfile.mkdtemp()
+    try:
+        storage = make_test_storage(my_predbat, tmpdir)
+        saves = []
+        backend_save = storage.backend.save
+
+        async def counting_save(module, filename, data, **kwargs):
+            """Count the writes, then make them."""
+            saves.append(filename)
+            return await backend_save(module, filename, data, **kwargs)
+
+        storage.backend.save = counting_save
+        slots = [{"start": 390, "end": 450, "kwh": 3.0, "octopus": True}]
+
+        print("Test 49: the confirmed half hour and the dispatch run survive a restart, the grace clock starts again")
+        _reset(my_predbat)
+        my_predbat.components = MockStorageComponents(storage)
+        _sensor(my_predbat, "on")
+        _cycle(my_predbat, 395, slots=slots)
+        _sensor(my_predbat, "off")
+        _cycle(my_predbat, 402, slots=slots)
+        since = my_predbat.dynamic_load_car_since.get(0)
+        failed |= _check("t49 grace clock started", since is not None)
+        _at(my_predbat, 403)
+        _restart(my_predbat)
+        failed |= _check("t49 confirmed restored", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        # Every confirmed half hour too, which a short dispatch's rate is priced from after it is over
+        failed |= _check("t49 confirmed half hours restored", my_predbat.dynamic_load_car_confirmed_periods.get(0) == {my_predbat.midnight_utc + timedelta(minutes=420)}, "periods {}".format(my_predbat.dynamic_load_car_confirmed_periods))
+        failed |= _check("t49 grace clock not restored", my_predbat.dynamic_load_car_since.get(0) is None, "since {}".format(my_predbat.dynamic_load_car_since))
+        failed |= _check("t49 run restored", my_predbat.dynamic_load_car_run.get(0) == {"start": 390, "end": 450}, "run {}".format(my_predbat.dynamic_load_car_run))
+        failed |= _check("t49 still trusted", my_predbat.dynamic_load_car_cancelled.get(0) is False, "cancelled {}".format(my_predbat.dynamic_load_car_cancelled))
+        failed |= _check("t49 a trusted dispatch does not force a replan", my_predbat.plan_replace_forced is False, "forced {}".format(my_predbat.plan_replace_forced))
+        # The car may have charged while Predbat was down, so the grace runs from the first reading after the restart
+        changed = _cycle(my_predbat, 404, 30, slots=slots)
+        failed |= _check("t49 not cancelled on the old clock", not changed and not my_predbat.dynamic_load_car_cancelled.get(0), "changed {}".format(changed))
+        changed = _cycle(my_predbat, 406, 30, slots=slots)
+        failed |= _check("t49 cancelled after a fresh grace", changed and my_predbat.dynamic_load_car_cancelled.get(0), "changed {}".format(changed))
+        failed |= _check("t49 strip from 07:00", my_predbat.dynamic_load_car_strip_from(0) == 420, "strip from {}".format(my_predbat.dynamic_load_car_strip_from(0)))
+
+        print("Test 50: a cancellation survives a restart, with no evidence either way after it")
+        _sensor(my_predbat, "unavailable")
+        _at(my_predbat, 407)
+        _restart(my_predbat)
+        failed |= _check("t50 cancelled restored", my_predbat.dynamic_load_car_cancelled.get(0) is True, "cancelled {}".format(my_predbat.dynamic_load_car_cancelled))
+        # The restored plan may have been made at the dispatch rate before the cancellation was acted on, and the
+        # check sees no transition after the restart to arm the replan itself (#6363 review)
+        failed |= _check("t50 a restored cancellation forces the next replan", my_predbat.plan_replace_forced is True, "forced {}".format(my_predbat.plan_replace_forced))
+        my_predbat.plan_replace_forced = False
+        _cycle(my_predbat, 408, slots=slots)
+        failed |= _check("t50 still cancelled", my_predbat.dynamic_load_car_cancelled.get(0) and _kwh(my_predbat) == [0], "kwh {}".format(_kwh(my_predbat)))
+        failed |= _check("t50 a cancellation carried on is not re-armed every cycle", my_predbat.plan_replace_forced is False, "forced {}".format(my_predbat.plan_replace_forced))
+
+        print("Test 51: state is only written when it changes - not for a sensor flapping between unavailable and off")
+        count = len(saves)
+        _cycle(my_predbat, 409, slots=slots)
+        my_predbat.dynamic_load_car_poll(my_predbat.now_utc_real)
+        failed |= _check("t51 no write when unchanged", len(saves) == count, "saves {} was {}".format(len(saves), count))
+        for step, state in enumerate(["off", "unavailable", "off", "unavailable"]):
+            _sensor(my_predbat, state)
+            my_predbat.dynamic_load_car_poll(my_predbat.midnight_utc + timedelta(minutes=409, seconds=15 * (step + 1)))
+        failed |= _check("t51 no write for a flapping sensor", len(saves) == count, "saves {} was {}".format(len(saves), count))
+
+        print("Test 52: state from a dispatch that is over is not restored, and a confirmation is not kept once its half hour is over")
+        _cycle(my_predbat, 425, slots=slots)
+        saved = run_async(storage.load("predbat", "dynamic_load_car"))
+        failed |= _check("t52 expired confirmation not saved", saved["cars"]["0"]["confirmed"] is None and saved["cars"]["0"]["run"] is not None, "saved {}".format(saved))
+        _at(my_predbat, 455)
+        _restart(my_predbat)
+        failed |= _check(
+            "t52 nothing restored",
+            not my_predbat.dynamic_load_car_confirmed and not my_predbat.dynamic_load_car_cancelled and not my_predbat.dynamic_load_car_run and not my_predbat.dynamic_load_car_since,
+            "confirmed {} cancelled {} run {}".format(my_predbat.dynamic_load_car_confirmed, my_predbat.dynamic_load_car_cancelled, my_predbat.dynamic_load_car_run),
+        )
+        failed |= _check("t52 a cancellation from a dispatch that is over does not force a replan", my_predbat.plan_replace_forced is False, "forced {}".format(my_predbat.plan_replace_forced))
+
+        print("Test 53: what is still current is judged on the clock_skew clock the times were recorded on")
+        saved_skew = my_predbat.args.get("clock_skew", None)
+        try:
+            _reset(my_predbat)
+            my_predbat.components = MockStorageComponents(storage)
+            _sensor(my_predbat, "on")
+            # With the clock 5 minutes fast, 06:52 real is 06:57 on the plan's clock
+            my_predbat.args["clock_skew"] = 5
+            _cycle(my_predbat, 387, slots=slots)
+            failed |= _check("t53 confirmed 06:30-07:00 on the skewed clock", my_predbat.dynamic_load_car_confirmed.get(0) == my_predbat.midnight_utc + timedelta(minutes=420), "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+            # Real 06:57 is 07:02 on the plan's clock: that half hour is over
+            _at(my_predbat, 417)
+            _restart(my_predbat)
+            failed |= _check("t53 over on the skewed clock is not restored", my_predbat.dynamic_load_car_confirmed.get(0) is None, "confirmed {}".format(my_predbat.dynamic_load_car_confirmed))
+        finally:
+            if saved_skew is None:
+                my_predbat.args.pop("clock_skew", None)
+            else:
+                my_predbat.args["clock_skew"] = saved_skew
+
+        print("Test 54: a comparison run, a car with no dispatch and a missing or broken store write and restore nothing")
+        tmpdir2 = tempfile.mkdtemp()
+        try:
+            storage2 = make_test_storage(my_predbat, tmpdir2)
+            _reset(my_predbat)
+            my_predbat.components = MockStorageComponents(storage2)
+            _sensor(my_predbat, "on")
+            _cycle(my_predbat, 395, slots=slots, save=False)
+            _cycle(my_predbat, 395, slots=[])
+            failed |= _check("t54 nothing written", run_async(storage2.load("predbat", "dynamic_load_car")) is None)
+            run_async(storage2.save("predbat", "dynamic_load_car", ["not", "a", "dict"], format="json"))
+            _restart(my_predbat)
+            run_async(storage2.save("predbat", "dynamic_load_car", {"cars": {"x": 1, "0": {"confirmed": "junk", "run": {"start": "junk"}}}}, format="json"))
+            _restart(my_predbat)
+            failed |= _check("t54 junk ignored", not my_predbat.dynamic_load_car_confirmed and not my_predbat.dynamic_load_car_run, "confirmed {} run {}".format(my_predbat.dynamic_load_car_confirmed, my_predbat.dynamic_load_car_run))
+            for components in (None, MockStorageComponents(None)):
+                my_predbat.components = components
+                _cycle(my_predbat, 395, slots=slots)
+                _restart(my_predbat)
+        finally:
+            shutil.rmtree(tmpdir2, ignore_errors=True)
+    finally:
+        my_predbat.components = saved_components
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return failed
+
+
+def _load_power(my_predbat, states):
+    """
+    Point load_power at one entity per state (in watts), or remove it when states is None.
+    """
+    for entity in LOAD_POWER:
+        my_predbat.ha_interface.dummy_items.pop(entity, None)
+    if states is None:
+        my_predbat.args.pop("load_power", None)
+        return
+    my_predbat.args["load_power"] = LOAD_POWER[: len(states)]
+    for entity, state in zip(LOAD_POWER, states):
+        my_predbat.ha_interface.dummy_items[entity] = state
+
+
+def _run_live_load(my_predbat):
+    """
+    The low-load test also needs the live load_power to be low before it counts as "not charging": the
+    5 minute figure lags a car that is ramping up, and a cloud inverter's late readings (GH#5461).
+    """
+    failed = False
+    dispatch = [{"start": 840, "end": 900, "kwh": 7.0, "octopus": True}]
+    had_inverter_type = "inverter_type" in my_predbat.args
+    saved_inverter_type = my_predbat.args.get("inverter_type", None)
+    try:
+        print("Test 60: a low 5 minute figure with live load at the car's rate does not cancel")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        # GH#5461: last period 4.80kW against a 6kW threshold, inverter load power 7410W
+        my_predbat.load_last_period = 4.8
+        _load_power(my_predbat, [7410])
+        _cycle(my_predbat, 845, slots=dispatch)
+        changed = _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t60 not cancelled", (not changed) and _kwh(my_predbat) == [7.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t60 no clock", my_predbat.dynamic_load_car_since.get(0) is None, "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t60 still not cancelled", _kwh(my_predbat) == [7.0], "kwh {}".format(_kwh(my_predbat)))
+
+        print("Test 61: a low 5 minute figure and low live load cancels")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        _load_power(my_predbat, [650])
+        _cycle(my_predbat, 845, slots=dispatch)
+        changed = _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t61 cancelled", changed and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+        print("Test 62: live load is summed across inverters")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        _load_power(my_predbat, [3700, 3700])
+        _cycle(my_predbat, 845, slots=dispatch)
+        _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t62 not cancelled", _kwh(my_predbat) == [7.0], "kwh {}".format(_kwh(my_predbat)))
+
+        print("Test 63: an unavailable load_power is no evidence, and restarts the grace")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.load_last_period = 0.5
+        _load_power(my_predbat, [300])
+        _cycle(my_predbat, 845, slots=dispatch)
+        _load_power(my_predbat, ["unavailable"])
+        changed = _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t63 not cancelled", (not changed) and _kwh(my_predbat) == [7.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t63 clock cleared", my_predbat.dynamic_load_car_since.get(0) is None, "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+        # One inverter of two unreadable is no total either
+        _load_power(my_predbat, [300, "unknown"])
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t63 partial reading", my_predbat.dynamic_load_car_since.get(0) is None, "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+        # An entity HA does not have
+        _load_power(my_predbat, [300])
+        my_predbat.ha_interface.dummy_items.pop(LOAD_POWER[0], None)
+        _cycle(my_predbat, 860, slots=dispatch)
+        failed |= _check("t63 missing entity", my_predbat.dynamic_load_car_since.get(0) is None and _kwh(my_predbat) == [7.0], "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+
+        print("Test 64: without load_power the 5 minute figure decides alone")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.load_last_period = 0.5
+        _load_power(my_predbat, None)
+        _cycle(my_predbat, 845, slots=dispatch)
+        changed = _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t64 cancelled", changed and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+        print("Test 65: live load at the car's rate does not resume a cancelled car while the 5 minute figure is low")
+        _load_power(my_predbat, [7400])
+        changed = _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t65 stays cancelled", (not changed) and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+        print("Test 66: low is under 85% of the car charging threshold")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        _load_power(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 5.2
+        failed |= _check("t66 5.2kW is not low", my_predbat.dynamic_load_classify() == "baseline", "status {}".format(my_predbat.dynamic_load_classify()))
+        _cycle(my_predbat, 845, slots=dispatch)
+        _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t66 not cancelled", _kwh(my_predbat) == [7.0], "kwh {}".format(_kwh(my_predbat)))
+        my_predbat.load_last_period = 5.0
+        failed |= _check("t66 5.0kW is low", my_predbat.dynamic_load_classify() == "low", "status {}".format(my_predbat.dynamic_load_classify()))
+        # ...and the live figure is judged against the same cut-off
+        _load_power(my_predbat, [5200])
+        _cycle(my_predbat, 855, slots=dispatch)
+        _cycle(my_predbat, 860, slots=dispatch)
+        failed |= _check("t66 live 5.2kW holds the slots", _kwh(my_predbat) == [7.0], "kwh {}".format(_kwh(my_predbat)))
+        _load_power(my_predbat, [5000])
+        _cycle(my_predbat, 865, slots=dispatch)
+        _cycle(my_predbat, 870, slots=dispatch)
+        failed |= _check("t66 live 5.0kW cancels", _kwh(my_predbat) == [0], "kwh {}".format(_kwh(my_predbat)))
+
+        # Solis splits the house load across load_power (main) and load_power_1 (bypass/backup), and the
+        # inverter sums the two - a car on the bypass side shows only on the second (#5462 review)
+        print("Test 67: an inverter's extra load_power_1 sensor is part of the live load")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.args["inverter_type"] = "GS"
+        my_predbat.args["load_power_1"] = [LOAD_POWER_EXTRA]
+        _load_power(my_predbat, [400])
+        my_predbat.ha_interface.dummy_items[LOAD_POWER_EXTRA] = 7200
+        _cycle(my_predbat, 845, slots=dispatch)
+        changed = _cycle(my_predbat, 850, slots=dispatch)
+        failed |= _check("t67 not cancelled", (not changed) and _kwh(my_predbat) == [7.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t67 total", my_predbat.dynamic_load_car_live_load() == (True, 7.6), "live {}".format(my_predbat.dynamic_load_car_live_load()))
+        # An unreadable extra sensor leaves no total
+        my_predbat.ha_interface.dummy_items[LOAD_POWER_EXTRA] = "unavailable"
+        failed |= _check("t67 unavailable extra", my_predbat.dynamic_load_car_live_load() == (True, None), "live {}".format(my_predbat.dynamic_load_car_live_load()))
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t67 no evidence", my_predbat.dynamic_load_car_since.get(0) is None and _kwh(my_predbat) == [7.0], "since {}".format(my_predbat.dynamic_load_car_since.get(0)))
+        # Both low cancels
+        my_predbat.ha_interface.dummy_items[LOAD_POWER_EXTRA] = 100
+        _cycle(my_predbat, 860, slots=dispatch)
+        _cycle(my_predbat, 865, slots=dispatch)
+        failed |= _check("t67 both low cancels", _kwh(my_predbat) == [0], "kwh {}".format(_kwh(my_predbat)))
+        # The extra sensor left out of apps.yaml counts as nothing, as the inverter reads it
+        my_predbat.args.pop("load_power_1", None)
+        failed |= _check("t67 extra not set", my_predbat.dynamic_load_car_live_load() == (True, 0.4), "live {}".format(my_predbat.dynamic_load_car_live_load()))
+        # An inverter type with one load sensor does not read load_power_1 at all
+        my_predbat.args["load_power_1"] = [LOAD_POWER_EXTRA]
+        my_predbat.ha_interface.dummy_items[LOAD_POWER_EXTRA] = 7200
+        my_predbat.args["inverter_type"] = "GE"
+        failed |= _check("t67 single load sensor type", my_predbat.dynamic_load_car_live_load() == (True, 0.4), "live {}".format(my_predbat.dynamic_load_car_live_load()))
+    finally:
+        _load_power(my_predbat, None)
+        my_predbat.args.pop("load_power_1", None)
+        my_predbat.ha_interface.dummy_items.pop(LOAD_POWER_EXTRA, None)
+        if had_inverter_type:
+            my_predbat.args["inverter_type"] = saved_inverter_type
+        else:
+            my_predbat.args.pop("inverter_type", None)
+    return failed
+
+
+def _run_force_hold(my_predbat):
+    """A car a charger is force-holding is never cancelled for not charging, and the grace clock restarts after."""
+    failed = False
+    _reset(my_predbat)
+    _sensor(my_predbat, "off")
+    my_predbat.car_force_hold_until = {0: _at(my_predbat, 840) + timedelta(minutes=30)}
+    for minute, seconds in ((840, 10), (842, 10), (845, 0)):
+        changed = _cycle(my_predbat, minute, seconds)
+        failed |= _check("force hold {}".format(minute), not changed and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    failed |= _check("force hold clock", 0 not in my_predbat.dynamic_load_car_since, str(my_predbat.dynamic_load_car_since))
+    my_predbat.car_force_hold_until = {}
+    changed = _cycle(my_predbat, 846, 0)
+    failed |= _check("after hold first sighting", not changed and _kwh(my_predbat) == [3.5, 3.5])
+    changed = _cycle(my_predbat, 848, 10)
+    failed |= _check("after hold grace passed", changed and _kwh(my_predbat) == [0, 0])
+    return failed
+
+
+def _run_stale_load(my_predbat):
+    """
+    A cloud inverter polled every 15 minutes (#6471): a low window with no reading newer than its start is no evidence,
+    so the reading from before a dispatch cannot cancel a car that has started charging. A grace period already running is
+    kept through such a window, and the next newer reading decides it.
+    """
+    failed = False
+    dispatch = [{"start": 840, "end": 960, "kwh": 14.0, "octopus": True}]
+    had_skew = "clock_skew" in my_predbat.args
+    saved_skew = my_predbat.args.pop("clock_skew", None)
+    saved_reading_at = my_predbat.load_reading_at
+    try:
+        midnight = my_predbat.midnight_utc
+
+        print("Test 80: low load and no reading since before the dispatch does not cancel")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        # The last poll was at 13:59, before the dispatch started at 14:00
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=839), 2100)}
+        for minute in (845, 850, 855):
+            changed = _cycle(my_predbat, minute, slots=dispatch)
+            failed |= _check("t80 {} not cancelled".format(minute), (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t80 no clock", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+
+        print("Test 81: a newer low reading starts the grace period, a stale window keeps it, the next newer low reading cancels")
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        since = my_predbat.dynamic_load_car_since.get(0)
+        failed |= _check("t81 clock started", since == midnight + timedelta(minutes=855), "since {}".format(since))
+        for minute in (860, 865):
+            changed = _cycle(my_predbat, minute, slots=dispatch)
+            failed |= _check("t81 {} kept".format(minute), (not changed) and my_predbat.dynamic_load_car_since.get(0) == since, "changed {} since {}".format(changed, my_predbat.dynamic_load_car_since.get(0)))
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
+        changed = _cycle(my_predbat, 870, slots=dispatch)
+        failed |= _check("t81 cancelled", changed and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+        print("Test 82: a newer reading that is not low ends the grace period")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        _cycle(my_predbat, 860, slots=dispatch)
+        my_predbat.load_last_period = 7.0
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
+        changed = _cycle(my_predbat, 870, slots=dispatch)
+        failed |= _check("t82 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t82 clock cleared", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+
+        print("Test 83: the window is on the real clock - load_minutes is built from the skewed now against real history times")
+        my_predbat.args["clock_skew"] = 2
+        _at(my_predbat, 870)
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        failed |= _check("t83 fresh", my_predbat.dynamic_load_car_load_age() == "fresh", my_predbat.dynamic_load_car_load_age())
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=864, seconds=30), 2100)}
+        failed |= _check("t83 awaiting", my_predbat.dynamic_load_car_load_age() == "awaiting", my_predbat.dynamic_load_car_load_age())
+        my_predbat.args.pop("clock_skew", None)
+        my_predbat.load_reading_at = {}
+        failed |= _check("t83 no cloud source", my_predbat.dynamic_load_car_load_age() == "fresh")
+
+        print("Test 83b: a component thread adding or removing its entry mid-check does not break the check")
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        expected = my_predbat.dynamic_load_car_load_age()
+        real_minutes_of = my_predbat.dynamic_load_car_minutes_of
+
+        def minutes_of_while_inserting(read_at):
+            """Stand in for the GE Cloud thread writing the dict while the plan thread is part way through it."""
+            my_predbat.load_reading_at["other"] = (read_at, 2100)
+            return real_minutes_of(read_at)
+
+        my_predbat.dynamic_load_car_minutes_of = minutes_of_while_inserting
+        try:
+            age = my_predbat.dynamic_load_car_load_age()
+            failed |= _check("t83b concurrent write", age == expected, "{} expected {}".format(age, expected))
+        except RuntimeError as e:
+            failed |= _check("t83b concurrent write", False, "raised {}".format(e))
+        finally:
+            del my_predbat.dynamic_load_car_minutes_of
+
+        print("Test 84: a source that has stopped reporting is no evidence, and restarts a running grace period")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t84 clock started", my_predbat.dynamic_load_car_since.get(0) is not None, str(my_predbat.dynamic_load_car_since))
+        # 35 minutes on with no newer reading (a 429 hold, say): down
+        changed = _cycle(my_predbat, 895, slots=dispatch)
+        failed |= _check("t84 down", my_predbat.dynamic_load_car_load_age() == "down", my_predbat.dynamic_load_car_load_age())
+        failed |= _check("t84 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t84 clock restarted", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+        # The first reading after it is low: a fresh grace period, not an instant cancellation
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=899), 2100)}
+        changed = _cycle(my_predbat, 900, slots=dispatch)
+        failed |= _check("t84 fresh start", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    finally:
+        my_predbat.load_reading_at = saved_reading_at
+        my_predbat.args.pop("clock_skew", None)
+        if had_skew:
+            my_predbat.args["clock_skew"] = saved_skew
+    return failed
+
+
+def _run_cancelled_for_export(my_predbat):
+    """
+    A car whose slot the plan has cancelled for an export is not charging because something - the user's own automation on
+    binary_sensor.predbat_car_charging_cancelled - is holding it off, so it is never judged a failed dispatch inside that slot.
+    """
+    failed = False
+    _reset(my_predbat)
+    _sensor(my_predbat, "off")
+    my_predbat.car_cancelled_for_export = {0: [(840, 870)]}
+    for minute, seconds in ((840, 10), (842, 10), (845, 0)):
+        changed = _cycle(my_predbat, minute, seconds)
+        failed |= _check("cancelled for export {}".format(minute), not changed and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    failed |= _check("cancelled for export clock", 0 not in my_predbat.dynamic_load_car_since, str(my_predbat.dynamic_load_car_since))
+    # Once the slot is no longer cancelled the check runs again, from a fresh grace period
+    my_predbat.car_cancelled_for_export = {}
+    changed = _cycle(my_predbat, 846, 0)
+    failed |= _check("after cancel first sighting", not changed and _kwh(my_predbat) == [3.5, 3.5])
+    changed = _cycle(my_predbat, 848, 10)
+    failed |= _check("after cancel grace passed", changed and _kwh(my_predbat) == [0, 0])
+    return failed
+
+
 def test_dynamic_load_car_not_charging(my_predbat):
     """
     Dynamic load cancels the car slots, and their cheap rate, while a car in its slot is not charging.
     """
     print("*** Running test: Dynamic load car not charging")
     saved_state = {field: copy.deepcopy(getattr(my_predbat, field, None)) for field in STATE_FIELDS}
+    # The fixture's apps.yaml sets load_power, which the load test would read live: the scenarios that
+    # want it set it themselves (_run_live_load()), the rest judge the 5 minute figure alone
+    had_load_power = "load_power" in my_predbat.args
+    saved_load_power = my_predbat.args.pop("load_power", None)
     try:
         failed = _run(my_predbat)
+        failed |= _run_force_hold(my_predbat)
+        failed |= _run_cancelled_for_export(my_predbat)
+        failed |= _run_live_load(my_predbat)
+        failed |= _run_stale_load(my_predbat)
     finally:
+        if had_load_power:
+            my_predbat.args["load_power"] = saved_load_power
         for field, value in saved_state.items():
             setattr(my_predbat, field, value)
     print("*** Dynamic load car not charging test {}".format("FAILED" if failed else "PASSED"))

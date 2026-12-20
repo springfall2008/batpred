@@ -21,7 +21,9 @@ happens here.
 
 import aiohttp
 import asyncio
+import functools
 import ipaddress
+import copy
 import json
 import os
 import re
@@ -30,9 +32,8 @@ import socket
 import time
 from urllib.parse import urljoin, urlparse
 
-from ruamel.yaml import YAML
-
-from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value
+from component_base import new_http_session
+from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, find_redacted_secret_overwrite, is_secret_key, mask_secret_args, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value
 
 DOCS_SITE_ROOT = "https://springfall2008.github.io/batpred/"
 DOCS_INDEX_URL = DOCS_SITE_ROOT + "search/search_index.json"
@@ -42,10 +43,10 @@ DOCS_TITLE_WEIGHT = 5
 DOCS_EXCERPT_RADIUS = 150
 DOCS_MAX_RESULTS = 10
 
-# Index locations to keep out of documentation search. The published site includes this project's
-# own design specs and implementation plans under docs/superpowers/ - 694 of the index's 1445
-# records and 3.7MB of its text - which are notes about building Predbat, not instructions for
-# using it. Left in, a search for "how do I configure car charging" can rank a design document
+# Index locations to keep out of documentation search. Sites built before mkdocs.yml excluded
+# docs/superpowers/ published this project's design specs and implementation plans there - 694 of
+# the index's 1445 records and 3.7MB of its text - which are notes about building Predbat, not
+# instructions for using it. Left in, a search for "how do I configure car charging" can rank a design document
 # above the page that answers the question.
 DOCS_EXCLUDED_PREFIXES = ("superpowers/",)
 
@@ -226,7 +227,7 @@ def _prefer_sections(scored):
     return [entry for entry in scored if "#" in entry["section"] or entry["section"].split("#")[0] not in matched_pages]
 
 
-async def read_docs(storage, section, offset=0, max_chars=DOCS_READ_MAX_CHARS):
+async def read_docs(storage, section, offset=0, max_chars=DOCS_READ_MAX_CHARS, session_factory=None):
     """Return one documentation section's text, from the same cached index search_docs uses.
 
     Served entirely from the cache: the index carries every page's text, so reading a section
@@ -240,7 +241,7 @@ async def read_docs(storage, section, offset=0, max_chars=DOCS_READ_MAX_CHARS):
     """
     payload = None
     if storage:
-        payload = await storage.fetch_cached("chat", "docs_index", _fetch_docs_index, fresh_minutes=DOCS_CACHE_MINUTES, stale_minutes=DOCS_CACHE_MINUTES + 60, format="json")
+        payload = await storage.fetch_cached("chat", "docs_index", functools.partial(_fetch_docs_index, session_factory), fresh_minutes=DOCS_CACHE_MINUTES, stale_minutes=DOCS_CACHE_MINUTES + 60, format="json")
     if not isinstance(payload, dict) or not payload.get("docs"):
         return {"success": False, "error": "Documentation index unavailable", "data": None}
 
@@ -286,21 +287,21 @@ async def read_docs(storage, section, offset=0, max_chars=DOCS_READ_MAX_CHARS):
     return {"success": True, "error": None, "data": data, "description": description}
 
 
-async def _fetch_docs_index():
-    """Download the published MkDocs search index."""
+async def _fetch_docs_index(session_factory=None):
+    """Download the published MkDocs search index; session_factory is the owning component's http_session."""
     timeout = aiohttp.ClientTimeout(total=30)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with (session_factory or new_http_session)(timeout=timeout) as session:
         async with session.get(DOCS_INDEX_URL) as response:
             if response.status != 200:
                 return None
             return json.loads(await response.text())
 
 
-async def search_docs(storage, query, max_results=5):
+async def search_docs(storage, query, max_results=5, session_factory=None):
     """Search the Predbat documentation, using a once-a-day cached copy of the search index."""
     payload = None
     if storage:
-        payload = await storage.fetch_cached("chat", "docs_index", _fetch_docs_index, fresh_minutes=DOCS_CACHE_MINUTES, stale_minutes=DOCS_CACHE_MINUTES + 60, format="json")
+        payload = await storage.fetch_cached("chat", "docs_index", functools.partial(_fetch_docs_index, session_factory), fresh_minutes=DOCS_CACHE_MINUTES, stale_minutes=DOCS_CACHE_MINUTES + 60, format="json")
     if not isinstance(payload, dict) or not payload.get("docs"):
         return {"success": False, "error": "Documentation index unavailable", "data": None}
     return {"success": True, "error": None, "data": score_documents(payload.get("docs"), query, max_results=max_results), "description": "Predbat documentation pages matching the query"}
@@ -568,13 +569,13 @@ def html_to_text(html):
     return "\n".join(line for line in lines if line)
 
 
-async def fetch_url(url, allowlist=None, resolver=None):
+async def fetch_url(url, allowlist=None, resolver=None, session_factory=None):
     """Fetch an allowlisted page as text, re-validating every redirect hop."""
     allowlist = list(allowlist or DEFAULT_FETCH_ALLOWLIST)
     target = url
     timeout = aiohttp.ClientTimeout(total=FETCH_TIMEOUT_SECONDS)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with (session_factory or new_http_session)(timeout=timeout) as session:
             for hop in range(FETCH_MAX_REDIRECTS + 1):
                 validate_fetch_target(target, allowlist, resolver=resolver)
                 async with session.get(target, allow_redirects=False) as response:
@@ -676,6 +677,46 @@ def validate_apps_schema_type(key, value):
     return "'{}' expects apps.yaml type '{}', but the new value is a {}".format(key, spec.get("type"), type(value).__name__)
 
 
+def _protected_apps_values(value, path=()):
+    """Collect protected descendants by exact path so replacements cannot bypass write guards."""
+    protected = {}
+    if isinstance(value, dict):
+        for name, item in value.items():
+            child = path + (name,)
+            if is_secret_key(name) or is_endpoint_key(name):
+                protected[child] = item
+            else:
+                protected.update(_protected_apps_values(item, child))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            protected.update(_protected_apps_values(item, path + (index,)))
+    return protected
+
+
+def _preserve_apps_yaml(previous, value):
+    """Retain round-trip YAML nodes and comments while replacing ordinary container values."""
+    if type(previous) is type(value) and previous == value:
+        return copy.deepcopy(previous)
+    if isinstance(previous, dict) and isinstance(value, dict):
+        result = copy.deepcopy(previous)
+        for name in list(result):
+            if name not in value:
+                del result[name]
+        for name, item in value.items():
+            result[name] = _preserve_apps_yaml(previous[name], item) if name in previous else item
+        return result
+    if isinstance(previous, list) and isinstance(value, list):
+        result = copy.deepcopy(previous)
+        del result[len(value) :]
+        for index, item in enumerate(value):
+            if index < len(previous):
+                result[index] = _preserve_apps_yaml(previous[index], item)
+            else:
+                result.append(item)
+        return result
+    return value
+
+
 def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path=APPS_YAML_BACKUP_PATH):
     """Change one apps.yaml key and mirror it into the running config.
 
@@ -713,6 +754,8 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
             return {"success": False, "error": "'{}' looks like a credential (matches Predbat's secret-key heuristic) and cannot be changed through chat. Edit apps.yaml directly if it needs to change.".format(segment), "data": None}
         if is_endpoint_key(segment):
             return {"success": False, "error": "'{}' decides where Predbat sends its credentials, so it cannot be changed through chat. Edit apps.yaml directly if it needs to change.".format(segment), "data": None}
+
+    from ruamel.yaml import YAML  # only a chat edit of apps.yaml needs it, and the chat agent is always loaded
 
     yaml = YAML()
     yaml.preserve_quotes = True
@@ -754,13 +797,20 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
             "data": None,
         }
 
+    if _protected_apps_values(previous_value) != _protected_apps_values(value):
+        return {
+            "success": False,
+            "error": "This replacement would add, change or remove a credential or endpoint. Change the single ordinary setting instead, or edit apps.yaml directly.",
+            "data": None,
+        }
+
     try:
         shutil.copy2(apps_yaml_path, backup_path)
     except OSError as error:
         return {"success": False, "error": "Could not back up apps.yaml before saving: {}".format(error), "data": None}
 
     try:
-        update_nested_yaml_value(section, key, value)
+        update_nested_yaml_value(section, key, _preserve_apps_yaml(previous_value, value))
     except (KeyError, TypeError) as error:
         return {"success": False, "error": "Could not update '{}': {}".format(key, error), "data": None}
 
@@ -777,10 +827,11 @@ def set_apps_config(base, key, value, apps_yaml_path=APPS_YAML_PATH, backup_path
     # review).
     base._invalidate_log_secret_pattern()
 
-    description = "Changed apps.yaml key '{}' from {!r} to {!r}. {}".format(key, previous_value, value, APPS_YAML_RESTART_WARNING)
+    masked = mask_secret_args({"previous_value": previous_value, "new_value": value})
+    description = "Changed apps.yaml key '{}' from {!r} to {!r}. {}".format(key, masked["previous_value"], masked["new_value"], APPS_YAML_RESTART_WARNING)
     return {
         "success": True,
         "error": None,
-        "data": {"key": key, "previous_value": previous_value, "new_value": value, "backup": backup_path},
+        "data": {"key": key, **masked, "backup": backup_path},
         "description": description,
     }

@@ -10,7 +10,6 @@
 
 import os
 import json
-import hashlib
 import re
 import shutil
 import tempfile
@@ -213,9 +212,9 @@ class TestSolarAPI:
         """Return a context manager that patches now_utc_exact to use mock_base value"""
         return patch.object(type(self.solar), "now_utc_exact", new_callable=lambda: property(lambda self: self.base.now_utc_exact))
 
-    def set_mock_response(self, url_substring, response, status_code=200):
-        """Set a mock HTTP response for URLs containing the substring"""
-        self.mock_responses[url_substring] = {"data": response, "status_code": status_code}
+    def set_mock_response(self, url_substring, response, status_code=200, json_exception=None):
+        """Set a mock HTTP response for URLs containing the substring; json_exception makes decoding its body raise"""
+        self.mock_responses[url_substring] = {"data": response, "status_code": status_code, "json_exception": json_exception}
 
     def set_mock_ha_state(self, entity_id, value):
         """Set a mock HA state"""
@@ -241,7 +240,7 @@ class TestSolarAPI:
             # Find matching mock response
             for url_substring, mock in self.mock_responses.items():
                 if url_substring in request_url:
-                    mock_response = create_aiohttp_mock_response(status=mock["status_code"], json_data=mock["data"])
+                    mock_response = create_aiohttp_mock_response(status=mock["status_code"], json_data=mock["data"], json_exception=mock.get("json_exception"))
                     # Create mock context manager for the response
                     mock_context = MagicMock()
 
@@ -385,9 +384,7 @@ def test_cache_get_url_hit(my_predbat):
         url = "https://api.solcast.com.au/test/cached"
         params = {}
 
-        # Compute hash key same as cache_get_url
-        hash_key = url + "_" + hashlib.md5(str(params).encode()).hexdigest()
-        hash_key = hash_key.replace("/", "_").replace(":", "_").replace("?", "a").replace("&", "b").replace("*", "c")
+        hash_key = test_api.solar.solar_cache_key(url, params)
 
         # Pre-populate storage with a non-expired, recently-created entry (age ~0 < max_age)
         cached_data = {"cached": True, "from": "file"}
@@ -430,6 +427,16 @@ def _backdate_storage_meta(storage_backend, module, filename, hours_ago):
         json.dump(meta, f)
 
 
+def _set_storage_created(storage_backend, module, filename, created):
+    """Set the created timestamp in a storage meta file to an exact time, so a test can check how a stale copy is dated."""
+    meta_path = storage_backend._meta_path(module, filename)
+    with open(meta_path, "r") as f:
+        meta = json.load(f)
+    meta["created"] = created.isoformat()
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
+
+
 def test_cache_get_url_stale(my_predbat):
     """
     Test cache_get_url when cached data is older than max_age - should re-fetch and return fresh data.
@@ -442,8 +449,7 @@ def test_cache_get_url_stale(my_predbat):
         url = "https://api.solcast.com.au/test/stale"
         params = {}
 
-        hash_key = url + "_" + hashlib.md5(str(params).encode()).hexdigest()
-        hash_key = hash_key.replace("/", "_").replace(":", "_").replace("?", "a").replace("&", "b").replace("*", "c")
+        hash_key = test_api.solar.solar_cache_key(url, params)
 
         # Save data with 7-day expiry so it won't be removed, then backdate creation to 2 hours ago
         old_data = {"stale": True}
@@ -489,8 +495,7 @@ def test_cache_get_url_failure_with_stale_cache(my_predbat):
         url = "https://api.solcast.com.au/test/failure"
         params = {}
 
-        hash_key = url + "_" + hashlib.md5(str(params).encode()).hexdigest()
-        hash_key = hash_key.replace("/", "_").replace(":", "_").replace("?", "a").replace("&", "b").replace("*", "c")
+        hash_key = test_api.solar.solar_cache_key(url, params)
 
         # Save data with 7-day expiry then backdate creation to 2 hours ago to make it stale
         stale_data = {"stale": True, "fallback": "data"}
@@ -556,6 +561,58 @@ def test_cache_get_url_metrics_forecast_solar(my_predbat):
 
         if test_api.solar.solcast_requests_total != 0:
             print(f"ERROR: solcast_requests_total should be 0, got {test_api.solar.solcast_requests_total}")
+            failed = True
+
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+# The Open-Meteo forecast URL from #6161 - long enough that embedding it in the cache filename exceeded the 255-character limit
+OPEN_METEO_LONG_URL = "https://api.open-meteo.com/v1/forecast?latitude=52.145899374311014&longitude=12.844656407833101&hourly=global_tilted_irradiance,temperature_2m,wind_speed_10m&wind_speed_unit=ms&tilt=39&azimuth=-48&forecast_days=4&timezone=UTC"
+
+
+def test_cache_get_url_long_url(my_predbat):
+    """
+    Test cache_get_url with a long Open-Meteo URL (#6161) - the cache must be written under a short filename and used on the next call.
+    """
+    print("  - test_cache_get_url_long_url")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        mock_data = {"hourly": {"time": ["2025-06-15T12:00"], "global_tilted_irradiance": [500]}}
+        test_api.set_mock_response("api.open-meteo.com", mock_data, 200)
+
+        def create_mock_session(*args, **kwargs):
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            result = run_async(test_api.solar.cache_get_url(OPEN_METEO_LONG_URL, {}, max_age=60))
+        if result != mock_data:
+            print(f"ERROR: Expected {mock_data}, got {result}")
+            failed = True
+
+        cache_path = os.path.join(test_api.mock_base.config_root, "cache")
+        cache_files = os.listdir(cache_path)
+        if len(cache_files) != 2:
+            print(f"ERROR: Expected a data file and a meta file in the cache, got {cache_files}")
+            failed = True
+        for name in cache_files:
+            if len(name) > 64:
+                print(f"ERROR: Cache filename should be short, got {len(name)} characters: {name}")
+                failed = True
+
+        # Second call within max_age must be served from the cache, not re-downloaded
+        test_api.mock_responses = {}
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            result = run_async(test_api.solar.cache_get_url(OPEN_METEO_LONG_URL, {}, max_age=60))
+        if result != mock_data:
+            print(f"ERROR: Expected cached data {mock_data} on second call, got {result}")
+            failed = True
+        if len(test_api.request_log) != 1:
+            print(f"ERROR: Expected one HTTP request in total, got {len(test_api.request_log)}")
             failed = True
 
     finally:
@@ -1450,7 +1507,7 @@ def test_publish_pv_stats_ignores_stale_shared_midnight(my_predbat):
     calculate_yesterday() (output.py) rewinds the shared self.midnight_utc by one day for the
     duration of the savings calculation, then restores it ~350 lines later. Components run on
     their own OS threads (hass.py's create_task uses threading.Thread), and SolarAPI's publish
-    cycle runs on an independent schedule from calculate_yesterday()'s hourly one - so the two
+    cycle runs on an independent schedule from calculate_yesterday()'s once-per-plan-slot one - so the two
     can genuinely overlap. If that happens while self.midnight_utc is rewound,
     publish_pv_stats()'s day-bucketing (day = (this_point - midnight_today).days) used to bucket
     every entry one day late, emptying "today" and shifting the rest down, until
@@ -2838,8 +2895,8 @@ def test_fetch_pv_forecast_open_meteo_first_hourly_slots(my_predbat):
         with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
             run_async(test_api.solar.fetch_pv_forecast())
 
-        # Two hourly periods are produced from three instant samples, trapezoidally integrated
-        # and temperature corrected by solar_model.gti_hourly_to_period_kwh.
+        # Three hourly periods (each sample is the mean of the hour before it), temperature
+        # corrected by solar_model.gti_hourly_to_period_kwh.
         expected_kwh = round(day_zero_kwh(captured.get("data", []), test_api.mock_base.midnight_utc), 2)
         failed |= check_slot_scaling(test_api, captured, 60, expected_kwh, "Open-Meteo as the primary hourly source")
 
@@ -4383,6 +4440,615 @@ def test_pv_calibration_cap_published_pv10_matches_planner(my_predbat):
     return failed
 
 
+def _band_scenario(calibration_on, raw_kw=1.0, max_kwh=20.0, band_ratios=None):
+    """Run pv_calibration with a history that calibrates the morning up and the afternoon down.
+
+    Three past days each have two one-hour generation windows against a recorded forecast of
+    1 kW: the morning window (10:00) produced 1.5x the forecast and the afternoon window (13:00)
+    0.4x, so slot_adjustment is well above 1.0 in one and well below it in the other. The days
+    themselves ran at 0.8x, 1.0x and 1.2x of that shape, which gives a worst/best day scaling
+    either side of 1.0 without changing the shape. Today's raw forecast is raw_kw in both windows;
+    the default 1 kW sits below the 1.8 kW observed peak, so the array cap leaves room for the
+    morning to be scaled up.
+
+    band_ratios, when given, maps each window start to the provider's own (P10, P90) as fractions
+    of its P50. The forecast then carries that band (as Open-Meteo's ensemble spread does) and
+    pv_calibration is asked to keep it rather than create one.
+
+    Returns (test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows). The caller owns the
+    returned test_api and must call cleanup() on it.
+    """
+    windows = {600: 1.5, 780: 0.4}
+    day_factors = [0.8, 1.0, 1.2]
+    window_length = 60
+    test_api = create_test_solar_api()
+    solar = test_api.solar
+    base = test_api.mock_base
+    base.set_arg("metric_pv_calibration_enable", calibration_on)
+    plan_interval = base.plan_interval_minutes
+    minutes_now = base.minutes_now
+    days_back = len(day_factors)
+
+    # Cumulative pv_today kWh keyed by minutes-ago
+    hist = {}
+    for day_idx, day_factor in enumerate(day_factors):
+        midnight_ago = (day_idx + 1) * 1440 + minutes_now
+        for step in range(0, 24 * 60, 5):
+            minute_ago = midnight_ago - step
+            if minute_ago < 0:
+                continue
+            cumulative = 0.0
+            for start, shape in windows.items():
+                cumulative += shape * day_factor * min(max(step - start, 0), window_length) / 60.0
+            hist[minute_ago] = cumulative
+
+    # Recorded forecast history of 1 kW in both windows on every past day
+    pv_forecast_hist = {}
+    for day_num in range(1, days_back + 1):
+        for start in windows:
+            for m_of_day in range(start, start + window_length):
+                pv_forecast_hist[day_num * 1440 + (minutes_now - m_of_day)] = 1.0
+
+    def mock_minute_import_export(max_days_prev, now_utc, key, scale=1.0, required_unit=None, increment=True, smoothing=True, pad=True, _hist=hist):
+        """Return the synthetic pv_today history."""
+        return dict(_hist) if key == "pv_today" else {}
+
+    base.minute_data_import_export = mock_minute_import_export
+    solar.get_history_wrapper = lambda entity_id, days, required=False: []
+
+    def in_window(minute):
+        """True when the minute of today falls inside a generation window."""
+        return any(start <= minute < start + window_length for start in windows)
+
+    raw_m = {m: (raw_kw / 60.0) if in_window(m) else 0.0 for m in range(4 * 24 * 60)}
+    raw_m10 = {}
+    raw_m90 = {}
+    if band_ratios:
+        for m in raw_m:
+            p10_ratio, p90_ratio = next((band_ratios[start] for start in windows if start <= m < start + window_length), (0.0, 0.0))
+            raw_m10[m] = raw_m[m] * p10_ratio
+            raw_m90[m] = raw_m[m] * p90_ratio
+
+    midnight = datetime(2025, 6, 15, 0, 0, 0, tzinfo=pytz.utc)
+    pv_data = []
+    for start in windows:
+        for slot in range(start, start + window_length, plan_interval):
+            ts = midnight + timedelta(minutes=slot)
+            entry = {"period_start": ts.strftime("%Y-%m-%dT%H:%M:%S+0000"), "pv_estimate": raw_kw * plan_interval / 60.0}
+            if band_ratios:
+                entry["pv_estimate10"] = entry["pv_estimate"] * band_ratios[start][0]
+                entry["pv_estimate90"] = entry["pv_estimate"] * band_ratios[start][1]
+            pv_data.append(entry)
+
+    with patch("solcast.history_attribute_to_minute_data", return_value=(pv_forecast_hist, days_back)):
+        if band_ratios:
+            adj_m, adj_m10, adj_m90, adj_data = solar.pv_calibration(dict(raw_m), raw_m10, raw_m90, pv_data, create_pv10=False, divide_by=1.0, max_kwh=max_kwh, forecast_days=solar.forecast_days, calibrate_band=True)
+        else:
+            adj_m, adj_m10, adj_m90, adj_data = solar.pv_calibration(dict(raw_m), {}, {}, pv_data, create_pv10=True, divide_by=1.0, max_kwh=max_kwh, forecast_days=solar.forecast_days)
+
+    return test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows
+
+
+def test_pv_calibration_off_band_built_from_raw(my_predbat):
+    """
+    With the calibration switch off, the 10% and 90% scenarios must be built from the raw forecast.
+
+    Regression test for GH#5345: pv_calibration always built pv_forecast_minute10/90 (and the
+    published pv_estimate10/90) from the calibrated series, and only consulted
+    metric_pv_calibration_enable at the final return, where it swapped P50 back to the raw
+    series. The centre line and its band then came from two different curves, so wherever
+    calibration scaled a slot up by more than 1 / worst_day_scaling the "pessimistic" P10 sat
+    above P50, and wherever it scaled a slot down by more than 1 / best_day_scaling the
+    "optimistic" P90 sat below it. That also made the P50-P10 gap the cloud model reads arbitrary.
+
+    _band_scenario calibrates the morning up (1.5x) and the afternoon down (0.4x), with a
+    worst/best day scaling of roughly 0.8/1.2, so before the fix both inversions appear.
+    """
+    print("  - test_pv_calibration_off_band_built_from_raw")
+    failed = False
+    tolerance = 0.0002  # the series are rounded to 4 decimal places
+
+    test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=False)
+    try:
+        worst = test_api.solar.pv_calibration_worst_scaling
+        best = test_api.solar.pv_calibration_best_scaling
+        if not (worst < 0.95 and best > 1.05):
+            print("ERROR: scenario did not produce a band, worst {} best {}".format(worst, best))
+            failed = True
+
+        for start, shape in windows.items():
+            minute = start + 30
+            raw = raw_m[minute]
+            if abs(adj_m[minute] - raw) > tolerance:
+                print("ERROR: with calibration off P50 at minute {} is {}, expected the raw {}".format(minute, adj_m[minute], raw))
+                failed = True
+            if abs(adj_m10[minute] - raw * worst) > tolerance:
+                print("ERROR: with calibration off P10 at minute {} is {}, expected raw {} x worst {} = {} (window calibrated {}x)".format(minute, adj_m10[minute], raw, worst, raw * worst, shape))
+                failed = True
+            if abs(adj_m90[minute] - raw * best) > tolerance:
+                print("ERROR: with calibration off P90 at minute {} is {}, expected raw {} x best {} = {} (window calibrated {}x)".format(minute, adj_m90[minute], raw, best, raw * best, shape))
+                failed = True
+
+        for minute in sorted(raw_m):
+            if not (adj_m10.get(minute, 0) <= adj_m[minute] + tolerance and adj_m[minute] <= adj_m90.get(minute, 0) + tolerance):
+                print("ERROR: with calibration off minute {} breaks P10 <= P50 <= P90: {} / {} / {}".format(minute, adj_m10.get(minute, 0), adj_m[minute], adj_m90.get(minute, 0)))
+                failed = True
+                break
+
+        calibration_moved = False
+        for entry in adj_data:
+            p50 = entry["pv_estimate"]
+            p10 = entry.get("pv_estimate10")
+            p90 = entry.get("pv_estimate90")
+            if p10 is None or p90 is None:
+                print("ERROR: published entry {} is missing pv_estimate10/pv_estimate90".format(entry["period_start"]))
+                failed = True
+                break
+            if not (p10 <= p50 + tolerance and p50 <= p90 + tolerance):
+                print("ERROR: with calibration off published entry {} breaks P10 <= P50 <= P90: {} / {} / {}".format(entry["period_start"], p10, p50, p90))
+                failed = True
+                break
+            if abs(p10 - p50 * worst) > tolerance or abs(p90 - p50 * best) > tolerance:
+                print("ERROR: with calibration off published entry {} band {} / {} is not the raw {} scaled by {} / {}".format(entry["period_start"], p10, p90, p50, worst, best))
+                failed = True
+                break
+            if abs(entry.get("pv_estimateCL", p50) - p50) > 0.1 * p50:
+                calibration_moved = True
+        if not calibration_moved:
+            print("ERROR: pv_estimateCL never differs from pv_estimate - the scenario is not calibrating, so the test proves nothing")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    # Raw forecast above the array ceiling (10 kW against 1.2 x 4 kW = 4.8 kW): switching calibration
+    # off does not switch the ceiling off, so P50 is clipped to it and P90 sits on it, not below P50.
+    test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=False, raw_kw=10.0, max_kwh=4.0)
+    try:
+        ceiling_minute = 4.8 / 60.0
+        worst = test_api.solar.pv_calibration_worst_scaling
+        for start in windows:
+            minute = start + 30
+            if abs(adj_m[minute] - ceiling_minute) > tolerance:
+                print("ERROR: with calibration off and a raw forecast above the ceiling, P50 {} at minute {} is not clipped to the ceiling {}".format(adj_m[minute], minute, ceiling_minute))
+                failed = True
+            if abs(adj_m90[minute] - ceiling_minute) > tolerance:
+                print("ERROR: with calibration off and a raw forecast above the ceiling, P90 {} at minute {} is not held at the ceiling {}".format(adj_m90[minute], minute, ceiling_minute))
+                failed = True
+            if abs(adj_m10[minute] - ceiling_minute * worst) > tolerance:
+                print("ERROR: with calibration off and a raw forecast above the ceiling, P10 {} at minute {} is not the clipped P50 x worst {}".format(adj_m10[minute], minute, worst))
+                failed = True
+        if abs(raw_m[630] - 10.0 / 60.0) > 1e-9:
+            print("ERROR: the caller's raw series was modified by the ceiling clip")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    # Calibration on is unchanged: the band is a scaling of the calibrated series that is returned.
+    test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=True)
+    try:
+        worst = test_api.solar.pv_calibration_worst_scaling
+        best = test_api.solar.pv_calibration_best_scaling
+        for start in windows:
+            minute = start + 30
+            if abs(adj_m[minute] - raw_m[minute]) < 0.1 * raw_m[minute]:
+                print("ERROR: with calibration on P50 at minute {} is {}, expected it to move away from the raw {}".format(minute, adj_m[minute], raw_m[minute]))
+                failed = True
+            if abs(adj_m10[minute] - adj_m[minute] * worst) > tolerance or abs(adj_m90[minute] - adj_m[minute] * best) > tolerance:
+                print("ERROR: with calibration on the band {} / {} at minute {} is not the calibrated {} scaled by {} / {}".format(adj_m10[minute], adj_m90[minute], minute, adj_m[minute], worst, best))
+                failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_pv_calibration_keeps_provider_band(my_predbat):
+    """
+    A provider's own P10 and P90 must survive calibration, following the P50 they are returned with.
+
+    Open-Meteo's ensemble gives a spread that varies hour by hour, but pv_calibration used to be
+    told to create the band for it, which replaced the provider's figures with P50 scaled by the
+    flat worst/best day scaling. With calibrate_band the provider's P10 and P90 are kept and scaled
+    by exactly the calibration applied to P50 in that minute, so their ratios to P50 are preserved.
+
+    The provider band here is 0.9x/1.1x of P50 in the morning and 0.3x/1.8x in the afternoon,
+    neither of which is the worst/best day scaling (about 0.81/1.22) a created band would show.
+    """
+    print("  - test_pv_calibration_keeps_provider_band")
+    failed = False
+    tolerance = 0.0002  # the series are rounded to 4 decimal places
+    band_ratios = {600: (0.9, 1.1), 780: (0.3, 1.8)}
+
+    for calibration_on in (True, False):
+        label = "on" if calibration_on else "off"
+        test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=calibration_on, band_ratios=band_ratios)
+        try:
+            plan_interval = test_api.mock_base.plan_interval_minutes
+            for start in windows:
+                minute = start + 30
+                p10_ratio, p90_ratio = band_ratios[start]
+                moved = abs(adj_m[minute] - raw_m[minute]) > 0.1 * raw_m[minute]
+                if moved != calibration_on:
+                    print("ERROR: calibration {}: P50 at minute {} is {} against the raw {}".format(label, minute, adj_m[minute], raw_m[minute]))
+                    failed = True
+                if abs(adj_m10[minute] - adj_m[minute] * p10_ratio) > tolerance:
+                    print("ERROR: calibration {}: P10 at minute {} is {}, expected the provider's {} x P50 {} = {}".format(label, minute, adj_m10[minute], p10_ratio, adj_m[minute], adj_m[minute] * p10_ratio))
+                    failed = True
+                if abs(adj_m90[minute] - adj_m[minute] * p90_ratio) > tolerance:
+                    print("ERROR: calibration {}: P90 at minute {} is {}, expected the provider's {} x P50 {} = {}".format(label, minute, adj_m90[minute], p90_ratio, adj_m[minute], adj_m[minute] * p90_ratio))
+                    failed = True
+
+            midnight = datetime(2025, 6, 15, 0, 0, 0, tzinfo=pytz.utc)
+            for entry in adj_data:
+                slot = int((datetime.strptime(entry["period_start"], "%Y-%m-%dT%H:%M:%S%z") - midnight).total_seconds() / 60)
+                for key, series in (("pv_estimate10", adj_m10), ("pv_estimate90", adj_m90)):
+                    planner_total = sum(series.get(slot + offset, 0) for offset in range(plan_interval))
+                    if abs(entry[key] - planner_total) > tolerance * plan_interval:
+                        print("ERROR: calibration {}: published {} {} at {} does not match the planner's total {}".format(label, key, entry[key], entry["period_start"], planner_total))
+                        failed = True
+        finally:
+            test_api.cleanup()
+
+    # A provider P90 above the array ceiling (1 kW x 1.8 against 1.2 x 1 kW) is held at the ceiling,
+    # and a raw P50 above it (10 kW against 1.2 x 4 kW) drags the whole band down with it.
+    test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=False, max_kwh=1.0, band_ratios=band_ratios)
+    try:
+        ceiling_minute = max(1.2 * 1.0, 1.8) / 60.0
+        if abs(adj_m90[810] - min(raw_m[810] * 1.8, ceiling_minute)) > tolerance or adj_m90[810] > ceiling_minute + tolerance:
+            print("ERROR: provider P90 {} at minute 810 is not held at the array ceiling {}".format(adj_m90[810], ceiling_minute))
+            failed = True
+    finally:
+        test_api.cleanup()
+    test_api, raw_m, adj_m, adj_m10, adj_m90, adj_data, windows = _band_scenario(calibration_on=False, raw_kw=10.0, max_kwh=4.0, band_ratios=band_ratios)
+    try:
+        ceiling_minute = 4.8 / 60.0
+        for start in windows:
+            minute = start + 30
+            if abs(adj_m[minute] - ceiling_minute) > tolerance or abs(adj_m90[minute] - ceiling_minute) > tolerance or abs(adj_m10[minute] - ceiling_minute * band_ratios[start][0]) > tolerance:
+                print("ERROR: raw forecast above the ceiling: band {} / {} / {} at minute {} is not clipped to the ceiling {} with the provider's P10 ratio".format(adj_m10[minute], adj_m[minute], adj_m90[minute], minute, ceiling_minute))
+                failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_fetch_pv_forecast_open_meteo_uses_ensemble_band(my_predbat):
+    """
+    fetch_pv_forecast must keep Open-Meteo's ensemble band when it has one, and create one when not.
+
+    The ensemble's P10 and P90 are taken as ratios of the ensemble's own median and applied to the
+    deterministic P50, because the two are different model runs and can disagree on the level of
+    the day. Here the three members sit at 0.5x, 1.0x and 1.5x of a median that is deliberately
+    twice the deterministic irradiance: the published band must still be 0.5x / 1.5x of the
+    deterministic P50, where the absolute ensemble P10 would have equalled P50 and left no gap.
+
+    With the ensemble endpoint answering, pv_calibration is called with create_pv10 False and
+    calibrate_band True. When the ensemble download fails the entries only carry fixed 0.7x / 1.3x
+    placeholders, so the history-based band is the better figure and create_pv10 stays True.
+    """
+    print("  - test_fetch_pv_forecast_open_meteo_uses_ensemble_band")
+    failed = False
+
+    for with_ensemble in (True, False):
+        test_api = create_test_solar_api()
+        try:
+            test_api.solar.open_meteo_forecast = [{"latitude": 51.5, "longitude": -0.1, "declination": 30, "azimuth": 0, "kwp": 3.0}]
+            test_api.solar.open_meteo_forecast_max_age = 1.0
+            times = ["2025-06-15T12:00", "2025-06-15T13:00", "2025-06-15T14:00"]
+            # "//api." so the forecast mock does not also match the ensemble-api host: the mock session
+            # returns the first response whose key is a substring of the URL.
+            test_api.set_mock_response("//api.open-meteo.com", {"hourly": {"time": times, "global_tilted_irradiance": [500.0, 500.0, 500.0], "temperature_2m": [25.0, 25.0, 25.0], "wind_speed_10m": [1.0, 1.0, 1.0]}})
+            if with_ensemble:
+                members = {"global_tilted_irradiance_member01": [500.0] * 3, "global_tilted_irradiance_member02": [1000.0] * 3, "global_tilted_irradiance_member03": [1500.0] * 3}
+                test_api.set_mock_response("ensemble-api.open-meteo.com", {"hourly": dict(members, time=times)})
+            else:
+                test_api.set_mock_response("ensemble-api.open-meteo.com", {}, 500)
+
+            captured = {}
+            real_pv_calibration = test_api.solar.pv_calibration
+
+            def spy_pv_calibration(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, *args, _captured=captured, _real=real_pv_calibration, **kwargs):
+                """Record how pv_calibration was asked to treat the band, then run it."""
+                _captured["create_pv10"] = create_pv10
+                _captured["calibrate_band"] = kwargs.get("calibrate_band")
+                return _real(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, *args, **kwargs)
+
+            test_api.solar.pv_calibration = spy_pv_calibration
+
+            def create_mock_session(*args, _api=test_api, **kwargs):
+                """Create a mock aiohttp session."""
+                return _api.mock_aiohttp_session()
+
+            with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+                run_async(test_api.solar.fetch_pv_forecast())
+
+            label = "available" if with_ensemble else "missing"
+            expected = {"create_pv10": not with_ensemble, "calibrate_band": with_ensemble}
+            if captured != expected:
+                print("ERROR: ensemble {}: pv_calibration was called with {}, expected {}".format(label, captured, expected))
+                failed = True
+
+            # No generation history in this fixture, so P50 is uncalibrated and a created band is the fixed 0.7 / 1.3
+            expected_ratios = (0.5, 1.5) if with_ensemble else (0.7, 1.3)
+            forecast = test_api.dashboard_items.get("sensor.predbat_pv_today", {}).get("attributes", {}).get("detailedForecast", [])
+            checked = 0
+            for entry in forecast:
+                if entry["pv_estimate"] > 0.5:
+                    checked += 1
+                    got = (entry["pv_estimate10"] / entry["pv_estimate"], entry["pv_estimate90"] / entry["pv_estimate"])
+                    if abs(got[0] - expected_ratios[0]) > 0.02 or abs(got[1] - expected_ratios[1]) > 0.02:
+                        print("ERROR: ensemble {}: published band at {} is {:.2f}x / {:.2f}x of P50, expected {}x / {}x".format(label, entry["period_start"], got[0], got[1], expected_ratios[0], expected_ratios[1]))
+                        failed = True
+            if not checked:
+                print("ERROR: ensemble {}: no published forecast slots to check".format(label))
+                failed = True
+        finally:
+            test_api.cleanup()
+
+    return failed
+
+
+def test_fetch_pv_forecast_solcast_band_follows_calibration(my_predbat):
+    """
+    Solcast's own P10 and P90 must move with the calibrated P50, as Open-Meteo's ensemble band does.
+
+    Solcast supplies its own band, so pv_calibration is told not to create one. It also has to be
+    told to keep that band and scale it with P50 (calibrate_band), or calibration moves only P50 and
+    the band stays on Solcast's raw curve. In #5969 calibration took P50 down to 0.77x while P90
+    stayed raw, so the PV90 scenario was 4.8x the P50 it was planned against instead of Solcast's 3.7x.
+
+    Three past days generated 0.5 kW in the 13:00-14:00 window against a recorded 1 kW forecast,
+    so calibration halves today's 1 kW forecast there. Solcast's band is 0.5x / 1.6x of its P50, and
+    the planner's series and the published forecast must both keep those ratios to the calibrated
+    P50. Run for the direct API and for the Solcast integration's HA sensors.
+    """
+    print("  - test_fetch_pv_forecast_solcast_band_follows_calibration")
+    failed = False
+    window_start = 13 * 60
+    window_length = 60
+    p10_ratio, p90_ratio = 0.5, 1.6
+
+    for source in ("solcast_api", "ha_sensors"):
+        test_api = create_test_solar_api()
+        try:
+            solar = test_api.solar
+            base = test_api.mock_base
+            minutes_now = base.minutes_now
+
+            # Cumulative pv_today kWh keyed by minutes-ago: 0.5 kW across the window on each of three days
+            hist = {}
+            for day_idx in range(3):
+                midnight_ago = (day_idx + 1) * 1440 + minutes_now
+                for step in range(0, 24 * 60, 5):
+                    if midnight_ago - step >= 0:
+                        hist[midnight_ago - step] = 0.5 * min(max(step - window_start, 0), window_length) / 60.0
+            # Recorded forecast history of 1 kW across the same window on each of those days
+            pv_forecast_hist = {}
+            for day_num in range(1, 4):
+                for m_of_day in range(window_start, window_start + window_length):
+                    pv_forecast_hist[day_num * 1440 + (minutes_now - m_of_day)] = 1.0
+
+            def mock_minute_import_export(max_days_prev, now_utc, key, scale=1.0, required_unit=None, increment=True, smoothing=True, pad=True, _hist=hist, **kwargs):
+                """Return the synthetic pv_today history."""
+                return dict(_hist) if key == "pv_today" else {}
+
+            base.minute_data_import_export = mock_minute_import_export
+            solar.get_history_wrapper = lambda entity_id, days, required=False, **kwargs: []
+            solar.forecast_solar = None
+
+            # 1 kW in each 30-minute slot of the window, in kW as both Solcast routes report it
+            if source == "solcast_api":
+                solar.solcast_host = "https://api.solcast.com.au"
+                solar.solcast_api_key = "test_key"
+                solar.solcast_sites = ["site123"]
+                forecasts = [{"period_end": end, "period": "PT30M", "pv_estimate": 1.0, "pv_estimate10": p10_ratio, "pv_estimate90": p90_ratio} for end in ("2025-06-15T13:30:00.0000000Z", "2025-06-15T14:00:00.0000000Z")]
+                test_api.set_mock_response("forecasts", {"forecasts": forecasts}, 200)
+            else:
+                solar.solcast_host = None
+                solar.solcast_api_key = None
+                solar.pv_forecast_today = "sensor.solcast_pv_forecast_today"
+                detailed = [{"period_start": start, "pv_estimate": 1.0, "pv_estimate10": p10_ratio, "pv_estimate90": p90_ratio} for start in ("2025-06-15T13:00:00+0000", "2025-06-15T13:30:00+0000")]
+                test_api.set_mock_ha_state("sensor.solcast_pv_forecast_today", {"state": "1.0", "detailedForecast": detailed})
+
+            stored = {}
+            real_pack_and_store = solar.pack_and_store_forecast
+
+            def spy_pack_and_store(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, _stored=stored, _real=real_pack_and_store):
+                """Record the series handed to the planner, then store them as normal."""
+                _stored["series"] = (dict(pv_forecast_minute), dict(pv_forecast_minute10), dict(pv_forecast_minute90))
+                return _real(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90)
+
+            solar.pack_and_store_forecast = spy_pack_and_store
+
+            def create_mock_session(*args, _api=test_api, **kwargs):
+                """Create a mock aiohttp session."""
+                return _api.mock_aiohttp_session()
+
+            with patch("solcast.history_attribute_to_minute_data", return_value=(pv_forecast_hist, 3)):
+                with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+                    run_async(solar.fetch_pv_forecast())
+
+            if "series" not in stored:
+                print("ERROR: {}: no forecast reached the planner".format(source))
+                failed = True
+                continue
+
+            # The planner's series, minute by minute across the window
+            m50, m10, m90 = stored["series"]
+            raw_minute = 1.0 / 60.0
+            for minute in range(window_start, window_start + window_length, 10):
+                if m50.get(minute, 0) > 0.8 * raw_minute:
+                    print("ERROR: {}: P50 at minute {} is {}, calibration should have taken it well below the raw {}".format(source, minute, m50.get(minute), raw_minute))
+                    failed = True
+                    continue
+                for label, series, ratio in (("P10", m10, p10_ratio), ("P90", m90, p90_ratio)):
+                    expected = m50[minute] * ratio
+                    if abs(series.get(minute, 0) - expected) > max(0.02 * expected, 0.0002):
+                        print("ERROR: {}: planner {} at minute {} is {}, expected Solcast's {}x of the calibrated P50 {} = {}".format(source, label, minute, series.get(minute), ratio, m50[minute], expected))
+                        failed = True
+
+            # The published forecast must agree with what the planner was given
+            forecast = test_api.dashboard_items.get("sensor.predbat_pv_today", {}).get("attributes", {}).get("detailedForecast", [])
+            checked = 0
+            for entry in forecast:
+                if entry.get("pv_estimateCL", 0) > 0:
+                    checked += 1
+                    got = (entry["pv_estimate10"] / entry["pv_estimateCL"], entry["pv_estimate90"] / entry["pv_estimateCL"])
+                    if abs(got[0] - p10_ratio) > 0.05 or abs(got[1] - p90_ratio) > 0.05:
+                        print("ERROR: {}: published band at {} is {:.2f}x / {:.2f}x of the calibrated P50, expected {}x / {}x".format(source, entry["period_start"], got[0], got[1], p10_ratio, p90_ratio))
+                        failed = True
+            if not checked:
+                print("ERROR: {}: no published forecast slots to check".format(source))
+                failed = True
+        finally:
+            test_api.cleanup()
+
+    # A forecast sensor with no band of its own has nothing to calibrate: its published 10%/90%
+    # figures keep falling back to P50 rather than reading 0
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.solcast_host = None
+        solar.solcast_api_key = None
+        solar.forecast_solar = None
+        solar.pv_forecast_today = "sensor.solcast_pv_forecast_today"
+        detailed = [{"period_start": start, "pv_estimate": 1.0} for start in ("2025-06-15T13:00:00+0000", "2025-06-15T13:30:00+0000")]
+        test_api.set_mock_ha_state("sensor.solcast_pv_forecast_today", {"state": "1.0", "detailedForecast": detailed})
+
+        def create_mock_session(*args, _api=test_api, **kwargs):
+            """Create a mock aiohttp session."""
+            return _api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            run_async(solar.fetch_pv_forecast())
+
+        forecast = test_api.dashboard_items.get("sensor.predbat_pv_today", {}).get("attributes", {}).get("detailedForecast", [])
+        checked = 0
+        for entry in forecast:
+            if entry.get("pv_estimate", 0) > 0:
+                checked += 1
+                if entry["pv_estimate10"] != entry["pv_estimate"] or entry["pv_estimate90"] != entry["pv_estimate"]:
+                    print("ERROR: no band: published band at {} is {} / {}, expected both to fall back to P50 {}".format(entry["period_start"], entry["pv_estimate10"], entry["pv_estimate90"], entry["pv_estimate"]))
+                    failed = True
+        if not checked:
+            print("ERROR: no band: no published forecast slots to check")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_fetch_pv_forecast_solcast_band_does_not_compound(my_predbat):
+    """
+    Calibrating Solcast's own band must not compound across fetches of the same forecast (#6049).
+
+    The Solcast integration's detailedForecast entries come back from the HA state cache by
+    reference. When calibration wrote the scaled P10/P90 back into those same entries, every
+    later fetch of the unchanged sensor started from the band it had already scaled and scaled it
+    again, so P90 doubled per fetch on a forecast calibrated up 2x until the integration published
+    a fresh state. Calibration doubles today's 1 kW forecast here; the planner's P10 and P90 and the
+    published P10 and P90 must be identical on every fetch, and the source sensor must be left
+    untouched. The HA sensor run reproduces #6049; the direct API run builds fresh entries on every
+    fetch today, so it guards against that path coming to share its cached entries the same way.
+    """
+    print("  - test_fetch_pv_forecast_solcast_band_does_not_compound")
+    failed = False
+    window_start = 13 * 60
+    window_length = 60
+    p10_ratio, p90_ratio = 0.5, 1.6
+
+    for source in ("solcast_api", "ha_sensors"):
+        test_api = create_test_solar_api()
+        try:
+            solar = test_api.solar
+            base = test_api.mock_base
+            minutes_now = base.minutes_now
+
+            # Cumulative pv_today kWh keyed by minutes-ago: 2 kW across the window on each of three days
+            hist = {}
+            for day_idx in range(3):
+                midnight_ago = (day_idx + 1) * 1440 + minutes_now
+                for step in range(0, 24 * 60, 5):
+                    if midnight_ago - step >= 0:
+                        hist[midnight_ago - step] = 2.0 * min(max(step - window_start, 0), window_length) / 60.0
+            # Recorded forecast history of 1 kW across the same window on each of those days
+            pv_forecast_hist = {}
+            for day_num in range(1, 4):
+                for m_of_day in range(window_start, window_start + window_length):
+                    pv_forecast_hist[day_num * 1440 + (minutes_now - m_of_day)] = 1.0
+
+            def mock_minute_import_export(max_days_prev, now_utc, key, scale=1.0, required_unit=None, increment=True, smoothing=True, pad=True, _hist=hist, **kwargs):
+                """Return the synthetic pv_today history."""
+                return dict(_hist) if key == "pv_today" else {}
+
+            base.minute_data_import_export = mock_minute_import_export
+            solar.get_history_wrapper = lambda entity_id, days, required=False, **kwargs: []
+            solar.forecast_solar = None
+
+            detailed = None
+            if source == "solcast_api":
+                solar.solcast_host = "https://api.solcast.com.au"
+                solar.solcast_api_key = "test_key"
+                solar.solcast_sites = ["site123"]
+                forecasts = [{"period_end": end, "period": "PT30M", "pv_estimate": 1.0, "pv_estimate10": p10_ratio, "pv_estimate90": p90_ratio} for end in ("2025-06-15T13:30:00.0000000Z", "2025-06-15T14:00:00.0000000Z")]
+                test_api.set_mock_response("forecasts", {"forecasts": forecasts}, 200)
+            else:
+                solar.solcast_host = None
+                solar.solcast_api_key = None
+                solar.pv_forecast_today = "sensor.solcast_pv_forecast_today"
+                detailed = [{"period_start": start, "pv_estimate": 1.0, "pv_estimate10": p10_ratio, "pv_estimate90": p90_ratio} for start in ("2025-06-15T13:00:00+0000", "2025-06-15T13:30:00+0000")]
+                test_api.set_mock_ha_state("sensor.solcast_pv_forecast_today", {"state": "1.0", "detailedForecast": detailed})
+            detailed_before = [dict(entry) for entry in detailed] if detailed else None
+
+            stored = {}
+            real_pack_and_store = solar.pack_and_store_forecast
+
+            def spy_pack_and_store(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, _stored=stored, _real=real_pack_and_store):
+                """Record the P10 and P90 series handed to the planner, then store them as normal."""
+                _stored["band"] = {"P10": dict(pv_forecast_minute10), "P90": dict(pv_forecast_minute90)}
+                return _real(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90)
+
+            solar.pack_and_store_forecast = spy_pack_and_store
+
+            def create_mock_session(*args, _api=test_api, **kwargs):
+                """Create a mock aiohttp session."""
+                return _api.mock_aiohttp_session()
+
+            # Three fetches of the same unchanged forecast, as Predbat makes between Solcast updates
+            runs = []
+            with patch("solcast.history_attribute_to_minute_data", return_value=(pv_forecast_hist, 3)):
+                with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+                    for _ in range(3):
+                        stored.clear()
+                        run_async(solar.fetch_pv_forecast())
+                        published = test_api.dashboard_items.get("sensor.predbat_pv_today", {}).get("attributes", {}).get("detailedForecast", [])
+                        runs.append((stored.get("band", {"P10": {}, "P90": {}}), {entry["period_start"]: (entry.get("pv_estimate10"), entry.get("pv_estimate90")) for entry in published}))
+
+            first_band, first_published = runs[0]
+            peak = max([first_band["P90"].get(minute, 0) for minute in range(window_start, window_start + window_length)] or [0])
+            if peak < 1.5 * p90_ratio / 60.0:
+                print("ERROR: {}: first fetch P90 peak {} per minute, expected calibration to scale it up from Solcast's raw {}".format(source, peak, p90_ratio / 60.0))
+                failed = True
+            for run_idx, (band, published) in enumerate(runs[1:], start=2):
+                for label in ("P10", "P90"):
+                    for minute in range(window_start, window_start + window_length, 10):
+                        if abs(band[label].get(minute, 0) - first_band[label].get(minute, 0)) > 1e-6:
+                            print("ERROR: {}: fetch {} planner {} at minute {} is {}, first fetch gave {}".format(source, run_idx, label, minute, band[label].get(minute), first_band[label].get(minute)))
+                            failed = True
+                if published != first_published:
+                    print("ERROR: {}: fetch {} published P10/P90 {} differs from the first fetch {}".format(source, run_idx, published, first_published))
+                    failed = True
+            if detailed_before is not None and detailed != detailed_before:
+                print("ERROR: {}: the Solcast sensor's own detailedForecast was modified: {} -> {}".format(source, detailed_before, detailed))
+                failed = True
+        finally:
+            test_api.cleanup()
+
+    return failed
+
+
 def test_pv_calibration_no_history_not_zeroed(my_predbat):
     """
     Regression test: when there is no valid historical data (e.g. all days excluded as
@@ -4906,13 +5572,16 @@ def test_pv_calibration_total_adjustment_recency_weighted(my_predbat):
     history window. Otherwise a recent change in system performance (e.g. panel cleaning,
     seasonal trend) is diluted by older, less-relevant days.
 
-    3 days (day1=most recent, weight 1.0/0.9/0.8), uniform forecast=1.0 kWh/day:
+    3 days (day1=most recent), uniform forecast=1.0 kWh/day:
       day1: actual=2.0 kWh (ratio 2.0)
       day2: actual=1.0 kWh (ratio 1.0)
       day3: actual=0.5 kWh (ratio 0.5)
 
-    Flat/unweighted ratio (what the old code produced): (2.0+1.0+0.5) / (1.0+1.0+1.0) = 3.5/3 ~= 1.1667
-    Recency-weighted ratio (current code): (2.0*1.0+1.0*0.9+0.5*0.8) / (1.0*1.0+1.0*0.9+1.0*0.8) = 3.3/2.7 ~= 1.2222
+    Flat/unweighted ratio: (2.0+1.0+0.5) / (1.0+1.0+1.0) = 3.5/3 ~= 1.1667
+    Recency-weighted ratio: weights halve every pv_calibration_half_life (3.5) days, 1.0/0.82/0.67, giving ~1.25.
+
+    Shrinkage is switched off here (pv_calibration_shrink set very large) so the weighting itself is measured: with the default
+    shrinkage these three wildly different days would rightly leave the factor much closer to 1.
     """
     print("  - test_pv_calibration_total_adjustment_recency_weighted")
     failed = False
@@ -4951,7 +5620,7 @@ def test_pv_calibration_total_adjustment_recency_weighted(my_predbat):
 
     actual_per_day = [2.0, 1.0, 0.5]
     forecast_per_day = [1.0, 1.0, 1.0]
-    weights = [1.0, 0.9, 0.8]
+    weights = [0.5 ** (k / 3.5) for k in range(3)]
 
     flat_average = sum(actual_per_day) / sum(forecast_per_day)
     expected_weighted = sum(a * w for a, w in zip(actual_per_day, weights)) / sum(f * w for f, w in zip(forecast_per_day, weights))
@@ -4971,6 +5640,7 @@ def test_pv_calibration_total_adjustment_recency_weighted(my_predbat):
             return dict(_hist) if key == "pv_today" else {}
 
         base.minute_data_import_export = mock_minute_import_export
+        base.mock_config = {"pv_calibration_shrink": 1e6, "pv_calibration_shrink_slot": 1e6}
         solar.get_history_wrapper = lambda entity_id, days, required=False: []
 
         total_minutes = 4 * 24 * 60
@@ -5506,7 +6176,7 @@ def test_pv_calibration_all_days_down(my_predbat):
 def test_build_discovery_solcast_sites(my_predbat):
     """
     build_discovery() reports one forecasts record per Solcast resource id already discovered,
-    with the resource id pseudonymised via account_ids rather than published in the clear via info.
+    with the resource id in account_ids (the container for account and site identifiers) rather than info.
     """
     print("  - test_build_discovery_solcast_sites")
     failed = False
@@ -6047,6 +6717,231 @@ def test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_p
     return failed
 
 
+def test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat):
+    """
+    A forecast download that fails and falls back to an expired cached copy must not refresh the
+    component's success stamp, and health_message() must name the failing source (#6551). A valid
+    cache hit (no download needed) and a fresh download must both still count as success.
+    """
+    print("  - test_fetch_pv_forecast_stale_cache_is_not_success")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.forecast_solar = [{"latitude": 51.5, "longitude": -0.1, "declination": 30, "azimuth": 0, "kwp": 3.0, "efficiency": 0.9}]
+        forecast_response = {
+            "result": {"watts": {"2025-06-15T12:00:00+0000": 500, "2025-06-15T12:30:00+0000": 600}},
+            "message": {"info": {"time": "2025-06-15T11:30:00+0000"}},
+        }
+        pv_today = f"sensor.{test_api.mock_base.prefix}_pv_today"
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            # 1. Fresh download - a success
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a fresh download must stamp success with no health message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+            forecast_urls = [r["url"] for r in test_api.request_log if "forecast.solar" in r["url"]]
+            if not forecast_urls:
+                print("ERROR: expected a Forecast.Solar download")
+                return True
+
+            # 2. Valid cache hit, download now failing - still a success, as nothing needed downloading
+            test_api.mock_responses.clear()
+            solar.last_success_timestamp = None
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a valid cache hit must count as success, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+            # 3. Cache expired and the download fails - stale data still feeds the plan, but no success stamp.
+            # The valid cache hit above advanced the success stamp without downloading anything, so the
+            # message must date the cached copy itself (Sat 07:12:30 UTC = 08:12 BST), not that stamp.
+            for url in set(forecast_urls):
+                _set_storage_created(solar.storage, "solar", solar.solar_cache_key(url, {}), datetime(2025, 6, 14, 7, 12, 30, tzinfo=timezone.utc))
+            stamp_from_cache_hit = solar.last_success_timestamp
+            test_api.dashboard_items.clear()
+            run_async(solar.fetch_pv_forecast())
+            if pv_today not in test_api.dashboard_items:
+                print("ERROR: the stale cached forecast must still be published")
+                failed = True
+            if solar.last_success_timestamp != stamp_from_cache_hit:
+                print(f"ERROR: a stale cache fallback must not stamp success, got {solar.last_success_timestamp}")
+                failed = True
+            message = solar.health_message()
+            if message != "Forecast.Solar forecast not refreshed since Sat 08:12, using cached data":
+                print(f"ERROR: unexpected health message {message}")
+                failed = True
+
+            # 4. Download recovers - success again and the message clears
+            old_stamp = datetime(2025, 6, 15, 7, 12, 0, tzinfo=timezone.utc)
+            solar.last_success_timestamp = old_stamp
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp == old_stamp or solar.health_message() is not None:
+                print(f"ERROR: a recovered download must stamp success and clear the message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_note_stale_forecast_sources(my_predbat):
+    """
+    A stale fallback in cache_get_url() names each forecast source once, with the download time of its
+    oldest cached copy, tells the Open-Meteo ensemble apart, and ignores URLs that are not a forecast:
+    the postcode lookup and the Solcast site list (#6551).
+    """
+    print("  - test_note_stale_forecast_sources")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        # (url, when its cached copy was downloaded), in call order; every download fails (no mock response)
+        cached = [
+            ("https://api.postcodes.io/postcodes/SW1A1AA", datetime(2025, 6, 15, 1, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.solcast.com.au/rooftop_sites", datetime(2025, 6, 15, 1, 0, 30, tzinfo=timezone.utc)),
+            ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude=1", datetime(2025, 6, 15, 4, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.open-meteo.com/v1/forecast?latitude=1", datetime(2025, 6, 15, 6, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.open-meteo.com/v1/forecast?latitude=2", datetime(2025, 6, 15, 5, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.solcast.com.au/rooftop_sites/abc/forecasts", datetime(2025, 6, 15, 3, 0, 30, tzinfo=timezone.utc)),
+        ]
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            for url, created in cached:
+                hash_key = solar.solar_cache_key(url, {})
+                run_async(solar.storage.save("solar", hash_key, {"cached": url}, format="json", expiry=datetime.now(timezone.utc) + timedelta(days=7)))
+                _set_storage_created(solar.storage, "solar", hash_key, created)
+                if run_async(solar.cache_get_url(url, {}, max_age=60)) != {"cached": url}:
+                    print(f"ERROR: expected the stale cached copy of {url} to be served")
+                    failed = True
+
+        if list(solar.stale_forecast_sources) != ["Open-Meteo ensemble", "Open-Meteo", "Solcast"]:
+            print(f"ERROR: unexpected stale sources {solar.stale_forecast_sources}")
+            failed = True
+        # Times are BST; Open-Meteo keeps its older copy (05:00 UTC) although it was served second
+        message = solar.health_message()
+        expected = "Open-Meteo ensemble forecast not refreshed since Sun 05:00 and Open-Meteo forecast not refreshed since Sun 06:00 and Solcast forecast not refreshed since Sun 04:00, using cached data"
+        if message != expected:
+            print(f"ERROR: unexpected health message {message}")
+            failed = True
+
+        # A cached copy of unknown age still names the source, and a later dated copy supplies the time
+        solar.stale_forecast_sources = {}
+        solar.note_stale_forecast("Forecast.Solar", None)
+        if solar.health_message() != "Forecast.Solar forecast not refreshed, using cached data":
+            print(f"ERROR: unexpected health message for an undated copy {solar.health_message()}")
+            failed = True
+        solar.note_stale_forecast("Forecast.Solar", datetime(2025, 6, 15, 2, 0, 30, tzinfo=timezone.utc))
+        solar.note_stale_forecast("Forecast.Solar", None)
+        if solar.health_message() != "Forecast.Solar forecast not refreshed since Sun 03:00, using cached data":
+            print(f"ERROR: unexpected health message once dated {solar.health_message()}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_cache_get_url_failure_branches_record_source(my_predbat):
+    """
+    Every failure branch of cache_get_url() - an HTTP error status (429 rate limit, 401, 503), a body
+    that will not decode, and a connection error - records the forecast source: as stale when an expired
+    cached copy is served, and as uncached when none is left (past its 7-day expiry), so health_message()
+    still names it (#6551).
+    """
+    print("  - test_cache_get_url_failure_branches_record_source")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        url = "https://api.forecast.solar/estimate/51.5/-0.1/30/0/3.0?time=utc"
+        hash_key = solar.solar_cache_key(url, {})
+        cached_at = datetime(2025, 6, 15, 2, 0, 30, tzinfo=timezone.utc)
+        # (label, mock response args or None for a connection error)
+        branches = [
+            ("HTTP 429", ({"message": "rate limited"}, 429, None)),
+            ("HTTP 401", ({"message": "unauthorised"}, 401, None)),
+            ("HTTP 503", ({}, 503, None)),
+            ("decode error", ({}, 200, ValueError("not JSON"))),
+            ("connection error", None),
+        ]
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            for label, response in branches:
+                test_api.mock_responses.clear()
+                if response is not None:
+                    data, status, json_exception = response
+                    test_api.set_mock_response("forecast.solar", data, status, json_exception=json_exception)
+
+                # An expired cached copy is served and dated
+                solar.stale_forecast_sources = {}
+                solar.uncached_forecast_sources = []
+                run_async(solar.storage.save("solar", hash_key, {"cached": True}, format="json", expiry=datetime.now(timezone.utc) + timedelta(days=7)))
+                _set_storage_created(solar.storage, "solar", hash_key, cached_at)
+                result = run_async(solar.cache_get_url(url, {}, max_age=60))
+                if result != {"cached": True}:
+                    print(f"ERROR: {label}: expected the stale cached copy, got {result}")
+                    failed = True
+                # The age round-trips through float minutes, so allow a second of drift
+                recorded = solar.stale_forecast_sources.get("Forecast.Solar")
+                if list(solar.stale_forecast_sources) != ["Forecast.Solar"] or recorded is None or abs((recorded - cached_at).total_seconds()) > 1 or solar.uncached_forecast_sources:
+                    print(f"ERROR: {label}: stale fallback not recorded, got {solar.stale_forecast_sources} / {solar.uncached_forecast_sources}")
+                    failed = True
+                if solar.health_message() != "Forecast.Solar forecast not refreshed since Sun 03:00, using cached data":
+                    print(f"ERROR: {label}: unexpected health message {solar.health_message()}")
+                    failed = True
+
+                # No cached copy left - the source is still named
+                solar.stale_forecast_sources = {}
+                solar.uncached_forecast_sources = []
+                run_async(solar.storage.save("solar", hash_key, {"cached": True}, format="json", expiry=datetime.now(timezone.utc) - timedelta(minutes=1)))
+                result = run_async(solar.cache_get_url(url, {}, max_age=60))
+                if result is not None:
+                    print(f"ERROR: {label}: expected no data once the cache has expired, got {result}")
+                    failed = True
+                if solar.stale_forecast_sources or solar.uncached_forecast_sources != ["Forecast.Solar"]:
+                    print(f"ERROR: {label}: uncached failure not recorded, got {solar.stale_forecast_sources} / {solar.uncached_forecast_sources}")
+                    failed = True
+                if solar.health_message() != "Forecast.Solar forecast download failing with no cached copy to use":
+                    print(f"ERROR: {label}: unexpected health message {solar.health_message()}")
+                    failed = True
+
+        # Both kinds at once, and a lookup that is not a forecast is never named
+        solar.stale_forecast_sources = {}
+        solar.uncached_forecast_sources = []
+        solar.note_failed_forecast("Open-Meteo", {"cached": True}, cached_at)
+        solar.note_failed_forecast("Solcast", None, None)
+        solar.note_failed_forecast("Solcast", None, None)
+        solar.note_failed_forecast(None, None, None)
+        expected = "Open-Meteo forecast not refreshed since Sun 03:00, using cached data; Solcast forecast download failing with no cached copy to use"
+        if solar.health_message() != expected:
+            print(f"ERROR: unexpected combined health message {solar.health_message()}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
 def test_discovered_sites_append_only_and_deduplicated(my_predbat):
     """
     self.discovered_sites accumulates across repeated site-fetch cycles without duplicating an
@@ -6293,14 +7188,11 @@ def test_build_discovery_round_trips_through_coordinator_and_redaction(my_predba
     Feed build_discovery()'s output through the real Coordinator.report()/assemble() and then
     through the real Redactor, exactly as it will be at runtime.
 
-    This is the first discovery reporter to exercise the redactor's case-folded/separator-swapped
-    identifier variant matching (_identifier_variants) for a site id specifically - a real HACS
-    Solcast integration slugifies a site's resource id (lower-cased, "-" swapped for "_") into its
-    own entity ids, so the resource id can appear in a DIFFERENT, transformed form inside a
-    pv_forecast_* entity_id the user configured, not just in its own raw form inside account_ids.
-    The Octopus reporter leaked exactly this shape of value once, before the redactor grew this
-    mechanism (get_entity_name() lower-cases and swaps "-" for "_") - this proves the mechanism
-    catches it for a site id too, rather than assuming it does.
+    A real HACS Solcast integration slugifies a site's resource id (lower-cased, "-" swapped for "_")
+    into its own entity ids, so the resource id appears both raw in account_ids and transformed inside
+    a pv_forecast_* entity_id the user configured. Identifiers are not secret (maintainer decision,
+    2 Nov 2026), so both forms must reach the published catalogue unchanged - a tokenised entity id
+    would be useless to anything re-binding configuration from the record.
     """
     print("  - test_build_discovery_round_trips_through_coordinator_and_redaction")
 
@@ -6374,12 +7266,11 @@ def test_build_discovery_round_trips_through_coordinator_and_redaction(my_predba
         catalogue = coordinator.catalogue()
         catalogue_text = str(catalogue)
 
-        check(resource_id not in catalogue_text, "the raw Solcast resource id appears in the clear in the redacted catalogue")
-        # The transformed form a real HACS Solcast integration would fold into its own entity id -
-        # lower-cased, "-" swapped for "_" - embedded above inside the externally-configured
-        # pv_forecast_today entity_id. Checking only the raw string (as above) would miss this.
+        check(resource_id in catalogue_text, "the Solcast resource id is an identifier and must stay readable in the published catalogue")
+        # The transformed form a real HACS Solcast integration folds into its own entity id - lower-cased,
+        # "-" swapped for "_" - embedded above inside the externally-configured pv_forecast_today entity_id
         transformed = resource_id.lower().replace("-", "_")
-        check(transformed not in catalogue_text, "the case-folded, separator-swapped resource id form appears in the clear in the redacted catalogue")
+        check(transformed in catalogue_text, "the entity id embedding the resource id must reach the published catalogue unchanged")
         check("Solcast" in catalogue_text, "the vendor should survive in the clear, but is missing from the redacted catalogue")
         check("forecast_solar" in catalogue_text, "the forecast_solar device id should survive in the clear, but is missing from the redacted catalogue")
         check("pv10" in catalogue_text and "pv90" in catalogue_text, "the coverage variants should survive redaction in the clear, but are missing from the redacted catalogue")
@@ -6421,6 +7312,7 @@ def run_solcast_tests(my_predbat):
 
     # Cache tests
     failed |= test_cache_get_url_miss(my_predbat)
+    failed |= test_cache_get_url_long_url(my_predbat)
     failed |= test_cache_get_url_hit(my_predbat)
     failed |= test_cache_get_url_stale(my_predbat)
     failed |= test_cache_get_url_failure_with_stale_cache(my_predbat)
@@ -6500,6 +7392,11 @@ def run_solcast_tests(my_predbat):
     failed |= test_pv_calibration_cap_applied_to_planner_data(my_predbat)
     failed |= test_pv_calibration_cap_pv10_never_exceeds_cap_or_p50(my_predbat)
     failed |= test_pv_calibration_cap_published_pv10_matches_planner(my_predbat)
+    failed |= test_pv_calibration_off_band_built_from_raw(my_predbat)
+    failed |= test_pv_calibration_keeps_provider_band(my_predbat)
+    failed |= test_fetch_pv_forecast_open_meteo_uses_ensemble_band(my_predbat)
+    failed |= test_fetch_pv_forecast_solcast_band_follows_calibration(my_predbat)
+    failed |= test_fetch_pv_forecast_solcast_band_does_not_compound(my_predbat)
     failed |= test_pv_calibration_no_history_not_zeroed(my_predbat)
     failed |= test_pv_calibration_no_history_ceiling_clips_raw(my_predbat)
     failed |= test_pv_calibration_raw_exceeds_ceiling_warns(my_predbat)
@@ -6535,6 +7432,9 @@ def run_solcast_tests(my_predbat):
     failed |= test_build_discovery_no_active_marker_before_first_successful_fetch(my_predbat)
     failed |= test_fetch_pv_forecast_sets_active_forecast_source_only_on_success(my_predbat)
     failed |= test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_primary(my_predbat)
+    failed |= test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat)
+    failed |= test_note_stale_forecast_sources(my_predbat)
+    failed |= test_cache_get_url_failure_branches_record_source(my_predbat)
     failed |= test_discovered_sites_append_only_and_deduplicated(my_predbat)
     failed |= test_refresh_discovery_skips_repeat_calls_when_unchanged(my_predbat)
     failed |= test_refresh_discovery_failure_contained_and_retried(my_predbat)

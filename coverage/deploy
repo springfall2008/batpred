@@ -2,7 +2,38 @@ GIT_HASH=$(git -C .. rev-parse --short HEAD)
 if [ -n "$(git -C .. status --porcelain)" ]; then
   GIT_HASH="${GIT_HASH}-dirty"
 fi
-echo "$GIT_HASH" > /Volumes/addon_configs/6adb4f0d_predbat/git_version.txt
-cp ../apps/predbat/*.py /Volumes/addon_configs/6adb4f0d_predbat
-cp ../apps/predbat/*.proto /Volumes/addon_configs/6adb4f0d_predbat
-cp ../apps/predbat/*.so /Volumes/addon_configs/6adb4f0d_predbat
+# HA changed terminology from 'addons' to 'apps' in HA 2026.2 with 'addon_configs' becoming 'app_configs' but retained
+# the old directory names for transition
+#
+# At present have not changed Predbat deployment in order to not break installations that are still using an older HA supervisor
+# Propose in Feb 2027 that Predbat be changed to use the new directory name
+if [ -d /Volumes/app_configs/6adb4f0d_predbat ]; then
+    predbat_dir=/Volumes/app_configs/6adb4f0d_predbat
+else
+    predbat_dir=/Volumes/addon_configs/6adb4f0d_predbat
+fi
+
+# Predbat restarts as soon as it sees a changed .py file, and at startup it re-downloads the release
+# over any file that is missing or empty. A plain cp truncates each file before writing it, so a
+# restart mid-copy could replace the deploy with the release. Copy each file to a temporary name
+# and rename it into place instead, so Predbat only ever sees whole files.
+failed=0
+deploy_file() {
+    target="${predbat_dir}/$(basename "$1")"
+    if cp "$1" "${target}.deploying" && mv -f "${target}.deploying" "${target}"; then
+        return 0
+    fi
+    echo "Error: failed to deploy $1" >&2
+    failed=1
+}
+
+echo "$GIT_HASH" > "${predbat_dir}/git_version.txt.deploying" && mv -f "${predbat_dir}/git_version.txt.deploying" "${predbat_dir}/git_version.txt"
+# The .py files go last, so the restart they trigger finds everything else already in place
+for file in ../apps/predbat/*.proto ../apps/predbat/*.so ../apps/predbat/predbat_ui* ../apps/predbat/*.py; do
+    [ -e "$file" ] && deploy_file "$file"
+done
+if [ "$failed" -ne 0 ]; then
+    echo "Deploy incomplete: re-run ./deploy" >&2
+    exit 1
+fi
+echo "Deployed ${GIT_HASH} to ${predbat_dir}"
