@@ -378,8 +378,9 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
-function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; rainSpeed: number }) {
-  const raining = effect === 'rain' || effect === 'storm'
+function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed, sleet }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; rainSpeed: number; sleet: boolean }) {
+  // Sleet (snowy-rainy) keeps the snow and adds rain over it
+  const raining = effect === 'rain' || effect === 'storm' || sleet
 
   return (
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
@@ -453,6 +454,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   // Clouds follow the cover, so a sunny day with some cloud still gets a few and a cloudy one at under 10% gets none
   const weatherEffect: OverviewWeatherEffect | null = cloudCover ? 'clouds' : conditionEffect === 'clouds' ? null : conditionEffect
   const detailedWeather = options.detailedWeather.enabled && weather !== null
+  const sleet = weatherEffect === 'snow' && weather?.state === 'snowy-rainy'
   // Rain also needs the forecast: its speed follows this hour's forecast rainfall
   const forecast = useWeatherForecast(detailedWeather || weatherEffect === 'rain' || weatherEffect === 'storm')
   const forecastSlots = forecast ? getOverviewForecast(forecast) : FORECAST_PLACEHOLDER
@@ -568,7 +570,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
-      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} rainSpeed={getOverviewRainSpeed(weather?.state === 'pouring' || weatherEffect === 'storm', devBuild && preview.weather !== 'live' ? null : forecast, now)} />}
+      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} rainSpeed={sleet ? getOverviewRainSpeed(false, null) : getOverviewRainSpeed(weather?.state === 'pouring' || weatherEffect === 'storm', devBuild && preview.weather !== 'live' ? null : forecast, now)} sleet={sleet} />}
       <header className="overview-page-header">
         <div>
           <h1>Overview</h1>
