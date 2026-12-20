@@ -1,0 +1,380 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# fmt: off
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+# fmt: on
+
+"""Fast, quick-suite tests for LoadMLComponent plumbing the slow test_load_ml monopolises.
+
+The slow test trains real models. These pin the component's own data plumbing with
+MockBase stubs and hand-crafted fixtures: car/iBoost subtraction, _fetch_load_data
+subtraction and future-channel branches, channel shifting, _get_predictions success,
+run() startup/fine-tune/stale-refetch branches, and database history save/load round
+trips. No training, no network, all deterministic.
+"""
+
+import json
+import os
+from datetime import datetime, timezone, timedelta
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import numpy as np
+
+from const import PREDICT_STEP
+from load_ml_component import LoadMLComponent, DATABASE_VERSION
+import load_ml_component
+from tests.test_load_ml_component import _make_base, _run_async, _cumulative_load, _write_database_npz, _fixture_dir
+
+
+def test_load_ml_component_quick(my_predbat=None):
+    """Run every fast LoadMLComponent sub-test and fail the suite if any of them fails."""
+    sub_tests = [
+        ("car_subtraction_interpolation", _test_car_subtraction_interpolation, "car_subtraction gap interpolation and median smoothing"),
+        ("iboost_subtraction", _test_iboost_subtraction, "iboost_subtraction floors each step at zero"),
+        ("fetch_guards", _test_fetch_guards, "_fetch_load_data no sensor, empty history and exception guards"),
+        ("fetch_startup_and_power", _test_fetch_startup_and_power, "_fetch_load_data startup fetch cap and load_power fill"),
+        ("fetch_subtractions", _test_fetch_subtractions, "_fetch_load_data iBoost, car and load_exclude_energy subtraction"),
+        ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
+        ("fetch_future_channels", _test_fetch_future_channels, "_fetch_load_data temperature and rate future channels plus rate history merge"),
+        ("shift_and_merge_channels", _test_shift_and_merge_channels, "_shift_channel, _merge_channel and _shift_fetch_data"),
+        ("get_predictions_success", _test_get_predictions_success, "_get_predictions caches a predictor result"),
+        ("run_startup_and_delay", _test_run_startup_and_delay, "run() startup fetch days from saved history and initial-training delay"),
+        ("run_fine_tune_stale_refetch", _test_run_fine_tune_stale_refetch, "run() fine-tune log, stale re-fetch and finally cleanup"),
+        ("database_round_trip", _test_database_round_trip, "save_database_history writes NaN-sentinel channels and load restores them"),
+        ("database_iboost_mismatch", _test_database_iboost_mismatch, "load_database_history discards a database saved under different iBoost subtraction"),
+    ]
+
+    failed_tests = []
+    passed_count = 0
+    for name, test_func, description in sub_tests:
+        print("  Running {}: {}...".format(name, description), end=" ")
+        try:
+            test_func()
+            print("PASS")
+            passed_count += 1
+        except Exception as e:
+            import traceback
+
+            print("FAIL: {}".format(e))
+            traceback.print_exc()
+            failed_tests.append((name, str(e)))
+
+    print("LoadMLComponent quick tests: {}/{} passed".format(passed_count, len(sub_tests)))
+    if failed_tests:
+        print("Failed tests:")
+        for name, error in failed_tests:
+            print("  - {}: {}".format(name, error))
+        assert False, "load_ml_component_quick: {} tests failed".format(len(failed_tests))
+
+
+def _cumulative(rising_per_step, max_minute):
+    """Return a backwards cumulative dict rising by rising_per_step every 5 minutes."""
+    data = {}
+    total = 0.0
+    for minute in range(max_minute, -1, -PREDICT_STEP):
+        total += rising_per_step
+        data[minute] = total
+    return data
+
+
+def _test_car_subtraction_interpolation():
+    """car_subtraction interpolates car gaps, smooths deltas and subtracts no more than the load."""
+    base = _make_base(load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True)
+    load = _cumulative(0.2, 120)
+    car = {0: 2.0, 30: 1.4, 35: 1.3, 120: 0.0}  # backwards-cumulative; 30-minute gap between 0 and 30 to interpolate
+
+    result = component.car_subtraction(load, car, step=PREDICT_STEP, interpolate_gaps=True, max_gap_minutes=60, smoothing_window=3)
+
+    assert result
+    # Built backwards from the oldest minute, so values shrink as minute increases.
+    values = [result[minute] for minute in sorted(result)]
+    assert values == sorted(values, reverse=True)
+    assert result[0] < load[0]  # total load minus car energy is less than the load total
+    assert component.car_subtraction(load, {}) is load
+    assert component.car_subtraction({}, car) == {}
+
+
+def _test_iboost_subtraction():
+    """iboost_subtraction removes the diverter delta from each step, flooring at zero."""
+    base = _make_base(load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True)
+    load = _cumulative(0.1, 60)
+    iboost = _cumulative(0.04, 60)
+
+    result = component.iboost_subtraction(load, iboost, step=PREDICT_STEP)
+    assert abs(result[0] - 0.06 * 13) < 1e-9  # 13 steps of (0.1 - 0.04), accumulated backwards to minute 0
+    assert component.iboost_subtraction({}, iboost) == {}
+    # A diverter delta larger than the load delta floors the step at zero, not negative.
+    assert component.iboost_subtraction(_cumulative(0.01, 10), _cumulative(0.5, 10))[0] == 0.0
+
+
+def _test_fetch_guards():
+    """_fetch_load_data returns the failure tuple for no sensor, empty history and exceptions."""
+    base = _make_base()
+    component = LoadMLComponent(base, load_ml_enable=True)
+    assert component.ml_load_sensor == []
+    assert _run_async(component._fetch_load_data()) == (None, 0, 0, None, None, None, None)
+
+    base = _make_base(load_today=["sensor.load_today"])
+    base.minute_data_load = MagicMock(return_value=({}, 0))
+    component = LoadMLComponent(base, load_ml_enable=True)
+    assert _run_async(component._fetch_load_data()) == (None, 0, 0, None, None, None, None)
+    assert any("Failed to convert load history" in message for message in base.log_messages)
+
+    base = _make_base(load_today=["sensor.load_today"])
+    base.minute_data_load = MagicMock(side_effect=RuntimeError("boom"))
+    component = LoadMLComponent(base, load_ml_enable=True)
+    assert _run_async(component._fetch_load_data()) == (None, 0, 0, None, None, None, None)
+    assert any("Failed to fetch load data" in message for message in base.log_messages)
+
+
+def _test_fetch_startup_and_power():
+    """_fetch_load_data caps the first fetch at startup_fetch_days and fills load from power."""
+    base = _make_base(load_today=["sensor.load_today"], load_power=["sensor.load_power"])
+    load_minutes = _cumulative_load(7)
+    requested = []
+
+    def fake_minute_data_load(now, entity, days, **kwargs):
+        """Record the fetch and return load history, or empty power data for load_power."""
+        requested.append((entity, days))
+        return (load_minutes, 7) if entity == "load_today" else ({}, 7)
+
+    base.minute_data_load = MagicMock(side_effect=fake_minute_data_load)
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
+    component.startup_fetch_days = 3
+    result = _run_async(component._fetch_load_data())
+
+    assert requested[0] == ("load_today", 3)
+    assert component.startup_fetch_days is None
+    assert result[0] is not None
+    assert base.fill_load_from_power.called
+
+
+def _test_fetch_subtractions():
+    """_fetch_load_data subtracts iBoost, car and load_exclude_energy series from the load."""
+    base = _make_base(load_today=["sensor.load_today"], iboost_energy_today=["sensor.iboost"], car_charging_energy=["sensor.car"], load_exclude_energy={"extra": "sensor.extra_kwh"})
+    load_minutes = _cumulative(0.2, 1000)
+    imported = {}
+
+    def fake_import_export(days, now, entity, **kwargs):
+        """Return a rising series for each subtraction sensor, keyed by entity name."""
+        if entity == "iboost_energy_today":
+            imported["iboost"] = True
+            return _cumulative(0.04, 1000)
+        if entity == "car_charging_energy":
+            imported["car"] = True
+            return _cumulative(0.05, 1000)
+        if isinstance(entity, list) and "sensor.extra_kwh" in entity:
+            imported["exclude"] = True
+            return _cumulative(0.02, 1000)
+        return {}
+
+    base.minute_data_load = MagicMock(return_value=(load_minutes, 7))
+    base.minute_data_import_export = MagicMock(side_effect=fake_import_export)
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
+    result = _run_async(component._fetch_load_data())
+
+    assert result[0] is not None and len(result[0]) > 0
+    assert imported == {"iboost": True, "car": True, "exclude": True}
+    assert any("Applying iBoost energy subtraction" in message for message in base.log_messages)
+    assert any("Removing load_exclude_energy" in message for message in base.log_messages)
+    assert any("Car charging subtraction applied" in message for message in base.log_messages)
+
+
+def _test_fetch_car_threshold():
+    """Without a car series, _fetch_load_data caps car-sized load steps at the car rate."""
+    base = _make_base(load_today=["sensor.load_today"])
+    # 1.0 kWh per step clears the 6 kW car threshold, so the car delta is subtracted.
+    base.minute_data_load = MagicMock(return_value=(_cumulative(1.0, 600), 1))
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=1)
+    result = _run_async(component._fetch_load_data())
+
+    assert result[0] is not None
+    assert any("Car charging hold True" in message for message in base.log_messages)
+    # Each 1.0 kWh step loses the capped car rate (7.5 kW = 0.625 kWh per 5 minutes).
+    assert abs(result[0][0] - (1.0 - 7.5 * PREDICT_STEP / 60.0)) < 1e-6
+
+
+def _test_fetch_future_channels():
+    """_fetch_load_data builds temperature and rate channels and merges rate history in."""
+    base = _make_base(load_today=["sensor.load_today"])
+    base.minute_data_load = MagicMock(return_value=(_cumulative_load(2), 2))
+    base.entities["sensor.predbat_temperature"] = {"attributes": {"results": {"2026-01-01T00:00:00+00:00": 10.0}}}
+    base.entities["predbat.rates"] = {"attributes": {"results": {"2026-01-01T00:00:00+00:00": 25.0}}}
+    base.entities["predbat.rates_export"] = {"attributes": {"results": {"2026-01-01T00:00:00+00:00": 5.0}}}
+    base.minute_data_import_export = MagicMock(return_value={minute: 99.0 for minute in range(0, 3000)})
+
+    minute_data_calls = []
+    original_minute_data = load_ml_component.minute_data
+
+    def fake_minute_data(data_array, *args, **kwargs):
+        """Record the call and return one synthetic point per input row."""
+        minute_data_calls.append(data_array)
+        return ({0: data_array[0]["state"]}, 1)
+
+    load_ml_component.minute_data = fake_minute_data
+    try:
+        component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=2)
+        result = _run_async(component._fetch_load_data())
+    finally:
+        load_ml_component.minute_data = original_minute_data
+
+    assert len(minute_data_calls) == 3  # temperature, import rates, export rates
+    assert result[4] == {0: 10.0}
+    assert result[5][0] == 25.0 and result[6][0] == 5.0
+    # Rate history fills minutes the future channel did not provide.
+    assert result[5].get(100) == 99.0
+
+
+def _test_shift_and_merge_channels():
+    """_shift_channel drops future keys, _merge_channel prefers new values, _shift_fetch_data re-anchors all channels."""
+    assert LoadMLComponent._shift_channel({}, 30, 1440) == {}
+    assert LoadMLComponent._shift_channel({0: 1.0}, 0, 1440) == {0: 1.0}
+    assert LoadMLComponent._shift_channel({0: 1.0, -5: 2.0, 30: 3.0}, 30, 1440) == {30: 1.0, 60: 3.0}
+    assert LoadMLComponent._shift_channel({0: 1.0}, 30, 30) == {}  # beyond max_history_minutes
+
+    assert LoadMLComponent._merge_channel(None, {0: 1.0}) == {0: 1.0}
+    assert LoadMLComponent._merge_channel({0: 1.0, 5: 2.0}, {5: 9.0}) == {0: 1.0, 5: 9.0}
+
+    base = _make_base(load_today=["sensor.load_today"])
+    base.now_utc = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=1)
+    component.last_data_fetch = component.now_utc - timedelta(minutes=30)
+    component.load_data = {0: 1.0, -5: 2.0}
+    component.pv_data = {0: 3.0}
+    component.temperature_data = {0: 4.0}
+    component.import_rates_data = {0: 5.0}
+    component.export_rates_data = {0: 6.0}
+    component._shift_fetch_data()
+    assert component.load_data == {30: 1.0} and component.pv_data == {30: 3.0}
+    assert component.last_data_fetch == component.now_utc
+    assert component.load_data_age_days == 0
+
+
+def _test_get_predictions_success():
+    """_get_predictions caches and returns a non-empty predictor result."""
+    base = _make_base(load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True)
+    component.data_ready = True
+    component.model_valid = True
+    component.predictor.predict = Mock(return_value={5: 1.0, 10: 2.0})
+    now = datetime.now(timezone.utc)
+
+    assert component._get_predictions(now, now) == {5: 1.0, 10: 2.0}
+    assert component.current_predictions == {5: 1.0, 10: 2.0}
+    assert any("Generated 2 predictions" in message for message in base.log_messages)
+
+
+def _make_run_component(base, **overrides):
+    """Build a component whose fetch/training/prediction work is stubbed for run() tests."""
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=0)
+    component._fetch_load_data = AsyncMock(return_value=({m: 0.1 for m in range(0, 3000, PREDICT_STEP)}, 7, 5.0, None, None, None, None))
+    component._do_training = AsyncMock()
+    component._get_predictions = Mock(return_value={})
+    component._publish_entity = Mock()
+    component.save_database_history = AsyncMock()
+    for name, value in overrides.items():
+        setattr(component, name, value)
+    return component
+
+
+def _test_run_startup_and_delay():
+    """run() derives startup_fetch_days from a loaded database and delays initial training on the first tick."""
+    base = _make_base(load_today=["sensor.load_today"])
+    component = _make_run_component(base, load_ml_database_days=90, ml_max_days_history=7, initial_training_done=True, database_history_loaded=False)
+
+    async def load_history():
+        """Pretend the saved database already spans the full window."""
+        component.database_history_loaded = True
+        component.data_ready = True
+        component.load_data_age_days = 7
+        component.last_data_fetch = component.now_utc - timedelta(days=3)
+
+    component.load_database_history = load_history
+    assert _run_async(component.run(seconds=0, first=True)) is True
+    assert component.startup_fetch_days == 5
+    assert any("No training needed" in message for message in base.log_messages)
+
+    # First tick before any training: defer with a success timestamp instead of failing.
+    base = _make_base(load_today=["sensor.load_today"])
+    component = _make_run_component(base, initial_training_done=False)
+    assert _run_async(component.run(seconds=0, first=True)) is True
+    assert any("Initial training is required, delaying" in message for message in base.log_messages)
+    assert component._do_training.await_count == 0
+
+
+def _test_run_fine_tune_stale_refetch():
+    """run() fine-tunes on a stale model, re-fetches after training and always clears the calculating flag."""
+    base = _make_base(load_today=["sensor.load_today"])
+    component = _make_run_component(base, initial_training_done=True, last_train_time=datetime.now(timezone.utc) - timedelta(hours=3))
+    component.last_data_fetch = datetime.now(timezone.utc) - timedelta(minutes=10)
+    fetch_calls = []
+
+    async def counting_fetch():
+        """Count _do_fetch calls and mark the fetch as ready but ten minutes stale."""
+        fetch_calls.append(component.now_utc)
+        component.data_ready = True
+        component.load_data_age_days = 7
+        component.last_data_fetch = component.now_utc - timedelta(minutes=10)
+
+    component._do_fetch = counting_fetch
+    assert _run_async(component.run(seconds=30, first=False)) is True
+    assert component._do_training.await_count == 1
+    assert len(fetch_calls) == 2  # the scheduled fetch plus the stale re-fetch
+    assert component.load_ml_calculating is False
+    assert any("Starting fine-tune training" in message for message in base.log_messages)
+    assert any("stale after training" in message for message in base.log_messages)
+    assert component.save_database_history.await_count == 0  # load_ml_database_days=0
+
+
+def _test_database_round_trip():
+    """save_database_history writes finite historical values as NaN-sentinel arrays; load restores them."""
+    directory = _fixture_dir("database_round_trip")
+    base = _make_base(config_root=directory, load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=1)
+    component.load_data = {0: 0.1, 5: 0.2, -5: 9.9, 10: "bad", 15: None, 20: float("inf")}
+    component.pv_data = {0: 1.5}
+    component.temperature_data = None
+    component.import_rates_data = {0: 25.0}
+    component.export_rates_data = None
+    _run_async(component.save_database_history())
+    assert os.path.exists(component.database_filepath)
+
+    with np.load(component.database_filepath, allow_pickle=False) as data:
+        metadata = json.loads(str(data["metadata_json"]))
+        assert metadata["version"] == DATABASE_VERSION
+        assert metadata["iboost_subtracted"] is False
+        assert np.isnan(data["load"][2])  # "bad" was dropped
+        assert data["load"][0] == 0.1 and data["load"][1] == 0.2
+
+    component.load_data = None
+    component.data_ready = False
+    _run_async(component.load_database_history())
+    assert set(component.load_data) == {0, 5}  # float32 storage: compare keys, values approximately
+    assert abs(component.load_data[0] - 0.1) < 1e-6 and abs(component.load_data[5] - 0.2) < 1e-6
+    assert component.pv_data == {0: 1.5}
+    assert component.temperature_data == {}
+    assert component.data_ready is True
+
+
+def _test_database_iboost_mismatch():
+    """A database saved with iBoost subtraction is discarded when the current setup does not subtract."""
+    directory = _fixture_dir("database_iboost_mismatch")
+    base = _make_base(config_root=directory, load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=90)
+    saved_utc = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    _write_database_npz(
+        component.database_filepath,
+        {"version": DATABASE_VERSION, "step_minutes": PREDICT_STEP, "saved_utc": saved_utc.isoformat(), "age_days": 2.0, "nan_sentinel": True, "iboost_subtracted": True},
+        {"load": [0.1, 0.2], "pv": [1.0], "temp": [10.0], "import_rate": [25.0], "export_rate": [5.0]},
+    )
+    assert component.iboost_subtract_active() is False
+    _run_async(component.load_database_history())
+    assert component.load_data is None
+    assert any("iBoost subtraction mismatch" in message for message in base.log_messages)

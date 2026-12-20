@@ -462,6 +462,7 @@ from tests.test_mock_base import test_mock_base_all
 from tests.test_solis import run_solis_tests
 from tests.test_load_ml import test_load_ml
 from tests.test_load_ml_component import test_load_ml_component
+from tests.test_load_ml_component_quick import test_load_ml_component_quick
 from tests.test_load_predictor_quick import test_load_predictor_quick
 from tests.test_annual_quick import test_annual_quick
 from tests.test_load_ml_rollout import run_load_ml_rollout_tests
@@ -1305,6 +1306,7 @@ def main():
         ("annual_integration", run_annual_integration_isolated, "Annual prediction integration tests", True),
         ("load_ml", test_load_ml, "ML Load Forecaster tests (MLP, training, persistence, validation)", True),
         ("load_ml_component", test_load_ml_component, "LoadMLComponent wrapper tests (init guards, fetch variants, run gates, training outcomes, database history, entity publish)", False),
+        ("load_ml_component_quick", test_load_ml_component_quick, "Fast LoadMLComponent plumbing tests (subtractions, fetch variants, channel shifting, run branches, database round trip)", False),
         ("load_predictor_quick", test_load_predictor_quick, "Fast LoadPredictor guard and conversion tests (chunking, dataset guards, normalisation, predict/save/load, curriculum)", False),
         ("annual_quick", test_annual_quick, "Fast annual.py guard and orchestration tests (step data, billing, prepare_sample, scenarios)", False),
         # Autoregressive rollout collapse: long-range forecast must keep repeatable daily events (#4673)
