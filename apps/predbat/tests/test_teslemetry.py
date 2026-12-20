@@ -6,12 +6,13 @@
 """Unit tests for the TeslemetryAPI component (Tesla Powerwall via Teslemetry)."""
 
 import copy
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, AsyncMock
 
 import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
 from teslemetry import (
     TeslemetryAPI,
@@ -19,6 +20,8 @@ from teslemetry import (
     OPTIONS_TIME_FULL,
     DEFAULT_SCHEDULE,
     FORCED_ASSERT_SECONDS,
+    CHARGE_STALL_SECONDS,
+    CHARGE_STALL_RETRY_SECONDS,
     EXPORT_RULES,
     SITE_INFO_RECHECK_SECONDS,
     SITE_INFO_BOOT_RECHECK_SECONDS,
@@ -61,6 +64,9 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.last_live_poll = 0
         self.last_energy_poll = 0
         self._last_forced_assert = 0
+        self._live_battery_power = None
+        self._charge_stall_since = None
+        self._charge_stall_resent_at = None
         self.site_info_done = False
         self.last_soc = None
         self.soc_max_real = False
@@ -117,7 +123,8 @@ class MockTeslemetryAPI(TeslemetryAPI):
         # ComponentBase.get_arg forwards, so it returns None - i.e. not read-only. That preserves
         # the behaviour tests had before this double existed, when _is_read_only()'s missing-base
         # guard returned False.
-        self.base = SimpleNamespace(ha_interface=SimpleNamespace(set_state_external=self._capture_external), get_arg=lambda a, d=None, **k: d)
+        # components=None: no discovery coordinator, as on a bare base (ComponentBase._coordinator() reads it directly)
+        self.base = SimpleNamespace(ha_interface=SimpleNamespace(set_state_external=self._capture_external), get_arg=lambda a, d=None, **k: d, components=None)
 
     async def _capture_external(self, entity_id, state, attributes=None):
         """Capture set_state_external calls made against Predbat's own config entities."""
@@ -444,8 +451,9 @@ def test_teslemetry_site_info_export_limit_zero_means_no_export():
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = {"response": {"nameplate_power": 5000, "min_site_meter_power_ac": 0}}
     run_async(api.fetch_site_info())
     assert api.dashboard_items["sensor.predbat_teslemetry_export_limit"]["state"] == 0
-    # A 0 W limit is still a limit: automatic_config must wire it, not skip it as falsy
-    run_async(api.automatic_config())
+    # A 0 W limit is still a limit: the configuration must wire it, not skip it as falsy
+    api.site_info_done = True
+    assert _apply_legacy(api)["export_limit"] == ["sensor.predbat_teslemetry_export_limit"]
     assert api.args_set["export_limit"] == ["sensor.predbat_teslemetry_export_limit"]
 
 
@@ -534,7 +542,8 @@ def test_teslemetry_automatic_config_wires_limits_without_overriding_apps_yaml()
     api.tbc_control = True
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_PW3_SUPPLY_METER
     assert run_async(api.fetch_site_info()) is True
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     for arg in ("soc_max", "battery_rate_max", "inverter_limit", "inverter_limit_charge", "export_limit"):
         assert api.args_set[arg] == ["sensor.predbat_teslemetry_{}".format(arg)], arg
 
@@ -545,7 +554,8 @@ def test_teslemetry_automatic_config_wires_limits_without_overriding_apps_yaml()
     api.base.apps_yaml_override_warned = set()
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_PW3_SUPPLY_METER
     assert run_async(api.fetch_site_info()) is True
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     for arg in user_values:
         assert arg not in api.args_set, arg
         assert any("keeping your apps.yaml setting" in message and arg in message for message in api.log_messages), arg
@@ -557,7 +567,8 @@ def test_teslemetry_automatic_config_binds_zero_battery_min_soc():
     api = MockTeslemetryAPI()
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_PW3_SUPPLY_METER
     assert run_async(api.fetch_site_info()) is True
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     assert api.args_set["battery_min_soc"] == [0], api.args_set.get("battery_min_soc")
     # A constant Predbat supplies rather than a figure the device reports, so it is an entity value stand-in
     # (as SolaX's is), not a rating - spec D14 and section 1.3
@@ -570,7 +581,8 @@ def test_teslemetry_automatic_config_binds_zero_battery_min_soc():
     api.base.apps_yaml_override_warned = set()
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_PW3_SUPPLY_METER
     assert run_async(api.fetch_site_info()) is True
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     assert "battery_min_soc" not in api.args_set
     assert any("keeping your apps.yaml setting" in message and "battery_min_soc" in message for message in api.log_messages)
     print("  ✓ automatic_config binds battery_min_soc to 0% unless apps.yaml sets it")
@@ -1309,6 +1321,18 @@ def test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_start
     assert api.evaluate_schedule_tbc(18 * 60 + 30, 60)["mode"] == "self_consumption"
 
 
+def test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle():
+    """A clock-skewed 18:12-18:33 export has its band end rounded to 18:30 (GH#4887). From then on the
+    state is idle, not exporting, so the device is never autonomous over a flat tariff (GH#6020)."""
+    api = _tbc_api(discharge={"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}, reserve=4)
+    exporting = api.evaluate_schedule_tbc(18 * 60 + 20, 60)
+    assert exporting["mode"] == "autonomous"
+    assert exporting["export_rule"] == "battery_ok"
+    tail = api.evaluate_schedule_tbc(18 * 60 + 31, 60)
+    assert tail["mode"] == "self_consumption"
+    assert tail["export_rule"] == "pv_only"
+
+
 def test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous():
     """TESLA cannot span midnight, so a 23:30-05:30 charge commits as 23:30-23:59 and re-commits after
     midnight (GH#5748). In the 23:59 minute the window is still committed, so the tariff still has its
@@ -1330,6 +1354,7 @@ def test_teslemetry_tbc_mode_matches_the_pushed_tariff():
         (None, {"start_time": "18:10:00", "end_time": "18:30:00", "soc": 13, "enable": 1}),
         ({"start_time": "23:30:00", "end_time": "05:30:00", "soc": 90, "enable": 1}, {"start_time": "16:00:00", "end_time": "19:00:00", "soc": 20, "enable": 1}),
         (None, {"start_time": "23:00:00", "end_time": "01:00:00", "soc": 20, "enable": 1}),
+        (None, {"start_time": "18:12:00", "end_time": "18:33:00", "soc": 13, "enable": 1}),  # clock-skewed edges
     ]
     for charge, discharge in schedules:
         api = _tbc_api(charge=charge or dict(no_window, soc=100), discharge=discharge or no_window)
@@ -1792,22 +1817,109 @@ def test_teslemetry_tbc_control_on_pushes_the_signal_tariff():
     assert api.evaluate_schedule(3 * 60, 40)["mode"] == "autonomous"
 
 
-def test_teslemetry_export_window_active_bounds_and_wrap():
-    """The export window is active from its start until its end, across midnight too (GH#5960)."""
-    active = TeslemetryAPI._export_window_active
+def test_teslemetry_export_band_rolls_30_minutes_ahead():
+    """A running export window is pushed at most 30 minutes ahead and extended 20 minutes at a time (GH#4887).
+
+    Fails if the whole window is pushed at once (the end would be 19:00 from 16:00) or if the band is
+    shown before the window starts (GH#5960).
+    """
+    band = TeslemetryAPI._export_band
+    window = (16 * 60, 19 * 60)  # 16:00-19:00
+    assert band(window, 15 * 60 + 59) is None  # not started
+    assert band(window, 16 * 60) == (960, 990)  # 16:00-16:30
+    assert band(window, 16 * 60 + 19) == (960, 990)  # still more than 10 minutes left
+    assert band(window, 16 * 60 + 20) == (960, 1010)  # 10 minutes left: extended to 16:50
+    assert band(window, 18 * 60 + 40) == (960, 1140)  # capped at the window end
+    assert band(window, 18 * 60 + 59) == (960, 1140)
+    assert band(window, 19 * 60) is None  # ended
+    assert band(None, 0) is None
+
+
+def test_teslemetry_export_band_short_window_is_whole_window():
+    """A window of 30 minutes or less goes in whole, exactly as before the rolling band."""
     window = (18 * 60 + 10, 18 * 60 + 30)  # 18:10-18:30
-    assert active(window, 18 * 60 + 9) is None  # a minute ahead: not yet
-    assert active(window, 18 * 60 + 10) == window  # at the start
-    assert active(window, 18 * 60 + 29) == window  # last minute
-    assert active(window, 18 * 60 + 30) is None  # ended
-    wrap = (23 * 60 + 30, 30)  # 23:30-00:30
-    assert active(wrap, 23 * 60 + 29) is None
-    assert active(wrap, 23 * 60 + 45) == wrap
-    assert active(wrap, 15) == wrap
-    assert active(wrap, 30) is None
-    assert active((23 * 60, 0), 23 * 60 + 59) == (23 * 60, 0)  # runs to midnight
-    assert active((23 * 60, 0), 0) is None
-    assert active(None, 0) is None
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 9) is None
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 10) == window
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 29) == window
+    assert TeslemetryAPI._export_band(window, 18 * 60 + 30) is None
+
+
+def test_teslemetry_export_band_wraps_midnight():
+    """The rolling band end steps across midnight, and a window running to midnight ends there."""
+    band = TeslemetryAPI._export_band
+    window = (23 * 60 + 40, 60)  # 23:40-01:00
+    assert band(window, 23 * 60 + 39) is None
+    assert band(window, 23 * 60 + 40) == (1420, 10)  # 23:40-00:10
+    assert band(window, 0) == (1420, 30)  # 23:40-00:30
+    assert band(window, 50) == (1420, 60)  # capped at 01:00
+    assert band(window, 60) is None
+    assert band((23 * 60, 0), 23 * 60 + 59) == (1380, 0)  # runs to midnight
+    assert band((23 * 60, 0), 0) is None
+
+
+def test_teslemetry_export_band_keeps_the_minutes_before_midnight():
+    """TESLA cannot span midnight, so execute.py commits an export reaching midnight as ending 23:59. That
+    end is midnight, not a skewed 23:59: rounding it down to 23:55 would stop every such export 4 minutes
+    early and drop the mode to self_consumption until the re-commit."""
+    assert TeslemetryAPI._export_band((23 * 60, 23 * 60 + 59), 23 * 60 + 57) == (1380, 0)
+    api = _tbc_api(discharge={"start_time": "23:00:00", "end_time": "23:59:00", "soc": 13, "enable": 1}, reserve=4)
+    state = api.evaluate_schedule_tbc(23 * 60 + 57, 60)
+    assert state["mode"] == "autonomous"
+    assert state["export_rule"] == "battery_ok"
+
+
+def test_teslemetry_export_band_snaps_skewed_edges():
+    """Edges off a 5-minute boundary (inverter clock skew) are rounded down to one, and the band still
+    appears only once the real window has started."""
+    band = TeslemetryAPI._export_band
+    window = (18 * 60 + 12, 18 * 60 + 33)  # 18:12-18:33
+    assert band(window, 18 * 60 + 11) is None  # before the real start
+    assert band(window, 18 * 60 + 12) == (1090, 1110)  # 18:10-18:30
+    assert band(window, 18 * 60 + 29) == (1090, 1110)
+    assert band(window, 18 * 60 + 30) is None  # rounded end reached
+    assert band(window, 18 * 60 + 32) is None
+    assert band((18 * 60 + 11, 18 * 60 + 14), 18 * 60 + 12) is None  # nothing left once rounded
+
+
+def test_teslemetry_export_band_follows_an_extended_window():
+    """When the planner moves a running window's end later the band keeps stepping from the same start."""
+    band = TeslemetryAPI._export_band
+    assert band((960, 1020), 16 * 60 + 45) == (960, 1020)  # 16:00-17:00, capped
+    assert band((960, 1080), 16 * 60 + 45) == (960, 1030)  # extended to 18:00: 16:00-17:10, not reset to 30
+
+
+def _signal_export_api(discharge):
+    """A signal-tariff mock with one committed export window and the tariff push captured."""
+    api = MockTeslemetryAPI()
+    api.base = _rate_base(import_p=28.0, export_p=15.0)
+    api.tbc_control = True
+    api.schedule = {"reserve": 4, "charge": {"start_time": "00:00:00", "end_time": "00:00:00", "soc": 100, "enable": 0}, "discharge": discharge}
+    pushed = {}
+    api.set_tariff = lambda tariff, force=False: _record_tariff(pushed, tariff)
+    return api, pushed
+
+
+def _signal_body_at(api, pushed, minute):
+    """Run sync_tariff at a minute and return the tariff it would push, serialised."""
+    api.get_minutes_now = lambda: minute
+    run_async(api.sync_tariff())
+    return json.dumps(pushed["tariff"], sort_keys=True)
+
+
+def test_teslemetry_tbc_export_band_pushes_once_per_step():
+    """Over a 3-hour export the tariff changes once per 20-minute step and is otherwise identical, so the
+    write-on-change dedupe pushes 9 times; a fresh instance (restart) builds the same body (GH#4887)."""
+    discharge = {"start_time": "16:00:00", "end_time": "19:00:00", "soc": 20, "enable": 1}
+    api, pushed = _signal_export_api(discharge)
+    bodies = {minute: _signal_body_at(api, pushed, minute) for minute in range(15 * 60 + 55, 19 * 60 + 5)}
+    assert len({bodies[minute] for minute in range(16 * 60, 19 * 60)}) == 9
+    assert bodies[16 * 60 + 19] == bodies[16 * 60]
+    assert bodies[16 * 60 + 20] != bodies[16 * 60]
+    restarted, restarted_pushed = _signal_export_api(dict(discharge))
+    assert _signal_body_at(restarted, restarted_pushed, 17 * 60 + 25) == bodies[17 * 60 + 25]
+    tariff = json.loads(bodies[17 * 60 + 25])
+    assert _signal_tier_at(tariff, 0, 17 * 60 + 49, sell=True) == "ON_PEAK"  # 85 minutes in: band 16:00-17:50
+    assert _signal_tier_at(tariff, 0, 17 * 60 + 50, sell=True) == "PARTIAL_PEAK"
 
 
 def test_teslemetry_tbc_holds_back_the_export_band_until_the_start():
@@ -2145,6 +2257,162 @@ def test_teslemetry_forced_assert_tariff_failure_retries_next_cycle():
     run_async(api.run(seconds=FORCED_ASSERT_SECONDS + 60, first=False))
     assert len(_tariff_posts(api)) == 1
     assert api._last_forced_assert == FORCED_ASSERT_SECONDS + 60
+
+
+def _make_charge_stall_api(battery_power=0, soc=30, window_open=True):
+    """Build a run()-driveable API in an open 02:00-05:30 charge window to 100%, with live_status reporting battery_power and soc."""
+    api = _make_forced_assert_api()
+    api.tbc_control = True
+    api.schedule = {
+        "reserve": 4,
+        "charge": {"start_time": "02:00:00", "end_time": "05:30:00", "soc": 100, "enable": 1},
+        "discharge": {"start_time": "00:00:00", "end_time": "00:00:00", "soc": 10, "enable": 0},
+    }
+    api.pending_schedule = copy.deepcopy(api.schedule)
+    api.get_minutes_now = lambda: 3 * 60 if window_open else 12 * 60
+    # The device reads back what Predbat asserts, as on the stalled nights, so the boot site_info re-read sends nothing
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = {"response": {"nameplate_energy": 13500, "default_real_mode": "autonomous", "backup_reserve_percent": 4}}
+    _set_live(api, battery_power, soc)
+    return api
+
+
+def _set_live(api, battery_power, soc=30):
+    """Make the next live_status poll report this battery power (W, negative = charging) and SoC."""
+    api.mock_responses["/api/1/energy_sites/123456/live_status"] = {"response": {"percentage_charged": soc, "battery_power": battery_power, "solar_power": 0, "load_power": 300, "grid_power": 300}}
+
+
+def _run_cycles(api, start, end):
+    """Run one cycle a minute for start <= seconds < end."""
+    for seconds in range(start, end, 60):
+        run_async(api.run(seconds=seconds, first=False))
+
+
+def test_teslemetry_charge_stall_resends_after_stall_interval():
+    """A charge the Powerwall sits idle through is re-sent in full CHARGE_STALL_SECONDS after the stall began.
+
+    This is the export-then-charge stall: the device accepts the charge tuple and reads it back correctly, yet does
+    not charge, and before this the only re-send was the forced re-assert up to two hours later.
+    """
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    assert api._charge_stall_since == 0
+    api.requests_made.clear()
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == [], "nothing is re-sent before the stall interval"
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+    assert len(_tariff_posts(api)) == 1
+    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS
+    assert any("has not charged for 10 minutes" in message for message in api.log_messages)
+    assert api._last_forced_assert == 0, "a stall re-send is not the forced re-assert, whose timer is left alone"
+
+
+def test_teslemetry_charge_stall_retries_while_still_idle():
+    """After a re-send that did not help, the next one waits CHARGE_STALL_RETRY_SECONDS, not one cycle."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS + 60)
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 60, CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [], "a stall is not re-sent every cycle"
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS, first=False))
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+
+
+def test_teslemetry_charge_stall_not_raised_while_charging():
+    """A battery charging at the full rate is never treated as stalled."""
+    api = _make_charge_stall_api(battery_power=-5000)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == []
+    assert api._charge_stall_since is None
+
+
+def test_teslemetry_charge_stall_resets_when_charging_starts():
+    """Charging ends the stall, so a later idle spell is timed afresh from its own start."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _set_live(api, -5000)
+    run_async(api.run(seconds=300, first=False))
+    assert api._charge_stall_since is None
+    _set_live(api, 0)
+    run_async(api.run(seconds=420, first=False))
+    assert api._charge_stall_since == 420
+    api.requests_made.clear()
+    _run_cycles(api, 480, 420 + CHARGE_STALL_SECONDS)
+    assert _control_posts(api) == [], "the earlier idle spell does not count towards the new one"
+    run_async(api.run(seconds=420 + CHARGE_STALL_SECONDS, first=False))
+    assert _control_posts(api)
+
+
+def test_teslemetry_charge_stall_only_inside_a_wanted_charge():
+    """Idle outside the charge window, or at the charge target, is not a stall."""
+    api = _make_charge_stall_api(battery_power=0, window_open=False)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert api._charge_stall_since is None
+    assert not any("has not charged" in message for message in api.log_messages)
+
+    api = _make_charge_stall_api(battery_power=0, soc=99.5)
+    run_async(api.run(seconds=0, first=True))
+    api.requests_made.clear()
+    _run_cycles(api, 60, 3 * CHARGE_STALL_SECONDS)
+    assert api._charge_stall_since is None
+    assert not any("has not charged" in message for message in api.log_messages)
+
+
+def test_teslemetry_charge_stall_failed_write_retries_alone():
+    """A write that fails in a stall re-send is retried alone on the next cycle; the writes that succeeded are not re-sent."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    del api.mock_responses["/api/1/energy_sites/123456/operation"]
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert sorted(_control_posts(api)) == ["backup", "grid_import_export", "operation"]
+    assert api._charge_stall_resent_at == CHARGE_STALL_SECONDS, "the attempt is recorded even though one write failed"
+    api.mock_responses["/api/1/energy_sites/123456/operation"] = {"response": {"code": 201}}
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS + 60, first=False))
+    assert _control_posts(api) == ["operation"], "only the failed write is retried"
+    assert _tariff_posts(api) == []
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 120, CHARGE_STALL_SECONDS + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [] and _tariff_posts(api) == [], "nothing more until the retry interval"
+    assert sum("has not charged" in message for message in api.log_messages) == 1
+
+
+def test_teslemetry_charge_stall_failed_tariff_does_not_resend_the_tuple():
+    """A tariff push that fails in a stall re-send is retried on its own, not with the whole device tuple every cycle."""
+    api = _make_charge_stall_api(battery_power=0)
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, CHARGE_STALL_SECONDS)
+    del api.mock_responses["/api/1/energy_sites/123456/time_of_use_settings"]
+    api.requests_made.clear()
+    run_async(api.run(seconds=CHARGE_STALL_SECONDS, first=False))
+    assert len(_tariff_posts(api)) == 1 and _control_posts(api)
+    api.mock_responses["/api/1/energy_sites/123456/time_of_use_settings"] = {"response": {"code": 201}}
+    api.requests_made.clear()
+    _run_cycles(api, CHARGE_STALL_SECONDS + 60, CHARGE_STALL_SECONDS + 5 * 60)
+    assert len(_tariff_posts(api)) == 1, "the tariff is retried once, then deduped again"
+    assert _control_posts(api) == []
+
+
+def test_teslemetry_charge_stall_forced_assert_counts_as_a_resend():
+    """A forced re-assert that lands during a stall restarts the retry interval, so the two do not fire back to back."""
+    api = _make_charge_stall_api(battery_power=0)
+    api._last_forced_assert = -FORCED_ASSERT_SECONDS + 5 * 60
+    run_async(api.run(seconds=0, first=True))
+    _run_cycles(api, 60, 5 * 60)
+    api.requests_made.clear()
+    run_async(api.run(seconds=5 * 60, first=False))
+    assert _control_posts(api), "the forced re-assert fires"
+    assert api._charge_stall_resent_at == 5 * 60
+    api.requests_made.clear()
+    _run_cycles(api, 6 * 60, 5 * 60 + CHARGE_STALL_RETRY_SECONDS)
+    assert _control_posts(api) == [], "the stall re-send waits a full retry interval after the forced re-assert"
 
 
 def test_teslemetry_dedupe_tariff_identical_body_skips_repeat_post():
@@ -2585,14 +2853,13 @@ def test_teslemetry_run_skips_assert_without_soc():
 
 
 def _teslemetry_hybrid_record(site_info, override=None):
-    """Read site_info, then return (the record's hybrid value or "absent", the component) - automatic_config() run too."""
+    """Read site_info, then return (the record's hybrid value or "absent", the component)."""
     api = MockTeslemetryAPI()
     api.hybrid_override = override
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = site_info
     assert run_async(api.fetch_site_info()) is True
     api.site_info_done = True
     record = api.build_discovery()["inverters"][0]
-    run_async(api.automatic_config())
     return record.get("hybrid", "absent"), api
 
 
@@ -2616,7 +2883,7 @@ def test_teslemetry_record_hybrid_off_for_an_ac_powerwall():
     With hybrid on, inverter_limit is modelled as a cap on battery + PV combined (see get_total_inverted
     in prediction.py), so the Powerwall's own 5 kW rating clips a separately inverted PV array that it has
     no bearing on - inventing solar clipping and, with it, phantom export windows. The switch itself is
-    discovery's to write, so automatic_config() leaves it alone.
+    discovery's to write: Teslemetry never writes it.
     """
     hybrid, api = _teslemetry_hybrid_record(SITE_INFO_AC_POWERWALL)
     assert hybrid is False, hybrid
@@ -2648,7 +2915,7 @@ def test_teslemetry_record_hybrid_needs_a_powerwall_3_gateway():
 def test_teslemetry_record_hybrid_off_when_the_model_is_unknown():
     """With the Powerwall model unknown (site_info carries no battery_type) the record still says hybrid False -
     the safe setting for an AC-coupled Powerwall, which is what a wrongly-on hybrid would clip - rather than
-    leaving it out. Before site_info is read there is no record at all, and automatic_config() writes nothing."""
+    leaving it out. Before site_info is read there is no record at all, and no previous configuration either."""
     unknown = copy.deepcopy(SITE_INFO_AC_POWERWALL)
     del unknown["response"]["components"]["battery_type"]
     hybrid, api = _teslemetry_hybrid_record(unknown)
@@ -2658,8 +2925,7 @@ def test_teslemetry_record_hybrid_off_when_the_model_is_unknown():
     assert _hybrid_reason_lines(api) == ["Info: Teslemetry reports inverter_hybrid off to discovery (auto: Powerwall model unknown)"], api.log_messages
     unread = MockTeslemetryAPI()
     assert unread.build_discovery() is None
-    run_async(unread.automatic_config())
-    assert "switch.predbat_inverter_hybrid" not in unread.external_states, unread.external_states
+    assert unread._legacy_bindings() == {}
 
 
 def test_teslemetry_hybrid_override_from_apps_yaml():
@@ -3106,7 +3372,8 @@ def test_teslemetry_automatic_config_sets_args():
     api = MockTeslemetryAPI()
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_FULL
     assert run_async(api.fetch_site_info()) is True
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     assert api.args_set["inverter_type"] == ["TESLA"]
     assert api.args_set["num_inverters"] == 1
     assert "inverter_reserve_max" not in api.args_set  # not overridden: Predbat's default (100) allows the full reserve range
@@ -3150,7 +3417,8 @@ def test_teslemetry_automatic_config_skips_unpublished_rate_sensors():
     assert run_async(api.fetch_site_info()) is True
     assert "sensor.predbat_teslemetry_battery_rate_max" not in api.entity_states
     assert "sensor.predbat_teslemetry_inverter_limit" not in api.entity_states
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     assert "battery_rate_max" not in api.args_set
     assert "inverter_limit" not in api.args_set
     assert api.args_set["soc_max"] == ["sensor.predbat_teslemetry_soc_max"]
@@ -3166,7 +3434,8 @@ def test_teslemetry_automatic_config_references_published_entities():
     run_async(api.fetch_live_status())
     run_async(api.fetch_site_info())
     run_async(api.fetch_energy_today())
-    run_async(api.automatic_config())
+    api.site_info_done = True
+    _apply_legacy(api)
     published = set(api.dashboard_items.keys())
     for arg, value in api.args_set.items():
         if isinstance(value, list):
@@ -3185,11 +3454,12 @@ def test_teslemetry_run_triggers_automatic_config_once_after_site_info():
     api.mock_responses["/api/1/energy_sites/123456/calendar_history?kind=energy&period=day"] = ENERGY_HISTORY
     api.mock_responses["/api/1/energy_sites/123456/tariff_rate"] = TARIFF_RATE_NORMAL
     api.automatic = True
+    opt_ins, _, writes = _tesla_recording_opt_in(api)
     run_async(api.run(seconds=0, first=True))
-    assert api.args_set.get("inverter_type") == ["TESLA"]
-    api.args_set.clear()
+    assert len(opt_ins) == 1, opt_ins
     run_async(api.run(seconds=120, first=False))
-    assert "inverter_type" not in api.args_set
+    assert len(opt_ins) == 1, "asked once: it opted in on the first cycle"
+    assert writes == [], writes
 
     api_off = MockTeslemetryAPI()
     api_off.register_control_entities()
@@ -3198,8 +3468,9 @@ def test_teslemetry_run_triggers_automatic_config_once_after_site_info():
     api_off.mock_responses["/api/1/energy_sites/123456/site_info"] = SITE_INFO_FULL
     api_off.mock_responses["/api/1/energy_sites/123456/calendar_history?kind=energy&period=day"] = ENERGY_HISTORY
     api_off.mock_responses["/api/1/energy_sites/123456/tariff_rate"] = TARIFF_RATE_NORMAL
+    off_opt_ins, _, _ = _tesla_recording_opt_in(api_off)
     run_async(api_off.run(seconds=0, first=True))
-    assert api_off.args_set == {}
+    assert off_opt_ins == [] and api_off.args_set == {}
 
 
 def test_teslemetry_mock_base_get_arg_consults_args():
@@ -3358,10 +3629,11 @@ def test_teslemetry_run_auto_config_fires_with_soc_max_from_live_status():
     api.mock_responses["/api/1/energy_sites/123456/site_info"] = {"response": {"nameplate_power": 11500, "default_real_mode": "self_consumption", "backup_reserve_percent": 20, "tariff_content_v2": {"code": "PREDBAT-NORMAL"}}}
     api.mock_responses["/api/1/energy_sites/123456/live_status"] = {"response": {"percentage_charged": 42, "total_pack_energy": 13500}}
     api.mock_responses["/api/1/energy_sites/123456/calendar_history?kind=energy&period=day"] = ENERGY_HISTORY
+    opt_ins, _, _ = _tesla_recording_opt_in(api)
     run_async(api.run(0, True))
     assert api.dashboard_items["sensor.predbat_teslemetry_soc_max"]["state"] == 13.5
-    assert api.args_set.get("inverter_type") == ["TESLA"]
-    assert api.args_set["soc_max"] == ["sensor.predbat_teslemetry_soc_max"]
+    assert len(opt_ins) == 1, opt_ins
+    assert api._legacy_bindings()["soc_max"] == ["sensor.predbat_teslemetry_soc_max"]
 
 
 def test_teslemetry_cli_harness_signals_failure_on_auth_error():
@@ -3930,23 +4202,23 @@ def test_teslemetry_record_rebuilds_its_inverter_def_row():
 
 
 def test_teslemetry_record_agrees_with_automatic_config():
-    """The record binds exactly what automatic_config() binds, for both Powerwall generations."""
+    """The record binds exactly what the previous automatic configuration bound (_legacy_bindings()), for both Powerwall generations."""
     for site_info in (SITE_INFO_AC_POWERWALL, SITE_INFO_PW3_EXPANSION):
         api = _discovery_tesla(site_info)
         record = validated_inverters(api.build_discovery())[0]
-        captured = capture_automatic_config(api)
+        captured = api._legacy_bindings()
         assert_record_agrees(record, captured)
         assert_record_binds_nothing_extra(record, captured)
-    print("  ✓ Discovery record agrees with automatic_config")
+    print("  ✓ Discovery record agrees with the previous automatic configuration")
 
 
 def test_teslemetry_conditional_ratings_follow_entity_presence():
-    """A limit automatic_config() skips because its entity is missing is missing from the record too."""
+    """A limit the previous configuration skipped because its entity is missing is missing from the record too."""
     api = _discovery_tesla()
     assert api.get_state_wrapper(api.entity("export_limit")) is None, "the AC fixture publishes no export limit"
     record = validated_inverters(api.build_discovery())[0]
     assert "export_limit" not in record["entities"]
-    captured = capture_automatic_config(api)
+    captured = api._legacy_bindings()
     assert "export_limit" not in captured
     assert_record_agrees(record, captured)
     assert_record_binds_nothing_extra(record, captured)
@@ -3970,6 +4242,343 @@ def test_teslemetry_round_trip_keeps_site_id_readable():
     assert "26.18.3 184289b9" in catalogue, "the firmware build hash is no longer mistaken for an identifier"
     assert not [line for line in logs if line.startswith("Warn")], logs
     print("  ✓ Discovery report round-trips with the site id readable")
+
+
+TESLA_LIMIT_ARGS = ("battery_rate_max", "inverter_limit", "inverter_limit_charge", "export_limit")
+
+
+def _teslemetry_read(site_info=None):
+    """A MockTeslemetryAPI with automatic on that has read site_info, as run() leaves it before the auto-config gate."""
+    api = MockTeslemetryAPI()
+    api.automatic = True
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = copy.deepcopy(site_info or SITE_INFO_PW3_SUPPLY_METER)
+    assert run_async(api.fetch_site_info()) is True
+    api.site_info_done = True
+    return api
+
+
+def _apply_legacy(api):
+    """Write api._legacy_bindings() as the previous automatic_config() did: set_arg_auto, overwrite=False where it used that; return the bindings."""
+    from teslemetry import TESLEMETRY_KEEP_USER_SETTINGS
+
+    bindings = api._legacy_bindings()
+    for setting, value in bindings.items():
+        api.set_arg_auto(setting, value, overwrite=setting not in TESLEMETRY_KEEP_USER_SETTINGS + ("inverter_limit_charge",))
+    return bindings
+
+
+def _tesla_recording_opt_in(api, answer=True):
+    """Replace api's coordinator calls and setters with recorders: (opt-in keyword dicts, refresh count list, set_arg calls)."""
+    opt_ins, refreshes, writes = [], [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = lambda: refreshes.append(1)
+    api.set_arg = lambda *args, **kwargs: writes.append(args)
+    api.set_arg_auto = lambda *args, **kwargs: writes.append(args)
+    return opt_ins, refreshes, writes
+
+
+def _teslemetry_site(apps_yaml=None, site_info=None, automatic=True):
+    """A Teslemetry component on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, api, harness).
+
+    apps_yaml is the snapshot and the starting args. The component's own lines are in api.log_messages, the
+    coordinator's in harness.log_lines - _tesla_site_lines() joins them.
+    """
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    api = _teslemetry_read(site_info)
+    api.automatic = automatic
+    api.base = base
+    api.component_name = "teslemetry"
+    harness.register("teslemetry", api)
+    if automatic:
+        assert run_async(api.automatic_config()) is True
+    return base, api, harness
+
+
+def _tesla_site_lines(api, harness):
+    """Every line the site logged: the coordinator's and the component's."""
+    return list(harness.log_lines) + list(api.log_messages)
+
+
+def _assert_tesla_matches_legacy(base, api, offset=0, skip=()):
+    """Every key the previous automatic configuration bound has the same value in args, Teslemetry's slot at offset (skip: settings the user's value replaced)."""
+    from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        if setting in skip:
+            continue
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        elif setting in INVERT_SETTINGS:
+            assert (str(value[0]).lower() == "true") == (str(slot_value(live, offset)).lower() == "true"), (setting, live, value)
+        else:
+            assert slot_value(live, offset) == value[0], (setting, live, value)
+
+
+def test_teslemetry_legacy_bindings():
+    """_legacy_bindings() is the previous automatic configuration, pure; the four limits only where their sensor is published."""
+    api = _teslemetry_read()
+    legacy = api._legacy_bindings()
+    assert legacy["inverter_type"] == ["TESLA"] and legacy["num_inverters"] == 1, legacy
+    assert legacy["grid_power_invert"] == [True] and legacy["battery_power_invert"] == [False], legacy
+    assert legacy["battery_min_soc"] == [0], legacy["battery_min_soc"]
+    assert legacy["battery_export_permitted"] == ["binary_sensor.predbat_teslemetry_battery_export_permitted"], legacy["battery_export_permitted"]
+    assert legacy["soc_max"] == ["sensor.predbat_teslemetry_soc_max"], legacy["soc_max"]
+    for arg in TESLA_LIMIT_ARGS:
+        assert legacy[arg] == ["sensor.predbat_teslemetry_{}".format(arg)], (arg, legacy.get(arg))
+    assert api.args_set == {}, "pure: nothing written"
+    for arg in TESLA_LIMIT_ARGS:
+        api.entity_states.pop(api.entity(arg), None)
+    assert not set(TESLA_LIMIT_ARGS) & set(api._legacy_bindings()), api._legacy_bindings()
+    assert MockTeslemetryAPI()._legacy_bindings() == {}, "nothing before site_info is read"
+    print("  ✓ legacy bindings")
+
+
+def test_teslemetry_legacy_bindings_write_no_none():
+    """Drift guard: the previous configuration never wrote None, so Teslemetry needs no reset_settings."""
+    for site_info in (SITE_INFO_PW3_SUPPLY_METER, SITE_INFO_AC_POWERWALL, SITE_INFO_FULL):
+        legacy = _teslemetry_read(site_info)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+    print("  ✓ legacy bindings write no None")
+
+
+def test_teslemetry_automatic_config_opts_in():
+    """automatic_config() opts in keeping the user's values where the previous configuration did, files the report, writes nothing."""
+    from teslemetry import TESLEMETRY_KEEP_USER_SETTINGS
+
+    assert TESLEMETRY_KEEP_USER_SETTINGS == ("soc_max", "battery_rate_max", "inverter_limit", "export_limit", "battery_min_soc")
+    api = _teslemetry_read()
+    opt_ins, refreshes, writes = _tesla_recording_opt_in(api)
+    assert run_async(api.automatic_config()) is True
+    assert opt_ins == [{"keep_user_settings": TESLEMETRY_KEEP_USER_SETTINGS}], opt_ins
+    assert refreshes == [1], refreshes
+    assert writes == [], writes
+    print("  ✓ opts in and writes nothing itself")
+
+
+def test_teslemetry_no_coordinator_warns_once():
+    """With no coordinator automatic_config() returns False and warns once, however often it is asked."""
+    api = _teslemetry_read()
+    _tesla_recording_opt_in(api, answer=False)
+    assert run_async(api.automatic_config()) is False
+    assert run_async(api.automatic_config()) is False
+    warned = [line for line in api.log_messages if line == "Warn: Teslemetry: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"]
+    assert len(warned) == 1, api.log_messages
+    # A bare test base with no components at all is the same: no coordinator
+    bare = _teslemetry_read()
+    assert run_async(bare.automatic_config()) is False
+    print("  ✓ no coordinator: one Warn")
+
+
+def _teslemetry_run_api():
+    """A MockTeslemetryAPI with every response run() polls, automatic on and control entities registered."""
+    api = MockTeslemetryAPI()
+    api.register_control_entities()
+    command_ok_responses(api)
+    api.mock_responses["/api/1/energy_sites/123456/live_status"] = LIVE_STATUS
+    api.mock_responses["/api/1/energy_sites/123456/calendar_history?kind=energy&period=day"] = ENERGY_HISTORY
+    api.mock_responses["/api/1/energy_sites/123456/tariff_rate"] = TARIFF_RATE_NORMAL
+    api.automatic = True
+    return api
+
+
+def test_teslemetry_run_asks_until_opted_in():
+    """run() asks only once soc_max is published, then every cycle until automatic_config() answers True, and never after."""
+    api = _teslemetry_run_api()
+    # No nameplate_energy and no total_pack_energy: soc_max is not published, so the gate stays shut
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = {"response": {"nameplate_power": 11500, "default_real_mode": "self_consumption", "backup_reserve_percent": 20, "tariff_content_v2": {"code": "PREDBAT-NORMAL"}}}
+    answers = [False, True]
+    calls = []
+
+    async def fake_automatic_config():
+        """Record the call and answer False, then True."""
+        calls.append(1)
+        return answers.pop(0) if answers else True
+
+    api.automatic_config = fake_automatic_config
+    assert run_async(api.run(seconds=0, first=True)) is True
+    assert calls == [], "not asked before soc_max is published"
+    api.entity_states[api.entity("soc_max")] = 13.5
+    for seconds in (60, 120, 180):
+        assert run_async(api.run(seconds=seconds, first=False)) is True
+    assert len(calls) == 2, calls
+    assert api.automatic_done is True
+    print("  ✓ run() asks until opted in")
+
+
+def test_teslemetry_automatic_off_writes_nothing():
+    """With automatic off nothing opts in and nothing is written, but the report is still filed."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml, automatic=False)
+    assert run_async(api.automatic_config()) is False
+    api.refresh_discovery()
+    assert base.args["inverter_type"] == ["GE"] and base.args["num_inverters"] == 1, base.args
+    assert "soc_percent" not in base.args, base.args
+    assert "123456" in str(harness.coordinator.catalogue()), "the report is filed: the energy site id is in the catalogue"
+    print("  ✓ automatic off writes nothing")
+
+
+def test_accept_teslemetry_site():
+    """Through the real Coordinator: args equal the previous configuration and the checker is quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _teslemetry_site()
+    lines = _tesla_site_lines(api, harness)
+    _assert_tesla_matches_legacy(base, api)
+    assert base.args["grid_power_invert"][0] in (True, "True", "true"), base.args.get("grid_power_invert")
+    assert not _checker_warnings(lines, "Teslemetry"), _checker_warnings(lines, "Teslemetry")
+    assert "Teslemetry: discovery configuration matches the previous automatic configuration" in lines, lines
+    print("  ✓ accept a Teslemetry site")
+
+
+def test_accept_teslemetry_apps_yaml_holds_old_config():
+    """An apps.yaml holding the previous configuration is a hand-written TESLA slot naming no serial: kept beside the discovered Powerwall, with the hand-slot Warn (spec decision A)."""
+    old = _teslemetry_read()._legacy_bindings()
+    base, api, harness = _teslemetry_site(apps_yaml=old)
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["TESLA", "TESLA"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    hand = [line for line in lines if line.startswith("Warn: Teslemetry: inverter slot 0 is configured by hand as TESLA")]
+    assert len(hand) == 1 and "almost certainly the same Powerwall" in hand[0] and "remove that slot from apps.yaml" in hand[0], lines
+    print("  ✓ accept an apps.yaml holding the old configuration: kept, one Warn")
+
+
+def test_accept_teslemetry_user_values_win():
+    """soc_max, export_limit and battery_min_soc from apps.yaml are kept, each with one Info line and no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"soc_max": [13.5], "export_limit": [5000], "battery_min_soc": [10]}
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml)
+    lines = _tesla_site_lines(api, harness)
+    for setting, value in apps_yaml.items():
+        assert base.args[setting][0] == value[0], (setting, base.args.get(setting))
+        info = [line for line in lines if line.startswith("Info: Teslemetry: {}[0] keeps your apps.yaml value".format(setting))]
+        assert len(info) == 1, (setting, lines)
+    _assert_tesla_matches_legacy(base, api, skip=tuple(apps_yaml))
+    assert not _checker_warnings(lines, "Teslemetry"), _checker_warnings(lines, "Teslemetry")
+    print("  ✓ accept user values winning")
+
+
+def test_accept_teslemetry_user_export_permitted_wins():
+    """A battery_export_permitted in apps.yaml is now used instead of the Powerwall's: one Info line, no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _teslemetry_site(apps_yaml={"battery_export_permitted": [False]})
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["battery_export_permitted"][0] is False, base.args.get("battery_export_permitted")
+    info = [line for line in lines if line.startswith("Info: Teslemetry: battery_export_permitted[0] keeps your apps.yaml value")]
+    assert len(info) == 1, lines
+    assert not _checker_warnings(lines, "Teslemetry"), _checker_warnings(lines, "Teslemetry")
+    print("  ✓ accept a user battery_export_permitted")
+
+
+def test_accept_teslemetry_manual_slot_kept():
+    """A hand-written GivTCP slot stays slot 0 and Teslemetry takes slot 1, with no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml)
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["GE", "TESLA"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_tesla_matches_legacy(base, api, offset=1)
+    assert not _checker_warnings(lines, "Teslemetry"), _checker_warnings(lines, "Teslemetry")
+    assert not [line for line in lines if "configured by hand" in line], lines
+    print("  ✓ accept a manual slot kept")
+
+
+def test_accept_teslemetry_leftover_tesla_slot_warns():
+    """A TESLA slot left over from a template (HA Tesla integration entities, a service per command) is kept, with one Warn naming it."""
+    apps_yaml = {
+        "num_inverters": 1,
+        "inverter_type": ["TESLA"],
+        "soc_percent": ["sensor.my_home_charge"],
+        "charge_start_service": "switch.turn_on",
+    }
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml)
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["num_inverters"] == 2, base.args.get("num_inverters")
+    hand = [line for line in lines if line.startswith("Warn: Teslemetry: inverter slot 0 is configured by hand as TESLA")]
+    assert len(hand) == 1, lines
+    assert "almost certainly the same Powerwall" in hand[0] and "remove that slot from apps.yaml" in hand[0], hand[0]
+    print("  ✓ accept a leftover TESLA slot: one Warn")
+
+
+def test_accept_teslemetry_scalar_tuning_is_slot_zero_only():
+    """Behind a hand-written slot 0, a single apps.yaml inverter_limit_charge is that slot's only (the coordinator's rule for reported tuning): the checker warns at the Powerwall's slot rather than claiming it was kept."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"], "inverter_limit_charge": 4000}
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml)
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["inverter_limit_charge"] == [4000, api.entity("inverter_limit_charge")], base.args.get("inverter_limit_charge")
+    assert not [line for line in lines if line.startswith("Info: Teslemetry: inverter_limit_charge[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: Teslemetry: discovery set inverter_limit_charge[1]")]) == 1, lines
+    print("  ✓ accept a single tuning value as slot 0's only")
+
+
+def test_accept_teslemetry_limit_published_later():
+    """A limit published after the opt-in is bound on the next report, which the previous one-shot configuration never did."""
+    site_info = copy.deepcopy(SITE_INFO_PW3_SUPPLY_METER)
+    base, api, harness = _teslemetry_site(site_info=site_info)
+    export_entity = api.entity("export_limit")
+    assert base.args["export_limit"] == [export_entity], base.args.get("export_limit")
+    # Opt in without the export limit published, then publish it and file the next report
+    base, api, harness = _teslemetry_site(site_info=site_info, automatic=False)
+    published = api.entity_states.pop(export_entity)
+    api.automatic = True
+    assert run_async(api.automatic_config()) is True
+    assert "export_limit" not in base.args, base.args.get("export_limit")
+    api.entity_states[export_entity] = published
+    api.refresh_discovery()
+    assert base.args["export_limit"] == [export_entity], base.args.get("export_limit")
+    print("  ✓ accept a limit published later")
+
+
+def test_teslemetry_checker_warns_on_difference():
+    """A setting changed after configuring is one Warn naming it at the slot."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _teslemetry_site()
+    base.args["reserve"][0] = "number.someone_else"
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0], warnings
+    assert len(_checker_warnings(api.log_messages, "Teslemetry")) == 1, api.log_messages
+    print("  ✓ checker warns on a difference")
+
+
+def test_teslemetry_checker_never_raises():
+    """A checker failure is one Info line and no warnings."""
+    base, api, harness = _teslemetry_site()
+
+    def broken():
+        """Fail as a bug in the legacy bindings would."""
+        raise ValueError("boom")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([]) == []
+    assert api.check_automatic_config([]) == []
+    info = [line for line in api.log_messages if line.startswith("Info: Teslemetry: could not compare")]
+    assert len(info) == 1, api.log_messages
+    print("  ✓ checker never raises")
 
 
 def test_teslemetry(my_predbat=None):
@@ -4028,6 +4637,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_tbc_demand_is_self_consumption_when_the_tariff_is_flat()
     test_teslemetry_tbc_demand_is_autonomous_once_a_charge_window_is_committed()
     test_teslemetry_tbc_demand_is_self_consumption_until_the_export_window_starts()
+    test_teslemetry_tbc_export_tail_after_a_rounded_end_is_idle()
     test_teslemetry_tbc_midnight_recommit_minute_stays_autonomous()
     test_teslemetry_tbc_mode_matches_the_pushed_tariff()
     test_teslemetry_tbc_charge_wins_over_an_overlapping_export()
@@ -4065,7 +4675,13 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_sync_tariff_pushes_on_window_change()
     test_teslemetry_tbc_control_off_uses_the_real_rate_tariff()
     test_teslemetry_tbc_control_on_pushes_the_signal_tariff()
-    test_teslemetry_export_window_active_bounds_and_wrap()
+    test_teslemetry_export_band_rolls_30_minutes_ahead()
+    test_teslemetry_export_band_short_window_is_whole_window()
+    test_teslemetry_export_band_wraps_midnight()
+    test_teslemetry_export_band_keeps_the_minutes_before_midnight()
+    test_teslemetry_export_band_snaps_skewed_edges()
+    test_teslemetry_export_band_follows_an_extended_window()
+    test_teslemetry_tbc_export_band_pushes_once_per_step()
     test_teslemetry_tbc_holds_back_the_export_band_until_the_start()
     test_teslemetry_real_rate_tariff_keeps_the_whole_export_window()
     test_teslemetry_initialize_sets_tbc_control_from_component_arg()
@@ -4084,6 +4700,14 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_forced_assert_failure_retries_next_cycle()
     test_teslemetry_forced_assert_resends_an_unchanged_tariff()
     test_teslemetry_forced_assert_tariff_failure_retries_next_cycle()
+    test_teslemetry_charge_stall_resends_after_stall_interval()
+    test_teslemetry_charge_stall_retries_while_still_idle()
+    test_teslemetry_charge_stall_not_raised_while_charging()
+    test_teslemetry_charge_stall_resets_when_charging_starts()
+    test_teslemetry_charge_stall_only_inside_a_wanted_charge()
+    test_teslemetry_charge_stall_failed_write_retries_alone()
+    test_teslemetry_charge_stall_failed_tariff_does_not_resend_the_tuple()
+    test_teslemetry_charge_stall_forced_assert_counts_as_a_resend()
     test_teslemetry_dedupe_tariff_identical_body_skips_repeat_post()
     test_teslemetry_dedupe_tariff_resends_when_rates_change()
     test_teslemetry_drift_correction_refreshes_cache_and_reasserts()
@@ -4197,5 +4821,21 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_record_agrees_with_automatic_config()
     test_teslemetry_conditional_ratings_follow_entity_presence()
     test_teslemetry_round_trip_keeps_site_id_readable()
+    test_teslemetry_legacy_bindings()
+    test_teslemetry_legacy_bindings_write_no_none()
+    test_teslemetry_automatic_config_opts_in()
+    test_teslemetry_no_coordinator_warns_once()
+    test_teslemetry_run_asks_until_opted_in()
+    test_teslemetry_automatic_off_writes_nothing()
+    test_accept_teslemetry_site()
+    test_accept_teslemetry_apps_yaml_holds_old_config()
+    test_accept_teslemetry_user_values_win()
+    test_accept_teslemetry_user_export_permitted_wins()
+    test_accept_teslemetry_manual_slot_kept()
+    test_accept_teslemetry_leftover_tesla_slot_warns()
+    test_accept_teslemetry_limit_published_later()
+    test_accept_teslemetry_scalar_tuning_is_slot_zero_only()
+    test_teslemetry_checker_warns_on_difference()
+    test_teslemetry_checker_never_raises()
     print("**** Teslemetry tests passed ****")
     return 0
