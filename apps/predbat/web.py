@@ -136,6 +136,11 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
     return RuamelYAML(*args, **kwargs)
 
 
+# Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
+WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation_probability")
+
+
 class LazyPage:
     """
     Stands in for a web page object (the annual and chat pages) until a request first needs it.
@@ -793,6 +798,8 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.weather_forecast_cache = None
+
         # Plugin registration system
         self.registered_endpoints = []
         self.registered_pages = {}
@@ -1169,6 +1176,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/status", self.html_api_get_status)
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
+        app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -3201,7 +3209,7 @@ chart.render();
             predheat_config = self.get_arg("predheat", default={}, indirect=False)
             if not isinstance(predheat_config, dict):
                 predheat_config = {}
-            weather_entity = predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+            weather_entity = self.overview_weather_entity()
             weather_state = self.get_state_wrapper(entity_id=weather_entity, default=None)
             weather_temperature = _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="temperature", default=None))
             weather_temperature_unit = self.get_state_wrapper(entity_id=weather_entity, attribute="temperature_unit", default="")
@@ -3403,6 +3411,43 @@ chart.render();
         else:
             text = json.dumps(state_data)
             return web.Response(content_type="application/json", text=text)
+
+    def overview_weather_entity(self):
+        """
+        The weather entity Overview shows: PredHeat's, else the standalone weather setting, else Home Assistant's default.
+        """
+        predheat_config = self.get_arg("predheat", default={}, indirect=False)
+        if not isinstance(predheat_config, dict):
+            predheat_config = {}
+        return predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+
+    def fetch_weather_forecast(self, entity_id):
+        """
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        """
+        forecast = {}
+        for kind, limit in (("hourly", 24), ("daily", 7)):
+            result = self.base.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
+            items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
+            forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        return forecast
+
+    async def html_api_weather_forecast(self, request):
+        """
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        """
+        entity_id = self.overview_weather_entity()
+        now = datetime.now(timezone.utc).timestamp()
+        cache = self.weather_forecast_cache
+        if not cache or cache["entity_id"] != entity_id or now - cache["fetched"] >= WEATHER_FORECAST_CACHE_SECONDS:
+            forecast = await asyncio.get_running_loop().run_in_executor(None, self.fetch_weather_forecast, entity_id)
+            cache = {"entity_id": entity_id, "fetched": now, **forecast}
+            # An empty answer isn't kept, so a weather entity that is still starting up is retried on the next request
+            if forecast["hourly"] or forecast["daily"]:
+                self.weather_forecast_cache = cache
+        temperature_unit = self.get_state_wrapper(entity_id=entity_id, attribute="temperature_unit", default="") or ""
+        data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit}
+        return web.Response(content_type="application/json", text=json.dumps(data))
 
     async def html_api_post_service(self, request):
         """

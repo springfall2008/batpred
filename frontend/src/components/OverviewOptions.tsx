@@ -1,0 +1,26 @@
+import { useOverviewOptions } from '../hooks/useOverviewOptions'
+
+function OptionSwitch({ label, description, checked, disabled = false, onChange }: { label: string; description: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="theme-switch">
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <span><strong>{label}</strong><small>{description}</small></span>
+    </label>
+  )
+}
+
+/** Overview display options on the Theme page; they apply straight away, to this browser only. */
+export default function OverviewOptions() {
+  const { weatherEffects, detailedWeather, dailyForecast } = useOverviewOptions()
+  return (
+    <section id="overview-options" className="theme-section overview-options">
+      <h2>Overview</h2>
+      <p>Choose what the Overview page shows. These apply straight away, on this device only.</p>
+      <OptionSwitch label="Weather effects" description="Rain, snow, fog and storm effects over the house." checked={weatherEffects.enabled} onChange={weatherEffects.set} />
+      <OptionSwitch label="Detailed weather forecast" description="Turns the Solar card into Solar & Weather, with an hourly forecast." checked={detailedWeather.enabled} onChange={detailedWeather.set} />
+      <div className="theme-switch-nested">
+        <OptionSwitch label="Daily forecast" description="Show the next four days under the hourly forecast." checked={dailyForecast.enabled} disabled={!detailedWeather.enabled} onChange={dailyForecast.set} />
+      </div>
+    </section>
+  )
+}

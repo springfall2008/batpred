@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -162,4 +162,16 @@ test('charger and Predbat states are expanded into readable labels', () => {
   assert.equal(formatCarStatus('Connected', true), 'Charging')
   assert.equal(formatCarStatus('waiting_for_charge', true), 'Charging')
   assert.equal(formatOverviewAction('Hold for car'), 'Hold for Car')
+})
+
+test('Solar & Weather card picks two-hourly slots from now and four days from today', () => {
+  const hourly = Array.from({ length: 24 }, (_, hour) => ({ datetime: new Date(2026, 11, 16, hour).toISOString(), condition: 'rainy', temperature: hour }))
+  const daily = Array.from({ length: 7 }, (_, day) => ({ datetime: new Date(2026, 11, 15 + day, 12).toISOString(), condition: 'cloudy', temperature: 10, templow: 4 }))
+  const { hours, days } = getOverviewForecast({ hourly, daily, temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40))
+  assert.deepEqual(hours.map((item) => item.temperature), [9, 11, 13, 15, 17, 19])
+  // Yesterday's entry, which some providers keep until midnight UTC, is skipped
+  assert.deepEqual(days.map((item) => new Date(item.datetime).getDate()), [16, 17, 18, 19])
+
+  const empty = getOverviewForecast({ hourly: [], daily: [], temperature_unit: '' }, new Date(2026, 11, 16, 9, 40))
+  assert.equal(empty.hours.length + empty.days.length, 0)
 })

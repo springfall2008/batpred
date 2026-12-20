@@ -442,7 +442,7 @@ Overview reads the standard grid, solar, home and battery data from your existin
 
 For all forecast sources, **Forecast today** on the solar card shows Predbat's published forecast (`sensor.<prefix>_pv_today`). If that forecast is unavailable, the card uses the Home Assistant sensor configured in `pv_forecast_today`.
 
-The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
+The solar card can display the current weather, and optional weather effects can be shown on the house view. To enable, add a weather entity:
 
 ```yaml
 pred_bat:
@@ -527,7 +527,17 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
 
-Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading, weather effects and their toggle.
+Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
+
+#### Overview display options
+
+Select the settings button at the bottom right of Overview, or go to the **Overview** section of the **Theme** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
+
+- **Weather effects** (on by default): rain, snow, fog and storm effects over the house.
+- **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
+- **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
+
+The forecast comes from Home Assistant's `weather.get_forecasts` action on the same weather entity. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
 The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 

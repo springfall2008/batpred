@@ -85,82 +85,38 @@
   margin-top: auto;
 }
 
-.overview-weather-toggle,
 .overview-house-settings {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  justify-content: center;
   align-self: flex-start;
   flex: 0 0 auto;
+  width: 2.25rem;
+  height: 2.25rem;
   margin-inline: 0.25rem;
-  padding: 0.45rem 0.6rem;
+  padding: 0;
   border: 1px solid rgb(100 116 139 / 28%);
   border-radius: 999px;
   background: rgb(255 255 255 / 55%);
   color: var(--color-text);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 650;
+  text-decoration: none;
   cursor: pointer;
   backdrop-filter: blur(10px);
 }
 
-.overview-house-settings {
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  padding: 0;
-  text-decoration: none;
-}
-
-[data-theme='dark'] .overview-weather-toggle,
 [data-theme='dark'] .overview-house-settings,
-.overview-page.is-night .overview-weather-toggle,
 .overview-page.is-night .overview-house-settings {
   border-color: rgb(255 255 255 / 22%);
   background: rgb(15 23 42 / 45%);
+  color: #f8fafc;
 }
 
-:root[data-preset='retro'][data-theme='light'] .overview-page.is-night .overview-weather-toggle,
 :root[data-preset='retro'][data-theme='light'] .overview-page.is-night .overview-house-settings {
   border-color: rgb(100 116 139 / 28%);
   background: rgb(255 255 255 / 55%);
+  color: var(--color-text);
 }
 
-.overview-weather-toggle-track {
-  position: relative;
-  width: 2rem;
-  height: 1.1rem;
-  border-radius: 999px;
-  background: rgb(100 116 139 / 38%);
-  transition: background-color 160ms ease;
-}
-
-.overview-weather-toggle-track i {
-  position: absolute;
-  top: 0.15rem;
-  left: 0.15rem;
-  width: 0.8rem;
-  height: 0.8rem;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 28%);
-  transition: transform 160ms ease;
-}
-
-.overview-weather-toggle[aria-checked='true'] {
-  border-color: color-mix(in srgb, var(--color-success) 55%, transparent);
-}
-
-.overview-weather-toggle[aria-checked='true'] .overview-weather-toggle-track {
-  background: var(--color-success);
-}
-
-.overview-weather-toggle[aria-checked='true'] .overview-weather-toggle-track i {
-  transform: translateX(0.9rem);
-}
-
-.overview-weather-toggle:focus-visible,
 .overview-house-settings:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -399,6 +355,75 @@
 
 .overview-card-main:has(+ .overview-card-main-subvalue) {
   margin-bottom: 0.2rem;
+}
+
+.overview-forecast {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0.45rem 0 0.35rem;
+  border-top: 1px solid rgb(100 116 139 / 20%);
+  list-style: none;
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.overview-forecast li {
+  display: grid;
+  justify-items: center;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.overview-forecast span,
+.overview-forecast small {
+  color: var(--color-text-secondary);
+}
+
+.overview-forecast svg {
+  color: var(--color-text-secondary);
+  font-size: 1rem;
+}
+
+.overview-forecast strong {
+  font-size: 0.85rem;
+}
+
+/* Half the space under each row: the hourly row leans on the card's grid gap, the daily row on the card padding. */
+.overview-forecast-hours {
+  padding-bottom: 0;
+}
+
+.overview-forecast-days {
+  margin-bottom: -0.3rem;
+  padding-bottom: 0;
+}
+
+.overview-forecast-hours small {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+[data-theme='dark'] .overview-forecast-hours small {
+  color: #60a5fa;
+}
+
+.overview-card-main-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+/* Solar & Weather: the conditions line sits under the outdoor temperature. */
+.overview-card-main-row + .overview-card-main-subvalue {
+  text-align: right;
+}
+
+.overview-card-main-subvalue svg {
+  margin-right: 0.2rem;
 }
 
 .overview-card-main-subvalue {
@@ -1032,14 +1057,6 @@
     margin-bottom: 0.75rem;
   }
 
-  .overview-weather-toggle > span:not(.overview-weather-toggle-track) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
 
   .overview-page-header p {
     font-size: 0.9rem;
@@ -1137,6 +1154,6 @@
 }
 
 @media (pointer: coarse) {
-  .overview-weather-toggle, .overview-house-settings { min-height: 44px; }
+  .overview-house-settings { min-height: 44px; }
   .overview-house-settings { min-width: 44px; }
 }

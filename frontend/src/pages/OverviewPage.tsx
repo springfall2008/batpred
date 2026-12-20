@@ -9,30 +9,25 @@ import {
   faBatteryThreeQuarters,
   faBolt,
   faCar,
-  faCloud,
-  faCloudBolt,
-  faCloudRain,
-  faCloudSun,
   faFan,
   faGear,
   faHouse,
-  faSnowflake,
   faSolarPanel,
-  faSun,
   faTemperatureHalf
 } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
+import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
 import { SCENE_IMAGES } from '../components/houseImages'
 
 import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
-import { useStoredState } from '../hooks/useStoredState'
+import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type OverviewWeatherEffect } from '../utils/overview'
+import { formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -54,7 +49,8 @@ type OverviewCardProps = {
   title: string
   main?: string
   mainTone?: string
-  mainSubvalue?: string | null
+  mainAside?: string
+  mainSubvalue?: ReactNode
   connector?: CardConnectorName
   children: ReactNode
 }
@@ -130,14 +126,78 @@ function formatTemperature(value: number, unit: string): string {
   return `${value.toFixed(1)}°${suffix}`
 }
 
-function weatherIcon(state: string | null): IconDefinition {
+function weatherIcon(state: string | null, night = false): IconDefinition {
   const value = state?.toLowerCase() ?? ''
-  if (value.includes('lightning')) return faCloudBolt
-  if (value.includes('rain') || value.includes('pour')) return faCloudRain
-  if (value.includes('snow') || value.includes('hail')) return faSnowflake
-  if (value.includes('partly')) return faCloudSun
-  if (value.includes('cloud') || value.includes('fog')) return faCloud
-  return faSun
+  if (value.includes('lightning')) return value.includes('rain') ? wiStormShowers : wiThunderstorm
+  if (value.includes('snowy-rainy')) return wiSleet
+  if (value.includes('snow')) return wiSnow
+  if (value.includes('hail')) return wiHail
+  if (value.includes('pour')) return wiRain
+  if (value.includes('rain')) return wiShowers
+  if (value.includes('partly')) return night ? wiNightAltCloudy : wiDayCloudy
+  if (value.includes('fog')) return wiFog
+  if (value === 'windy-variant') return wiCloudyGusts
+  if (value.includes('cloud')) return wiCloudy
+  if (value.includes('windy')) return wiStrongWind
+  if (value === 'clear-night') return wiNightClear
+  return night ? wiNightClear : wiDaySunny
+}
+
+const FORECAST_REFRESH_MS = 15 * 60 * 1000
+
+function formatForecastTemperature(value: number | null | undefined): string {
+  return value === null || value === undefined ? '–' : `${Math.round(value)}°`
+}
+
+function useWeatherForecast(enabled: boolean): WeatherForecast | null {
+  const [forecast, setForecast] = useState<WeatherForecast | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    const load = () => {
+      fetch('../api/weather_forecast', { cache: 'no-store' })
+        .then((response) => response.ok ? response.json() : null)
+        .then((data: WeatherForecast | null) => { if (active && data) setForecast(data) })
+        .catch(() => {})
+    }
+    load()
+    const timer = window.setInterval(load, FORECAST_REFRESH_MS)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [enabled])
+  return enabled ? forecast : null
+}
+
+function ForecastLists({ hours, days }: { hours: ForecastItem[]; days: ForecastItem[] }) {
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
+  const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false })
+  return (
+    <>
+      {hours.length > 0 && (
+        <ol className="overview-forecast overview-forecast-hours" aria-label="Next hours">
+          {hours.map((item) => (
+            <li key={item.datetime} title={formatWeatherStatus(item.condition)}>
+              <span>{hour.format(new Date(item.datetime))}</span>
+              <FontAwesomeIcon icon={weatherIcon(item.condition)} />
+              <strong>{formatForecastTemperature(item.temperature)}</strong>
+              <small>{(item.precipitation_probability ?? 0) >= 20 ? `${Math.round(item.precipitation_probability!)}%` : '\u00a0'}</small>
+            </li>
+          ))}
+        </ol>
+      )}
+      {days.length > 0 && (
+        <ol className="overview-forecast overview-forecast-days" aria-label="Next days">
+          {days.map((item, index) => (
+            <li key={item.datetime} title={formatWeatherStatus(item.condition)}>
+              <span>{index === 0 ? 'Today' : weekday.format(new Date(item.datetime))}</span>
+              <FontAwesomeIcon icon={weatherIcon(item.condition)} />
+              <strong>{formatForecastTemperature(item.temperature)}</strong>
+              <small>{formatForecastTemperature(item.templow)}</small>
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  )
 }
 
 function actionTone(label: string): string {
@@ -186,7 +246,7 @@ function useCurrentTime() {
 
 }
 
-function OverviewCard({ className, icon, title, main, mainTone = '', mainSubvalue, connector, children }: OverviewCardProps) {
+function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, mainSubvalue, connector, children }: OverviewCardProps) {
   return (
     <article className={`overview-card ${className}`} data-overview-connector={connector}>
       <header>
@@ -195,7 +255,12 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainSubvalu
         </span>
         <h2>{title}</h2>
       </header>
-      {main && <strong className={`overview-card-main ${mainTone}`}>{main}</strong>}
+      {main && mainAside ? (
+        <div className="overview-card-main-row">
+          <strong className={`overview-card-main ${mainTone}`}>{main}</strong>
+          <strong className="overview-card-main">{mainAside}</strong>
+        </div>
+      ) : main && <strong className={`overview-card-main ${mainTone}`}>{main}</strong>}
       {mainSubvalue && <small className="overview-card-main-subvalue">{mainSubvalue}</small>}
       <div className="overview-card-details">{children}</div>
 
@@ -321,13 +386,12 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
     actions.next.limit !== null ? `Limit ${actions.next.limit}%` : null
   ].filter(Boolean).join(' · ') || null
   const weather = powerFlow.weather
-  const [weatherEffectsPreference, setWeatherEffectsPreference] = useStoredState(
-    'predbat-overview-weather-effects',
-    'on',
-    ['on', 'off'] as const
-  )
-  const weatherEffectsEnabled = weatherEffectsPreference === 'on'
-  const weatherEffect = weatherEffectsEnabled ? getOverviewWeatherEffect(weather?.state ?? null) : null
+  const options = useOverviewOptions()
+  const weatherEffect = options.weatherEffects.enabled ? getOverviewWeatherEffect(weather?.state ?? null) : null
+  const detailedWeather = options.detailedWeather.enabled && weather !== null
+  const forecast = useWeatherForecast(detailedWeather)
+  const forecastSlots = forecast ? getOverviewForecast(forecast) : { hours: [], days: [] }
+  const forecastToday = forecastSlots.days[0]
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
@@ -478,8 +542,22 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
         </svg>
 
         <div className="overview-column overview-column-left">
-          <OverviewCard className="overview-card-solar" connector="solar" icon={faSolarPanel} title="Solar" main={formatPower(powerFlow.pv_power)} mainTone={getOverviewPowerTone(powerFlow.pv_power, powerFlow.pv_generating ? 'is-solar' : '')}>
-            {weather && (
+          <OverviewCard
+            className="overview-card-solar"
+            connector="solar"
+            icon={faSolarPanel}
+            title={detailedWeather ? 'Solar & Weather' : 'Solar'}
+            main={formatPower(powerFlow.pv_power)}
+            mainTone={getOverviewPowerTone(powerFlow.pv_power, powerFlow.pv_generating ? 'is-solar' : '')}
+            mainAside={detailedWeather && weather.temperature !== null ? formatTemperature(weather.temperature, weather.temperature_unit) : undefined}
+            mainSubvalue={detailedWeather ? (
+              <>
+                <FontAwesomeIcon icon={weatherIcon(weather.state, isNight)} />{' '}
+                {[formatWeatherStatus(weather.state), forecastToday ? `H ${formatForecastTemperature(forecastToday.temperature)} L ${formatForecastTemperature(forecastToday.templow)}` : null].filter(Boolean).join(' · ')}
+              </>
+            ) : undefined}
+          >
+            {weather && !detailedWeather && (
               <div className="overview-weather">
                 <FontAwesomeIcon icon={weatherIcon(weather.state)} />
                 <span>{formatWeatherStatus(weather.state)}</span>
@@ -488,6 +566,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
             )}
             <Detail label="Generated today" value={formatEnergy(powerFlow.totals.pv_today)} />
             <Detail label="Forecast today" value={formatEnergy(powerFlow.pv_forecast_today)} />
+            {detailedWeather && <ForecastLists hours={forecastSlots.hours} days={options.dailyForecast.enabled ? forecastSlots.days : []} />}
           </OverviewCard>
 
           <OverviewCard className="overview-card-home" connector="home" icon={faHouse} title="Home" main={formatPower(powerFlow.house_power)} mainTone={getOverviewPowerTone(powerFlow.house_power, 'is-home')}>
@@ -611,20 +690,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
               </time>
             )}
             <div className="overview-display-controls">
-              {weather && (
-                <button
-                  type="button"
-                  className="overview-weather-toggle"
-                  role="switch"
-                  aria-checked={weatherEffectsEnabled}
-                  onClick={() => setWeatherEffectsPreference(weatherEffectsEnabled ? 'off' : 'on')}
-                >
-                  <FontAwesomeIcon icon={faCloudSun} />
-                  <span>Weather effects</span>
-                  <span className="overview-weather-toggle-track" aria-hidden="true"><i /></span>
-                </button>
-              )}
-              <a className="overview-house-settings" href="./theme#house-images" aria-label="Customise house image" title="Customise house image">
+              <a className="overview-house-settings" href="./theme#overview-options" aria-label="Overview settings" title="Overview settings">
                 <FontAwesomeIcon icon={faGear} aria-hidden="true" />
               </a>
             </div>

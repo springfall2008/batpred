@@ -335,6 +335,64 @@ def run_power_flow_geometry_tests(my_predbat, web):
     return failed
 
 
+def run_weather_forecast_api_tests(my_predbat, web_interface):
+    """The Overview weather card's forecast endpoint trims the forecast and caches it between requests."""
+    failed = 0
+    print("**** Running Overview weather forecast API tests ****")
+    original_args = my_predbat.args.copy()
+    original_call_service = my_predbat.call_service_wrapper
+    calls = []
+
+    def fake_call_service(service, **kwargs):
+        """Answer weather/get_forecasts like Home Assistant, counting the calls."""
+        calls.append((service, kwargs))
+        if kwargs.get("entity_id") != "weather.card_test":
+            return None
+        hourly = [{"datetime": f"2026-12-16T{hour:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation_probability": 70, "humidity": 90} for hour in range(30)]
+        daily = [{"datetime": f"2026-12-{16 + day}T00:00:00+00:00", "condition": "cloudy", "temperature": 10, "templow": 4, "wind_speed": 20} for day in range(10)]
+        return {kwargs["entity_id"]: {"forecast": hourly if kwargs.get("type") == "hourly" else daily}}
+
+    try:
+        my_predbat.call_service_wrapper = fake_call_service
+        my_predbat.args.pop("predheat", None)
+        my_predbat.args["weather"] = "weather.card_test"
+        my_predbat.ha_interface.dummy_items["weather.card_test"] = {"state": "rainy", "temperature": 9, "temperature_unit": "°C"}
+        web_interface.weather_forecast_cache = None
+
+        data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+        if len(data.get("hourly", [])) != 24 or len(data.get("daily", [])) != 7:
+            print(f"  ERROR: forecast should keep 24 hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
+            failed += 1
+        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation_probability": 70}:
+            print(f"  ERROR: hourly item not trimmed to the card's fields: {data.get('hourly', [{}])[0]!r}")
+            failed += 1
+        if data.get("temperature_unit") != "°C":
+            print(f"  ERROR: forecast should carry the weather entity's unit, got {data.get('temperature_unit')!r}")
+            failed += 1
+        if [call[1].get("type") for call in calls] != ["hourly", "daily"]:
+            print(f"  ERROR: expected one hourly and one daily get_forecasts call, got {calls!r}")
+            failed += 1
+
+        asyncio.run(web_interface.html_api_weather_forecast(None))
+        if len(calls) != 2:
+            print("  ERROR: a second request within the cache window should not call Home Assistant again")
+            failed += 1
+
+        # A weather entity with no forecast yet is asked again on the next request rather than cached empty
+        my_predbat.args["weather"] = "weather.missing"
+        empty = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+        asyncio.run(web_interface.html_api_weather_forecast(None))
+        if empty.get("hourly") != [] or empty.get("daily") != [] or len(calls) != 6:
+            print(f"  ERROR: an empty forecast should be returned and retried, got {empty!r} after {len(calls)} calls")
+            failed += 1
+    finally:
+        my_predbat.call_service_wrapper = original_call_service
+        my_predbat.args = original_args
+        my_predbat.ha_interface.dummy_items.pop("weather.card_test", None)
+        web_interface.weather_forecast_cache = None
+    return failed
+
+
 def run_overview_api_tests(my_predbat, web_interface):
     """Check the live API adds complete optional Overview data without changing flow values."""
     failed = 0
@@ -914,6 +972,7 @@ def run_web_power_flow_tests(my_predbat):
     failed += run_battery_icon_tests(my_predbat, web)
     failed += run_power_flow_geometry_tests(my_predbat, web)
     failed += run_overview_api_tests(my_predbat, web)
+    failed += run_weather_forecast_api_tests(my_predbat, web)
 
     my_predbat.args = original_args
     my_predbat.load_power = original_load_power

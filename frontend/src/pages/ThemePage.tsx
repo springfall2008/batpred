@@ -4,6 +4,7 @@ import { faArrowTrendUp, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
 import HouseEditor from '../components/HouseEditor'
+import OverviewOptions from '../components/OverviewOptions'
 import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../hooks/useThemeSettings'
 import './ThemePage.css'
 
@@ -54,8 +55,9 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
   useEffect(() => {
-    if (window.location.hash !== '#house-images') return
-    const frame = window.requestAnimationFrame(() => document.getElementById('house-images')?.scrollIntoView())
+    const target = window.location.hash.slice(1)
+    if (!target) return
+    const frame = window.requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView())
     return () => window.cancelAnimationFrame(frame)
   }, [saved])
   const styles = getComputedStyle(document.documentElement)
@@ -122,6 +124,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
+    <OverviewOptions />
     <HouseEditor />
   </section>
 }

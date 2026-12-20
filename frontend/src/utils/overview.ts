@@ -150,6 +150,31 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   return null
 }
 
+export interface ForecastItem {
+  datetime: string
+  condition: string | null
+  temperature: number | null
+  templow?: number | null
+  precipitation_probability?: number | null
+}
+
+export interface WeatherForecast {
+  hourly: ForecastItem[]
+  daily: ForecastItem[]
+  temperature_unit: string
+}
+
+const localDateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+
+/** Pick the Solar & Weather card's slots: six two-hourly steps from the current hour, and four days from today. */
+export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date()): { hours: ForecastItem[]; days: ForecastItem[] } {
+  const hourAgo = now.getTime() - 3600000
+  const hours = forecast.hourly.filter((item) => new Date(item.datetime).getTime() > hourAgo).filter((_, index) => index % 2 === 0).slice(0, 6)
+  const firstToday = forecast.daily.findIndex((item) => localDateKey(new Date(item.datetime)) === localDateKey(now))
+  const days = forecast.daily.slice(Math.max(firstToday, 0), Math.max(firstToday, 0) + 4)
+  return { hours, days }
+}
+
 /** Use the configured display name or the car's one-based position (entities count from 0, so Car 1 is car 0). */
 export function formatCarName(name: string | null | undefined, index: number): string {
   return name?.trim() || `Car ${index + 1}`
