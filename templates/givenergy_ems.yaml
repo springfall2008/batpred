@@ -1,6 +1,6 @@
 # ------------------------------------------------------------------
-# This is an example configuration, please modify it
-# Note: Use this configuration only with GECloud HA Integration and Givenergy EMS
+# GivEnergy EMS configuration through the GivEnergy cloud, please modify it
+# Use this only if you have a GivEnergy EMS. Without one use givenergy_cloud.yaml or givenergy_givtcp.yaml instead.
 # ------------------------------------------------------------------
 ---
 pred_bat:
@@ -54,14 +54,9 @@ pred_bat:
   #  - predheat.heat_energy$external
   #
 
-  # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
-  # If you have a second inverter for PV only please add the two values together
-  inverter_limit:
-    - 3000
-    - 3000
-
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
-  # When enabled Predbat will model this limit
+  # Predbat reads your site's export limit from the GE Cloud and models it, so leave this commented out.
+  # A value set here wins over the cloud's own, so only set it to override
   #export_limit:
   #  - 3600
   #  - 3600
@@ -315,12 +310,6 @@ pred_bat:
   # Specify the devices that notifies are sent to, the default is 'notify' which goes to all
   #notify_devices:
   #  - mobile_app_treforsiphone12_2
-
-  # Battery scaling makes the battery smaller (e.g. 0.9) or bigger than its reported
-  # If you have an 80% DoD battery that falsely reports it's kwh then set it to 0.8 to report the real figures
-  battery_scaling:
-    - 1.0
-  #  - 1.0
 
   # Can be used to scale import and export data, used for workarounds
   import_export_scaling: 1.0

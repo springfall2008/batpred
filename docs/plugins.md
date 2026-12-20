@@ -1,48 +1,58 @@
-# 🚀 Feature: Plugin System Implementation
+# Plugins
 
-## Summary
+Plugins let you add your own code to Predbat - for example to collect custom metrics, add extra web pages or connect another service - without changing Predbat itself.
+Predbat ships no plugins of its own. A plugin that fails to load is logged and skipped; a hook that raises an error is logged and called again next time.
+Hooks run on Predbat's own update thread (or, for `on_web_start`, while the web server starts), so keep them quick: a slow hook delays Predbat.
 
-**Core Plugin System (`plugin_system.py`)**
+## Writing a plugin
 
-- **Auto-discovery**: Automatically finds and loads plugins from multiple directories (`plugins/`, same directory, parent directory)
-- **Flexible plugin detection**: Supports multiple plugin patterns (classes ending in 'Plugin', `PREDBAT_PLUGIN` marker, `initialize_plugin()` function)
-- **Lifecycle hooks**: Provides four key integration points:
-    - `on_init`: Called when plugin system initialises
-    - `on_update`: Called during each update cycle
-    - `on_shutdown`: Called during graceful shutdown
-    - `on_web_start`: Called when web interface starts
-- **Error resilience**: Continues loading other plugins even if one fails
-- **Base class**: Optional `PredBatPlugin` base class for standardized plugin development
+A plugin is a Python file whose name ends in `_plugin.py`. At start-up Predbat looks for these files in three places:
 
-**Integration Points**
+- the directory that holds Predbat's own `.py` files
+- a `plugins` directory inside it
+- a `plugins` directory next to it (`../plugins`)
 
-- **Main application**: Plugin system initialises after web interface startup and calls update hooks during each cycle
-- **Web interface**: New endpoint registration system allows plugins to add custom HTTP endpoints dynamically
-- **Graceful shutdown**: Ensures all plugins are properly cleaned up
+In each file Predbat uses the first of these that it finds, checking classes in alphabetical order of name, including classes the file imports:
 
-## 🔧 Technical Details
+1. a class whose name ends in `Plugin`
+2. a class with the attribute `PREDBAT_PLUGIN = True`
+3. a function `initialize_plugin(base)` that returns the plugin object
 
-- Plugin files must end with `_plugin.py` for auto-discovery
-- Plugins can be simple classes, inherit from `PredBatPlugin`, or use initialization functions
-- Web endpoints can be registered by plugins for custom interfaces (e.g., metrics endpoints)
-- Full error handling and logging throughout the plugin lifecycle
-- No breaking changes to existing functionality
+A class is created with Predbat's main object as its only argument (`base` below).
+You can subclass the optional `PredBatPlugin` base class in `plugin_system.py`. If you do, import the module (`import plugin_system`, then `class ExamplePlugin(plugin_system.PredBatPlugin)`) rather than the class itself: an imported `PredBatPlugin` also ends in `Plugin` and can be picked instead of your own class.
 
-## 🎯 Use Cases
+## Lifecycle hooks
 
-This plugin system enables:
+Predbat only calls a plugin through the hooks it registers. Give the plugin a `register_hooks(plugin_system)` method, which Predbat calls straight after loading it, and register a callback for each hook you want with `plugin_system.register_hook()` (`base.register_hook()` does the same):
 
-- **Custom metrics collection** (Prometheus, InfluxDB, etc.)
-- **Additional web interfaces** and dashboards
-- **Third-party integrations** without modifying core code
-- **Custom notification systems**
-- **Extended data processing** and analysis
+```python
+class ExamplePlugin:
+    def __init__(self, base):
+        self.base = base
 
-## 🧪 Backward Compatibility
+    def register_hooks(self, plugin_system):
+        plugin_system.register_hook("on_web_start", self.on_web_start)
+        plugin_system.register_hook("on_init", self.on_init)
+        plugin_system.register_hook("on_update", self.on_update)
 
-- Fully backward compatible - no changes to existing functionality
-- Plugin system is optional and gracefully handles failures
-- Existing code continues to work unchanged
+    def on_web_start(self):
+        self.base.log("Example plugin: web server starting")
+
+    def on_init(self):
+        self.base.log("Example plugin: Predbat started")
+
+    def on_update(self):
+        self.base.log("Example plugin: update cycle finished")
+```
+
+A method with a hook's name that is not registered this way is never called. The hooks are called in this order, though not every hook runs every time:
+
+- `on_web_start` - while the web server is starting, before it accepts requests. Register web pages and endpoints here. It is not called when the web interface is turned off (`web_enable: false`).
+- `on_init` - once, early in start-up: after the core components (storage, Home Assistant, history and the web server) have started, but before Predbat reads its configuration and before the inverter, cloud and solar components start.
+- `on_plan_executed` - at the end of each successful update cycle (normally every 5 minutes), whether or not the plan changed, with keyword arguments describing the plan (`charge_windows`, `charge_limits`, `export_windows`, `export_limits`, `charge_rate_w`, `discharge_rate_w`, `soc_max`, `reserve`, `best_soc_min`, `timezone`).
+- `on_update` - at the end of each update cycle. Like `on_plan_executed`, it is skipped on a cycle that stops early.
+
+`on_shutdown` and a plugin's `shutdown()` method exist in the plugin system, but Predbat does not currently call them when it stops.
 
 ## Plugin pages and navigation
 
