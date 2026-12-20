@@ -434,6 +434,7 @@ GE_CLOUD_RESET_SETTINGS = (
     "discharge_target_soc",
     "grid_power",
     "inverter_limit",
+    "inverter_restart",
     "inverter_time",
     "load_power",
     "pause_end_time",
@@ -465,6 +466,14 @@ GE_CLOUD_INVERT_UNSET = "discovery writes False for each slot whose record marks
 
 # Settings the old configuration deletes outright, so whatever another inverter's slot holds is a (known) difference
 GE_CLOUD_DELETED_SETTINGS = frozenset({"givtcp_rest"})
+
+# On a site run through a Plant EMS, or a Gateway in front of several batteries, restarting the coordinator does not
+# clear a battery inverter that has stopped following control: the inverters behind it need restarting. The coordinator
+# gets a switch of its own (switch.<prefix>_gecloud_<coordinator>_restart_all_inverters) that writes Restart Inverter
+# to each battery inverter in the group, and inverter_restart is bound to it (see restart_inverter_group())
+GE_CLOUD_GROUP_RESTART = "restart_all_inverters"
+GE_CLOUD_RESTART_REGISTER = "restart_inverter"
+GE_CLOUD_GROUP_RESTART_ATTRIBUTES = {"friendly_name": "Restart All Inverters", "icon": "mdi:restart"}
 
 # publish_registers() publishes every "date_format:H:i" register as a select whose options and state
 # are HH:MM:SS
@@ -1328,6 +1337,14 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         if entity_id.endswith("_gecloud_evc_control"):
             await self.charger_control_set_enabled(service == "turn_on")
+            return
+        if entity_id.endswith("_" + GE_CLOUD_GROUP_RESTART):
+            # An action, not a state: it reads off again straight away, and only turning it on does anything
+            coordinator = self.restart_group_coordinator(self.devices_dict)
+            if coordinator:
+                self.publish_group_restart()
+                if service == "turn_on" and entity_id.lower() == self.group_restart_entity(coordinator):
+                    await self.restart_inverter_group()
             return
         if await self.charger_control_guest_event(entity_id, service):
             return
@@ -2668,6 +2685,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # enable_force_charge register keep their existing AC-charge binding (GH#5040).
         bound["scheduled_charge_enable"] = build_entities("switch", ["enable_force_charge", "ac_charge_enable", "enable_ac_charge"])
         bound["scheduled_discharge_enable"] = build_entities("switch", ["enable_dc_discharge", "enable_force_discharge"])
+        # Restart Inverter is a write-only action register: turning its switch on writes its exact value (100), see switch_event()
+        bound["inverter_restart"] = build_entities("switch", ["restart_inverter"])
         bound["battery_temperature"] = [f"sensor.{self.prefix}_gecloud_{device}_battery_temperature" for device in batteries]
         bound["battery_scaling"] = [f"sensor.{self.prefix}_gecloud_{device}_battery_dod_soh" for device in batteries]
         bound["inverter_limit"] = [f"sensor.{self.prefix}_gecloud_{device}_max_inverter_rate" for device in batteries]
@@ -2780,6 +2799,12 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             bound["pv_power"] = [f"sensor.{self.prefix}_gecloud_{ems}_solar_power"] + [0 for _ in range(num_inverters - 1)]
             bound["load_power"] = [f"sensor.{self.prefix}_gecloud_{ems}_consumption_power"] + [0 for _ in range(num_inverters - 1)]
             bound["grid_power"] = [f"sensor.{self.prefix}_gecloud_{ems}_grid_power"] + [0 for _ in range(num_inverters - 1)]
+
+        # Behind an EMS or a Gateway the restart is the group's, on inverter 0 only: it carries the coordinator's readings,
+        # so its control failures are the group's, and one restart covers every inverter
+        coordinator = self.restart_group_coordinator(devices)
+        if coordinator:
+            bound["inverter_restart"] = [self.group_restart_entity(coordinator)] + [None for _ in range(num_inverters - 1)]
 
         features = {
             "charge_rate": has_charge_rate,
@@ -3040,6 +3065,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         control("discharge_end_time", "select", device, "dc_discharge_1_end_time", **time_select)
         register("scheduled_charge_enable", "switch", ["enable_force_charge", "ac_charge_enable", "enable_ac_charge"])
         register("scheduled_discharge_enable", "switch", ["enable_dc_discharge", "enable_force_discharge"])
+        register("inverter_restart", "switch", ["restart_inverter"])
         sensor("battery_temperature", device, "battery_temperature")
         sensor("battery_scaling", device, "battery_dod_soh")
         sensor("inverter_limit", device, "max_inverter_rate")
@@ -3087,6 +3113,15 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     sensor(setting, ems, suffix)
                 else:
                     entities[setting] = {"value": 0, "access": "r"}
+
+        # As async_automatic_config: behind an EMS or a Gateway, inverter 0 restarts the whole group and the rest have no restart
+        coordinator = self.restart_group_coordinator(devices)
+        if coordinator:
+            entities.pop("inverter_restart", None)
+            if index == 0:
+                # The lowercase id it is published under, as async_automatic_config binds it: a press is looped back to this
+                # component only when the bound id matches a published one exactly
+                entities["inverter_restart"] = {"entity_id": self.group_restart_entity(coordinator), "access": "rw"}
 
         for setting in GE_CLOUD_DUMMIED_SETTINGS[inverter_type]:
             entities.pop(setting, None)
@@ -3931,6 +3966,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             if device in self.pending_writes:
                 self.pending_writes[device] = []
 
+        self.publish_group_restart()
         self.update_success_timestamp()
         return True
 
@@ -4721,6 +4757,93 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.account = account
         self.set_account_timezone(account)
         return account
+
+    def restart_group_coordinator(self, devices):
+        """
+        The EMS, or the Gateway in front of several batteries, whose battery inverters are restarted together, or None.
+
+        None on a site Predbat drives inverter by inverter, where each inverter's own Restart Inverter switch is used.
+        The Gateway case is the one logical_inverters() makes a single logical inverter.
+        """
+        devices = devices or {}
+        if devices.get("ems"):
+            return devices["ems"]
+        if devices.get("gateway") and len(devices.get("battery", []) or []) > 1:
+            return devices["gateway"]
+        return None
+
+    def group_restart_entity(self, coordinator):
+        """The switch that restarts every battery inverter behind this coordinator, lowercase as published and as bound in both async_automatic_config and the discovery record."""
+        return "switch.{}_gecloud_{}_{}".format(self.prefix, coordinator, GE_CLOUD_GROUP_RESTART).lower()
+
+    def publish_group_restart(self):
+        """Publish the coordinator's restart-all switch, always off (it is an action), on a site with an EMS or a Gateway in front of several batteries."""
+        coordinator = self.restart_group_coordinator(self.devices_dict)
+        if coordinator:
+            self.dashboard_item(self.group_restart_entity(coordinator), state="off", attributes=dict(GE_CLOUD_GROUP_RESTART_ATTRIBUTES), app="gecloud")
+
+    async def restart_register(self, serial):
+        """
+        The (setting id, value) that restarts this device: its write-only Restart Inverter register and the exact value it takes, or None.
+
+        Read from the registers already polled; a battery inverter behind a Gateway is not polled, so its register list is
+        fetched (one call, no register values) and not kept. Only the value the register itself demands is ever written:
+        GivEnergy's restart is 100, and another value on the same Modbus register is a factory reset.
+        """
+        registers = self.settings.get(serial) or {}
+        candidates = [(key, setting) for key, setting in registers.items()]
+        if not candidates:
+            listed = self.register_list.get(serial)
+            if listed is None:
+                listed = await self.async_get_inverter_data_retry(GE_API_INVERTER_SETTINGS, serial)
+            candidates = [(setting.get("id"), setting) for setting in (listed or []) if isinstance(setting, dict)]
+        for key, setting in candidates:
+            if key is None or regname_to_ha(setting.get("name", "") or "") != GE_CLOUD_RESTART_REGISTER:
+                continue
+            validation_rules = setting.get("validation_rules", None) or []
+            value = register_exact_value(validation_rules)
+            if "writeonly" in validation_rules and value is not None:
+                return key, value
+        return None
+
+    @writes
+    async def restart_inverter_group(self):
+        """
+        Restart every battery inverter behind the EMS or Gateway, by writing each one's Restart Inverter register.
+
+        Restarting the coordinator alone does not clear a battery inverter that has stopped following control. The
+        coordinator itself is not restarted. Nothing is sent while Predbat is read only or inverter control is off.
+
+        Returns:
+            The serials a restart was accepted for (an empty list when none was)
+        """
+        coordinator = self.restart_group_coordinator(self.devices_dict)
+        if not coordinator:
+            return []
+        if self.read_only_now() or not self.inverter_control:
+            self.log("GECloud: Not restarting the inverters behind {}, Predbat is read only or not controlling the inverter".format(coordinator))
+            return []
+        restarted = []
+        for serial in self.devices_dict.get("battery", []) or []:
+            if serial == coordinator:
+                continue
+            register = await self.restart_register(serial)
+            if register is None:
+                self.log("GECloud: Warn: Inverter {} behind {} reports no Restart Inverter setting, not restarted".format(serial, coordinator))
+                continue
+            key, value = register
+            self.log("GECloud: Warn: Restarting inverter {} behind {}".format(serial, coordinator))
+            # A battery inverter behind a Gateway is not polled, so it has no pending-write list of its own to note the write in
+            polled = serial in self.pending_writes
+            self.pending_writes.setdefault(serial, [])
+            result = await self.async_write_inverter_setting(serial, key, value)
+            if not polled:
+                self.pending_writes.pop(serial, None)
+            if result is None:
+                self.log("GECloud: Warn: Restart of inverter {} behind {} was not accepted".format(serial, coordinator))
+                continue
+            restarted.append(serial)
+        return restarted
 
     def logical_inverters(self, devices):
         """
