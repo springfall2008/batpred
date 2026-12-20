@@ -136,6 +136,7 @@ class ControlMonitor:
         self.events = []  # oldest first; also the durable store published in the sensor attributes
         self.total = 0  # lifetime count of failed slots
         self.restored = False  # True once the total has been read back from its entity, or first written
+        self.restored_added = 0  # how much restore() added to total, so a reader can tell it from new failures
         self.restore_attempts = 0  # restore reads made while unresolved, for the history cadence
 
     def _find_event(self, inverter_id, mode, slot_start):
@@ -164,7 +165,7 @@ class ControlMonitor:
         track["slot_end"] = slot_end
         event["slot_end"] = slot_end
 
-    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now):
+    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now, grace_s=GRACE_S):
         """
         Record what this inverter should be doing until the next plan run.
 
@@ -177,6 +178,9 @@ class ControlMonitor:
         events are matched and de-duplicated on. deadline is the end most recently commanded, which
         is what judgement stops at: a replan can shorten the active window, and the inverter then
         rightly leaves the mode at the new end even if the next plan run is skipped.
+
+        grace_s is how long after entering the mode before readings are judged: GRACE_S, or longer for an inverter
+        whose readings arrive less often, so a reading taken before the command is not judged as its failure.
         """
         current = self.tracking.get(inverter_id)
         if current and current["mode"] == mode and current["slot_start"] <= slot_start <= current["slot_end"]:
@@ -201,6 +205,7 @@ class ControlMonitor:
             "deadline": deadline,
             "target_percent": target_percent,
             "entered_at": now,
+            "grace_s": grace_s,
             "consecutive": 0,
             "pending_s": 0.0,
             "last_observed_at": None,
@@ -236,7 +241,7 @@ class ControlMonitor:
         if last is not None and now - last < MIN_GAP_S:
             return None
         track["last_observed_at"] = now
-        grace_end = track["entered_at"] + GRACE_S
+        grace_end = track["entered_at"] + track["grace_s"]
         if now < grace_end:
             return None
 
@@ -259,6 +264,8 @@ class ControlMonitor:
         event = track["event"]
         if event is not None:
             event["failed_minutes"] += credited / 60.0
+            # Already counted; kept up so failing() can tell a slot still failing from one that cleared
+            track["consecutive"] += 1
             return None
 
         track["consecutive"] += 1
@@ -280,6 +287,23 @@ class ControlMonitor:
         track["event"] = event
         self.total += 1
         return event
+
+    def failing(self, now):
+        """
+        Whether any inverter's slot is confirmed failed and its latest judged reading is still failing.
+
+        A passing reading, or one that cannot be judged (the target reached), clears it, as does the
+        commanded end passing or the expectation being cleared.
+
+        Called from component threads while the plan thread adds and removes tracking, so it iterates a copy.
+
+        Args:
+            now (float): epoch seconds
+        """
+        for track in list(self.tracking.values()):
+            if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
+                return True
+        return False
 
     def recent_events(self, now, window_s=DEFAULT_WINDOW_S):
         """Return the events confirmed within the last window_s seconds, oldest first."""
@@ -337,6 +361,7 @@ class ControlMonitor:
         if restored_total < 0:
             return False
         self.total += restored_total
+        self.restored_added += restored_total
         self.restored = True
         return True
 
