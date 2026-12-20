@@ -8,7 +8,7 @@
 
 """Tests for the DEYE behaviour to work-mode derivation (``derive_control_state``)."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from deye_const import DEYE_WORKMODE, FREEZE_EXPORT_SOC, TOU_FIELD, TOU_SLOT_COUNT, DEYE_ORDER_MAX_POLLS
 from deye_const import CONFIG_BATTERY_KEYS, DEYE_TOU_DAYS
 from tests.test_deye_api import MockDeye, MOCK_RATED_POWER
@@ -339,6 +339,9 @@ def _patched_run(d, poll_status):
         publish_data=_fake_run_step,
         publish_schedule_settings_ha=_fake_run_step_sn,
         poll_order=fake_poll_order,
+        # Read on the static and config tiers; without a stub, they post the fake token to the live Deye API
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
     ):
         return run_async_local(d.run(0, False))
 
@@ -1352,6 +1355,116 @@ def test_padding_slots_outside_a_window_stay_idle():
     assert not failed, "test_padding_slots_outside_a_window_stay_idle"
 
 
+def test_poll_order_without_pending_order():
+    """poll_order for an inverter with no pending order is an immediate success without any HTTP."""
+    failed = False
+    d = MockDeye()
+    with patch.object(d, "_get") as mock_get:
+        status = run_async_local(d.poll_order("INV1"))
+    if status != "success":
+        print(f"ERROR: status {status}")
+        failed = True
+    if mock_get.called:
+        print("ERROR: no HTTP call should be made without a pending order")
+        failed = True
+    assert not failed, "test_poll_order_without_pending_order"
+
+
+def test_apply_dynamic_control_failure_warns():
+    """A non-busy failure response is warned about and not cached as applied."""
+    failed = False
+    d = MockDeye().with_rating("INV1")
+    sched = {"reserve": 10, "charge": {"enable": True, "soc": 95, "power": 3000, "start": "02:00", "end": "05:00"}, "export": {"enable": False, "soc": 0, "power": 0}}
+
+    async def fake_post(endpoint_key, body):
+        """Return a plain (non-busy) failure body."""
+        return {"success": False, "msg": "device offline"}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        wrote = run_async_local(d.apply_dynamic_control("INV1", sched, 40))
+    if wrote:
+        print("ERROR: a failed apply must not report a write")
+        failed = True
+    if d.applied_payload:
+        print(f"ERROR: failed payload must not be cached: {d.applied_payload}")
+        failed = True
+    if not any("dynamic control failed" in m for m in d.log_messages):
+        print(f"ERROR: no failure warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_apply_dynamic_control_failure_warns"
+
+
+def test_now_minutes_garbage_clock():
+    """A base clock that is not a datetime reads as midnight (0) rather than raising."""
+    failed = False
+    d = MockDeye()
+    d.base.now_utc = "not-a-datetime"
+    if d._now_minutes() != 0:
+        print(f"ERROR: _now_minutes {d._now_minutes()}")
+        failed = True
+    assert not failed, "test_now_minutes_garbage_clock"
+
+
+def test_reconcile_skips_missing_schedule():
+    """A controlled inverter with no local schedule is skipped, not written."""
+    failed = False
+    d = MockDeye()
+    d.device_list = ["INV1"]
+    d.control_active = {"INV1"}
+    d.local_schedule = {}
+    calls = []
+
+    async def fake_apply(sn, schedule, current_soc, force=False):
+        """Record any reconcile apply."""
+        calls.append(sn)
+        return False
+
+    with patch.object(d, "apply_dynamic_control", side_effect=fake_apply):
+        run_async_local(d._reconcile_control())
+    if calls:
+        print(f"ERROR: reconcile should skip the schedule-less inverter: {calls}")
+        failed = True
+    assert not failed, "test_reconcile_skips_missing_schedule"
+
+
+def test_reconcile_survives_apply_failure():
+    """An exploding apply is logged per inverter and reconcile carries on."""
+    failed = False
+    d = MockDeye()
+    d.device_list = ["INV1", "INV2"]
+    d.control_active = {"INV1", "INV2"}
+    d.local_schedule = {"INV1": {"reserve": 10}, "INV2": {"reserve": 10}}
+    d.device_values = {"INV1": {"soc": 50}, "INV2": {"soc": 50}}
+
+    with patch.object(d, "apply_dynamic_control", side_effect=RuntimeError("apply exploded")):
+        run_async_local(d._reconcile_control())
+    warns = [m for m in d.log_messages if "reconcile failed" in m]
+    if len(warns) != 2:
+        print(f"ERROR: expected one warning per inverter, got {warns}")
+        failed = True
+    assert not failed, "test_reconcile_survives_apply_failure"
+
+
+def test_to_bool_coercions():
+    """_to_bool passes real bools through and resolves the HA 'toggle' service against the current state."""
+    failed = False
+    d = MockDeye()
+    cases = [
+        (True, {}, True),
+        (False, {}, False),
+        ("toggle", {"current": True}, False),
+        ("toggle", {"current": False}, True),
+        ("on", {}, True),
+        ("off", {}, False),
+    ]
+    for value, kwargs, expected in cases:
+        got = d._to_bool(value, **kwargs)
+        if got != expected:
+            print(f"ERROR: _to_bool({value!r}, {kwargs}) = {got!r}, expected {expected!r}")
+            failed = True
+    assert not failed, "test_to_bool_coercions"
+
+
 def run_deye_control_tests(my_predbat):
     """Run all DEYE control-logic tests."""
     failed = False
@@ -1396,6 +1509,12 @@ def run_deye_control_tests(my_predbat):
         ("generation_never_on", test_generator_charging_is_never_switched_on_by_predbat),
         ("generation_carried", test_generator_charging_the_owner_configured_is_carried_through),
         ("tou_config_read", test_fetch_tou_config_caches_and_survives_an_unsupported_model),
+        ("poll_order_no_pending", test_poll_order_without_pending_order),
+        ("apply_failure_warns", test_apply_dynamic_control_failure_warns),
+        ("now_minutes_garbage", test_now_minutes_garbage_clock),
+        ("reconcile_missing_schedule", test_reconcile_skips_missing_schedule),
+        ("reconcile_apply_failure", test_reconcile_survives_apply_failure),
+        ("to_bool_coercions", test_to_bool_coercions),
     ]:
         try:
             if fn():
