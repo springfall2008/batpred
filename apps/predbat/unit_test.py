@@ -535,7 +535,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, gate_worker_coverage, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -1449,7 +1449,9 @@ def main():
         else:
             tests_to_run = order_longest_first(tests_to_run, timings)
         log_dir = tempfile.mkdtemp(prefix="predbat_workers_")
-        commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [])
+        # PREDBAT_COVERAGE makes each worker measure itself (see worker_commands) and gate the run on the
+        # module coverage floor below, as the nightly coverage-floor job does for the whole suite
+        commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [], coverage=os.environ.get("PREDBAT_COVERAGE") == "1")
         env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
         print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
         start = time.time()
@@ -1465,6 +1467,13 @@ def main():
             sys.exit(1)
         skipped = "{} slow tests skipped, ".format(skipped_count) if skipped_count else ""
         print("**** All tests passed in {} workers ({}{:.0f}s) ****".format(args.jobs, skipped, time.time() - start))
+        if os.environ.get("PREDBAT_COVERAGE") == "1":
+            checker = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "check_module_coverage.py"))
+            gate_code = gate_worker_coverage(log_dir, os.path.join(os.getcwd(), ".coverage"), checker)
+            if gate_code != 0:
+                print("**** ERROR: coverage floor not met ****")
+                sys.exit(gate_code)
+            print("**** Coverage floor met ****")
         sys.exit(0)
 
     print("**** Starting Predbat tests ****")
