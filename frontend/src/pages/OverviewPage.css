@@ -658,7 +658,8 @@
   animation-direction: reverse;
 }
 
-/* Thin streaks drawn with a coloured border edge, each rotated to the fall angle and slid along it. */
+/* Thin tapering streaks, each rotated to the fall angle and slid along it. The taper is a clip path
+   rather than a border-corner wedge, which Safari draws as a dot. */
 .overview-rain {
   position: absolute;
   inset: 0;
@@ -669,15 +670,16 @@
 .overview-rain-drop {
   position: absolute;
   top: -5vmin;
-  border: 0.25vmin solid transparent;
-  border-bottom-color: #abc2e9;
+  height: 0.3vmin;
+  background: #abc2e9;
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
   animation: overview-rain-fall linear infinite;
   will-change: transform;
 }
 
 /* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */
 :root[data-theme='light'] .overview-page:not(.is-night) .overview-rain-drop {
-  border-bottom-color: #6f8fbf;
+  background: #6f8fbf;
 }
 
 .overview-weather-effect.is-storm {

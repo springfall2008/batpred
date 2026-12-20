@@ -316,7 +316,7 @@ function RainDrops({ angle }: { angle: number }) {
             style={{
               left: `${(-15 + rainSpread(index, 2) * 130).toFixed(2)}%`,
               opacity: (0.15 + rainSpread(index, 3) * 0.7).toFixed(2),
-              borderLeftWidth: `${(1 + rainSpread(index, 4) * 7).toFixed(2)}vmin`,
+              width: `${(1 + rainSpread(index, 4) * 7).toFixed(2)}vmin`,
               animationDuration: `${duration.toFixed(3)}s`,
               animationDelay: `${(-rainSpread(index, 5) * duration * 4).toFixed(3)}s`,
             }}
