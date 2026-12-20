@@ -2833,6 +2833,95 @@ def _test_component_fetch_load_data():
                 assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh with subtraction off, got {result_data[minute]}"
             print("    ✓ iBoost energy left in ML training load with iboost_energy_subtract off")
 
+    # Test: load_exclude_energy loads come off the ML training load whatever car_charging_hold is set to (#6769)
+    async def test_load_exclude_energy_subtraction(configured=True):
+        """With load_exclude_energy naming two sensors, both are fetched together and each step's load loses their
+        summed energy, with car_charging_hold off; unset, nothing is fetched and the load is left alone."""
+        mock_base = MockBase()
+
+        load_data = {}
+        exclude_data = {}
+        load_cumulative = 289.0
+        exclude_cumulative = 100.0
+        for minute in range(0, 1446, 5):
+            load_data[minute] = load_cumulative
+            exclude_data[minute] = exclude_cumulative
+            load_cumulative -= 1.0
+            exclude_cumulative -= 0.3
+
+        args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,
+            "car_charging_hold": False,
+            "load_exclude_energy": {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"} if configured else None,
+        }
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return args.get(key, default)
+
+        def mock_import_export(days, now_utc, key, **kwargs):
+            """Return the excluded loads' summed history for the list of their sensors, and nothing for anything else"""
+            return dict(exclude_data) if isinstance(key, list) else {}
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=(dict(load_data), 1.0))
+        mock_base.minute_data_import_export = MagicMock(side_effect=mock_import_export)
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        result_data, _, _, _, _, _, _ = await component._fetch_load_data()
+
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        if configured:
+            assert len(exclude_calls) == 1, f"Expected the load_exclude_energy sensors to be fetched once, got {exclude_calls}"
+            assert exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"Expected both sensors in one fetch, got {exclude_calls[0].args[2]}"
+            assert exclude_calls[0].kwargs.get("pad", True), "The summed sensors should be padded, so a shorter history leaves no step"
+            for minute in (5, 100, 1435):
+                assert abs(result_data[minute] - 0.7) < 0.001, f"At minute {minute} expected 0.7 kWh (1.0 load - 0.3 excluded), got {result_data[minute]}"
+            print("    ✓ load_exclude_energy subtracted from ML training load with car_charging_hold off")
+        else:
+            assert not exclude_calls, f"Nothing should be fetched without load_exclude_energy, got {exclude_calls}"
+            for minute in (5, 100, 1435):
+                assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh without load_exclude_energy, got {result_data[minute]}"
+            print("    ✓ ML training load left alone without load_exclude_energy")
+
+    # Test: a load_exclude_energy sensor also subtracted as iBoost energy is left to that, so it is removed once
+    async def test_load_exclude_energy_overlap():
+        """With hot_water in both load_exclude_energy and iboost_energy_today (subtracted), only heat_pump is fetched for the exclusion."""
+        mock_base = MockBase()
+        args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,
+            "car_charging_hold": False,
+            "iboost_energy_today": "sensor.mixergy_energy",
+            "iboost_energy_subtract": True,
+            "load_exclude_energy": {"heat_pump": "sensor.ashp_energy_today", "hot_water": "sensor.mixergy_energy"},
+        }
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return args.get(key, default)
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=({minute: 289.0 - minute / 5 for minute in range(0, 1446, 5)}, 1.0))
+        iboost_history = {minute: 10.0 - minute / 1000 for minute in range(0, 1446)}
+        mock_base.minute_data_import_export = MagicMock(side_effect=lambda days, now_utc, key, **kwargs: dict(iboost_history) if key == "iboost_energy_today" else {})
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today"], f"Expected only the heat pump fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ load_exclude_energy leaves a sensor already subtracted as iBoost to that")
+
+        # iBoost has no history, so subtracts nothing: the shared sensor must stay with load_exclude_energy
+        iboost_history = {}
+        mock_base.minute_data_import_export.reset_mock()
+        await component._fetch_load_data()
+        exclude_calls = [call for call in mock_base.minute_data_import_export.call_args_list if isinstance(call.args[2], list)]
+        assert len(exclude_calls) == 1 and exclude_calls[0].args[2] == ["sensor.ashp_energy_today", "sensor.mixergy_energy"], f"With no iBoost history both should be fetched for the exclusion, got {exclude_calls}"
+        print("    ✓ a shared sensor stays with load_exclude_energy when iBoost has no history")
+
     # Test: the car threshold heuristic judges diverter-free load, as get_filtered_load_window does
     async def test_iboost_before_car_threshold():
         """With no car sensor (threshold mode), a step whose load only crosses the car threshold because of the
@@ -2897,6 +2986,9 @@ def _test_component_fetch_load_data():
     run_async(test_rate_results_not_padded(with_history=False))
     run_async(test_iboost_energy_subtraction())
     run_async(test_iboost_energy_subtraction(iboost_energy_subtract=False))
+    run_async(test_load_exclude_energy_subtraction())
+    run_async(test_load_exclude_energy_subtraction(configured=False))
+    run_async(test_load_exclude_energy_overlap())
     run_async(test_iboost_before_car_threshold())
     print("  All _fetch_load_data tests passed!")
 
