@@ -116,10 +116,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
       <div className="metrics-section">
         <h3>Cost and savings</h3>
         <div className="metrics-grid metrics-grid-compact">
-          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol)} />
-          <MetricCard label="Solar and battery saving" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol)} tone="good" />
-          <MetricCard label="Predbat saving" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol)} tone="good" />
-          <MetricCard label="Yesterday's actual cost" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol)} />
+          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} />
+          <MetricCard label="Solar and battery saving" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone="good" />
+          <MetricCard label="Predbat saving" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol, metrics.currency_code)} tone="good" />
+          <MetricCard label="Yesterday's actual cost" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} />
         </div>
       </div>
 
