@@ -70,6 +70,7 @@ export type Plan = {
   rows: PlanRow[]
   reason_templates: Record<string, string>
   currency_symbols?: string | string[]
+  currency_code?: string | null
 
   soc: number
   soc_max: number
