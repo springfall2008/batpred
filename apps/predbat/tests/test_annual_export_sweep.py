@@ -120,6 +120,7 @@ def test_annual_export_sweep(my_predbat):
 
     print("Test: export_tariffs rejects malformed entries")
     for bad, fragment in (
+        ([5], "must be a mapping"),
         ([{"name": "no id", "rates_export": [{"rate": 4.1}]}], "id"),
         ([{"id": "no_rates", "name": "No rates"}], "rates_export"),
         ([{"id": "dup", "name": "A", "rates_export": [{"rate": 1.0}]}, {"id": "dup", "name": "B", "rates_export": [{"rate": 2.0}]}], "repeat"),
@@ -570,6 +571,119 @@ def test_annual_export_sweep_run(my_predbat):
     # A 1-month x 4-tariff sweep should report a total of 4 throughout, closing at (4, 4).
     if any(total != 4 for _, total, _ in progress_events):
         print("  ERROR: expected every progress event to report total=4, got {}".format(progress_events))
+        failed = True
+
+    return failed
+
+
+def test_annual_export_sweep_baseline_fallback(my_predbat):
+    """The sweep branch's run-wide baseline-fallback caveat.
+
+    A baseline tariff whose fetches all fail is a run-wide fact, not a per-card one: the
+    sweep accumulates the fallback months across every swept tariff and reports them once
+    on the run-wide caveats. The main tariffs succeed on every fetch; only the baseline
+    sentinel fails. Months are an explicit subset, so validate_config forces fast_mode off
+    and the run takes the ordinary sweep path.
+    """
+    failed = False
+
+    class _StubHeadlessPredbat:
+        """Stands in for create_headless_predbat()'s return value; nothing reads it here."""
+
+    class _RunStubTariff:
+        """An AnnualTariff stand-in that fails every fetch_month when its config carries sentinel "FAIL"."""
+
+        def __init__(self, config, log=None, predbat=None, storage=None, timezone=None):
+            """Read the sentinel and set up the bookkeeping the run() loop expects."""
+            self.fails = config.get("sentinel") == "FAIL"
+            self.fallback_months = set()
+            self.unpaid_export_months = set()
+            self.standing_charge_p_per_day = 50.0
+
+        async def fetch_month(self, year, month):
+            """Report availability according to the sentinel."""
+            return not self.fails
+
+        def rates_for(self, midnight_utc, minutes):
+            """Return empty import and export rates, the "stable tariff" case."""
+            return {}, {}
+
+    def fake_run_day(predbat, config, weather, tariff, load_source, day, midnight_utc, plans=None, baseline_tariff=None):
+        # Not async: the real run_day() is a plain sync function.
+        return {key: {field: 0.0 for field in SCENARIO_FIELDS} for key in SCENARIO_KEYS}
+
+    def fake_select_samples(weather, year, month, samples_per_month, has_solar=True, sampling="percentile"):
+        return [(date(year, month, 15), 1.0)]
+
+    config = {
+        "annual": {
+            "location": {"latitude": 51.5, "longitude": -0.1},
+            "battery": {"size_kwh": 9.5, "inverter_kw": 5.0},
+            "load": {"annual_kwh": 3800},
+            "tariff": {"rates_import": [{"rate": 25.0}]},
+            "baseline_tariff": {"rates_import": [{"rate": 25.0}], "sentinel": "FAIL"},
+            "months": [6],
+            "export_tariffs": [
+                {"id": "seg", "name": "SEG", "rates_export": [{"rate": 4.1}]},
+                {"id": "seg_two", "name": "SEG Two", "rates_export": [{"rate": 8.0}]},
+            ],
+        }
+    }
+    predictor = AnnualPredictor(config)
+
+    progress_events = []
+
+    def progress(completed, total, message):
+        """Record the run's progress events."""
+        progress_events.append((completed, total, message))
+
+    original_tariff, original_run_day, original_select_samples, original_create_headless = (
+        annual.AnnualTariff,
+        annual.run_day,
+        annual.select_samples,
+        annual.create_headless_predbat,
+    )
+    annual.AnnualTariff = _RunStubTariff
+    annual.run_day = fake_run_day
+    annual.select_samples = fake_select_samples
+    annual.create_headless_predbat = lambda work_dir, timezone, log: _StubHeadlessPredbat()
+    try:
+        results = asyncio.run(predictor.run(progress=progress))
+    finally:
+        annual.AnnualTariff = original_tariff
+        annual.run_day = original_run_day
+        annual.select_samples = original_select_samples
+        annual.create_headless_predbat = original_create_headless
+
+    print("Test: the sweep reports the baseline fallback once, run-wide, naming the affected month")
+    fallback_caveats = [caveat for caveat in results["caveats"] if "No baseline-tariff rates were available" in caveat]
+    if len(fallback_caveats) != 1:
+        print("  ERROR: expected exactly one run-wide baseline-fallback caveat, got {}".format(results["caveats"]))
+        failed = True
+    elif "month(s) [6]" not in fallback_caveats[0]:
+        print("  ERROR: the baseline-fallback caveat should name month 6, got {}".format(fallback_caveats[0]))
+        failed = True
+
+    print("Test: the fallback is a run-wide fact, not leaked onto the individual cards")
+    for tariff_id in ("seg", "seg_two"):
+        card_caveats = " ".join(results["by_export"][tariff_id]["caveats"])
+        if "No baseline-tariff rates were available" in card_caveats:
+            print("  ERROR: {}'s card should not carry the run-wide baseline-fallback caveat, got {}".format(tariff_id, results["by_export"][tariff_id]["caveats"]))
+            failed = True
+
+    print("Test: both swept tariffs still planned their month against the working main tariff")
+    for tariff_id in ("seg", "seg_two"):
+        card = results["by_export"][tariff_id]
+        if card["annual"]["months_included"] != 1:
+            print("  ERROR: {} should include one month, got {}".format(tariff_id, card["annual"]["months_included"]))
+            failed = True
+
+    print("Test: the sweep closes its progress bar at one month per swept tariff")
+    if not progress_events or progress_events[-1][0] != progress_events[-1][1] or progress_events[-1][2] != "Complete":
+        print("  ERROR: expected a final (total, total, 'Complete') progress event, got {}".format(progress_events[-1] if progress_events else None))
+        failed = True
+    if any(total != 2 for _, total, _ in progress_events):
+        print("  ERROR: a one-month x two-tariff sweep should report total=2 throughout, got {}".format(progress_events))
         failed = True
 
     return failed

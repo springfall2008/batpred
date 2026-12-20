@@ -18,16 +18,21 @@ from tests.test_infra import reset_rates
 
 def pin_test_clock(my_predbat):
     """
-    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now).
+    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now, now_utc_real).
 
     midnight_utc has to be pinned alongside now_utc: update_time() derives it from
     datetime.now(Europe/London), so between 23:00 and 00:00 UTC under BST it lands on the
     following UTC date. Slot times built from the pinned now_utc are then before it, so
     decode_octopus_slot() clamps them to 0 and drops them - failing these tests for the one
     hour a day CI happens to run in that window. minutes_now=0 keeps slots out of the past.
+
+    now_utc_real is pinned with them: octopus_cap_idle_load() settles the cap record up to
+    now_utc_real less OCTOPUS_CAP_LAG_MINUTES, so left on the wall clock it falls before the
+    pinned midnight in the first minutes after midnight UTC and minute 0 is never idle.
     """
-    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now)
+    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real)
     my_predbat.now_utc = datetime.now(tz=timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    my_predbat.now_utc_real = my_predbat.now_utc
     my_predbat.midnight_utc = my_predbat.now_utc.replace(hour=0)
     my_predbat.minutes_now = 0
     return saved
@@ -37,7 +42,7 @@ def restore_test_clock(my_predbat, saved):
     """
     Restore the clock attributes saved by pin_test_clock() so they don't leak into later tests
     """
-    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now = saved
+    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real = saved
 
 
 def process_octopus_intelligent_slots(my_predbat):
@@ -88,6 +93,7 @@ def run_multi_car_iog_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -216,6 +222,7 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -272,7 +279,10 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_now_reading = lambda car_n: False
     now_ts = my_predbat.now_utc_real.timestamp()
     my_predbat.octopus_cap_runs = [[now_ts - 24 * 60 * 60, now_ts]]
-    my_predbat.octopus_cap_last = (now_ts, True)
+    # No previous reading: fetch_sensor_data_cars() records one at the real wall clock, and a previous reading at the
+    # pinned noon would bridge to it - pulling the stretch's end back to the real time in the first minute after
+    # midnight UTC, so minute 0 would no longer be idle. With none, the record starts a new stretch instead
+    my_predbat.octopus_cap_last = None
 
     # This is the real function that contained the bug - call it directly.
     # Before the fix, car_charging_soc was initialized AFTER the IOG loop, so
@@ -350,6 +360,7 @@ def run_multi_car_iog_unplugged_car_test(testname, my_predbat):
     my_predbat.car_charging_soc = [50.0, 40.0]
     my_predbat.car_charging_soc_next = [None, None]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -433,6 +444,7 @@ def run_multi_car_shared_charger_exclusive_test(testname, my_predbat):
     my_predbat.car_charging_now = [True, True]
     my_predbat.car_charging_planned = [True, True]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_plan_smart = [False, False]
     my_predbat.car_charging_plan_max_price = [0, 0]
     my_predbat.car_charging_plan_time = ["23:59:00", "23:59:00"]
@@ -509,6 +521,7 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # the setting that gates on car_charging_planned
@@ -579,6 +592,7 @@ def run_planned_slot_sensor_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -680,6 +694,7 @@ def run_charger_schedule_plan_test(testname, my_predbat):
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -790,6 +805,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
         "now_utc",
         "midnight_utc",
         "minutes_now",
+        "now_utc_real",
     ]
     saved = {attr: copy.deepcopy(getattr(my_predbat, attr)) for attr in snapshot_attrs if hasattr(my_predbat, attr)}
     arg_keys = ["car_charging_loss", "car_charging_soc", "car_charging_limit", "octopus_intelligent_slot"]
@@ -806,6 +822,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # car 1 is unplugged, so it must get no IOG slots

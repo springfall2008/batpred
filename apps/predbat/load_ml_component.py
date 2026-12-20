@@ -23,7 +23,7 @@ import asyncio
 import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
-from utils import get_now_from_cumulative, dp2, dp4, minute_data
+from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split
 from load_predictor import LoadPredictor, MODEL_VERSION
 from const import TIME_FORMAT, PREDICT_STEP
 import json
@@ -107,6 +107,10 @@ class LoadMLComponent(ComponentBase):
         self.data_ready = False
         self.data_lock = asyncio.Lock()
         self.last_data_fetch = None
+        # Days the first fetch after loading the saved history needs, None for a full fetch
+        self.startup_fetch_days = None
+        # The load_exclude_energy sensors last logged as removed, so the line is logged again only when they change
+        self.load_exclude_logged = None
         self.load_ml_calculating = False
         # Cumulative load since local midnight, captured at fetch time along with the timestamp
         # it refers to so a stale snapshot can be detected if publishing is delayed across midnight
@@ -153,6 +157,8 @@ class LoadMLComponent(ComponentBase):
             load_success = self.predictor.load(self.model_filepath)
             if load_success:
                 self.log("ML Component: Loaded existing model")
+                # Until it next trains the model only predicts: keep the float16 copy and free the rest, which train() reloads from the file
+                self.predictor.release_training_state()
                 # Check if model is still valid
                 is_valid, reason = self.predictor.is_valid(validation_threshold=self.ml_validation_threshold, max_age_hours=self.ml_max_model_age_hours)
                 if is_valid:
@@ -331,11 +337,17 @@ class LoadMLComponent(ComponentBase):
         try:
             # Determine how many days of history to fetch, up to N days back
             days_to_fetch = max(self.ml_max_days_history, self.ml_min_days)
+            if self.startup_fetch_days:
+                # The saved history already covers the older days, so only fetch what it is missing
+                days_to_fetch = min(days_to_fetch, self.startup_fetch_days)
+                self.startup_fetch_days = None
 
             # Fetch load sensor history
             self.log("ML Component: Fetching {} days of load history from {}".format(days_to_fetch, self.ml_load_sensor))
 
-            load_minutes, load_minutes_age = self.base.minute_data_load(self.now_utc, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
+            # Use the same reference time for both histories and gap warnings, even if the main loop advances the clock during a read.
+            load_time = self.now_utc
+            load_minutes, load_minutes_age = self.base.minute_data_load(load_time, "load_today", days_to_fetch, required_unit="kWh", load_scaling=1.0, interpolate=True, pad=False)
             if not load_minutes:
                 self.log("Warn: ML Component: Failed to convert load history to minute data")
                 return None, 0, 0, None, None, None, None
@@ -346,12 +358,13 @@ class LoadMLComponent(ComponentBase):
                 # clean_increment=False: power sensors report instantaneous W, not cumulative kWh.
                 # clean_incrementing_reverse would distort fluctuating power readings into an
                 # ever-growing cumulative series, inflating fill_load_from_power gap-fills.
-                load_power_data, load_minutes_age = self.base.minute_data_load(self.now_utc, "load_power", days_to_fetch, required_unit="W", load_scaling=1.0, interpolate=True, pad=False, clean_increment=False)
-                load_minutes = self.base.fill_load_from_power(load_minutes, load_power_data)
+                load_power_data, load_minutes_age = self.base.minute_data_load(load_time, "load_power", days_to_fetch, required_unit="W", load_scaling=1.0, interpolate=True, pad=False, clean_increment=False)
+                load_minutes = self.base.fill_load_from_power(load_minutes, load_power_data, load_time=load_time)
 
             # Subtract iBoost/diverter energy as the standard load forecast does (get_filtered_load_window),
             # whether or not Predbat controls the diverter. Done before the car step so the car threshold test
             # judges diverter-free load, the same order as the standard path.
+            iboost_energy = {}
             if self.iboost_subtract_active():
                 iboost_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "iboost_energy_today", required_unit="kWh", pad=False)
                 if iboost_energy:
@@ -372,6 +385,27 @@ class LoadMLComponent(ComponentBase):
             car_charging_energy = {}
             if self.get_arg("car_charging_energy", default=None, indirect=False):
                 car_charging_energy = self.base.minute_data_import_export(days_to_fetch, self.now_utc, "car_charging_energy", scale=car_charging_energy_scale, required_unit="kWh", pad=False)
+
+            # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
+            # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
+            # Fetch warns about a badly formed setting, so it is read quietly here
+            exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+            # A sensor also subtracted as car or iBoost energy is left to that, so it is removed once (Fetch logs it).
+            # Decided on the history actually loaded: a car or iBoost list with none is not subtracted, so must not take the sensor
+            exclude_entities, _ = load_exclude_split(
+                exclude_entities,
+                self.get_arg("car_charging_energy", None, indirect=False) if car_charging_hold and car_charging_energy else None,
+                self.get_arg("iboost_energy_today", None, indirect=False) if iboost_energy else None,
+            )
+            if exclude_entities:
+                # Padded, so a sensor with less history than another holds its oldest value rather than leaving a step
+                # in the summed series that would read as one interval's worth of excluded energy
+                exclude_energy = self.base.minute_data_import_export(int(days_to_fetch), self.now_utc, exclude_entities, required_unit="kWh")
+                if exclude_energy:
+                    if exclude_entities != self.load_exclude_logged:
+                        self.log("ML Component: Removing load_exclude_energy {} from the load history".format(exclude_entities))
+                        self.load_exclude_logged = exclude_entities
+                    load_minutes = self.iboost_subtraction(load_minutes, exclude_energy, step=PREDICT_STEP)
 
             max_minute = max(load_minutes.keys()) if load_minutes else 0
             max_minute = (max_minute // 5) * 5  # Align to 5-minute intervals
@@ -449,11 +483,12 @@ class LoadMLComponent(ComponentBase):
 
             pv_forecast_minute, pv_forecast_minute10, _ = self.base.fetch_pv_forecast()
             # Add future PV forecast as per-5-min energy with negative keys (negative = future)
-            # key -5 = first future step, -10 = second, etc.
+            # key -5 = first future step (minutes_now .. minutes_now+4), -10 = second, etc.
+            # pv_forecast_minute holds kWh per minute, so each step sums the PREDICT_STEP minutes it covers
             if pv_forecast_minute:
-                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP
+                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP + 1
                 for minute in range(self.minutes_now + PREDICT_STEP, max_minute, PREDICT_STEP):
-                    step_energy = pv_forecast_minute.get(minute, 0.0)
+                    step_energy = sum(pv_forecast_minute.get(step_minute, 0.0) for step_minute in range(minute - PREDICT_STEP, minute))
                     pv_data[-(minute - self.minutes_now)] = dp4(step_energy)
 
             # Temperature predictions
@@ -774,6 +809,9 @@ class LoadMLComponent(ComponentBase):
             async with self.data_lock:
                 await self.load_database_history()
             should_fetch = True
+            # A saved history that already spans the whole window needs only the days since it was saved, plus one of overlap
+            if self.data_ready and self.last_data_fetch and self.load_data_age_days >= max(self.ml_max_days_history, self.ml_min_days):
+                self.startup_fetch_days = max(0, (self.now_utc - self.last_data_fetch).days) + 2
 
         if should_fetch:
             # Shift existing data to keep it anchored to 'minutes ago from now' before fetching new data, so that we can merge them and preserve historical depth even if the fetch returns limited history
@@ -1087,9 +1125,9 @@ class LoadMLComponent(ComponentBase):
                     self.model_status = "fallback_validation"
                     self.log("Warn: ML Component: Validation MAE ({:.4f}) exceeds threshold ({:.4f})".format(val_mae, self.ml_validation_threshold))
 
-                # Save model (fast - no lock needed)
-                if self.model_filepath:
-                    self.predictor.save(self.model_filepath)
+                # Save model (fast - no lock needed), then free the training state until the next training reloads it from the file
+                if self.model_filepath and self.predictor.save(self.model_filepath):
+                    self.predictor.release_training_state()
             else:
                 self.log("Warn: ML Component: Training failed")
 
