@@ -16,6 +16,7 @@ export type PowerFlowData = {
   location?: { latitude: number; longitude: number } | null
   carbon_available?: boolean | null
   currency_symbols?: string | string[]
+  currency_code?: string | null
   pv_forecast_today: number | null
 
   totals: {

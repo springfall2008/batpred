@@ -559,6 +559,29 @@ In **Custom house images**, choose a variation to preview, then choose a line or
 
 You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
 
+### Currency
+
+The modern interface shows money in your configured [currency_symbols](apps-yaml.md#currency_symbols): costs and savings use the main unit (for example `£1.25`), and rates use the minor unit per kWh (for example `12.35p/kWh`).
+
+When Predbat knows your currency's ISO code, costs and savings follow your browser's language instead, with the symbol in the right place and the right separators, for example `1 234,56 kr` or `1.234,56 €`. Predbat uses Home Assistant's currency (**Settings > System > General**), or [currency_code](apps-yaml.md#currency_code) in `apps.yaml` when that is set. Predbat reads Home Assistant's currency once, so if you change it there, restart Predbat to pick up the change. The code is only used when its symbol is the main symbol in your `currency_symbols`, so a Home Assistant install still on its default EUR keeps showing `£` if that is what you configured. Money always shows two decimal places, because Predbat works in hundredths of your main unit. Rates keep your minor-unit symbol.
+
+### Plan Timeline
+
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+
+For an export, freeze export or held export action, the details also show what the export is worth:
+
+- **Exported** - the energy Predbat expects to send to the grid during the action, in kWh
+- **Income** - each slot's export multiplied by that slot's export rate, added up
+- **Battery cycle cost** - the [battery cycle cost](customisation.md#battery-margins-and-metrics-options) (`input_number.predbat_metric_battery_cycle`) for the battery energy that reaches the grid, counted twice because that energy was charged into the battery and then discharged; shown only when that setting is above 0
+- **Net of battery wear** - income less the battery cycle cost. It does not include what the energy cost to charge the battery in the first place, so for a battery charged from the grid it is not your profit on the export
+
+Amounts under 1 in your main currency are shown in the minor unit (for example 88.0p) so small sums keep their precision.
+
+These figures are not shown on the History view, because Predbat has no forecast export to show for a past day.
+
+If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery's export rate, the explanation for an export action names both, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)". The plan already limits export to `export_limit`, so the predicted SoC and the exported kWh take the limit into account.
+
 ### Chart controls
 
 When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.

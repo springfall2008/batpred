@@ -718,7 +718,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
               value={currentRate === undefined ? 'Unavailable' : formatRate(currentRate, currencyMinor)}
               tone={gridExporting ? 'is-export' : ''}
             />
-            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor)} />
+            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor, powerFlow.currency_code ?? plan.currency_code)} />
             <Detail label="Imported today" value={formatEnergy(powerFlow.totals.import_today)} subvalue={carbon.total} />
             <Detail label="Exported today" value={formatEnergy(powerFlow.totals.export_today)} tone="is-export" />
           </OverviewCard>

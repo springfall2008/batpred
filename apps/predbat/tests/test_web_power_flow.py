@@ -468,8 +468,13 @@ def run_overview_api_tests(my_predbat, web_interface):
             failed += 1
         my_predbat.power_flow_updated_at = 1792663200.0
 
+        my_predbat.currency_code = "EUR"
         response = asyncio.run(web_interface.html_api_power_flow(None))
+        my_predbat.currency_code = None
         data = json.loads(response.text)
+        if data.get("currency_code") != "EUR":
+            print("  ERROR: power-flow data should carry the ISO currency code")
+            failed += 1
         repeated_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
         if data.get("updated_at") != 1792663200.0 or repeated_data.get("updated_at") != data.get("updated_at"):
             print("  ERROR: API requests must retain the timestamp of the last completed power refresh")
