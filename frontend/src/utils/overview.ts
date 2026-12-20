@@ -147,7 +147,8 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   if (value.includes('snow') || value.includes('hail')) return 'snow'
   if (value.includes('rain') || value.includes('pour')) return 'rain'
   if (value.includes('fog')) return 'fog'
-  if (value.includes('cloud')) return 'clouds'
+  // Home Assistant's windy-variant is 'windy and cloudy'
+  if (value.includes('cloud') || value === 'windy-variant') return 'clouds'
   return null
 }
 

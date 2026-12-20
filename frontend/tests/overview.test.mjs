@@ -188,6 +188,8 @@ test('developer preview swaps the sun and weather only when asked', () => {
 test('clouds follow the reported cover, falling back to the condition', () => {
   assert.deepEqual([5, 20, 50, 90].map((cover) => getOverviewCloudCover('sunny', cover)), [null, 'few', 'some', 'many'])
   assert.equal(getOverviewCloudCover('cloudy', null), 'many')
+  assert.equal(getOverviewCloudCover('windy-variant', null), 'many')
+  assert.equal(getOverviewCloudCover('windy', null), null)
   assert.equal(getOverviewCloudCover('partlycloudy', undefined), 'some')
   assert.equal(getOverviewCloudCover('sunny', null), null)
   // Rain and snow draw their own effects
