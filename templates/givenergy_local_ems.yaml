@@ -113,6 +113,11 @@ pred_bat:
   discharge_end_time:
     - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
     - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
+  # EMS export slot 1 target SoC. Predbat keeps it at the reserve, so the EMS
+  # can't export the batteries below it. GE Local's generated config leaves it out
+  discharge_target_soc:
+    - number.{area}_givenergy_{ems_serial}_ems_export_slot_1_target_soc
+    - number.{area}_givenergy_{ems_serial}_ems_export_slot_1_target_soc
 
   # ─── Per-inverter controls (write) ────────────────────────────────────────
   # Set each inverter's own charge and discharge rates to their maximum in the

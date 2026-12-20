@@ -235,7 +235,8 @@ Make sure all the entities in this child device are enabled. The entity IDs are 
 If you can't see the child device on 2026.12.1 or newer it may have been disabled: check that the 'Remote Control Functionality (VPP)' option is enabled in the Solax integration's device configuration.
 
 - Predbat needs a 'Todays House Load' sensor.
-The Solax integration version 2026.01.2 and newer can provide this for you by enabling the "Enable Dashboard Virtual Device" option in the Home Assistant device configuration. This will provide a sensor called "Home Consumption Energy" (`sensor.solax_energy_dashboard_solax_home_consumption_power`) which can be used for this purpose.
+The Solax integration version 2026.01.2 and newer can provide this for you by enabling the "Enable Dashboard Virtual Device" option in the Home Assistant device configuration. This will provide a sensor called "Home Consumption Energy" (`sensor.solax_energy_dashboard_solax_home_consumption_energy`, a running total in kWh) which can be used for this purpose.
+Don't use "Home Consumption Power" (`..._home_consumption_power`), which is the live load in watts. As with the other entities, check the entity ID on your system as the prefix may differ.
 
   Or you can create your own:
 

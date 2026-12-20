@@ -244,6 +244,7 @@ Notes:
 - Predbat does not use the EMS discharge slots with the `GEE` inverter type: it has no idle window, so Predbat neither reads nor writes them. Don't add **idle_start_time** or **idle_end_time** to the template, as Predbat replaces them with its own internal entities
 - If a battery reports more capacity than it can use (e.g. an older battery with 80% depth of discharge), set its **battery_scaling** entry to 0.8
 - GE Local's generated config leaves **reserve** and the charge and discharge rates out, as the EMS controller itself has no register for them. The template sets them on each inverter instead, which is how they have been tested
+- GE Local's generated config also leaves out **discharge_target_soc**. The template points it at the EMS export slot 1 target SoC, so Predbat keeps that target at the reserve and the EMS can't export the batteries below it
 - If you are moving from GivTCP, GE Local's documentation describes a script to migrate your long-term statistics
 - Report problems with the GE Local entities on the [GE Local GitHub](https://github.com/dewet22/givenergy-hass/issues), and problems with Predbat's control of the EMS as a Predbat issue
 
@@ -536,7 +537,7 @@ It adds solar-forecast-aware charging, `sell_power` export when the surplus is a
   Set the inverter's operation mode (`select.goodwe_inverter_operation_mode`) to `general`
 - Copy the template [goodwe.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/goodwe.yaml) over your `apps.yaml`
 - Create two helpers (Settings / Devices & services / Helpers / Create helper / Number), `input_number.predbat_charge_rate` and `input_number.predbat_discharge_rate`, from 0 to at least your **battery_rate_max** in W, step 100, display mode Input field.
-  If the maximum is lower than **battery_rate_max**, Predbat's writes to them fail without an error
+  If the maximum is lower than **battery_rate_max**, Home Assistant rejects Predbat's writes above it, and the log shows `Warn: Inverter 0 write to charge_rate failed` (or `discharge_rate`) every cycle
 - Create the four scripts and the follow-through automation below. In the export script, set `cap` to a little below your grid export limit and `rate_max` to your **battery_rate_max**.
   The scripts use Solcast's `sensor.solcast_pv_forecast_power_now` to tell day from night, because the inverter occasionally stops its AC output in full sun and live PV alone would then look like night
 - In `apps.yaml` set **soc_max** to your battery size in kWh, **battery_rate_max** to the battery's maximum charge/discharge power in W, **inverter_limit** to the inverter's AC rating, **inverter_limit_charge** to its grid charge limit, and **export_limit** to your network's export limit
@@ -1097,7 +1098,7 @@ template:
           + BATTERY_DISCHARGE_TODAY - BATTERY_CHARGE_TODAY, 0 ]|max }}
 ```
 
-The custom house_load_today sensor is required and you cannot use grid import as solar generation that is used directly by the house never passes through the meter, so load would be under-stated.
+The custom house_load_today sensor is required. You can't use grid import instead, because solar generation that the house uses directly never passes through the meter, so the load would be understated.
 
 Second, create three input_number helpers, indevolt_charge_rate and indevolt_discharge_rate with a range of 0 to your battery max values in W, and indevolt_charge_limit from 0 to 100 %.
 These helpers are write targets only, the real values go as parameters to service calls but Predbat needs writeable entities.  Set the charge and discharge rate helpers initially to the battery's max power (e.g. 1200W).
