@@ -188,6 +188,7 @@ export interface ForecastItem {
   condition: string | null
   temperature: number | null
   templow?: number | null
+  precipitation?: number | null
   precipitation_probability?: number | null
 }
 
@@ -195,6 +196,7 @@ export interface WeatherForecast {
   hourly: ForecastItem[]
   daily: ForecastItem[]
   temperature_unit: string
+  precipitation_unit?: string
 }
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
@@ -327,4 +329,20 @@ export function getOverviewRainAngle(weather: Pick<NonNullable<PowerFlowData['we
   const lean = Math.min(1, Math.max(0, (kmh - 15) / 45)) * 25
   const rightward = sinD(bearing + 180) * (latitude < 0 ? 1 : -1)
   return 90 - rightward * lean
+}
+
+/**
+ * How fast the Overview rain falls, as a fraction of the referenced CodePen's speed. It follows this hour's
+ * forecast rainfall: 27.5% at 1 mm/h or less rising to 55% at 4 mm/h or more. Without a forecast amount a
+ * downpour (pouring or a storm) gets the fast end and other rain the slow end.
+ */
+export function getOverviewRainSpeed(heavy: boolean, forecast: WeatherForecast | null, now: Date = new Date()): number {
+  const hour = forecast?.hourly.find((item) => {
+    const start = Date.parse(item.datetime)
+    return start <= now.getTime() && now.getTime() < start + 3600000
+  })
+  const amount = hour?.precipitation
+  if (typeof amount !== 'number') return heavy ? 0.55 : 0.275
+  const mmPerHour = forecast?.precipitation_unit === 'in' ? amount * 25.4 : amount
+  return 0.275 + Math.min(1, Math.max(0, (mmPerHour - 1) / 3)) * 0.275
 }

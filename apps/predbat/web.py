@@ -138,7 +138,7 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
 
 # Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
 WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
-WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation_probability")
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
 
 
 class LazyPage:
@@ -3463,7 +3463,8 @@ chart.render();
             if forecast["hourly"] or forecast["daily"]:
                 self.weather_forecast_cache = cache
         temperature_unit = self.get_state_wrapper(entity_id=entity_id, attribute="temperature_unit", default="") or ""
-        data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit}
+        precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
+        data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
         return web.Response(content_type="application/json", text=json.dumps(data))
 
     async def html_api_post_service(self, request):

@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -223,4 +223,17 @@ test('rain leans with the wind, the way it blows', () => {
   assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 20, wind_speed_unit: 'm/s', wind_bearing: 90 }, 51.5) - 65) < 0.001)
   // Wind along the line of sight doesn't lean the rain
   assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 0 }, 51.5) - 90) < 0.001)
+})
+
+test('rain speed follows this hour\'s forecast rainfall', () => {
+  const now = new Date('2026-12-20T21:20:00Z')
+  const forecast = (precipitation, precipitation_unit = 'mm') => ({ hourly: [{ datetime: '2026-12-20T20:00:00Z', condition: 'rainy', temperature: 6, precipitation: 9 }, { datetime: '2026-12-20T21:00:00Z', condition: 'rainy', temperature: 6, precipitation }], daily: [], temperature_unit: '°C', precipitation_unit })
+  assert.equal(getOverviewRainSpeed(false, null, now), 0.275)
+  assert.equal(getOverviewRainSpeed(true, null, now), 0.55)
+  assert.equal(getOverviewRainSpeed(true, forecast(0.4), now), 0.275)
+  assert.ok(Math.abs(getOverviewRainSpeed(false, forecast(2.5), now) - 0.4125) < 1e-9)
+  assert.equal(getOverviewRainSpeed(false, forecast(12), now), 0.55)
+  assert.equal(getOverviewRainSpeed(false, forecast(0.2, 'in'), now), 0.55)
+  // No amount for this hour falls back to the condition
+  assert.equal(getOverviewRainSpeed(true, forecast(null), now), 0.55)
 })

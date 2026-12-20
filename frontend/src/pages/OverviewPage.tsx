@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -308,9 +308,8 @@ function rainSpread(index: number, salt: number): number {
 }
 
 /** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
-function RainDrops({ angle, heavy }: { angle: number; heavy: boolean }) {
-  // A downpour falls at 55% of the CodePen's speed and ordinary rain at 27.5%
-  const slowdown = heavy ? 1 / 0.55 : 1 / 0.275
+function RainDrops({ angle, speed }: { angle: number; speed: number }) {
+  const slowdown = 1 / speed
   return (
     <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
       {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
@@ -379,14 +378,14 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
-function WeatherEffect({ effect, cloudCover, rainAngle, heavyRain }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; heavyRain: boolean }) {
+function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; rainSpeed: number }) {
   const raining = effect === 'rain' || effect === 'storm'
 
   return (
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
       {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
-      {raining && <RainDrops angle={rainAngle} heavy={heavyRain} />}
+      {raining && <RainDrops angle={rainAngle} speed={rainSpeed} />}
     </div>
   )
 }
@@ -454,7 +453,8 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   // Clouds follow the cover, so a sunny day with some cloud still gets a few and a cloudy one at under 10% gets none
   const weatherEffect: OverviewWeatherEffect | null = cloudCover ? 'clouds' : conditionEffect === 'clouds' ? null : conditionEffect
   const detailedWeather = options.detailedWeather.enabled && weather !== null
-  const forecast = useWeatherForecast(detailedWeather)
+  // Rain also needs the forecast: its speed follows this hour's forecast rainfall
+  const forecast = useWeatherForecast(detailedWeather || weatherEffect === 'rain' || weatherEffect === 'storm')
   const forecastSlots = forecast ? getOverviewForecast(forecast) : FORECAST_PLACEHOLDER
   const forecastToday = forecastSlots.days[0]
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
@@ -568,7 +568,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
-      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} heavyRain={weather?.state === 'pouring' || weatherEffect === 'storm'} />}
+      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} rainSpeed={getOverviewRainSpeed(weather?.state === 'pouring' || weatherEffect === 'storm', devBuild && preview.weather !== 'live' ? null : forecast, now)} />}
       <header className="overview-page-header">
         <div>
           <h1>Overview</h1>

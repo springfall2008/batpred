@@ -348,7 +348,7 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         calls.append((service, kwargs))
         if kwargs.get("entity_id") != "weather.card_test":
             return None
-        hourly = [{"datetime": f"2026-12-16T{hour:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation_probability": 70, "humidity": 90} for hour in range(30)]
+        hourly = [{"datetime": f"2026-12-16T{hour:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(30)]
         daily = [{"datetime": f"2026-12-{16 + day}T00:00:00+00:00", "condition": "cloudy", "temperature": 10, "templow": 4, "wind_speed": 20} for day in range(10)]
         return {kwargs["entity_id"]: {"forecast": hourly if kwargs.get("type") == "hourly" else daily}}
 
@@ -356,15 +356,18 @@ def run_weather_forecast_api_tests(my_predbat, web_interface):
         my_predbat.call_service_wrapper = fake_call_service
         my_predbat.args.pop("predheat", None)
         my_predbat.args["weather"] = "weather.card_test"
-        my_predbat.ha_interface.dummy_items["weather.card_test"] = {"state": "rainy", "temperature": 9, "temperature_unit": "°C"}
+        my_predbat.ha_interface.dummy_items["weather.card_test"] = {"state": "rainy", "temperature": 9, "temperature_unit": "°C", "precipitation_unit": "mm"}
         web_interface.weather_forecast_cache = None
 
         data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
         if len(data.get("hourly", [])) != 24 or len(data.get("daily", [])) != 7:
             print(f"  ERROR: forecast should keep 24 hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
             failed += 1
-        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation_probability": 70}:
+        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation": 1.6, "precipitation_probability": 70}:
             print(f"  ERROR: hourly item not trimmed to the card's fields: {data.get('hourly', [{}])[0]!r}")
+            failed += 1
+        if data.get("precipitation_unit") != "mm":
+            print(f"  ERROR: forecast should carry the weather entity's precipitation unit, got {data.get('precipitation_unit')!r}")
             failed += 1
         if data.get("temperature_unit") != "°C":
             print(f"  ERROR: forecast should carry the weather entity's unit, got {data.get('temperature_unit')!r}")
