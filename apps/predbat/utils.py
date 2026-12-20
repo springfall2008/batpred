@@ -69,6 +69,13 @@ PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
 
 
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
+
+
 def available_cpu_count():
     """Return how many CPUs this process may actually use.
 

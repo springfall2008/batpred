@@ -387,7 +387,13 @@ def run_test_plan_why_reason(my_predbat):
     # --- Test 1: Chrg ---
     print("Test Chrg reason")
     my_predbat.predict_soc_best = _flat_soc(my_predbat, 2.0)  # 20%, well below the 80% target
+    my_predbat.args["currency_code"] = "EUR"
     _, raw_plan = render()
+    my_predbat.args.pop("currency_code", None)
+    my_predbat.get_currency_code()
+    if raw_plan.get("currency_code") != "EUR":
+        print("ERROR: plan JSON should carry the ISO currency code, got {}".format(raw_plan.get("currency_code")))
+        failed = True
     templates = raw_plan["reason_templates"]
     row = _get_row(raw_plan, minutes_now)
     expected_charge_rate_kw = "{:.2f}".format(my_predbat.battery_rate_max_charge * 60)
