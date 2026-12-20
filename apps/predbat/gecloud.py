@@ -101,11 +101,15 @@ CHARGER_TICK_MINUTES = 5
 # Since 1 December 2026 GivEnergy gives personal API keys a daily allowance (about 333 calls a day with paid
 # Premium, 48 with Premium given through a partner) and answers HTTP 429 once it is used up, until the next
 # day (#6471). A 429 can also be a short burst limit, so after one every GivEnergy API call is held off -
-# a retry can't succeed, and only spends time - starting at this long, or the server's Retry-After,
-# and doubling up to the maximum while the probe after each hold is refused again. The maximum means a
-# fresh allowance is picked up within an hour of it starting.
+# a retry can't succeed, and only spends time - starting at this long, or the server's Retry-After when that
+# is longer, and doubling up to the maximum while the probe after each hold is refused again. The maximum
+# means a fresh allowance is picked up within an hour of it starting.
 RATE_LIMIT_INITIAL_SECONDS = 60
 RATE_LIMIT_MAX_SECONDS = 60 * 60
+# A 429 this soon after a hold ended carries on from that hold (doubling it) rather than starting again at
+# RATE_LIMIT_INITIAL_SECONDS: one answered call between refusals is not the limit lifting. Without it a
+# partner (OAuth) connection refused on and off, with a Retry-After of a few seconds, retried every minute.
+RATE_LIMIT_COOLDOWN_SECONDS = 30 * 60
 # Refusals lasting this long are reported in Predbat's status, once per episode: by then it is an
 # allowance used up rather than a burst limit.
 RATE_LIMIT_REPORT_SECONDS = 15 * 60
@@ -150,6 +154,9 @@ EMS_LEAF_SETTINGS = {
     "enable_ac_charge_upper_percent_limit": False,
     "enable_ac_charge_1_upper_soc_percent_limit": False,
 }
+# The sensors publish_meter() makes from a device's meter-data/latest read: under an EMS a device behind it is read
+# for its meter only while something in apps.yaml names one of its own (see meter_read_wanted(), #6702)
+GE_CLOUD_METER_ENTITY_SUFFIXES = tuple("_{}_{}".format(name, period) for period in ("today", "total") for name in ("solar", "consumption", "battery_charge", "battery_discharge", "grid_import", "grid_export"))
 # A slot 1 repair write that failed is not tried again for this long, doubling on each further failure up
 # to the maximum, so a register GivEnergy keeps refusing does not cost RETRIES API calls on every settings cycle
 EMS_REPAIR_BACKOFF_SECONDS = 60 * 60
@@ -846,6 +853,19 @@ def register_exact_value(validation_rules):
     return None
 
 
+def register_min_value(validation_rules):
+    """
+    The least value a register accepts, from a "between:<min>,<max>" validation rule, or None when it has none
+    """
+    for validation_rule in validation_rules or []:
+        if isinstance(validation_rule, str) and validation_rule.startswith("between:"):
+            try:
+                return float(validation_rule.split(":", 1)[1].split(",")[0])
+            except ValueError:
+                return None
+    return None
+
+
 VALIDATION_OPTIONS_PREFIX = "Value must be one of:"
 
 
@@ -1130,6 +1150,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.rate_limit_reported = False
         # Whether the hold running (or just over) is the daily allowance one, see start_rate_limit_hold()
         self.rate_limit_allowance = False
+        # The last burst hold and until when a 429 carries on from it, see RATE_LIMIT_COOLDOWN_SECONDS
+        self.rate_limit_cooldown_until = None
+        self.rate_limit_cooldown_seconds = 0
         # Calls refused or held off after an HTTP 429, so a pass of reads can tell whether any was lost
         self.rate_limit_refusals = 0
         # Reads that gave up without data (refused, or failed after their retries), so a pass can tell whether one failed
@@ -2244,9 +2267,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     else:
                         self.log("GECloud: Warn: Failed to set {} for {}".format(ha_name, device))
             if "discharge_down_to_percent" in ha_name and not leaf:
-                if not value or value > 4:
-                    self.log("GECloud: Setting {} to 4% for {}, previous value was {}".format(ha_name, device, value))
-                    result = await self.async_write_inverter_setting(device, key, 4)
+                # 4%, or the inverter's own minimum when that is higher: a 3-phase accepts no less than 5, and keeps 5
+                # when 4 is written, so writing 4 there is repeated on every pass
+                floor = register_min_value(registers[key].get("validation_rules", None))
+                target = int(floor) if floor is not None and floor > 4 else 4
+                if not value or value > target:
+                    self.log("GECloud: Setting {} to {}% for {}, previous value was {}".format(ha_name, target, device, value))
+                    result = await self.async_write_inverter_setting(device, key, target)
                     if result and ("value" in result):
                         registers[key]["value"] = result["value"]
                         await self.publish_registers(device, self.settings[device], select_key=key)
@@ -3733,11 +3760,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 # data path that actually drives optimisation.
                 inverter_auth_denied = inverter_auth_denied or self.api_auth_failed
                 await self.publish_status(device, self.status[device])
-                self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
-                await self.publish_meter(device, self.meter[device])
-                # A complete reading needs a new status time and a meter call that brought a new house load reading
-                if self.status_time_seen.get(device) != time_seen and self.meter_new.get(device):
-                    self.load_read_at[device] = self.load_reading_time(device)
+                if self.meter_read_wanted(device):
+                    self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
+                    await self.publish_meter(device, self.meter[device])
+                    # A complete reading needs a new status time and a meter call that brought a new house load reading
+                    if self.status_time_seen.get(device) != time_seen and self.meter_new.get(device):
+                        self.load_read_at[device] = self.load_reading_time(device)
+                else:
+                    # Behind an EMS with nothing reading its meter (#6702): no call, and the house load is dated by the
+                    # devices still read, so an earlier reading of this one must not hold note_load_reading() back
+                    self.meter_new[device] = False
+                    self.load_read_at.pop(device, None)
                 if first or devices_changed or self.device_info_due(device):
                     self.info[device] = await self.async_get_device_info(device, self.info.get(device, {}))
                     if self.info[device]:
@@ -4238,6 +4271,37 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     def ems_leaf(self, device):
         """True for a battery inverter under an EMS: Predbat drives the EMS, and writes only this device's rates"""
         return bool(self.ems_device) and device != self.ems_device and device in self.devices_dict.get("battery", [])
+
+    def meter_read_wanted(self, device):
+        """
+        Whether the status poll reads device's meter (meter-data/latest). Always, except for a device behind an EMS
+        with a personal API key, which is read only while something uses its meter sensors (#6702): ge_cloud_automatic
+        takes the house load, import, export and solar from the EMS, so each battery or PV inverter's meter call would
+        spend the daily allowance on counters nothing reads. A partner (OAuth) connection is not held to that allowance.
+
+        Something uses them when any apps.yaml value names one of the device's meter sensors (a hand-written
+        configuration, or the PV-only record ge_cloud_automatic_split_pv binds to its own solar total), or, before
+        automatic config has first written that binding, when ge_cloud_automatic_split_pv is on for a PV inverter.
+        A device not read keeps its last published counters, which no longer update.
+        """
+        if not self.ems_device or device == self.ems_device or self.auth_method == "oauth":
+            return True
+        if self.automatic and self.inverter_control and device in (self.devices_dict.get("pv") or []) and self.get_arg("ge_cloud_automatic_split_pv", default=False):
+            return True
+        stem = "sensor.{}_gecloud_{}".format(self.prefix, device).lower()
+        meter_entities = [stem + suffix for suffix in GE_CLOUD_METER_ENTITY_SUFFIXES]
+        pending = list(self.args.values())
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
+            elif isinstance(value, str):
+                text = value.lower()
+                if any(entity in text for entity in meter_entities):
+                    return True
+        return False
 
     def ems_watched_slot_keys(self, device):
         """
@@ -5123,10 +5187,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         When GivEnergy's message says the daily allowance is used up, the hold runs to the reset at midnight UK
         time (plus up to RATE_LIMIT_RESET_SPREAD_SECONDS) and is reported in Predbat's status straight away,
-        quoting the message. Any other 429 is taken as a burst limit: the hold is the server's Retry-After when
-        it gives a whole number of seconds, otherwise RATE_LIMIT_INITIAL_SECONDS, doubling each time the probe
-        after a hold is refused again, up to RATE_LIMIT_MAX_SECONDS, and is reported once refusals have gone on
-        for RATE_LIMIT_REPORT_SECONDS. Either way the status is reported once per episode.
+        quoting the message. Any other 429 is taken as a burst limit: the hold starts at RATE_LIMIT_INITIAL_SECONDS
+        (or carries on from the last hold when that ended under RATE_LIMIT_COOLDOWN_SECONDS ago), doubling each time
+        the probe after a hold is refused again, up to RATE_LIMIT_MAX_SECONDS, and lengthened to the server's
+        Retry-After when that is longer. It is reported once refusals have gone on for RATE_LIMIT_REPORT_SECONDS.
+        Either way the status is reported once per episode.
         """
         now = self.now_utc_exact
         if self.rate_limit_active():
@@ -5134,14 +5199,19 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             return
         if self.rate_limit_since is None:
             self.rate_limit_since = now
-            seconds = RATE_LIMIT_INITIAL_SECONDS
+            if self.rate_limit_cooldown_until is not None and now < self.rate_limit_cooldown_until:
+                # Refused again soon after the last hold ended: carry on backing off from it
+                seconds = min(max(self.rate_limit_cooldown_seconds, RATE_LIMIT_INITIAL_SECONDS) * 2, RATE_LIMIT_MAX_SECONDS)
+            else:
+                seconds = RATE_LIMIT_INITIAL_SECONDS
         elif self.rate_limit_allowance:
             # The hold just over was the allowance one: a refusal after it starts the backoff afresh
             seconds = RATE_LIMIT_INITIAL_SECONDS
         else:
             seconds = min(max(self.rate_limit_seconds, RATE_LIMIT_INITIAL_SECONDS) * 2, RATE_LIMIT_MAX_SECONDS)
         if isinstance(retry_after, str) and retry_after.strip().isdigit():
-            seconds = min(max(int(retry_after.strip()), 1), RATE_LIMIT_MAX_SECONDS)
+            # The least GivEnergy asks for, not the hold: a per-minute window answers a few seconds, which would undo the backoff
+            seconds = min(max(seconds, int(retry_after.strip())), RATE_LIMIT_MAX_SECONDS)
         until = allowance_hold_until(now, message)
         allowance_used = until is not None
         self.rate_limit_allowance = allowance_used
@@ -5181,6 +5251,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # Bank how long each carried clock reading was held for, before the hold's times are cleared
         for device, (_, seen_at) in self.status_time_seen.items():
             self.status_time_held[device] = self.status_time_hold_seconds(device, seen_at)
+        if self.rate_limit_allowance:
+            # A fresh allowance: a refusal after it starts the backoff afresh
+            self.rate_limit_cooldown_until = None
+            self.rate_limit_cooldown_seconds = 0
+        else:
+            self.rate_limit_cooldown_until = self.now_utc_exact + timedelta(seconds=RATE_LIMIT_COOLDOWN_SECONDS)
+            self.rate_limit_cooldown_seconds = self.rate_limit_seconds
         self.rate_limit_until = None
         self.rate_limit_seconds = 0
         self.rate_limit_since = None
