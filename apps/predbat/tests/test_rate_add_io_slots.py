@@ -799,6 +799,48 @@ def run_cap_minutes_tests(my_predbat, midnight_utc, time_format):
         slots = [dispatch((9, 40), (9, 50), 1.0), dispatch((9, 30), (10, 30), 0.0), dispatch((11, 0), (11, 20)), dispatch((11, 30), (11, 50))]
         expected_rates = rates_for((570, 630, 4.0), (660, 690, 4.0), (690, 720, 4.0))
         failed |= run_cap_minutes_case("cap_minutes_running_zero_kwh_overlap", my_predbat, slots, 3, expected_rates, [(600, 630, 4), (660, 680, 4), (690, 700, 4), (700, 710, 10)])
+
+        # Last night's dispatches are in the same midday-to-midday period as this morning's, so the car plan counts them
+        # against the cap as the rates do (#6483). A completed hour yesterday evening uses the whole 60-minute cap, so the
+        # dispatch planned at 10:30 is over the cap in both
+        print("\n**** Cap minutes: a completed dispatch before midnight ****")
+        slots = [dispatch((-2, 0), (-1, 0)), dispatch((10, 30), (11, 0))]
+        failed |= run_cap_minutes_case("cap_minutes_pre_midnight", my_predbat, slots, 2, rates_for((-120, -60, 4.0), (630, 660, 10.0)), [(630, 660, 10)])
+
+        # A dispatch across midnight counts from its own start, not from midnight: 23:00-01:00 uses 90 minutes of a
+        # 90-minute cap by 00:30, so its last half hour and the dispatch at 10:30 are over the cap in both
+        print("\n**** Cap minutes: a dispatch across midnight ****")
+        slots = [dispatch((-1, 0), (1, 0), 4.0), dispatch((10, 30), (10, 50))]
+        failed |= run_cap_minutes_case("cap_minutes_across_midnight", my_predbat, slots, 3, rates_for((-60, 30, 4.0), (30, 60, 10.0), (630, 660, 10.0)), [(630, 650, 10)])
+        # ...and the published figures count it the same way: all 90 minutes used, nothing planned fits
+        saved_slots = my_predbat.octopus_slots
+        my_predbat.octopus_slots = [slots]
+        try:
+            usage = my_predbat.octopus_cap_usage()
+        finally:
+            my_predbat.octopus_slots = saved_slots
+        if usage is None or (usage["used"], usage["planned"], usage["period_start"]) != (90, 0, -720):
+            print("ERROR: cap_minutes_across_midnight_usage: expected 90 minutes used and none planned from -720 but got {}".format(usage))
+            failed = True
+
+        # A zero kWh dispatch still running since 23:00 counts from 23:00 too, though only its part from now is planned: its
+        # 690 minutes are the whole 690-minute cap, so the dispatch at 11:00 is over the cap in both
+        print("\n**** Cap minutes: a running zero kWh dispatch from before midnight ****")
+        slots = [dispatch((-1, 0), (10, 30), 0.0), dispatch((11, 0), (11, 20))]
+        failed |= run_cap_minutes_case("cap_minutes_running_from_before_midnight", my_predbat, slots, 23, rates_for((-60, 630, 4.0), (660, 690, 10.0)), [(600, 630, 4), (660, 680, 10)])
+
+        # The part before midnight keeps its share of the dispatch's energy, so the minutes of it beyond the cap are costed
+        # at the peak rate with that energy: 3 kWh over 22:00-23:00 against a 30-minute cap leaves 22:30-23:00 over, at 0.05 kWh a minute
+        my_predbat.args["octopus_slot_max"] = 1
+        over_cap = my_predbat.octopus_over_cap_minutes(0, [dispatch((-2, 0), (-1, 0), 3.0)])
+        if sorted(over_cap) != list(range(-90, -60)) or any(abs(kwh - 0.05) > 1e-9 for kwh in over_cap.values()):
+            print("ERROR: cap_minutes_pre_midnight_over_cap: expected 22:30-23:00 over the cap at 0.05 kWh a minute but got {}".format(over_cap))
+            failed = True
+
+        # A completed dispatch before midnight that delivered nothing never happened, as in the rates, so it uses none of it
+        print("\n**** Cap minutes: a zero kWh dispatch before midnight ****")
+        slots = [dispatch((-2, 0), (-1, 0), 0.0), dispatch((10, 30), (10, 50))]
+        failed |= run_cap_minutes_case("cap_minutes_pre_midnight_zero_kwh", my_predbat, slots, 1, rates_for((-120, -60, 10.0), (630, 660, 4.0)), [(630, 650, 4)])
     finally:
         for key, value in saved.items():
             setattr(my_predbat, key, value)
@@ -948,6 +990,19 @@ def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
         used = my_predbat.get_state_wrapper(my_predbat.prefix + ".octopus_cap_used")
         if used != 0 or my_predbat.octopus_cap_published:
             print("ERROR: cap_actual_sensor_no_low_rate: expected the sensor cleared to 0, got {}".format(used))
+            failed = True
+
+        # Last night's dispatch counts in the minutes the car charged in too (#6483): of 22:00-23:00 yesterday the car charged
+        # the first 20 minutes, so with a 60-minute cap the 30 minutes planned at 10:30 still fit, in both counters
+        print("\n**** Cap actual charging: a dispatch before midnight charged for 20 minutes ****")
+        pre_midnight_slots = [dispatch((-2, 0), (-1, 0)), dispatch((10, 30), (11, 0))]
+        load(spans((-120, -100)))
+        failed |= check_idle("cap_actual_pre_midnight", list(range(-100, -60)), list(range(-120, -100)))
+        failed |= run_cap_minutes_case("cap_actual_pre_midnight", my_predbat, pre_midnight_slots, 2, rates_for((-120, -60, 4.0), (630, 660, 4.0)), [(630, 660, 4)])
+        my_predbat.octopus_slots = [pre_midnight_slots]
+        usage = my_predbat.octopus_cap_usage()
+        if usage is None or (usage["used"], usage["planned"]) != (20, 30):
+            print("ERROR: cap_actual_pre_midnight_usage: expected 20 minutes used and 30 planned but got {}".format(usage))
             failed = True
 
         # Without a car_charging_now sensor every minute counts, as before
@@ -1209,6 +1264,13 @@ def run_shared_cap_tests(my_predbat, midnight_utc, time_format):
         car_slots = [[dispatch((15, 0), (16, 0))], [dispatch((13, 0), (14, 0))]]
         expected_rates = rates_for((780, 840, 4.0), (900, 960, 10.0))
         failed |= run_shared_cap_case("shared_cap_earliest_first", my_predbat, car_slots, 2, expected_rates, [[(900, 960, 10)], [(780, 840, 4)]])
+
+        # Car 1's hour last night is in the same midday-to-midday period as car 0's dispatch this morning, and takes the
+        # whole 60-minute cap, so car 0's is over the cap in its plan as in the rates (#6483)
+        print("\n**** Shared cap: another car's dispatch before midnight ****")
+        car_slots = [[dispatch((10, 30), (11, 0))], [dispatch((-2, 0), (-1, 0))]]
+        expected_rates = rates_for((-120, -60, 4.0), (630, 660, 10.0))
+        failed |= run_shared_cap_case("shared_cap_pre_midnight", my_predbat, car_slots, 2, expected_rates, [[(630, 660, 10)], []])
 
         # The cars' dispatches take turns, so the budget runs out part-way through car 0's second one
         print("\n**** Shared cap: dispatches interleaved between the cars ****")
