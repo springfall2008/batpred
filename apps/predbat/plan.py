@@ -20,6 +20,7 @@ call to the C++ prediction kernel, which is where the threading now lives.
 
 from datetime import datetime, timedelta, timezone
 from const import (
+    CHARGE_SOC_STEPS_MAX,
     CAR_CHARGING_NOW_POWER_W,
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
@@ -3241,6 +3242,16 @@ class Plan:
             weight90 = weight90 / weight_total
         return 1.0 - weight10 - weight90, weight10, weight90
 
+    def charge_soc_step(self):
+        """
+        Return the SoC step in kWh the charge optimiser moves by between candidate levels.
+
+        This is best_soc_step, raised once soc_max / best_soc_step would exceed CHARGE_SOC_STEPS_MAX so a very large soc_max
+        (a battery size estimate 1000x too large, #6454) cannot make every window try tens of thousands of levels. Any
+        battery up to best_soc_step * CHARGE_SOC_STEPS_MAX (25 kWh at the default 0.25) is unchanged.
+        """
+        return max(self.best_soc_step, self.soc_max / CHARGE_SOC_STEPS_MAX)
+
     def optimise_charge_limit(self, window_n, record_charge_windows, charge_limit, charge_window, export_window, export_limits, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """
         Optimise a single charging window for best SoC
@@ -3254,7 +3265,7 @@ class Plan:
         best_metric_plan = 9999999
         best_cost = 0
         best_import = 0
-        best_soc_step = self.best_soc_step
+        best_soc_step = self.charge_soc_step()
         best_keep = 0
         best_cycle = 0
         best_carbon = 0
@@ -5917,7 +5928,7 @@ class Plan:
             # optimise_charge_limit's grid and threshold for this window: its step doubles for a window of one plan
             # interval or less, and the improvement it asks scales with the window's length
             window_size = charge_window["end"] - charge_window["start"]
-            soc_step = self.best_soc_step * 2 if window_size <= self.plan_interval_minutes else self.best_soc_step
+            soc_step = self.charge_soc_step() * 2 if window_size <= self.plan_interval_minutes else self.charge_soc_step()
             min_improvement = self.metric_min_improvement * window_size / float(self.plan_interval_minutes)
             # Only raise a charge the plan already makes; opening a new one is the levels pass's call
             if held_limit <= self.reserve or (top - held_limit) < soc_step:
