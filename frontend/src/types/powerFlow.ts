@@ -14,6 +14,7 @@ export type PowerFlowData = {
   pv_generating: boolean
   sun_state: string | null
   location?: { latitude: number; longitude: number } | null
+  carbon_available?: boolean | null
   currency_symbols?: string | string[]
   pv_forecast_today: number | null
 

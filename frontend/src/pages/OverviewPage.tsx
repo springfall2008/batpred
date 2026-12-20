@@ -8,6 +8,7 @@ import {
   faBatteryQuarter,
   faBatteryThreeQuarters,
   faBolt,
+  faCircleExclamation,
   faCar,
   faFan,
   faGear,
@@ -48,7 +49,7 @@ type OverviewCardProps = {
   className: string
   icon: IconDefinition | ReactNode
   title: string
-  main?: string
+  main?: ReactNode
   mainTone?: string
   mainAside?: string
   mainSubvalue?: ReactNode
@@ -427,7 +428,9 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const gridTone = gridExporting ? 'is-export' : ''
   const heatPumpStatus = powerFlow.ashp?.status?.trim().toLowerCase()
   const heatPumpRunning = Boolean(heatPumpStatus && heatPumpStatus !== 'off')
-  const carbon = getOverviewCarbonValues(Boolean(plan.carbon_enable), currentRow)
+  // Without a carbon forecast the plan's carbon figures are zeros, so hide them and flag it instead
+  const carbonMissing = Boolean(plan.carbon_enable) && powerFlow.carbon_available === false
+  const carbon = getOverviewCarbonValues(Boolean(plan.carbon_enable) && !carbonMissing, currentRow)
   const nextStartTime = formatActionTime(actions.next.startsAt)
   const nextEndTime = formatActionTime(actions.next.endsAt)
   const currentActionDetail = actions.current.limit !== null && ['Charge', 'Hold Charge', 'Freeze Charge'].includes(actions.current.label)
@@ -701,7 +704,16 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             connector="grid"
             icon={<GridIcon />}
             title="Grid"
-            main={formatPower(powerFlow.grid_power)}
+            main={(
+              <>
+                {formatPower(powerFlow.grid_power)}
+                {carbonMissing && (
+                  <span className="overview-card-warning" role="img" aria-label="Carbon data unavailable" title="Carbon data unavailable: no carbon intensity forecast has been received">
+                    <FontAwesomeIcon icon={faCircleExclamation} />
+                  </span>
+                )}
+              </>
+            )}
             mainTone={getOverviewPowerTone(powerFlow.grid_power, gridTone)}
             mainSubvalue={carbon.intensity}
           >

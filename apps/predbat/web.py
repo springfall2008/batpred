@@ -3365,6 +3365,8 @@ chart.render();
                     "pv_generating": pv_generating,
                     "sun_state": sun_state,
                     "location": location,
+                    # False when carbon is enabled but no forecast arrived (e.g. the Carbon Intensity API is down), so the plan's zeros aren't real
+                    "carbon_available": bool(self.base.carbon_intensity) if self.base.carbon_enable else None,
                     "currency_symbols": self.currency_symbols,
                     "pv_forecast_today": pv_forecast_today,
                     "totals": {

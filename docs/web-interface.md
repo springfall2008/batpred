@@ -442,6 +442,8 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
 
+With carbon enabled, the Grid card shows the current carbon intensity and the carbon of today's imports. If no carbon forecast has arrived (for example while the Carbon Intensity API is down), it hides those figures and shows an orange **!** beside the grid power instead.
+
 For all forecast sources, **Forecast today** on the solar card shows Predbat's published forecast (`sensor.<prefix>_pv_today`). If that forecast is unavailable, the card uses the Home Assistant sensor configured in `pv_forecast_today`.
 
 The solar card can display the current weather, and optional weather effects can be shown on the house view. To enable, add a weather entity:
