@@ -353,11 +353,17 @@ class ComponentBase(ABC):
         raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
         raw_value = raw_args.get(arg)
         user_configured = raw_value is not None and raw_value != value
+        overridden = getattr(self.base, "apps_yaml_overridden", None)
+        if user_configured and overwrite and overridden is not None:
+            overridden.add(arg)
         warned = getattr(self.base, "apps_yaml_override_warned", None)
         if user_configured and warned is not None and arg not in warned:
             warned.add(arg)
             if overwrite:
-                self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
+                # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
+                # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
+                if arg != "car_charging_energy":
+                    self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
             else:
                 self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
         return user_configured
@@ -438,7 +444,7 @@ class ComponentBase(ABC):
             return []
         return coordinator.standby_records(self.component_name)
 
-    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 
         False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
@@ -447,7 +453,7 @@ class ComponentBase(ABC):
         coordinator = self._coordinator()
         if not coordinator:
             return False
-        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, fallback_user_settings=fallback_user_settings)
+        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids)
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.
@@ -512,9 +518,19 @@ class ComponentBase(ABC):
         return self.base.currency_symbols
 
     @property
+    def currency_code(self):
+        """Get the ISO currency code the last plan cycle resolved, or None; never calls Home Assistant"""
+        return self.base.currency_code
+
+    @property
     def arg_errors(self):
         """Get the argument errors from the base system"""
         return self.base.arg_errors
+
+    @property
+    def marginal_time_offsets(self):
+        """Get the marginal cost window offsets (minutes from now) used for the published matrix"""
+        return self.base.marginal_time_offsets
 
     @property
     def now_utc(self):

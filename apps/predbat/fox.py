@@ -27,7 +27,7 @@ import json
 import argparse
 import random
 import re
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase
@@ -46,46 +46,6 @@ FOX_HYBRID_TYPE_PATTERN = re.compile(r"^(?:H[13](?!\d)|KH(?![A-Z]))", re.IGNOREC
 
 # inverter_type values (casefolded) of a Fox inverter configured by hand: the Modbus template's and Fox Cloud's own
 FOX_INVERTER_TYPES = ("foxess", "foxcloud")
-
-# Every setting a Fox inverter record can bind (FoxAPI._discovery_entities())
-FOX_RECORD_SETTINGS = frozenset(
-    {
-        "load_today",
-        "import_today",
-        "export_today",
-        "pv_today",
-        "pv_power",
-        "battery_rate_max",
-        "battery_power",
-        "grid_power",
-        "load_power",
-        "soc_percent",
-        "soc_max",
-        "reserve",
-        "battery_min_soc",
-        "charge_start_time",
-        "charge_end_time",
-        "charge_limit",
-        "scheduled_charge_enable",
-        "charge_rate",
-        "scheduled_discharge_enable",
-        "discharge_target_soc",
-        "discharge_start_time",
-        "discharge_end_time",
-        "discharge_rate",
-        "battery_temperature",
-        "inverter_limit",
-        "battery_scaling",
-        "schedule_write_button",
-        "export_limit",
-        "battery_temperature_history",
-    }
-)
-
-# The per-inverter settings a Fox record never binds. The previous automatic configuration never touched them, so a value the
-# user set in apps.yaml (battery_charge_today, inverter_mode, ...) is kept rather than cleared (allow_automatic_config's
-# fallback_user_settings). The invert flags follow the record's descriptors, and site and summed settings are not per slot.
-FOX_FALLBACK_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS - FOX_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}))
 
 
 def fox_model_hybrid(detail):
@@ -521,6 +481,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         # Age (datetime of last update) of each cached data category, used to drive age-based refresh
         self.data_age = {}
@@ -754,6 +715,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             "scheduler": self.device_scheduler,
             "fdpwr_max": self.fdpwr_max,
             "fdsoc_min": self.fdsoc_min,
+            "maxsoc_min": self.maxsoc_min,
             "count": self.device_scheduler_count,
         }
 
@@ -823,6 +785,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             self.device_scheduler = scheduler_state.get("scheduler", {})
             self.fdpwr_max = scheduler_state.get("fdpwr_max", {})
             self.fdsoc_min = scheduler_state.get("fdsoc_min", {})
+            self.maxsoc_min = scheduler_state.get("maxsoc_min", {})
             self.device_scheduler_count = scheduler_state.get("count", {})
 
         device_values = await self._load_cache("device_values")
@@ -1334,6 +1297,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
             self.local_schedule[deviceSN]["charge"] = {}
             self.local_schedule[deviceSN]["charge"]["start_time"] = "{:02d}:{:02d}:00".format(charge_group.get("startHour", 0), charge_group.get("startMinute", 0))
             self.local_schedule[deviceSN]["charge"]["end_time"] = "{:02d}:{:02d}:00".format(end_hour, end_minute)
+            # maxSoc is floored at the device's maxsoc minimum on write (#6543), so a target below it reads back as that minimum.
+            # That is intended: don't switch this read to fdSoc, groups written from the Fox app use fdSoc and maxSoc for different things.
             self.local_schedule[deviceSN]["charge"]["soc"] = charge_group.get("maxSoc", 100)
             self.local_schedule[deviceSN]["charge"]["power"] = int(charge_group.get("fdPwr", fdPwr_max))
             self.local_schedule[deviceSN]["charge"]["enable"] = 1 if charge_group.get("enable", 0) else 0
@@ -1742,6 +1707,9 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
             # Min SOC On grid can change as Predbat writes reserve so this must be the real min
             self.fdsoc_min[deviceSN] = result.get("properties", {}).get("fdsoc", {}).get("range", {}).get("min", 10)
+            # maxSoc has its own range, which can sit above the fdSoc one (EVO reports fdsoc 5, maxsoc 10).
+            # Fox accepts a write carrying a maxSoc below it but the device then drops the whole schedule (#6543)
+            self.maxsoc_min[deviceSN] = result.get("properties", {}).get("maxsoc", {}).get("range", {}).get("min", 10)
             self.device_scheduler_count[deviceSN] = len(result.get("groups", []))
             groups = self.apply_scheduler_read(deviceSN, result)
             self.update_settings_from_schedule(deviceSN, groups, result.get("properties", {}))
@@ -2422,6 +2390,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         fdsoc_min = self.fdsoc_min.get(serial, 10)
         reserve = self.local_schedule.get(serial, {}).get("reserve", fdsoc_min)
         reserve = max(reserve, fdsoc_min)
+        # maxSoc must stay inside its own device range, which is not the fdSoc/minSocOnGrid one (#6543)
+        maxsoc_min = self.maxsoc_min.get(serial, 10)
 
         # Feed-in First is what holds the battery during a freeze export: it sends the surplus PV
         # to the grid rather than into the battery, while still letting the battery serve the
@@ -2453,7 +2423,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                             "endMinute": end_minute,
                             "workMode": "ForceCharge",
                             "fdSoc": max(soc, reserve),
-                            "maxSoc": max(soc, reserve),
+                            "maxSoc": max(soc, reserve, maxsoc_min),
                             "fdPwr": power,
                             "minSocOnGrid": max(soc, reserve),
                         }
@@ -2468,7 +2438,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                             "endMinute": end_minute,
                             "workMode": "ForceDischarge",
                             "fdSoc": max(soc, reserve),
-                            "maxSoc": reserve,
+                            "maxSoc": max(reserve, maxsoc_min),
                             "fdPwr": power,
                             "minSocOnGrid": reserve,
                         }
@@ -2527,7 +2497,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
     def _automatic_options(self):
         """The options Fox opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
-        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only(), "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}
+        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only()}
 
     def _sync_automatic_options(self):
         """Re-send the opt-in options when they have changed since they were last sent: the device mix can change whether PV-only devices count."""

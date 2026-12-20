@@ -17,6 +17,7 @@ input_numbers, and select inputs, and routes HA events (state changes,
 service calls) to the appropriate handlers.
 """
 
+import asyncio
 import os
 from datetime import timedelta
 from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
@@ -42,8 +43,8 @@ from const import (
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
 from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
+from saving_baseline import SavingBaseline
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
-
 
 # A debug dump is several megabytes of deeply nested YAML and PyYAML's pure-Python parser spends
 # most of a replay's wall-clock on it - about 5s for a 5MB dump. CSafeLoader pairs libyaml's C parser
@@ -62,7 +63,25 @@ from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 # - an empty RepeatLogGate, numpy dtypes and scalars of numeric kinds only, and tuples, for older dumps;
 # - any other !!python/object: as a plain dict of its attributes, named in a warning when replaying.
 # Every other Python tag (apply, new, name, module) is refused with "could not determine a constructor".
-class DebugYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+#
+# A dump is mostly plain numbers - over 600k scalars - and even with libyaml parsing, PyYAML resolves
+# each scalar's type against its regex table and builds it through the generic construct_object in
+# Python, which was about a third of a replay's load time. The loader short-cuts exactly the forms
+# below and hands anything else to PyYAML, so every value loads as before.
+YAML_INT_TAG = "tag:yaml.org,2002:int"
+YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
+YAML_STR_TAG = "tag:yaml.org,2002:str"
+# Subsets of YAML 1.1's int and float patterns that int() and float() parse to the same value. A leading
+# zero is left to PyYAML (YAML 1.1 reads 010 as octal, and 09 as a string), as is a float exponent
+# without a sign, which YAML 1.1 does not treat as a float at all.
+PLAIN_YAML_INT = re.compile(r"[-+]?(?:0|[1-9][0-9]*)\Z").match
+PLAIN_YAML_FLOAT = re.compile(r"[-+]?[0-9]+\.[0-9]*(?:[eE][-+][0-9]+)?\Z").match
+
+
+DEBUG_YAML_LOADER_BASE = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class DebugYamlLoader(DEBUG_YAML_LOADER_BASE):
     """The safe loader read_debug_yaml() replays a debug dump with; see the constructors registered below."""
 
     def __init__(self, stream):
@@ -70,15 +89,49 @@ class DebugYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
         super().__init__(stream)
         self.unknown_object_tags = set()
 
+    # The base methods, bound once: these run per scalar, where a super() lookup is measurable
+    base_resolve = DEBUG_YAML_LOADER_BASE.resolve
+    base_construct_object = DEBUG_YAML_LOADER_BASE.construct_object
+
+    def resolve(self, kind, value, implicit):
+        """Tag a plain decimal int or float scalar directly, and leave every other node to PyYAML's resolver"""
+        if kind is yaml.ScalarNode and implicit[0] and value:
+            if PLAIN_YAML_INT(value):
+                return YAML_INT_TAG
+            if PLAIN_YAML_FLOAT(value):
+                return YAML_FLOAT_TAG
+        return self.base_resolve(kind, value, implicit)
+
+    def construct_object(self, node, deep=False):
+        """
+        Build a plain str, int or float scalar directly, and anything else through PyYAML's construct_object.
+
+        These values are immutable, so skipping PyYAML's alias bookkeeping cannot be observed: an aliased
+        scalar loads as an equal value either way.
+        """
+        if node.__class__ is yaml.ScalarNode:
+            tag = node.tag
+            if tag == YAML_STR_TAG:
+                return node.value
+            if tag == YAML_INT_TAG:
+                if PLAIN_YAML_INT(node.value):
+                    return int(node.value)
+            elif tag == YAML_FLOAT_TAG:
+                if PLAIN_YAML_FLOAT(node.value):
+                    return float(node.value)
+        return self.base_construct_object(node, deep)
+
 
 # The Predbat-owned classes a debug dump can carry as !!python/object: tags. A replay restores them as
-# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle;
+# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle, and SavingBaseline
+# (the Octopus event baseline history, #2090) in every dump from a household with Octopus events configured;
 # ControlLedger and ControlMonitor only in dumps written before they joined DEBUG_EXCLUDE_LIST. Add a
 # class here when a new one starts appearing in dumps; until then it loads as a plain dict and
 # read_debug_yaml() names it in a warning.
 DEBUG_YAML_OBJECT_CLASSES = {
     "control_ledger.ControlLedger": ControlLedger,
     "control_monitor.ControlMonitor": ControlMonitor,
+    "saving_baseline.SavingBaseline": SavingBaseline,
     "utils.MinuteArray": MinuteArray,
 }
 
@@ -680,6 +733,13 @@ class UserInterface:
         # pattern until Predbat restarts (GH#4770 review).
         self._invalidate_log_secret_pattern()
 
+    @staticmethod
+    def get_arg_bool(value):
+        """Convert supported string forms and other values to boolean."""
+        if isinstance(value, str):
+            return value.lower() in ["on", "true", "yes", "enabled", "enable", "connected"]
+        return bool(value)
+
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
         """
         Argument getter that can use HA state as well as fixed values
@@ -725,10 +785,7 @@ class UserInterface:
                                     value[idx] = default
                             elif isinstance(org_value, bool) and isinstance(value[idx], str):
                                 # Convert to Boolean
-                                if value[idx].lower() in ["on", "true", "yes", "enabled", "enable", "connected"]:
-                                    value[idx] = True
-                                else:
-                                    value[idx] = False
+                                value[idx] = self.get_arg_bool(value[idx])
                             self.log("Note: API Overridden arg {} value {} index {}".format(arg, value, idx))
                 if index:
                     if index < len(value):
@@ -798,10 +855,7 @@ class UserInterface:
                     value = default
         elif isinstance(default, bool) and isinstance(value, str):
             # Convert to Boolean
-            if value.lower() in ["on", "true", "yes", "enabled", "enable", "connected"]:
-                value = True
-            else:
-                value = False
+            value = self.get_arg_bool(value)
         elif isinstance(default, list):
             # Convert to list?
             if not isinstance(value, list):
@@ -835,8 +889,9 @@ class UserInterface:
         if isinstance(entities, str):
             entities = [entities]
 
-        for entity_id in entities:
-            await self.components.select_event(entity_id, value)
+        if self.components:
+            for entity_id in entities:
+                await self.components.select_event(entity_id, value)
 
         for item in self.CONFIG_ITEMS:
             if ("entity" in item) and (item["entity"] in entities):
@@ -932,8 +987,9 @@ class UserInterface:
         if isinstance(entities, str):
             entities = [entities]
 
-        for entity_id in entities:
-            await self.components.switch_event(entity_id, service)
+        if self.components:
+            for entity_id in entities:
+                await self.components.switch_event(entity_id, service)
 
         for item in self.CONFIG_ITEMS:
             if ("entity" in item) and (item["entity"] in entities):
@@ -953,6 +1009,25 @@ class UserInterface:
                     await self.async_expose_config(item["name"], value, event=True)
                     self.update_pending = True
                     self.plan_valid = False
+
+    async def button_event(self, event, data, kwargs):
+        """
+        Catch HA button press events.
+        """
+        service_data = data.get("service_data", {})
+        entities = service_data.get("entity_id", [])
+
+        if isinstance(entities, str):
+            entities = [entities]
+
+        for entity_id in entities:
+            if entity_id.startswith("button.{}_load_forecast_delta_".format(self.prefix)) and entity_id.endswith("_delete"):
+                name = self.additional_load_name_from_entity(entity_id)
+                if name:
+                    loop = asyncio.get_running_loop()
+                    if await loop.run_in_executor(None, self.delete_additional_load_forecast, name):
+                        self.update_pending = True
+                        self.plan_valid = False
 
     def get_ha_config(self, name, default):
         """
@@ -1588,6 +1663,7 @@ class UserInterface:
             {"domain": "switch", "service": "turn_on"},
             {"domain": "switch", "service": "turn_off"},
             {"domain": "switch", "service": "toggle"},
+            {"domain": "button", "service": "press"},
             {"domain": "select", "service": "select_option"},
             {"domain": "select", "service": "select_first"},
             {"domain": "select", "service": "select_last"},
@@ -1598,6 +1674,7 @@ class UserInterface:
             {"domain": "switch", "service": "turn_on", "callback": self.switch_event},
             {"domain": "switch", "service": "turn_off", "callback": self.switch_event},
             {"domain": "switch", "service": "toggle", "callback": self.switch_event},
+            {"domain": "button", "service": "press", "callback": self.button_event},
             {"domain": "input_number", "service": "set_value", "callback": self.number_event},
             {"domain": "input_number", "service": "increment", "callback": self.number_event},
             {"domain": "input_number", "service": "decrement", "callback": self.number_event},
@@ -2090,6 +2167,10 @@ class UserInterface:
                 if value and value != "reset" and exclude_list:
                     self.manual_times(item["name"], exclude=exclude_list)
 
+        # Re-plan now the override is stored, so every caller (select entity, web page, agent) gets it straight away (#6597)
+        self.update_pending = True
+        self.plan_valid = False
+
     def api_select(self, config_item, value):
         """
         Selection on manual times dropdown
@@ -2103,6 +2184,11 @@ class UserInterface:
         if value.startswith("+"):
             # Ignore selections which are just the current value
             return
+        if config_item == "load_forecast_delta_api" and value != "off":
+            # Named load commands are removed by name and stored with their start anchored
+            value = self.additional_load_api_select(value)
+            if value is None:
+                return
         values = item.get("value", "")
         if not values:
             values = ""
