@@ -2375,6 +2375,22 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     # Battery covering the house in ECO mode is not charging, so it is untouched too
     failed |= simple_scenario("site_import_limit_eco_house", my_predbat, 0.5, 0, assert_final_metric=0, assert_final_soc=10 - 0.5 * 20, with_battery=True, battery_soc=10, battery_size=20, site_import_limit=0.25, end_record=20 * 60)
 
+    # ECO mode charging from spare PV is the inverter's own choice and it only sees its own CT clamp, so a car outside it
+    # does not stop the battery taking the 0.75 kW of PV the house does not use
+    failed |= simple_scenario(
+        "site_import_limit_eco_pv_car_bypass",
+        my_predbat,
+        0.25,
+        1.0,
+        assert_final_metric=0,
+        assert_final_soc=0.75 * 24,
+        with_battery=True,
+        battery_size=100,
+        site_import_limit=0.25,
+        charge_car=0.5,
+        car_energy_reported_load=False,
+    )
+
     # Low power charging must not make the plan more expensive when the charge window overlaps PV production.
     # The planner costs every charge window at the full charge rate as low power is only applied to the final
     # plan, so a throttled rate that caps how much PV reaches the battery pushes the cost above the plan.

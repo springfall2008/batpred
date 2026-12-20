@@ -20,7 +20,7 @@ import io
 from types import SimpleNamespace
 
 from const import PREDICT_STEP, PV_SCENARIO_NOMINAL
-from prediction import clamp_battery_to_site_import
+from prediction import site_import_charge_max
 from prediction_kernel import kernel_supported
 from tests.test_infra import reset_inverter, reset_rates, simple_scenario
 from utils import merge_car_slots
@@ -402,43 +402,46 @@ def run_site_import_limit_step_tests(my_predbat):
 
 
 def run_site_import_limit_unit_tests():
-    """Battery clamp helper, slot merge and kernel use with a limit set."""
+    """Battery charge ceiling helper, slot merge and kernel use with a limit set."""
     failed = False
 
-    # AC charge of 1 kWh with 0.25 kWh of house load and a 0.75 kWh limit: the battery keeps 0.5 kWh
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False, 100.0)
-    failed |= _check("clamp_ac", abs(battery_draw + 0.5) < 1e-6 and pv_dc == 0 and pv_ac == 0, "got {}".format((battery_draw, pv_dc, pv_ac)))
+    # AC charge with 0.25 kWh of house load and a 0.75 kWh limit: the battery can take 0.5 kWh
+    charge_max = site_import_charge_max(0, 0.25, 0.75, 1.0, 1.0, False, 100.0)
+    failed |= _check("charge_max_ac", abs(charge_max - 0.5) < 1e-6, "got {}".format(charge_max))
 
     # Inverter losses: 0.9 efficient, so 0.5 kWh of grid headroom stores 0.45 kWh
-    battery_draw, _, _ = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 0.9, 1 / 0.9, 1.0, False, 100.0)
-    failed |= _check("clamp_loss", abs(battery_draw + 0.45) < 1e-6, "got {}".format(battery_draw))
+    charge_max = site_import_charge_max(0, 0.25, 0.75, 0.9, 1.0, False, 100.0)
+    failed |= _check("charge_max_loss", abs(charge_max - 0.45) < 1e-6, "got {}".format(charge_max))
+
+    # AC coupled PV reaches the house whatever the battery does, so it adds to the headroom
+    charge_max = site_import_charge_max(0.5, 1.0, 0.75, 1.0, 1.0, False, 100.0)
+    failed |= _check("charge_max_ac_pv", abs(charge_max - 0.25) < 1e-6, "got {}".format(charge_max))
+
+    # House alone over the limit on an AC coupled battery with no PV: no charge
+    charge_max = site_import_charge_max(0, 1.0, 0.5, 1.0, 1.0, False, 100.0)
+    failed |= _check("charge_max_ac_house_over", charge_max == 0, "got {}".format(charge_max))
 
     # Hybrid: 0.5 kWh of DC PV plus 0.25 kWh of grid headroom
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0, 0.25, 1.0, 1.0, 1.0, True, 100.0)
-    failed |= _check("clamp_hybrid", abs(battery_draw + 0.75) < 1e-6 and abs(pv_dc - 0.5) < 1e-6 and pv_ac == 0, "got {}".format((battery_draw, pv_dc, pv_ac)))
+    charge_max = site_import_charge_max(0.5, 0, 0.25, 1.0, 1.0, True, 100.0)
+    failed |= _check("charge_max_hybrid", abs(charge_max - 0.75) < 1e-6, "got {}".format(charge_max))
 
     # Hybrid with the house over the limit: the battery gives up PV until the house is back under it
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0.75, 0.5, 1.0, 1.0, 1.0, True, 100.0)
-    failed |= _check("clamp_hybrid_house_over", abs(battery_draw + 0.25) < 1e-6 and abs(pv_ac - 0.25) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
+    charge_max = site_import_charge_max(0.5, 0.75, 0.5, 1.0, 1.0, True, 100.0)
+    failed |= _check("charge_max_hybrid_house_over", abs(charge_max - 0.25) < 1e-6, "got {}".format(charge_max))
 
-    # Hybrid at the inverter limit: 10 of PV charging the battery on the DC side, 12 of house load, a 5 limit and a 6
-    # inverter. Moving PV to the AC side can only bring 6 through the inverter, so the battery keeps the other 4 and the
-    # import settles at 6 - over the limit, but the best the battery can do - rather than pv_ac going past the inverter
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-10.0, 10.0, 0, 10.0, 12.0, 5.0, 1.0, 1.0, 1.0, True, 6.0)
-    failed |= _check("clamp_hybrid_inverter_limit", abs(battery_draw + 4) < 1e-6 and abs(pv_dc - 4) < 1e-6 and abs(pv_ac - 6) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
+    # Hybrid at the inverter limit: 10 of PV, 12 of house load, a 5 limit and a 6 inverter. Moving PV to the AC side
+    # can only bring 6 through the inverter, so the battery keeps the other 4 and the import settles at 6 - over the
+    # limit, but the best the battery can do - rather than PV being clipped
+    charge_max = site_import_charge_max(10.0, 12.0, 5.0, 1.0, 1.0, True, 6.0)
+    failed |= _check("charge_max_hybrid_inverter_limit", abs(charge_max - 4) < 1e-6, "got {}".format(charge_max))
 
-    # Same, with inverter losses: the inverter passes 6 at 0.9 efficiency, so pv_ac tops out at 5.4
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-10.0, 10.0, 0, 10.0, 12.0, 5.0, 0.9, 1 / 0.9, 0.9, True, 6.0)
-    failed |= _check("clamp_hybrid_inverter_limit_loss", pv_ac <= 6.0 * 0.9 + 1e-6 and abs(pv_dc + pv_ac / 0.9 - 10) < 1e-6 and abs(battery_draw + pv_dc) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
+    # Same, with inverter losses: the inverter passes 6 at 0.9 efficiency, so 5.4 reaches the AC side and 4 stays in
+    charge_max = site_import_charge_max(10.0, 12.0, 5.0, 0.9, 0.9, True, 6.0)
+    failed |= _check("charge_max_hybrid_inverter_limit_loss", abs(charge_max - 4) < 1e-6, "got {}".format(charge_max))
 
-    # Hybrid where the inverter limit already clipped PV before the clamp: 5 of charge (its rate), 20 of PV, pv_ac clipped
-    # to the 6 the inverter passes. Less charge would only clip more PV without lowering the import, so nothing changes
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-5.0, 5.0, 6.0, 20.0, 12.0, 5.0, 1.0, 1.0, 1.0, True, 6.0)
-    failed |= _check("clamp_hybrid_already_clipped", (battery_draw, pv_dc, pv_ac) == (-5.0, 5.0, 6.0), "got {}".format((battery_draw, pv_dc, pv_ac)))
-
-    # Already under the limit: untouched
-    battery_draw, _, _ = clamp_battery_to_site_import(-0.25, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False, 100.0)
-    failed |= _check("clamp_under", battery_draw == -0.25, "got {}".format(battery_draw))
+    # Hybrid with more PV than the inverter passes and a charge rate below the ceiling: the ceiling does not bind
+    charge_max = site_import_charge_max(20.0, 12.0, 5.0, 1.0, 1.0, True, 6.0)
+    failed |= _check("charge_max_hybrid_already_clipped", charge_max >= 5.0, "got {}".format(charge_max))
 
     # Merge: back-to-back slots at the same rate and price join, a different rate or a gap does not
     slots = [
