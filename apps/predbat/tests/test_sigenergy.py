@@ -821,7 +821,7 @@ def test_sigenergy_automatic_config(my_predbat):
     assert api.set_args.get("inverter_type") == ["SIGCLOUD", "SIGCLOUD"], "inverter_type wired"
     assert "soc_kw" in api.set_args, "soc_kw wired"
     assert "battery_power" in api.set_args, "battery_power wired"
-    assert api.set_args.get("battery_size_power_source_is_dc") == [True, True], "DC-side capacity source wired"
+    assert "battery_size_power_source_is_dc" not in api.set_args, "automatic configuration preserves the existing capacity calculation"
     assert "pv_power" in api.set_args, "pv_power wired"
     assert "grid_power" in api.set_args, "grid_power wired"
     assert "inverter_time" in api.set_args, "inverter_time wired"
@@ -6351,7 +6351,7 @@ def test_sigenergy_record_shape(my_predbat):
     assert record["flags"] == ["third_party_gen"]
     assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
     assert record["entities"]["soc_kw"]["unit"] == "kWh"
-    assert record["entities"]["battery_size_power_source_is_dc"] == {"value": True, "access": "r"}
+    assert "battery_size_power_source_is_dc" not in record["entities"], record["entities"]
     assert record["ratings"] == {"inverter_limit": 5000.0, "soc_max": 9.04, "export_limit": 3680, "battery_min_soc": 16.0}, record["ratings"]
     assert "Jane" not in str(report), "the system name is never reported"
     return False
@@ -6518,7 +6518,7 @@ def test_sigenergy_legacy_bindings(my_predbat):
     assert legacy["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and legacy["num_inverters"] == 2, legacy
     assert legacy["pv_today"] == ["sensor.predbat_sigenergy_{}_pv_lifetime".format(slug) for slug in slugs] + [_sig_third_party(api, sid) for sid in api.systems], legacy["pv_today"]
     assert legacy["export_limit"] == ["sensor.predbat_sigenergy_{}_export_limit".format(slug) for slug in slugs], legacy["export_limit"]
-    assert legacy["battery_size_power_source_is_dc"] == [True, True], legacy["battery_size_power_source_is_dc"]
+    assert "battery_size_power_source_is_dc" not in legacy, legacy
     assert "car_charging_energy" not in legacy, "the car stays with the integration"
     assert api.set_args == {}, "pure: nothing written"
     assert MockSigenergyAPI()._legacy_bindings() == {}, "nothing with no system"
@@ -6539,7 +6539,7 @@ def test_sigenergy_automatic_config_opts_in(my_predbat):
     """automatic_config() opts in keeping the user's export_limit and battery_min_soc, files the report, then binds only the car energy."""
     from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
 
-    assert SIGENERGY_KEEP_USER_SETTINGS == ("export_limit", "battery_min_soc", "battery_size_power_source_is_dc")
+    assert SIGENERGY_KEEP_USER_SETTINGS == ("export_limit", "battery_min_soc")
     api = _discovery_sigenergy()
     sid = next(iter(api.systems))
     api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}

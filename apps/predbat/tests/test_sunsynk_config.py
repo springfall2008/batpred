@@ -217,7 +217,7 @@ def test_automatic_config_maps_control_entities():
     if s.args_set.get("num_inverters") != 2:
         print(f"ERROR: num_inverters {s.args_set.get('num_inverters')}")
         failed = True
-    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max_fallback", "battery_rate_max", "inverter_limit", "battery_min_soc", "battery_size_power_source_is_dc"):
+    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max_fallback", "battery_rate_max", "inverter_limit", "battery_min_soc"):
         if arg not in s.args_set:
             print(f"ERROR: sensor arg {arg} not mapped")
             failed = True
@@ -263,8 +263,8 @@ def test_automatic_config_binds_bms_power_for_size_estimate():
     if s.args_set.get("battery_power") != [s._sensor_name("INV1", "battery_power")]:
         print(f"ERROR: battery_power must stay bound to the inverter's own power, got {s.args_set.get('battery_power')}")
         failed = True
-    if s.args_set.get("battery_size_power_source_is_dc") != [True]:
-        print(f"ERROR: the BMS capacity source must be marked DC-side, got {s.args_set.get('battery_size_power_source_is_dc')}")
+    if "battery_size_power_source_is_dc" in s.args_set:
+        print(f"ERROR: automatic configuration must preserve the existing DC-source default, got {s.args_set.get('battery_size_power_source_is_dc')}")
         failed = True
 
     no_link = ConfigSunsynk()
@@ -274,8 +274,8 @@ def test_automatic_config_binds_bms_power_for_size_estimate():
     if "battery_size_power" in no_link.args_set:
         print(f"ERROR: without a BMS link battery_size_power must be left to fall back to battery_power, got {no_link.args_set['battery_size_power']}")
         failed = True
-    if no_link.args_set.get("battery_size_power_source_is_dc") != [True]:
-        print(f"ERROR: the fallback battery_power capacity source must be marked DC-side, got {no_link.args_set.get('battery_size_power_source_is_dc')}")
+    if "battery_size_power_source_is_dc" in no_link.args_set:
+        print(f"ERROR: automatic configuration must not change the fallback capacity calculation, got {no_link.args_set.get('battery_size_power_source_is_dc')}")
         failed = True
     # The configuration is decided once a session, so a skipped binding must say so rather than leave the
     # estimator silently on the biased battery_power
@@ -1543,7 +1543,7 @@ def test_sunsynk_automatic_config_opts_in():
     s.device_list, s.device_values, s.device_energy, s.device_rated_power, s.device_settings = driven.device_list, driven.device_values, driven.device_energy, driven.device_rated_power, driven.device_settings
     opt_ins, refreshes = _sk_opt_in_only(s)
     assert run_async_local(s.automatic_config()) is True
-    assert opt_ins == [s._automatic_options()] == [{"skip_settings": (), "keep_user_settings": ("battery_size_power", "battery_size_power_source_is_dc")}], opt_ins
+    assert opt_ins == [s._automatic_options()] == [{"skip_settings": (), "keep_user_settings": ("battery_size_power",)}], opt_ins
     assert refreshes == [1], refreshes
     assert s.args_set == {}, s.args_set
     return False
@@ -1553,7 +1553,7 @@ def test_sunsynk_options_skip_incomplete_counters():
     """A counter not every inverter reports is skipped, so the user's own total is left alone; under ignore-PV so are pv_today and pv_power."""
     s = _sunsynk_driven_fleet((SK_A, SK_B))
     del s.device_energy[SK_B]["load_today"]
-    assert s._automatic_options() == {"skip_settings": ("load_today",), "keep_user_settings": ("battery_size_power", "battery_size_power_source_is_dc")}, s._automatic_options()
+    assert s._automatic_options() == {"skip_settings": ("load_today",), "keep_user_settings": ("battery_size_power",)}, s._automatic_options()
     s.automatic_ignore_pv = True
     assert s._automatic_options()["skip_settings"] == ("pv_today", "pv_power", "load_today"), s._automatic_options()
     return False
