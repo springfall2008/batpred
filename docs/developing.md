@@ -178,7 +178,7 @@ They are written for a Mac, with the Predbat app's configuration folder from Hom
 
 | Script | What it does |
 | --- | --- |
-| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto` and `*.so` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app |
+| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto`, `*.so` and `predbat_ui*` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app. Each file is copied to a temporary name and then renamed into place, so a restart part way through never finds a half-written file (which Predbat would treat as a broken install and replace with the release) |
 | `standalone` | Runs your code on your own computer, using the app's `apps_direct.yaml` file as its configuration |
 | `standalone_ha` | Runs your code on your own computer, using the app's own `apps.yaml` and `secrets.yaml` files |
 
@@ -491,6 +491,10 @@ If you don't see the banner, go to your fork's page, use the branch drop-down to
 Alternatively, go to the Pull requests tab of `springfall2008/batpred`, click New pull request, then "compare across forks" and choose
 your fork and your branch.
 
+By opening a pull request you agree that your contribution is made under clause 8 of the [Predbat licence](https://github.com/springfall2008/batpred/blob/main/License.md):
+the copyright in it passes to the project owner, who may include it in versions of Predbat that are licensed to others.
+Only submit work that you wrote yourself, or that you have the right to submit, and say in the PR if it includes code from another project and under which licence.
+
 The PR should describe the work you've done in a way that
 makes it easy for someone to review your work, and either
 add comments or approve it. A good description covers:
@@ -640,7 +644,7 @@ A few pointers for finding your way around the Predbat repository.
 | File | What it does |
 | --- | --- |
 | `predbat.py` | The main `PredBat` class, built from several mixin classes (`Fetch`, `Plan`, `Execute`, `Output`, `UserInterface`, etc.). The main loop (`update_pred()`) runs every 5 minutes: fetch data, run the optimisation, execute the plan, publish results |
-| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`) |
+| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`). Every `APPS_SCHEMA` entry carries the `description` the web interface's `apps.yaml` editor shows, and the `apps_schema_descriptions` test fails for a key without one |
 | `fetch.py` | Gets rates, solar forecasts, historical load and inverter state |
 | `plan.py` | The optimisation engine - searches charge/discharge window scenarios |
 | `execute.py` | Sends the resulting commands to the inverter |
@@ -704,8 +708,9 @@ source venv/bin/activate
 
 | Command | What it does |
 | --- | --- |
-| `./run_all` | Runs all the tests |
+| `./run_all` | Runs all the tests, in up to 4 worker processes at once (see [running the tests in parallel](#running-the-tests-in-parallel)) |
 | `./run_all --quick` | Skips the slow tests. This is what the GitHub checks run, so it's the one to use before a PR |
+| `./run_all --quick --jobs 1` | The same, in one process, with every test's full output on screen |
 | `./run_all --list` | Lists all the test names, and which are marked slow |
 | `./run_all --test basic_rates` | Runs one test, by its name in `--list`. Its Python function name (e.g. `test_basic_rates`) also works, as does the name with `test_` in front |
 | `./run_all --test basic_rates --test units` | Runs several named tests |
@@ -723,9 +728,48 @@ tail -3 /tmp/all_tests.txt
 grep -n "FAILED\|Traceback\|AssertionError" /tmp/all_tests.txt
 ```
 
+### Running the tests in parallel
+
+`./run_all` runs the whole suite (or `--quick`) in worker processes: as many as the machine has cores, up to 4, which
+is also what the GitHub checks run. When you pick tests with `--test` or `-k`, or run with `--shuffle`, it stays in one
+process, so you see each test's full output and a shuffled order repeats exactly. `--jobs N` sets the number of workers
+yourself (`--jobs 1` runs in one process); running `unit_test.py` directly runs in one process unless you pass `--jobs`.
+
+The tests wait in one queue, longest first, and each worker takes the next one as soon as it finishes the last, so the
+workers all finish at about the same time.
+
+- Each worker runs in a temporary directory of its own laid out like the repository. Tests write files with fixed names
+  into `coverage/` (such as `predbat_config.json`, which later tests read back), and workers sharing it would read or
+  delete each other's files.
+- Each worker gets the machine's cores divided by N as numpy's BLAS threads, so N workers don't start N times as many
+  threads as there are cores. Set `OPENBLAS_NUM_THREADS` (or `VECLIB_MAXIMUM_THREADS` on macOS) yourself to override it.
+- While it runs, only the runner's lines (each test starting, passing or failing) are shown, tagged with the worker and
+  led by the time so far and an estimate of the time left, such as
+  `0:12 ~0:31 left [2/4] **** car_cancel: PASSED in 6.10s ****`. The full output of each worker goes to a log file in the
+  temporary directory named at the start of the run.
+- The estimate starts from the run times in `apps/predbat/tests/test_timings.json` (a test not listed there counts as
+  the average), shared between the workers. As tests
+  finish it is scaled by how much faster or slower than those times they ran, so a slower machine, or one where the
+  workers compete for the cores, corrects it within the first few tests. It also adds the small cost each test has beyond
+  its own reported time (making it a fresh Predbat and fetching the next test).
+- A worker that fails a test stops there, as a serial run does, and the other workers finish the queue. At the end, the
+  failed worker's whole log is printed, its directory is kept with whatever its tests wrote (`predbat.log`,
+  `plan_orig.html` and so on), and the run ends with `**** ERROR: Some tests failed`.
+- Which tests a worker runs, and in what order, depends on how long each test takes, so it can differ between runs. A
+  failure that only happens after certain other tests is repeated by running the same tests in the same order in one
+  process: the failure output ends with the command for that, such as `./run_all --test random --test units --test car_cancel`.
+- The longest-first order comes from the run times in `apps/predbat/tests/test_timings.json`. A test not listed there
+  is handed out first, as it may be long and a long test started last would hold up the end of the run, so a new test
+  doesn't need adding. Refresh the file now and then with
+  `./run_all --quick --jobs 1 --timings-out ../apps/predbat/tests/test_timings.json` (a serial run, so the times aren't inflated by
+  the workers competing for the cores).
+- `--shuffle` with an explicit `--jobs N` hands the tests out in a random order instead. Which worker runs which test
+  still depends on timing, so such a run doesn't repeat exactly; hunt order dependencies with a serial `--shuffle` run.
+
 ### Reading the results
 
-- A successful run finishes with a line like `**** All tests passed (4 slow tests skipped, total time: 211.29s) ****`.
+- A successful run finishes with a line like `**** All tests passed (4 slow tests skipped, total time: 211.29s) ****`,
+  or with `--jobs`, `**** All tests passed in 4 workers (8 slow tests skipped, 75s) ****`.
 - A failing test that raises an exception will stop with a traceback (often an `AssertionError`, with a message saying what was expected),
   and the run does not end with the "All tests passed" line.
 - Tests can also fail by printing an `ERROR:` line and returning True but no traceback. The unit_test handler will print `**** <name>: FAILED in ...s` (or `**** ERROR: Test <name> FAILED with --test/-k`), followed by `**** ERROR: Some tests failed` at the end of the output.
@@ -735,7 +779,8 @@ grep -n "FAILED\|Traceback\|AssertionError" /tmp/all_tests.txt
   Search for `Traceback` and `AssertionError`, and check the last line instead.
 - To see which test a log line belongs to, look back for the nearest preceding line starting with `**** Running:`.
 - Predbat's own log for the run is written to `predbat.log` in the `coverage/` directory, and `./run_all` deletes the previous one first.
-  When a test fails, this file shows what Predbat was doing, in the same format as its normal log.
+  When a test fails, this file shows what Predbat was doing, in the same format as its normal log. With parallel workers,
+  each worker writes its own in its own directory, and a failed worker's is kept: its path is in the failure output.
 
 ### Adding a unit test
 
@@ -797,7 +842,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-When `switch.predbat_debug_enable` is on, Predbat writes a full state dump called `predbat_debug_*.yaml` to the `debug/` folder.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash
@@ -808,7 +853,8 @@ cd coverage
 It lists every config item that differs from its default, recalculates the plan, and writes `plan_orig.html` and
 `plan_final.json` into `coverage/`. Add `--redo` to recompute the rates, load model and Octopus slots instead of reusing the ones in the dump.
 
-Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`.
+Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`, each with `--redo`.
+A dump written since #4853 ships its PV and load step arrays empty, so `--redo` is the only way to replay it; the older cases carry them and give the same plans either way.
 The dumps are recorded data: the saved settings are loaded back in, but not the display attributes of config items (such as their icons).
 There is no need to update them when you change how entities are presented.
 
@@ -837,6 +883,26 @@ There are two modes:
 `--replay_chart <file.png>` draws the actual SoC (and the simulated SoC, when simulating) against the export targets of the live and replayed plans, and a timeline of what each plan says at every run in the web plan's terms (Chrg, HoldChrg, FrzChrg, Exp, HoldExp, FrzExp, car), with a lane for the car's planned charging.
 
 In simulated mode the replay also prints the RMS difference between its simulated SoC and the logged SoC, a single number for how faithfully it is tracking the real battery.
+
+#### What if the solar had come in differently
+
+`--replay_pv_outcome pv10|pv50|pv90` asks what the day would have cost had the solar matched one of the forecast's cases. It turns on `--replay_simulate`, then feeds the simulated battery the yaml's own PV10, PV50 or PV90 forecast in place of the PV the log recorded. Every re-plan still uses the forecasts the live system had at the time, so Predbat keeps re-planning every 5 minutes as it did live, but against solar that does not arrive as expected. `actual` keeps the logged PV, and `all` runs the four outcomes in turn and prints a table. Each outcome shows:
+
+- the grid import and export since the yaml, and what they cost at the tariff in force (not the planner's metric, which can add car and dispatch-risk terms);
+- the PV fed in;
+- the battery left at the end;
+- the cost after crediting that battery at the value the planner gives it (`metric_battery_value_scaling` times `battery_value_rate`), so outcomes that end with different SoCs can be compared.
+
+That value is what the energy would cost to replace at the cheapest coming rate, so it is only a fair credit at the end of the day. A replay stopped mid-afternoon, before an expensive evening that battery would have covered, undervalues it. An outcome that exported more earlier can then look cheaper than it really is. Replay past the evening peak, ideally to the next cheap charge, where the log reaches that far. Otherwise price the end SoC at the evening import rate yourself.
+
+```bash
+cd coverage
+./run_all --debug_file <predbat_debug.yaml> --replay_log <predbat.log> --replay_until 16:00 --replay_pv_outcome all --override pv_metric90_weight=0.5
+```
+
+Combine it with `--override` to judge a setting across days rather than on one, for example a clipping-prone system's `pv_metric90_weight` on a dull day as well as a bright one. With `all`, `--replay_json` and `--replay_chart` write one file per outcome, named with the outcome (`replay_pv10.json`). The forecasts do not follow the outcome: a PV10 run is a day when the forecast was wrong all day, the worst case, since on a real dull day the forecast would usually come down during the morning.
+
+The replay prints a note when an outcome cannot be what it says. That happens when the yaml has no forecast for the case, or when the replay runs past the forecast's end, so no PV is fed from there on. It also happens when there is no separate PV90: the forecast source has no p90, or the dump predates it. PV90 then falls back to PV50, as live does. Under a PV outcome the SoC and plans are meant to differ from the log, so the SoC RMS line is replaced by a line saying so.
 
 The replay carries on across midnight, so a yaml from late evening can be replayed through the whole of the next day. At midnight it moves everything held as minutes from midnight (rates, forecasts, plan windows) back a day, and the start-of-day re-plan happens as it does live. Rates the live system fetched after the yaml was written, such as the next day-ahead prices, are not in the yaml. The replay takes them from the log's `Replay input: rates changed` lines; a log without those lines plans on rates that run out early. `--replay_until HH:MM` stops at the first such time after the yaml.
 
@@ -915,6 +981,8 @@ For coverage analysis install the 'coverage' library with Python, or use the ver
 1. `./run_cov --quick`
 2. Open `htmlcov/index.html` in your web browser
 
+The suite runs in one process under coverage, so the terminal shows only the line each test starts and ends with. As with `./run_all`, each starts with the time so far, an estimate of the time left and `[N/M]`, which here is the test's place in the run. Everything the tests print goes to `run_cov.log`, which is where to look when one fails.
+
 ### The scripts and files in the coverage directory
 
 Everything here is run from the `coverage/` directory. Scripts that don't set up the Python environment themselves are marked with an asterisk (\*) - activate the environment first (see
@@ -926,7 +994,7 @@ Everything here is run from the `coverage/` directory. Scripts that don't set up
 | --- | --- |
 | `run_all` | Sets up the Python environment, removes any old `predbat.log` (the log file that Predbat writes as it runs), then runs `../apps/predbat/unit_test.py`, passing on any options you give it. See [running the tests](#running-the-tests) |
 | `run_pre_commit` | Sets up the environment, runs the pre-commit checks on all files, then the quick tests. `--checks-only` runs just the checks. See [running the checks locally](#running-the-checks-locally) |
-| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves |
+| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Shows each test's progress lines and writes the full output to `run_cov.log`. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
 | `run_shuffle` | Sets up the environment, then runs `../tools/shuffle_fuzz.py` with your options. See [finding test order dependencies](#finding-test-order-dependencies) |
 | `setup.csh` | Creates the virtual environment in `coverage/venv` and installs `../requirements.txt` into it. Run by the scripts above, or by hand |
 | `setup.cfg` | Settings for the coverage analysis (it leaves out the installed packages in `site-packages`) |

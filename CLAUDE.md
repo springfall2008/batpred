@@ -23,7 +23,7 @@ source setup.csh
 # Run all tests:
 ./run_all
 
-# Skip slow tests (used by CI):
+# Skip slow tests (used by CI). A whole-suite run uses up to 4 worker processes at once; --jobs 1 runs it in one:
 ./run_all --quick
 
 # Run a specific test by name (its --list name or its function name):

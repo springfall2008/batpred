@@ -66,7 +66,9 @@
 // ABI 13 (car cancel branch): both of the above, plus cancel_floor_kw, each cancellable slot's car charge rate, after cancel_penalty_rate in PkContext.
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
-#define PK_ABI_VERSION 14
+// ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
+// ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
+#define PK_ABI_VERSION 16
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -91,11 +93,17 @@
 // Parity 22 (car cancel branch): the car cancel branch's parity 21 merged with main's parity 20.
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
-#define PK_PARITY_REVISION 24
+// Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
+// Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
+// Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+// Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
+#define PK_PARITY_REVISION 28
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
 #define PK_KEEP_TARGET_MIN_RATE 1.0 // const.py KEEP_TARGET_MIN_RATE
+#define PK_BAND_HOLD_MIN_PERCENT 80 // prediction.py BAND_HOLD_MIN_PERCENT
+#define PK_BAND_HOLD_ROUND_UP_PERCENT 97 // prediction.py BAND_HOLD_ROUND_UP_PERCENT
 #define PK_EXPORT_MODE_TARGET 0 // const.py EXPORT_MODE_TARGET
 #define PK_EXPORT_MODE_FREEZE 1 // const.py EXPORT_MODE_FREEZE
 #define PK_EXPORT_MODE_IDLE 2   // const.py EXPORT_MODE_IDLE
@@ -327,7 +335,7 @@ struct PkContext {
     const uint64_t *cancel_need_mask;         // per step: the cancellable dispatches covering it (rounded out to half hours)
     const int32_t *cancel_trusted;            // per step: 1 when a dispatch that cannot be cancelled covers it
     const double *cancel_revert_rate;         // per step: the rate a cancelled dispatch reverts to, or negative when it cannot
-    double cancel_penalty_rate;               // what each cancelled kWh costs to buy back (rate_max_base times the margin)
+    double cancel_penalty_rate;               // what each cancelled kWh costs to buy back (car_cancel.py CarCancelTable.penalty_rate)
     double cancel_floor_kw[PK_CANCEL_MAX_SLOTS]; // slot j's car charge rate: a cancelled step is charged on at least this
 
     double soc_kw;
@@ -343,6 +351,7 @@ struct PkContext {
     double inverter_limit;    // per-minute rate (multiplied by step in the kernel)
     double export_limit;      // per-minute rate
     double pv_ac_limit;       // per-minute rate
+    double site_import_limit; // per-minute rate, 0 = no limit (#5490)
     double battery_rate_min;
     double battery_rate_max_charge;
     double battery_rate_max_charge_dc;
@@ -383,6 +392,7 @@ struct PkContext {
     int32_t calculate_export_on_pv;
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
+    int32_t inverter_reserve_full_only_above_80;
     int32_t num_cars;
     int32_t car_energy_reported_load;
     int32_t car_charging_from_battery;
@@ -596,6 +606,21 @@ inline double get_total_inverted(double battery_draw, double pv_dc, double pv_ac
         total_inverted += pv_ac / inverter_loss;
     }
     return total_inverted;
+}
+
+// Mirror of prediction.py site_import_charge_max(): the most the battery can charge this step while the site's grid
+// import stays within site_import_limit. site_load is the house and any car; neither is reduced (#5490). On a hybrid
+// whose house and car alone are over the limit, PV goes to the house only as far as the inverter can pass it
+inline double site_import_charge_max(double pv_now, double site_load, double site_import_limit, double inverter_loss, double inverter_loss_ac, bool inverter_hybrid, double inverter_limit)
+{
+    const double headroom = site_import_limit - site_load;
+    if (!inverter_hybrid) {
+        return std::max((headroom + pv_now * inverter_loss_ac) * inverter_loss, 0.0);
+    }
+    if (headroom >= 0) {
+        return pv_now + headroom * inverter_loss;
+    }
+    return std::max({pv_now + headroom / inverter_loss_ac, pv_now - inverter_limit * inverter_loss / inverter_loss_ac, 0.0});
 }
 
 // Mirror of utils.py get_charge_rate_curve_cached()/get_discharge_rate_curve_cached() (rate_curve_ceiling()).
@@ -1047,6 +1072,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const double inverter_limit = c->inverter_limit * step;
     const double export_limit = c->export_limit * step;
     const double pv_ac_limit = c->pv_ac_limit * step;
+    const double site_import_limit = c->site_import_limit * step;
     const double reserve = c->reserve;
     const double soc_max = c->soc_max;
     const int32_t reserve_percent = calc_percent_limit(reserve, soc_max);
@@ -1057,6 +1083,10 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const double battery_rate_max_charge = c->battery_rate_max_charge;
     const double battery_rate_max_charge_dc = c->battery_rate_max_charge_dc;
     const double battery_rate_max_discharge = c->battery_rate_max_discharge;
+    // Powerwall band hold penalty - prediction.py band_hold_loss_factor (#6423)
+    const bool band_hold_enable = c->inverter_reserve_full_only_above_80 != 0;
+    const double band_hold_round_trip = inverter_loss * inverter_loss * battery_loss * battery_loss_discharge;
+    const double band_hold_loss_factor = band_hold_round_trip > 0 ? (1.0 / band_hold_round_trip - 1.0) : 0.0;
     const double battery_rate_max_export = c->battery_rate_max_export;
     const double battery_rate_min = c->battery_rate_min;
     const double inverter_freeze_export_discharge_rate = c->inverter_freeze_export_discharge_rate;
@@ -1073,6 +1103,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         const int32_t minute = k * step;
         const int32_t minute_absolute = minute + c->minutes_now;
         double reserve_expected = reserve;
+        bool band_hold = false;
         bool force_charging = false;
 
         // Rates - prediction.py:577-580
@@ -1149,6 +1180,10 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
             if (c->set_reserve_enable && (soc >= charge_limit_n)) {
                 reserve_expected = std::max(charge_limit_n, reserve);
+                if (band_hold_enable) {
+                    const int32_t hold_percent = calc_percent_limit(reserve_expected, soc_max);
+                    band_hold = hold_percent > PK_BAND_HOLD_MIN_PERCENT && hold_percent < PK_BAND_HOLD_ROUND_UP_PERCENT;
+                }
             }
         }
 
@@ -1475,6 +1510,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             charge_rate_now = battery_rate_max_charge_combined;
             charge_rate_now_curve = rate_curve_pct(soc_percent_round1, battery_rate_max_charge_combined, battery_rate_max_charge_combined, charge_row, battery_rate_min) * battery_rate_max_scaling;
             charge_rate_now_curve_step = charge_rate_now_curve * step;
+            if (site_import_limit > 0) {
+                // Site import limit: the battery charges with whatever import is left after the house and car (#5490)
+                charge_rate_now_curve_step = std::min(charge_rate_now_curve_step, site_import_charge_max(pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_ac, inverter_hybrid, inverter_limit));
+                charge_rate_now_curve = charge_rate_now_curve_step / step;
+            }
 
             battery_draw = -std::max({std::min(charge_rate_now_curve_step, std::max(charge_limit_n - soc, pv_now)), 0.0, -battery_to_max});
             force_charging = true;
@@ -1517,6 +1557,13 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
             if (diff > 0) {
                 battery_draw = std::min({diff, discharge_rate_now_curve_step, inverter_limit, battery_to_min});
+                if (band_hold) {
+                    // What the hold kept the battery from supplying, at the battery's full rate - prediction.py held_back
+                    const double held_back = std::min({diff, battery_rate_max_discharge * step, inverter_limit}) - battery_draw;
+                    if (held_back > 0) {
+                        metric_keep += held_back * inverter_loss * band_hold_loss_factor * import_rate;
+                    }
+                }
             } else {
                 // Freeze Export disables charging, so the battery holds rather than absorbing the
                 // surplus - the #4207 recapture below is the only way it charges, and only for the
