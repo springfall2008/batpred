@@ -51,6 +51,12 @@ OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+
 HISTORY_ALIAS_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*=\s*self\.(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha)\s*$", re.M)
 # history_minute_data(".name", days) adds self.prefix itself, so its argument is only the suffix
 HISTORY_SUFFIX_RE = re.compile(r'history_minute_data\(\s*"\.([a-z0-9_]+)"')
+# An own entity assigned to a local name first (entity_id = self.prefix + ".name") and then passed to a
+# history reader a few lines further on, which is how load_energy_h0 (load history fill) and carbon_now
+# (carbon history, read through minute_data_import_export) are read
+OWN_ASSIGN_RE = re.compile(r'\b([a-z_][a-z0-9_]*)\s*=\s*self\.prefix\s*\+\s*"\.([a-z0-9_]+)"\s*$', re.M)
+HISTORY_READERS = r"(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha|minute_data_import_export)"
+ASSIGN_LOOKAHEAD_LINES = 15
 
 
 def _load_recorder_example():
@@ -82,6 +88,11 @@ def _entities_read_from_history():
                 entities.add("sensor.{}_{}".format(PREFIX, match))
         for match in HISTORY_SUFFIX_RE.findall(source):
             entities.add("{}.{}".format(PREFIX, match))
+        for match in OWN_ASSIGN_RE.finditer(source):
+            variable, suffix = match.group(1), match.group(2)
+            following = "\n".join(source[match.end() :].split("\n")[1 : ASSIGN_LOOKAHEAD_LINES + 1])
+            if re.search(r"{}\([^)]*\b{}\b".format(HISTORY_READERS, re.escape(variable)), following):
+                entities.add("{}.{}".format(PREFIX, suffix))
     return entities
 
 

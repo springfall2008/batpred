@@ -313,6 +313,7 @@ recorder:
     entities:
       # The history of these entities is used by Predbat & Predheat
       - predbat.car_charging_power
+      - predbat.carbon_now
       - predbat.carbon_today
       - predbat.cost_today
       - predbat.cost_today_car
@@ -324,6 +325,7 @@ recorder:
       - predbat.load_energy_actual
       - predbat.load_energy_predicted
       - predbat.load_energy_adjusted
+      - predbat.load_energy_h0
       - predbat.load_inday_adjustment
       - predbat.ppkwh_today
       - predbat.ppkwh_hour
