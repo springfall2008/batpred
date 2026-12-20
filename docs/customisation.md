@@ -47,6 +47,8 @@ This is useful if you want to override what Predbat is planning to do (e.g. your
 
 In **Monitor** mode Predbat will not control or Plan any charging or discharging, inverter balancing will take place if enabled,
 and the plan will show just what is expected based on the current inverter configuration alone.
+When balancing holds an inverter's charge or discharge rate at zero in Monitor mode, Predbat does not set the rate back when the hold ends, because in this mode it has no rate of its own to restore, so the rate stays at zero until something else changes it.
+If something else controls your inverters, such as your own automations, turn on **switch.predbat_set_read_only** instead, which stops balancing as well.
 
 ### Predbat Control SoC only mode
 
@@ -140,7 +142,7 @@ _TIP:_ Make sure you set the losses correctly, they are decimal percentages, so 
 **switch.predbat_inverter_hybrid** Set to On (the default) if you have a hybrid inverter so no inverter losses will be applied for DC charging from Solar generation.
 You should set it to Off if you have an AC-coupled battery and inverter losses will be applied when the battery is charging from solar.
 With an inverter component's automatic configuration on (for example `ge_cloud_automatic`, `givtcp_automatic`, `solis_automatic` or `alphaess_automatic`), Predbat's discovery may set this switch for you from what the inverter reports - see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting).
-With an automatic inverter component - which includes GivTCP REST, on by default - discovery sets the switch and a value set by hand is put back on the next changed report and after every restart; set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
+With an automatic inverter component - which includes GivTCP REST, on by default - discovery sets the switch and a value set by hand is put back on the next changed report and after every restart; set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch yourself.
 NB: This switch only applies when Predbat is modelling solar charging.
 All grid charging (regardless of inverter type) has to undergo an AC to DC conversion so the inverter_loss % will be included in Predbat's model when charging from the grid.
 
@@ -185,7 +187,7 @@ The export rate used here is your tariff's own rate looking forward from the end
 A saving session paying well above your tariff does not count towards it - a one-off event says nothing about whether your surplus can be sold in general,
 and letting it count would switch the discount off for a whole plan on a system that in fact cannot export at all.
 
-**input_number.metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
+**input_number.predbat_metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
 Effectively saying to Predbat to account for imports at a higher price than reality in the calculation and thus selecting plans with less import.
 If you want to be as self-sufficient as possible then set this to the difference between your lowest import rate and the highest export rate to take exports that require additional import appear unprofitable.
 This setting will not impact the real calculated costs and is only used for plan selection. Values of 5-10p may be worth trying if you prefer to avoid importing even if it saves you money.
@@ -228,11 +230,11 @@ This is used only for the plan; it is never added as a car charging slot, so it 
 **input_number.predbat_battery_rate_max_scaling** is a percentage factor to adjust your maximum charge rate from that reported by the inverter.
 For example, a value of 0.95 would be 95% and indicate charging at 5% slower than reported.
 For GivEnergy inverters the charge rate reports the max AC rate and thus needs to be reduced by inverter losses.
-The [charge rate grid](apps-yaml.md#battery-rate-grids) divides this scaling out of what it learns, so changing it does not invalidate the learned grid.
+The [charge rate grid](apps-yaml-advanced.md#battery-rate-grids) divides this scaling out of what it learns, so changing it does not invalidate the learned grid.
 The default is 1.0, i.e. no scaling.
 
 **input_number.predbat_battery_rate_max_scaling_discharge** is a percentage factor to adjust your maximum discharge rate from that reported by the inverter.
-The [discharge rate grid](apps-yaml.md#battery-rate-grids) divides this scaling out of what it learns.
+The [discharge rate grid](apps-yaml-advanced.md#battery-rate-grids) divides this scaling out of what it learns.
 The default is 1.05, i.e. battery discharges at 5% more power than the inverter reports.
 
 **input_number.predbat_charge_scaling10** (_expert mode_) is a percentage factor applied to the battery charge rate specifically for the pessimistic (PV10%) scenario.
@@ -278,7 +280,7 @@ The default is 1.2, i.e. 20% extra load in free electricity sessions.
 
 ## Solar PV adjustment options
 
-See also [PV configuration options in apps.yaml](apps-yaml.md#solcast-solar-forecast) including an explanation of PV10, PV50 and PV90 terminology.
+See also [PV configuration options in apps.yaml](apps-yaml-forecasts.md#solcast-solar-forecast) including an explanation of PV10, PV50 and PV90 terminology.
 
 **input_number.predbat_pv_scaling** is a percentage scaling factor applied to PV data, decrease this if you want to be more pessimistic on PV production vs Solcast.<BR>
 Use 1.0 to accurately apply the Solcast forecast generation data. A value of 0.9, for instance, would reduce 10% from the Solcast generation forecast.
@@ -320,7 +322,7 @@ Predbat keeps up to 28 days of evidence - each half hour's forecast and actual g
 a day factor (how much of the forecast your system really produces) and a half-hour shape (for example morning shading). Recent days count for more: a day's weight halves every 3.5 days.
 Each factor only moves as far as the evidence supports. When your actual generation scatters either side of the forecast with no consistent direction, as it does when your forecast provider already calibrates for your site,
 the factor stays close to 1 and the forecast is left almost alone. A consistent difference, such as shading, a misconfigured array or inverter losses, is corrected.
-A few dull days in a row therefore no longer pull down the forecast for the next sunny day. The settings are described under PV calibration in [apps.yaml](apps-yaml.md#pv-calibration), and the **PVCalibration** chart in the web interface shows the evidence against the calibration.<BR>
+A few dull days in a row therefore no longer pull down the forecast for the next sunny day. The settings are described under PV calibration in [apps.yaml](apps-yaml-forecasts.md#pv-calibration), and the **PVCalibration** chart in the web interface shows the evidence against the calibration.<BR>
 The comparison is made against the forecast your solar provider gave, recorded in `sensor.predbat_pv_forecast_h0_uncalibrated`, rather than against Predbat's own calibrated figure,
 so the scaling factor settles on the measured ratio of actual to forecast generation.<BR>
 Where that sensor's history does not reach back far enough, for example just after upgrading, the older days are read from `sensor.predbat_pv_forecast_h0` instead.<BR>
@@ -440,7 +442,7 @@ If you set this to a non-zero value you will need to use the low rate threshold 
 **input_number.predbat_best_soc_max** (_expert mode_) sets the maximum charge level (in kWh) for charging during each slot.
 A value of 0kWh (the default) disables this feature. Be careful setting this feature on as it will constrain charging in the Predbat plan and may result in charging or grid usage in expensive rate periods.
 
-**input_number.combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
+**input_number.predbat_combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
 The default is 0p which disables this feature and all rate changes result in a new slot.
 The exception is a manual override slot (for example a manual charge or export): it is always kept as one whole slot, even when the rate changes inside it, and is planned at the slot's average rate.
 
@@ -549,7 +551,7 @@ Set the list of [devices to notify](apps-yaml.md#notify_devices) in `apps.yaml`.
 
 | Switch | Default | Controls |
 | ------- | ------- | -------- |
-| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Idle, Charging, Exporting) |
+| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Demand, Charging, Exporting) |
 | **switch.predbat_set_inverter_notify** | Off | Notifications when inverter settings are changed (e.g. charge/discharge rates, reserve levels, time windows) |
 | **switch.predbat_set_event_notify** | On | Notifications for energy market events (e.g. Octopus Saving Sessions joined, Axle VPP events scheduled) |
 | **switch.predbat_set_system_notify** | On | Notifications for system events (e.g. auto-restart service, software updates, settings save/restore) |
@@ -558,7 +560,7 @@ Set the list of [devices to notify](apps-yaml.md#notify_devices) in `apps.yaml`.
 
 **switch.predbat_set_charge_low_power** Enables low-power charging mode where the max charge rate will be automatically determined by Predbat to be the
 lowest possible rate to meet the charge target. This is only really effective for charge windows longer than a single slot.
-If this setting is turned on, it is strongly recommended that you create a [charge rate grid](apps-yaml.md#battery-rate-grids) (learned automatically, or set a battery_charge_power_curve in apps.yaml)
+If this setting is turned on, it is strongly recommended that you create a [charge rate grid](apps-yaml-advanced.md#battery-rate-grids) (learned automatically, or set a battery_charge_power_curve in apps.yaml)
 as otherwise the low power charge may not reach the charge target in time.
 The minimum requested charge rate used in this mode is 400 watts (subject to inverter/battery minimum rate limits).
 This setting is off by default.
@@ -573,7 +575,7 @@ The YouTube video [low power charging and charging curve](https://youtu.be/L2vY_
 explains how the low-power charging works and shows how Predbat automatically creates it.
 
 **input_number.predbat_charge_low_power_margin** (requires **switch.predbat_set_charge_low_power** to be turned On) Controls how many minutes before the completion time to target finishing charging,
-this defaults to 10 but can be changed between 0 and 30.
+this defaults to 10 but can be changed between 0 and 60.
 
 **input_number.predbat_low_power_pv_threshold_w** (requires **switch.predbat_set_charge_low_power** to be turned On) The average forecast solar power, in Watts,
 above which a charge window (or the daylight portion of one split at dawn) is considered bright enough to abandon low-power charging for. This is an absolute
@@ -625,11 +627,11 @@ With no `battery_min_soc` set and no minimum on the reserve register, the `min` 
 Note that the **input_number.predbat_set_reserve_min**'s are used by Predbat to stop the battery SoC dropping below the specified level but are not used in planning battery charging.
 i.e. if you change a reserve min to a level higher than the current battery SoC then Predbat will not plan charging activity to increase the SoC to that level; you should set [manual charges](#manual-control) to increase the SoC level.
 
-**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default) the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
+**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default), and **switch.predbat_inverter_hybrid** is Off, the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
 this can be used to workaround some firmware issues where the SoC target is used for solar charging as well as grid charging.
 When disabled the SoC target % will not be changed after a charge slot.
 
-**input_number.inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
+**input_number.predbat_inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
 Useful to workaround bad installs that trip the fuse/breaker when operating at full power.
 A value of 0 applies no limit.
 
@@ -699,7 +701,7 @@ When the Freeze Export override is active, [Predbat status](what-does-predbat-do
 
 By default Predbat tries to model passing clouds by modulating the PV forecast data on a 5-minute interval up and down while retaining the same predicted total over each half-hour.
 
-Each scenario is modulated toward the next forecast percentile above it: the PV10% scenario reaches up toward PV50%, PV50% reaches up toward PV90%, and PV90% - having no percentile above it - reaches toward a continuation of its own band, capped at your DC array size (see **pv_array_kwp** in [apps.yaml settings](apps-yaml.md)) plus 20% for cloud-edge enhancement.
+Each scenario is modulated toward the next forecast percentile above it: the PV10% scenario reaches up toward PV50%, PV50% reaches up toward PV90%, and PV90% - having no percentile above it - reaches toward a continuation of its own band, capped at your DC array size (see [**pv_array_kwp**](apps-yaml-forecasts.md#pv_array_kwp)) plus 20% for cloud-edge enhancement.
 
 How many of each half-hour's six 5-minute steps are raised rather than lowered follows the shape of your own forecast band. Solcast's downside is typically about twice its upside, giving four steps raised and two lowered, which lets the peaks reach PV90% while the troughs still fall far enough to matter. The PV10% scenario takes the opposite pattern, so it dips exactly where PV50% peaks and both directions are covered within the same 5 minutes.
 
@@ -712,7 +714,7 @@ On a system whose solar can exceed its inverter or export limit, the raised step
 By default Predbat tries to model changes in your household load by modulating the historical data on a 5-minute interval up and down while retaining the same predicted total.
 The amount of modulation depends on the standard deviation of your load predictions over the coming period (currently 4 hours).
 
-You can disable this feature (_expert mode only_) using **switch.metric_load_divergence_enable**.
+You can disable this feature (_expert mode only_) using **switch.predbat_metric_load_divergence_enable**.
 
 ## Systems that clip
 
@@ -733,17 +735,17 @@ Predbat works out clipping from your limits and the solar forecast:
 
 - On a **hybrid** inverter, solar beyond `inverter_limit` can still charge the battery on the DC side. In normal running, solar is lost only when the battery is full, or already charging at its
   maximum rate, while the inverter's AC output is at its limit. Solar beyond the export limit and the house load is lost in the same way. During Freeze Export most inverters stop charging
-  the battery, so solar beyond the export or inverter limit is lost even with room in the battery (see [inverter_can_charge_during_export](apps-yaml.md#inverter_can_charge_during_export)).
+  the battery, so solar beyond the export or inverter limit is lost even with room in the battery (see [inverter_can_charge_during_export](apps-yaml-inverter.md#inverter_can_charge_during_export)).
 - On an **AC-coupled** system, room in the battery only helps with solar beyond the export limit and the house load, and only as fast as the battery inverter can charge.
 
 Check the inputs first, as most surprises come from them:
 
-- `inverter_limit` and `export_limit` must be known to Predbat: set them in [apps.yaml](apps-yaml.md#inverter_limit) unless your integration supplies them.
+- `inverter_limit` and `export_limit` must be known to Predbat: set them in [apps.yaml](apps-yaml-inverter.md#inverter_limit) unless your integration supplies them.
 - Predbat can only see clipping in a forecast that is not already clipped at the inverter rating, so give it the unclipped Solcast forecast (see [Solar Forecast Install](install.md#solar-forecast-install)).
 - If your export limit curtails your solar, turn PV calibration off (see **switch.predbat_metric_pv_calibration_enable** in [Solar PV adjustment options](#solar-pv-adjustment-options)).
   Otherwise the curtailed generation lowers the forecast, and the plan stops expecting the clipping.
 - The PV90% scenario's raised steps (below) are capped at your DC array size plus 20%. Predbat cannot detect the array size from Solcast, or from any forecast read from Home Assistant sensors,
-  so in those cases set **pv_array_kwp** in [apps.yaml](apps-yaml.md#pv_array_kwp) to the DC array size, not the inverter rating. Without it the PV90% scenario can overstate clipping.
+  so in those cases set **pv_array_kwp** in [apps.yaml](apps-yaml-forecasts.md#pv_array_kwp) to the DC array size, not the inverter rating. Without it the PV90% scenario can overstate clipping.
 
 The forecast arrives as half-hour (or hourly) averages, which smooth out the short peaks.
 The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-minute step while keeping the half-hour total, so its raised steps go over the limit and the plan expects some clipping on
@@ -1028,7 +1030,7 @@ The SoC target percentage will be that configured in **input_number.predbat_manu
 For example, if you want the battery to be at 100% by 05:30, select that time slot. Predbat will plan charging so the battery reaches the target SoC by that time.
 
 The target is weighed as a cost rather than enforced as a hard limit: for a 30-minute slot, missing it costs about five times what importing the shortfall would cost at that slot's import rate.
-That rate is taken as at least 1 (1p or 1c - your currency's 1/100 unit) per kWh, so a target that falls in a free or negative-price slot still counts; the same applies to a [weather alert](apps-yaml.md#weather-alert-system) SoC target.
+That rate is taken as at least 1 (1p or 1c - your currency's 1/100 unit) per kWh, so a target that falls in a free or negative-price slot still counts; the same applies to a [weather alert](apps-yaml-advanced.md#weather-alert-system) SoC target.
 A high **metric_battery_cycle**, or a shortfall that could only be charged in dearer slots before a very cheap target slot, can still outweigh it - if your plan misses a target, add a [manual charge](#manual-control) slot before the target time.
 
 Note that the manual SoC target is a _minimum_ SoC level for that time slot.
@@ -1036,7 +1038,7 @@ If based upon your predicted load, solar generation and energy costs Predbat det
 
 If this selector is used in an automation you can set the time and SoC together by making a selection in the format HH:MM=percentage e.g. 05:30=100
 
-The manual SoC target works in conjunction with the [weather alert system](apps-yaml.md#weather-alert-system) - if both are active at the same time, the higher SoC target will be used.
+The manual SoC target works in conjunction with the [weather alert system](apps-yaml-advanced.md#weather-alert-system) - if both are active at the same time, the higher SoC target will be used.
 
 The **select.predbat_manual_soc_max** selector is the opposite of **select.predbat_manual_soc**: it sets a _maximum_ SoC ceiling for a specific time instead of a minimum floor.
 This is useful for a periodic calibration discharge - some batteries benefit from occasionally being run down close to empty just before a known cheap import slot (e.g. an Octopus Intelligent Go midnight slot), so the BMS can re-anchor its SoC estimate, and then Predbat can immediately recharge cheaply. See issue [#1578](https://github.com/springfall2008/batpred/issues/1578) for the discussion that led to this.

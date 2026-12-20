@@ -2516,6 +2516,11 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_switch_event_time_of_use())
         failed |= asyncio.run(test_switch_event_allow_export())
         failed |= asyncio.run(test_switch_event_unknown_service())
+        failed |= asyncio.run(test_switch_event_foreign_entity())
+        failed |= asyncio.run(test_switch_event_unknown_inverter())
+        failed |= asyncio.run(test_switch_event_slot_guards())
+        failed |= asyncio.run(test_switch_event_mode_switch_services())
+        failed |= asyncio.run(test_switch_event_write_failure_contained())
         failed |= asyncio.run(test_number_event_charge_soc())
         failed |= asyncio.run(test_number_event_charge_power())
         failed |= asyncio.run(test_number_event_discharge_soc())
@@ -6778,6 +6783,181 @@ async def test_switch_event_unknown_service():
     assert api.charge_discharge_time_windows[inverter_sn][1]["charge_enable"] == 0, "Value should not change for unknown service"
 
     print("PASSED: Unknown service handled correctly")
+    return False
+
+
+async def test_switch_event_foreign_entity():
+    """Test switch_event silently ignores entities that are not Solis switch controls"""
+    print("\n=== Test: switch_event foreign entity ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "123456"
+    api.inverter_sn = [inverter_sn]
+
+    # An entity from another integration carries none of the switch.{prefix}_solis_ prefix
+    await api.switch_event_handler("switch.not_solis_123456_battery_reserve", "turn_on")
+    # A Solis entity with no field suffix is dropped by the len(parts) < 2 guard
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}", "turn_on")
+
+    # Both guards return before any inverter work, and neither logs
+    assert api.read_and_write_cid_calls == [], "Foreign or no-suffix entities must not trigger inverter writes"
+    assert api.log_messages == [], "Foreign or no-suffix entities are ignored silently"
+
+    print("PASSED: Foreign and no-suffix switch entities ignored")
+    return False
+
+
+async def test_switch_event_unknown_inverter():
+    """Test switch_event warns and drops events for an inverter it does not know"""
+    print("\n=== Test: switch_event unknown inverter ===")
+
+    api = MockSolisAPI()
+    api.inverter_sn = ["123456"]
+
+    # Call switch_event with an unknown inverter
+    entity_id = "switch.predbat_solis_888888_battery_reserve"  # 888888 is unknown
+    await api.switch_event_handler(entity_id, "turn_on")
+
+    # Verify warning was logged
+    warn_log = any("Unknown inverter" in msg and "888888" in msg for msg in api.log_messages)
+    assert warn_log, "Should log warning for unknown inverter"
+    assert api.read_and_write_cid_calls == [], "Unknown inverter must not trigger inverter writes"
+
+    print("PASSED: Unknown inverter switch event dropped with a warning")
+    return False
+
+
+async def test_switch_event_slot_guards():
+    """Test switch_event rejects malformed, out-of-range and wrongly-serviced slot entities"""
+    print("\n=== Test: switch_event slot guards ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "123456"
+    api.inverter_sn = [inverter_sn]
+
+    # A charge slot entity with no slot number fails int() and is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_charge_slot_enable", "turn_on")
+    assert any("Cannot parse slot number from charge_slot_enable" in msg for msg in api.log_messages), "Should warn about the unparseable charge slot"
+
+    # A charge slot number above the six available slots is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_charge_slot7_enable", "turn_on")
+    assert any("Slot number 7 out of range in charge_slot7_enable" in msg for msg in api.log_messages), "Should warn about the out-of-range charge slot"
+
+    # The discharge twins of both guards
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot_enable", "turn_on")
+    assert any("Cannot parse slot number from discharge_slot_enable" in msg for msg in api.log_messages), "Should warn about the unparseable discharge slot"
+
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot7_enable", "turn_on")
+    assert any("Slot number out of range in switch_event" in msg for msg in api.log_messages), "Should warn about the out-of-range discharge slot"
+
+    # A well-formed slot entity with an unrecognised service is dropped with a warning
+    await api.switch_event_handler(f"switch.predbat_solis_{inverter_sn}_discharge_slot1_enable", "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+
+    # None of the guards touched the schedule or the register cache
+    assert api.charge_discharge_time_windows == {}, "Slot guards must not change the schedule"
+    assert api.cached_values == {}, "Slot guards must not change the register cache"
+    assert api.read_and_write_cid_calls == [], "Slot guards must not trigger inverter writes"
+
+    print("PASSED: Slot guard paths rejected malformed entities")
+    return False
+
+
+async def test_switch_event_mode_switch_services():
+    """Test the turn_off/toggle and unknown-service arms of the four mode-field switches, driven from an empty cache"""
+    print("\n=== Test: switch_event mode switch services ===")
+
+    api = MockSolisAPI()
+    # One inverter per field: each field's first event must find its cache entry absent, which is what
+    # exercises the per-branch cached_values[inverter_sn] = {} guard
+    battery_sn = "246801"
+    grid_sn = "246802"
+    tou_sn = "246803"
+    export_sn = "246804"
+    api.inverter_sn = [battery_sn, grid_sn, tou_sn, export_sn]
+
+    # The empty-cache default mode is 1 << SOLIS_BIT_SELF_USE: bit 0 only
+    default_mode = 1 << SOLIS_BIT_SELF_USE
+
+    # battery_reserve: turn_on sets bit 4 from the default, an unknown service is refused without a write
+    entity_id = f"switch.predbat_solis_{battery_sn}_battery_reserve"
+    await api.switch_event_handler(entity_id, "turn_on")
+    assert len(api.read_and_write_cid_calls) == 1, "battery_reserve turn_on should write once"
+    call = api.read_and_write_cid_calls[0]
+    expected = default_mode | (1 << SOLIS_BIT_BACKUP_MODE)  # 1 | 16 = 17
+    assert call["cid"] == SOLIS_CID_STORAGE_MODE, f"Expected CID {SOLIS_CID_STORAGE_MODE}, got {call['cid']}"
+    assert call["value"] == str(expected), f"Expected value {expected}, got {call['value']}"
+    # One api instance serves all four arms below: clear the log before each unknown-service call so
+    # each any() check pins only that arm's warning
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 1, "Unknown service must not write"
+
+    # allow_grid_charging: turn_on sets bit 5, turn_off clears it, toggle flips it, unknown service refused
+    entity_id = f"switch.predbat_solis_{grid_sn}_allow_grid_charging"
+    await api.switch_event_handler(entity_id, "turn_on")
+    mode_on = default_mode | (1 << SOLIS_BIT_GRID_CHARGING)  # 1 | 32 = 33
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_on), f"Expected value {mode_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "turn_off")
+    mode_off = mode_on & ~(1 << SOLIS_BIT_GRID_CHARGING)  # 33 & ~32 = 1
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_off), f"Expected value {mode_off}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "toggle")
+    assert api.read_and_write_cid_calls[-1]["value"] == str(mode_on), f"Toggle from {mode_off} should give {mode_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 4, "Unknown service must not write"
+
+    # time_of_use: the same three services against bit 1
+    entity_id = f"switch.predbat_solis_{tou_sn}_time_of_use"
+    await api.switch_event_handler(entity_id, "turn_on")
+    tou_on = default_mode | (1 << SOLIS_BIT_TOU_MODE)  # 1 | 2 = 3
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_on), f"Expected value {tou_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "turn_off")
+    tou_off = tou_on & ~(1 << SOLIS_BIT_TOU_MODE)  # 3 & ~2 = 1
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_off), f"Expected value {tou_off}, got {api.read_and_write_cid_calls[-1]['value']}"
+    await api.switch_event_handler(entity_id, "toggle")
+    assert api.read_and_write_cid_calls[-1]["value"] == str(tou_on), f"Toggle from {tou_off} should give {tou_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert len(api.read_and_write_cid_calls) == 7, "Unknown service must not write"
+
+    # allow_export: the unknown-service arm; the empty-cache guard still creates the cache entry
+    entity_id = f"switch.predbat_solis_{export_sn}_allow_export"
+    api.log_messages.clear()
+    await api.switch_event_handler(entity_id, "unknown_service")
+    assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
+    assert api.cached_values.get(export_sn) == {}, "The unknown-service call should still have created the cache entry"
+    assert all(call["cid"] != SOLIS_CID_ALLOW_EXPORT for call in api.read_and_write_cid_calls), "Unknown service must not write"
+
+    print("PASSED: Mode switch turn_off/toggle and unknown-service arms handled correctly")
+    return False
+
+
+async def test_switch_event_write_failure_contained():
+    """Test switch_event contains a failing inverter write and logs it instead of raising"""
+    print("\n=== Test: switch_event write failure contained ===")
+
+    api = MockSolisAPI()
+    inverter_sn = "345678"
+    api.inverter_sn = [inverter_sn]
+
+    async def failing_write(sn, cid, value, field_description=None):
+        raise RuntimeError("inverter refused the write")
+
+    api.read_and_write_cid = failing_write
+
+    entity_id = f"switch.predbat_solis_{inverter_sn}_battery_reserve"
+    await api.switch_event_handler(entity_id, "turn_on")  # Must not raise: the handler contains the failure
+
+    # Verify the failure was logged and the cache left untouched
+    error_log = any("Error: Solis API switch_event failed" in msg and entity_id in msg for msg in api.log_messages)
+    assert error_log, "Should log the contained write failure"
+    assert SOLIS_CID_STORAGE_MODE not in api.cached_values.get(inverter_sn, {}), "A failed write must not update the cache"
+
+    print("PASSED: Write failure contained and logged")
     return False
 
 
