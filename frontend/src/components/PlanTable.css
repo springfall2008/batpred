@@ -54,31 +54,6 @@
   line-height: 1.4;
 }
 
-.plan-colour-style {
-  display: inline-flex;
-  flex: 0 0 auto;
-  padding: 0.12rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-}
-
-.plan-colour-style button {
-  padding: 0.25rem 0.45rem;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.plan-colour-style button.is-active {
-  background: var(--color-current);
-  color: white;
-}
-
 .plan-table thead th {
   position: sticky;
   top: 0;
@@ -246,8 +221,7 @@
 .plan-action,
 .plan-rate-button,
 .plan-load-button,
-.plan-target-button,
-.plan-colour-style button {
+.plan-target-button {
   min-height: 32px;
   min-width: 32px;
 }
@@ -256,8 +230,7 @@
   .plan-action,
   .plan-rate-button,
   .plan-load-button,
-  .plan-target-button,
-  .plan-colour-style button {
+  .plan-target-button {
     min-height: 44px;
     min-width: 44px;
   }

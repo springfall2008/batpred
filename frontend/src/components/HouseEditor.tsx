@@ -87,7 +87,7 @@ export default function HouseEditor() {
   const preview = custom ? `${houseImageUrl(variant)}?v=${imageVersion}` : SCENE_IMAGES[variant]
   const group = GROUPS[groupIndex]
 
-  return <section id="house-images" className="theme-section house-editor"><h2>Custom house images</h2>
+  return <div id="house-images" className="house-editor"><h3>Custom house images</h3>
     <p>Upload PNG or WebP images (up to 10 MB each). A 5:4 aspect ratio is recommended. All custom images share these line positions, so keep the features in the same relative places.</p>
     {error && <p role="alert" className="theme-message">{error}</p>}
     {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
@@ -112,5 +112,5 @@ export default function HouseEditor() {
         <button type="button" disabled={busy} onClick={() => { if (window.confirm('Remove all custom house images and reset their line positions?')) void request('../api/house', { method: 'DELETE' }, true) }}>Reset all customisations</button>
       </div>
     </>}
-  </section>
+  </div>
 }

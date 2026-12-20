@@ -1474,7 +1474,8 @@ export default function PlanTable({
     constrainActionTooltip(control.querySelector<HTMLSpanElement>('.plan-action-tooltip'))
   }
 
-  const [colourStyle, setColourStyle] = useState<'dots' | 'cells'>(() => {
+  // Set on the Theme & UI page (Plan section)
+  const [colourStyle] = useState<'dots' | 'cells'>(() => {
     try {
       return localStorage.getItem('predbat-plan-colour-style') === 'cells' ? 'cells' : 'dots'
     } catch {
@@ -1483,14 +1484,6 @@ export default function PlanTable({
   })
 
   const colourCells = colourStyle === 'cells'
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('predbat-plan-colour-style', colourStyle)
-    } catch {
-      // Browsers may disable storage; the in-memory preference still works.
-    }
-  }, [colourStyle])
 
   useEffect(() => {
     function closeMenu() {
@@ -1574,11 +1567,6 @@ export default function PlanTable({
           <h2>Detailed Plan</h2>
 
           <p>Forecast actions and energy use for each plan slot.</p>
-        </div>
-
-        <div className="plan-colour-style" role="group" aria-label="Plan colour display">
-          <button type="button" className={colourStyle === 'dots' ? 'is-active' : ''} aria-pressed={colourStyle === 'dots'} onClick={() => setColourStyle('dots')}>Dots</button>
-          <button type="button" className={colourStyle === 'cells' ? 'is-active' : ''} aria-pressed={colourStyle === 'cells'} onClick={() => setColourStyle('cells')}>Cells</button>
         </div>
       </header>
 

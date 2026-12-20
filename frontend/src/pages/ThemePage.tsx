@@ -3,8 +3,8 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowTrendUp, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBolt, faHouse, faMoon, faSolarPanel, faSun } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
-import HouseEditor from '../components/HouseEditor'
 import OverviewOptions from '../components/OverviewOptions'
+import { AppearanceOptions, PlanOptions, type Appearance } from '../components/DisplayOptions'
 import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../hooks/useThemeSettings'
 import './ThemePage.css'
 
@@ -18,6 +18,7 @@ type Props = {
   save: (overwrite?: boolean) => Promise<void>
   reload: () => Promise<void>
   cancel: () => void
+  appearance?: Appearance
 }
 
 const PRESETS = [
@@ -41,7 +42,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, appearance }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -80,6 +81,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
 
   return <section className="theme-page">
     <header><h1>Theme &amp; UI</h1><p>Choose a look for your dashboard and set your battery colour ranges. Changes preview here until saved.</p></header>
+    {appearance && <AppearanceOptions {...appearance} />}
     {error && <p className="theme-message" role="alert">{error}</p>}
     {!saved ? error ? <button type="button" onClick={() => void reload()}>Retry</button> : <p>Loading theme settings…</p> : <>
       <div className="theme-actions"><span role="status">{dirty ? 'Unsaved changes' : 'All changes saved'}</span><button type="button" onClick={cancel} disabled={!dirty || saving}>Cancel</button><button type="button" onClick={() => void submit()} disabled={!dirty || !valid || saving || conflict}>Save</button></div>
@@ -124,7 +126,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
+    <PlanOptions />
     <OverviewOptions />
-    <HouseEditor />
   </section>
 }

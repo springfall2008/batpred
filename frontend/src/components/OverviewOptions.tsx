@@ -1,3 +1,4 @@
+import HouseEditor from './HouseEditor'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 
 function OptionSwitch({ label, description, checked, disabled = false, onChange }: { label: string; description: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
@@ -21,6 +22,7 @@ export default function OverviewOptions() {
       <div className="theme-switch-nested">
         <OptionSwitch label="Daily forecast" description="Show the next four days under the hourly forecast." checked={dailyForecast.enabled} disabled={!detailedWeather.enabled} onChange={dailyForecast.set} />
       </div>
+      <HouseEditor />
     </section>
   )
 }
