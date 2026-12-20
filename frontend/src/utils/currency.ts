@@ -23,8 +23,8 @@ export function resolveCurrencySymbols(symbols: CurrencySymbols): ResolvedCurren
 export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
   if (code) {
     try {
-      // signDisplay 'negative' keeps a value that rounds to zero from showing as -0.00
-      return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', signDisplay: 'negative' }).format(value)
+      // signDisplay 'negative' keeps a value that rounds to zero from showing as -0.00; Predbat's minor unit is always 1/100, so always two decimals (JPY, KWD...)
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', signDisplay: 'negative', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
     } catch {
       // An unknown code falls back to the configured symbol
     }

@@ -198,6 +198,7 @@ def test_currency_code(my_predbat):
     ha.ha_key = "key"
     ha.currency = None
     ha.currency_read = False
+    ha.currency_retry_after = None
     ha.log = my_predbat.log
     calls = []
 
@@ -218,6 +219,19 @@ def test_currency_code(my_predbat):
     ha.api_call = api_call_fails
     if ha.get_currency() is not None:
         print("ERROR: expected no currency when /api/config fails")
+        failed = True
+
+    # A failed read (api_call returns None when Home Assistant is down) is retried once the back-off passes
+    ha.api_call = lambda path, **kwargs: None
+    ha.currency_retry_after = None
+    ha.get_currency()
+    ha.api_call = api_call
+    if ha.get_currency() is not None:
+        print("ERROR: expected no retry inside the back-off window")
+        failed = True
+    ha.currency_retry_after = 0
+    if ha.get_currency() != "NOK":
+        print("ERROR: expected Home Assistant's currency NOK once the read is retried")
         failed = True
 
     return failed

@@ -619,6 +619,7 @@ class HAInterface(ComponentBase):
         self.ws_connected_before = False
         self.currency = None
         self.currency_read = False
+        self.currency_retry_after = None
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -1252,15 +1253,20 @@ class HAInterface(ComponentBase):
 
         Read once on first use rather than at start-up, as it is optional and only the web UI needs it.
         """
-        if not self.currency_read and self.ha_key:
-            self.currency_read = True
+        now = time.monotonic()
+        if not self.currency_read and self.ha_key and (self.currency_retry_after is None or now >= self.currency_retry_after):
             try:
                 config = self.api_call("/api/config", silent=True, track_outage=False)
             except Exception as e:
                 self.log("Warn: Could not read Home Assistant's currency setting: {}".format(e))
                 config = None
-            if isinstance(config, dict) and isinstance(config.get("currency"), str):
-                self.currency = config["currency"]
+            if isinstance(config, dict):
+                self.currency_read = True
+                if isinstance(config.get("currency"), str):
+                    self.currency = config["currency"]
+            else:
+                # Home Assistant unreachable: try again later rather than losing the currency until restart
+                self.currency_retry_after = now + 300
         return self.currency
 
     def ha_core_running(self):

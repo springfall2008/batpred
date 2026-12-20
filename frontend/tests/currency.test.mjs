@@ -53,3 +53,10 @@ test('an unknown currency code falls back to the configured symbol', () => {
   assert.equal(formatMajorCurrency(1.25, '€', 'NOT-A-CODE'), '€1.25')
   assert.equal(formatMajorCurrency(1.25, '€', null), '€1.25')
 })
+
+test('a currency code keeps two decimals as Predbat works in hundredths', () => {
+  const { formatMajorCurrency } = loadCurrencyUtilities()
+
+  assert.match(formatMajorCurrency(1.5, '¥', 'JPY'), /1[.,]50/)
+  assert.match(formatMajorCurrency(1.5, 'KD', 'KWD'), /1[.,]50(?!0)/)
+})
