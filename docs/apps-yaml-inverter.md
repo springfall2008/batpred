@@ -776,6 +776,8 @@ approval was lower than your maximum inverter power (check your install informat
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
+When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
+
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
 
 See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
@@ -1204,9 +1206,12 @@ your **battery_temperature_charge_curve**'s coldest rate. Only the last 24 hours
 sensor costs at most a day of temperature trend.
 
 **export_limit** is also left to you if you set it. Predbat publishes the inverter's own export limit
-as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`, which is 0 for a
-zero-export site) and points **export_limit** at it only when `apps.yaml` does not set one. If your
-`apps.yaml` value differs from what the inverter reports, the log says so once - delete the
+as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`) and points
+**export_limit** at it only when `apps.yaml` does not set one. An `Export_Limit` of 0 is published as
+99999 W (no limit), because inverters reading 0 there still export. Before this was fixed it was read
+as a zero-export limit, so if your site really may not export, set `export_limit` in `apps.yaml` to a list with one `0` per inverter, for example `export_limit: [0, 0]` for two inverters;
+until you set one, the log says so after each restart. If your `apps.yaml` value differs from a
+non-zero limit the inverter reports, the log says so once - delete the
 `export_limit` line to use the inverter's figure instead. GivTCP v2 and three-phase inverters do not
 report an export limit, so for those keep setting it by hand. If only some of your inverters report
 one, Predbat leaves **export_limit** entirely to `apps.yaml` (deleting it would make every inverter
