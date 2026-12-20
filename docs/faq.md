@@ -237,10 +237,12 @@ Conversely, if you find Predbat is letting the battery exhaust too early, set pr
 
 Predbat performs a lowest-cost battery optimisation so a key part of deciding whether to charge, discharge or feed the house from the battery are the loss rates
 **input_number.predbat_battery_loss**, **input_number.predbat_battery_loss_discharge** and **input_number.predbat_inverter_loss**.
-Typical values could be 4, 4, 4 or 5, 5, 5.  It is tempting to set these inverter loss figures lower to encourage Predbat to use the battery more,
+These are entered as decimal fractions, not whole percentages: typical values could be 0.04, 0.04, 0.04 (a 4% loss each) or 0.05, 0.05, 0.05 (5% each).
+Don't enter 4 meaning 4%: Predbat reads that as a 400% loss and the plan will be badly wrong.
+It is tempting to set these inverter loss figures lower to encourage Predbat to use the battery more,
 but this should be resisted as experience from the GivEnergy community forum suggests total energy conversion losses are in the range of 10-20%.
 
-Putting these losses into context and assuming you have an AC-coupled battery and have set the losses to 4, 4 and 4;
+Putting these losses into context and assuming you have an AC-coupled battery and have set all three losses to 0.04 (4%);
 then for every kWh charged from the grid, you will only get 0.92kWh stored in the battery (4% charge + 4% inverter conversion loss)
 and similarly when that 0.92kWh is discharged to the home you will only receive 0.85kWh (0.92 x 0.92).
 
