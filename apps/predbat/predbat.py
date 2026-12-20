@@ -29,7 +29,7 @@ import time
 import threading
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.3"
+THIS_VERSION = "v10.0.5"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -96,6 +96,7 @@ from const import (
 from config import APPS_SCHEMA, CONFIG_ITEMS
 import debug_history
 from utils import (
+    normalise_currency_code,
     convert_temperature,
     strptime_aware,
     RepeatLogGate,
@@ -393,6 +394,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         # Forecast.solar API request metrics for monitoring
         self.currency_symbols = self.args.get("currency_symbols", "£p")
+        self.currency_code = None
+        self.currency_code_invalid = None
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
@@ -466,6 +469,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.predict_soc_best = {}
         self.predict_iboost_best = {}
         self.predict_clipped_best = {}
+        self.predict_export_best = {}
         self.predict_carbon_best = {}
         self.predict_car_hold_best = {}
         self.predict_metric_best = {}
@@ -516,6 +520,22 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.octopus_free_slots = []
         self.octopus_saving_slots = []
         self.octopus_saving_joined_events = []
+        self.octopus_saving_available_events = []
+        self.saving_baseline = None
+        self.saving_session_baselines = []
+        self.saving_session_rewards = []
+        self.import_kwh_time_best = {}
+        self.export_kwh_time_best = {}
+        self.import_kwh_time_saving = {}
+        self.export_kwh_time_saving = {}
+        self.saving_plan_unpriced = set()
+        self.saving_plan_key = None
+        self.saving_plan_evaluated = None
+        self.saving_plan_comparison = None
+        self.saving_plan_force_replan = False
+        self.rate_import_display = None
+        self.rate_export_display = None
+        self.saving_display_saved = None
         self.car_charging_slots = []
         self.car_charging_now_slots = []
         self.reserve = 0
@@ -528,6 +548,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.inverter_freeze_export_discharge_rate = 0.0
         self.inverter_hybrid = True
         self.pv_ac_limit = 0
+        self.site_import_limit = 0
         self.inverter_soc_reset = False
         self.inverter_set_charge_before = True
         self.best_soc_min = 0
@@ -641,6 +662,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_threshold = 99
         self.car_charging_energy = {}
         self.car_charging_energy_warned = False
+        # The last car_charging_energy_check() message logged, so it is logged again only when it changes
+        self.car_charging_energy_check_logged = None
+        # Other loads (load_exclude_energy) taken out of the load history, summed; load_exclude_subtract is
+        # turned off where the real load is wanted, as car_charging_hold and iboost_energy_subtract are
+        self.load_exclude_energy = {}
+        self.load_exclude_subtract = True
+        self.load_exclude_warned = set()
+        self.load_last_period_excluded = 0
         # The record of the time no car charged in (octopus_cap_record()), as last saved, and its latest reading
         self.octopus_cap_runs = []
         self.octopus_cap_saved = None
@@ -857,6 +886,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.battery_temperature_discharge_curve = {}
         self.battery_temperature_history = {}
         self.battery_temperature_prediction = {}
+        self.load_power_warned = {}  # Start minute of each reported flat run -> (widest history, last seen minute)
+        self.load_power_warn_lock = threading.Lock()
         self.battery_temperature_stuck_warned = None  # history sensor already warned as stuck at 0, so it is reported once
         self.alerts = []
         self.alert_active_keep = {}
@@ -939,6 +970,24 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.minutes_to_midnight = 24 * 60 - self.minutes_now
         self.log("--------------- PredBat - update at {} with clock skew {} minutes, minutes now {}".format(now_utc, skew, self.minutes_now))
 
+    def get_currency_code(self):
+        """
+        Resolve the ISO 4217 currency code the web UI formats money with, or None to keep the plain symbols.
+
+        apps.yaml currency_code wins, so predbat.com and installs without Home Assistant can set one; otherwise
+        Home Assistant's own currency setting is used. Reading it from Home Assistant can block, so only the plan
+        cycle calls this; it saves the result in self.currency_code for the web handlers to read.
+        """
+        configured = self.args.get("currency_code")
+        code = normalise_currency_code(configured)
+        if configured and not code and configured != self.currency_code_invalid:
+            self.log("Warn: currency_code {} in apps.yaml is not a three-letter ISO 4217 code such as GBP - ignoring it".format(configured))
+        self.currency_code_invalid = configured if configured and not code else None
+        if not code and hasattr(self.ha_interface, "get_currency"):
+            code = normalise_currency_code(self.ha_interface.get_currency())
+        self.currency_code = code
+        return self.currency_code
+
     # @profile
     def _emit_snapshot_metrics(self):
         """Emit point-in-time metrics after each update cycle."""
@@ -967,6 +1016,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         # Currency symbol
         m.currency_symbol = self.currency_symbols[0]
+        m.currency_code = self.get_currency_code()
 
         # Cost and savings
         m.cost_today.set(self.cost_today_sofar)
@@ -1554,6 +1604,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         if sensor_force_replan:
             self.log("Sensor changes require a replan, will recompute the plan")
             recompute = True
+        if self.saving_plan_force_replan:
+            self.log("Saving session plan changed whether the sessions are priced in, will recompute the plan")
+            self.saving_plan_force_replan = False
+            recompute = True
 
         # Open the control-ledger cycle BEFORE the first inverter read. fetch_inverter_data()
         # runs update_status(), which writes scheduled_charge_enable through write_and_poll_switch
@@ -1592,7 +1646,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Calculate the new plan (or re-use existing)
         recompute = self.calculate_plan(recompute=recompute)
 
-        # Persist new or previously unsaved plans so the next startup can restore them.
+        self.update_saving_session_plan(recomputed=recompute)
+
+        # Persist the plan so it can be restored immediately on next startup, if a recompute or an expired head window changed it
         if self.plan_valid:
             self.save_plan_if_changed()
 
@@ -1629,6 +1685,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         except Exception as e:
             self.log("Warning: Failed to save execution state: {}".format(e))
         return result
+
+    def update_saving_session_plan(self, recomputed):
+        """
+        Value upcoming saving sessions against their baselines using the plan just made, then, when planning against
+        the baseline is on, check whether the plan should price the sessions in (#2090).
+
+        Called after every plan calculation in a cycle, including the late recompute of an ageing plan in update_pred(),
+        as choose_saving_session_plan() only compares plans when recomputed is True.
+        """
+        self.update_saving_session_reward()
+        self.choose_saving_session_plan(recomputed=recomputed)
 
     def update_pred(self, scheduled=True, plan_at=None, *, scheduled_bookkeeping=None, timings=None):
         """
@@ -1687,6 +1754,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     time.sleep(delay)
                 # Calculate an updated plan, fetch the inverter data again and execute the plan
                 timed("plan_s", self.calculate_plan, recompute=True)
+                # The saving session comparison only runs on a freshly optimised plan, and this is often the only one in the cycle (#2090)
+                timed("plan_s", self.update_saving_session_plan, recomputed=True)
                 if self.plan_valid:
                     timed("plan_s", self.save_plan_if_changed)
                 executed = timed("execute_s", self.execute_once, refetch_inverter=True)
@@ -2360,7 +2429,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
                                 if spec.get("modify", False):
                                     prefix = sensor.split(".")[0]
-                                    if prefix not in ["switch", "select", "input_number", "number", "time", "input_number", "input_datetime"]:
+                                    if prefix not in ["switch", "input_boolean", "select", "input_select", "number", "input_number", "time", "input_datetime"]:
                                         if sensor.startswith(("sensor.predbat_", "sensor.{}_".format(self.prefix))):
                                             # We can ignore predbat generated sensors as they are control placeholders,
                                             # named with this instance's prefix (#5242)
@@ -2578,6 +2647,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # copy of apps.yaml can never carry a real secret regardless of how it's later dumped.
         self.args_from_apps_yaml = mask_secret_args(self.args)
         self.apps_yaml_override_warned = set()  # {arg} already warned about via set_arg_auto()
+        self.apps_yaml_overridden = set()  # {arg} whose apps.yaml value auto-discovery has replaced
         self.update_time(print=False)
         self.started_time = self.now_utc_real
         self.reset()

@@ -209,3 +209,93 @@ data:
 ```
 
 With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. Use `|` as the weighting separator when sending commands through **select.predbat_load_forecast_delta_api**, because Home Assistant select options are stored as comma-separated values internally.
+
+## Manual API Sample Script
+
+The following script is one example of how the manual API can be wrapped behind a friendly script interface in home assistant. The script provides the ability to schedule an additional house forecast load. It optionally also allows overriding the start time and day of week, along with the duration in half-hour increments.
+
+It can be added into home assistant by creating a new script and choosing edit in YAML from the toast menu and pasting the contents below.
+
+The script has an example set of named loads. You should change these to suit your setup. Modify the selector options for `load_type` near the bottom of the script to include the case-insensitive names of loads you defined in `apps.yaml`.
+
+```yaml
+sequence:
+  - variables:
+      option: >-
+        {% set mode = (load_type if load_type is defined else '???') | lower %}
+        {% set start = start_time if start_time is defined else '???' %}
+        {% set duration = (run_duration | float ) if run_duration is defined else '???' %}
+        {% set dow = "" if day_of_week is not defined or day_of_week == "Default" else ("%s " | format(day_of_week[:3])) %}
+        {% if mode == '???' or start == '???' %}
+          {{ "???" }}
+        {% else %}
+          {% set time = ':'.join((start_time).split(':')[:2]) %}
+          {% if duration != '???' %}
+            {{ "%s?enabled=true&start_time=%s%s&duration=%.2f" | format(mode, dow, time, duration) }}
+          {% else %}
+            {{ "%s?enabled=true&start_time=%s%s" | format(mode, dow, time) }}
+          {% endif %}
+        {% endif %}
+  - if:
+      - condition: template
+        value_template: '{{ option != "???" }}'
+    then:
+      - action: select.select_option
+        metadata: {}
+        target:
+          entity_id: select.predbat_load_forecast_delta_api
+        data:
+          option: '{{ option }}'
+    else:
+      - stop: Missing or invalid script parameter.
+        error: true
+fields:
+  load_type:
+    selector:
+      select:
+        options:
+          - Dishwasher
+          - Washing
+          - Drying
+          - Oven
+    default: Washing
+    required: true
+    name: Load Type
+  start_time:
+    selector:
+      time: {}
+    name: Start Time
+    default: '13:00:00'
+    required: true
+  day_of_week:
+    selector:
+      select:
+        options:
+          - Default
+          - Monday
+          - Tuesday
+          - Wednesday
+          - Thursday
+          - Friday
+          - Saturday
+          - Sunday
+    name: Day of Week
+    default: Default
+    required: false
+  run_duration:
+    selector:
+      number:
+        min: 0.5
+        max: 5
+        step: 0.5
+        unit_of_measurement: h
+    name: Run Duration
+    required: false
+alias: Schedule Load
+description: ''
+icon: mdi:lightning-bolt
+```
+
+The template file `example_named_loads.yaml` provides an example lovelace card which will list the currently queued named loads along with providing the option to unschedule them. Finally the card also includes a button to show the script to allow scheduling a load - it assumes the script is called `script.schedule_load`.
+
+![IMAGE](images/example_named_loads.png)
