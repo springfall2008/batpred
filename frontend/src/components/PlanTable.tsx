@@ -1534,10 +1534,17 @@ export default function PlanTable({
       table.style.setProperty('--plan-fit-zoom', String(zoom))
     }
     fit()
+    let active = true
+    // A theme font that loads after the first fit changes the table's width
+    document.fonts?.ready.then(() => active && fit())
     const observer = new ResizeObserver(fit)
     observer.observe(scroll)
-    return () => observer.disconnect()
-  }, [fitToWidth, columnCount, rows.length])
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+    // Refit on every plan refresh: new values can widen the table without changing the row count
+  }, [fitToWidth, columnCount, plan.rows])
 
   useEffect(() => {
     function closeMenu() {
