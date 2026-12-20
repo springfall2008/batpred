@@ -43,7 +43,7 @@ Use the [Octopus Energy integration](#octopus-energy-home-assistant-integration)
 
 - This method will not work correctly if you have multiple import or export meters.
 - Intelligent Octopus Go cars and chargers are supported, including more than one on the same account: with **octopus_automatic** (on by default) Predbat sets up the car slots, smart charge control, ready time and charge target for you, and plans your battery charging around the Intelligent dispatches.
-- Saving sessions are also supported, including Predbat auto-enrolling you to them (note you must be joined to both the Octopus Octopoints and then the Saving Sessions schemes beforehand).
+- Power Down Events (Saving sessions) are also supported, including Predbat auto-enrolling you to them (note you must be joined to both the Octopus Octopoints and then the Power Down schemes beforehand).
 
 You should first log into your Octopus account and go to the [Accounts](https://octopus.energy/dashboard/new/accounts/) section and copy your Octopus account number e.g. `A-1234567`.
 
@@ -116,7 +116,7 @@ and provide the integration with your 'Octopus API key' (that you obtain from yo
   event.octopus_energy_gas_xxxxxxxx_previous_day_rates
   event.octopus_energy_gas_xxxxxxxx_current_day_rates
   event.octopus_energy_gas_xxxxxxxx_next_day_rates
-```  
+```
 
 To enable the above events:
 
@@ -167,18 +167,18 @@ if you don't want the standing charge (and only have consumption usage) to be in
 Note that this configuration option to suppress the standing charge only applies if you are using the Octopus Integration from Predbat.
 If you are using the Octopus Energy direct method of Predbat directly connecting to Octopus then the standing charge will always be included in the plan and charts.
 
-### Octopus Saving sessions (Power Down events)
+### Power Down events (previously Octopus Saving Sessions)
 
-Predbat can automatically join you to Octopus saving sessions - now called Power Down events - and plan battery activity for the session period to maximise your income.
+Predbat can automatically join you to Octopus Power Down events - previously called Saving Sessions - and plan battery activity for the event period to maximise your income.
 
 Note: **You must have signed up to both the Octopus Octoplus and then the Saving Session/Power Down schemes to benefit from these events**
 
 Note 2: **You should not opt in for Axle short notice events alongside Octopus Saving Session/Power Down schemes as NESO rules only allow you to have a single DFS provider**
 
-For Predbat to automatically manage Octopus saving sessions the following additional configuration item in `apps.yaml` is used.
+For Predbat to automatically manage Octopus Power Down events the following additional configuration item in `apps.yaml` is used.
 Like the electricity rates, this is set in the `apps.yaml` template to a regular expression that should auto-discover the Octopus Energy integration.
 
-- **octopus_saving_session** - Indicates if a saving session/Power Down event is active, should point to the sensor 'event.octopus_energy_ACCOUNT_ID_octoplus_power_down_events'.
+- **octopus_saving_session** - Indicates if a Power Down/Saving Session event is active, should point to the sensor 'event.octopus_energy_ACCOUNT_ID_octoplus_power_down_events'.
 
 ```yaml
   octopus_saving_session: 're:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))'
@@ -196,82 +196,167 @@ Octopus Energy integration v19.0.0 renamed this sensor from `..._octoplus_saving
 The old sensor is retained by the integration until **January 2027**, after which only the Power Down naming will exist. The new sensor ships disabled by default in Home Assistant
 (`entity_registry_enabled_default: False`) - if Predbat's Octopus entity list does not show a Power Down sensor, [enable it in the entity registry first](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/faq/#there-are-entities-that-are-disabled-why-are-they-disabled-and-how-do-i-enable-them), otherwise Predbat will keep silently using the old sensor with no visible warning.
 
-When a saving session is available it will be automatically joined by Predbat and should then appear as a joined session within the next 30 minutes.
+When a Power Down is available it will be automatically joined by Predbat and should then appear as a joined event within the next 30 minutes.
 
-Auto-joining is controlled by the **switch.predbat_octopus_saving_auto_join** switch (On by default). Turn it Off if you want to decide which saving sessions to join yourself
-(for example through the Octopus app). When auto-join is Off, Predbat still plans your battery activity for any sessions you have already joined - it just will not join
-available sessions on your behalf.
+Auto-joining is controlled by the **switch.predbat_octopus_saving_auto_join** switch (On by default). Turn it Off if you want to decide which Power Down events to join yourself
+(for example through the Octopus app). When auto-join is Off, Predbat still plans your battery activity for any events you have already joined - it just will not join
+available events on your behalf.
 
-If an available saving session overlaps an Axle VPP session (any overlap in time), Predbat will **not** auto-join the saving session, as the two events cannot both be honoured for the same period. The Axle session takes priority.
+If an available Power Down event overlaps an Axle VPP session (any overlap in time), Predbat will **not** auto-join the Power Down event, as the two events cannot both be honoured for the same period. The Axle session takes priority.
 
-When auto-join is On, and there are no overlapping events, Predbat will join a saving session as soon as the event appears. In some cases this may not be desirable, to resolve this, **octopus_saving_auto_join_lead_hours** can be configured to set how soon Predbat is allowed to join a saving session (default 0 = join immediately). Setting a value of e.g. "3" would mean Predbat will wait until 3 hours before the start of the saving session event before attempting to join.
+When auto-join is On, and there are no overlapping events, Predbat will join a Power Down event as soon as the event appears. In some cases this may not be desirable, to resolve this, **octopus_saving_auto_join_lead_hours** can be configured to set how soon Predbat is allowed to join the event (default 0 = join immediately). Setting a value of e.g. "3" would mean Predbat will wait until 3 hours before the start of the Power Down event before attempting to join.
 
-Predbat will also **not** auto-join a session whose reward rate doesn't exceed the **octopus_saving_session_min_octopoints_per_kwh** configuration item in `apps.yaml` (default 0 octopoints/kWh - joins any session with a positive reward). Raise this if you want to also skip low-value sessions you don't consider worth the disruption. The default of 0 additionally works around the Octopus Energy integration currently reporting some non-joinable events (national Power Up/free electricity slots) inside the same data set at 0 p/kWh - see [#4593](https://github.com/springfall2008/batpred/issues/4593).
+Predbat will also **not** auto-join an event whose reward rate doesn't exceed the **octopus_saving_session_min_octopoints_per_kwh** configuration item in `apps.yaml` (default 0 octopoints/kWh - joins any event with a positive reward). Raise this if you want to also skip low-value events you don't consider worth the disruption.
 
-In the Predbat plan, for joined saving sessions the energy rates for import and export will be overridden by adding the assumed saving rate to your normal rate.
+In the Predbat plan, for joined Power Down events the energy rates for import and export will be overridden by adding the assumed saving rate to your normal rate.
 The assumed rate will be taken from the Octopus Energy integration and converted into pence
 using the **octopus_saving_session_octopoints_per_penny** configuration item in `apps.yaml` (default is 8).
+If **switch.predbat_octopus_event_baseline** is On then Predbat will adjust the Power Down reward using its calculated [baseline energy figure](#predbats-power-down-baseline) for the Power Down event period.
 
 Octopus uses the name "Power Up" for two different kinds of event, which Predbat prices differently:
 
-- A **paid Power Up** (Octopus event type `TURN_UP`) is a saving session that rewards you in Octopoints for importing *more* than usual. You still pay your normal rate for the import.
-- A **free Power Up** is a free electricity session: import during it costs nothing. These are covered in [Octopus free (Power Up) events](#octopus-free-power-up-events) below,
+- A **paid Power Up** (Octopus event type `TURN_UP`) is an event that rewards you in Octopoints for importing *more* than usual. You still pay your normal rate for the import.
+- A **free Power Up** is a free electricity event: import during it costs nothing. These are covered in [Octopus free (Power Up) events](#octopus-free-power-up-events) below,
   along with **input_number.predbat_load_scaling_free**.
 
 For a joined paid Power Up, Predbat takes the assumed saving rate off your normal import and export rates instead of adding it.
-Import during the session then looks cheaper (below zero if the reward is bigger than your normal rate, which shows in the plan as a negative import rate),
-and export looks less valuable, as exporting gives up reward. Predbat can only tell a paid Power Up from a Power Down when the session's event type reaches it:
+Import during the event then looks cheaper (below zero if the reward is bigger than your normal rate, which shows in the plan as a negative import rate),
+and export looks less valuable, as exporting gives up reward. Predbat can only tell a paid Power Up from a Power Down when the event's event type reaches it:
 
-- With Octopus Direct (`octopus_api_key` set in Predbat) Predbat reads the type with the session and prices a joined paid Power Up this way.
+- With Octopus Direct (`octopus_api_key` set in Predbat) Predbat reads the type with the event and prices a joined paid Power Up this way.
 - The Octopus Energy integration lists joined paid Power Ups on its Power Up events sensor, together with free Power Ups and Weekend Happy Hours, without their type or reward.
   Predbat reads that sensor as **octopus_free_session**, so it plans a joined paid Power Up as a free Power Up (zero import rate) rather than at your normal rate less the reward.
 
-If you normally cut back your house usage during a saving session then you can change **input_number.predbat_load_scaling_saving** to allow Predbat to assume an energy
+If you normally cut back your house usage during a Power Down event then you can change **input_number.predbat_load_scaling_saving** to allow Predbat to assume an energy
 reduction in this period. E.g. setting to a value of 0.8 would indicate you will use 80% of the normal consumption in that period (a 20% reduction).
 This is not applied to a paid Power Up, where you are asked to use more, not less.
 
-As the saving session import and export rates are very high compared to normal Predbat will plan additional export during the saving session period.
-If necessary, a pre-charge may happen at some point during the day to maintain the battery right level for the session.
+As the Power Down import and export rates are very high compared to normal Predbat will plan additional export during the Power Down period.
+If necessary, a pre-charge may happen at some point during the day to maintain the battery right level for the event.
 This needs the automatic import threshold (**input_number.predbat_rate_low_threshold** set to 0): a manual threshold is a cap
-Predbat will not charge above, even ahead of a session - see [rate thresholds](customisation.md#battery-margins-and-metrics-options).
+Predbat will not charge above, even ahead of an event - see [rate thresholds](customisation.md#battery-margins-and-metrics-options).
 
-#### How Octopus calculates the reward (battery owners)
+Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
+or 'Control charge & discharge' for Predbat to be able to manage the battery for the Power Down event.
 
-Octopus rewards a Power Down session on the *change* in your net energy use (import minus export) compared with your typical use for the same half-hours:
-the average over the last 10 weekdays for a weekday session, or the last 4 weekend days for a weekend or bank holiday session
-(see the [Octopus Saving Sessions FAQ](https://octopus.energy/blog/saving-sessions-faqs/#down)).
+If you do not have an export tariff then forced export will not apply and Predbat will just ensure you have enough battery charge to see you through the Power Down period.
 
-Predbat cannot know that baseline, so it values every kWh exported (or import avoided) during the session at the full reward rate, as if your typical use at that time were zero.
-If your battery normally covers your evening peak, or Predbat normally exports at that time, your baseline is already low and the reward you actually receive can be much
-smaller than the plan assumes. Predbat may then hold the battery charged for hours before the session, importing at your normal rate meanwhile, for income that does not arrive.
+If you do not want Predbat to automatically join Octopus Power Down events and manage your battery activity for the event,
+simply delete or comment out the **octopus_saving_session** entry in `apps.yaml`.
 
-If that matches your experience, you can reduce or remove the session's influence on the plan while still letting Predbat auto-join, so you keep whatever reward you do earn:
+#### Calculating the Power Down reward
+
+Octopus rewards Power Down events on the *change* in your net energy use (import minus export) compared with your baseline use for the same half-hours:
+the average over the last 10 weekdays for a weekday event, or the last 4 weekend days for a weekend or bank holiday event
+(see the [Octopus Saving Sessions FAQ](https://octopus.energy/blog/saving-sessions-faqs/#down)). Days that had a Power Down event on them are skipped from the comparison so the baseline may extend backwards over more than 10 calendar weekdays/4 weekend days.
+
+By default Predbat will value every kWh exported (or import avoided) during the event at the full reward rate. If your battery normally covers your evening peak, or Predbat normally exports at that time, your baseline is already low and the reward you actually receive can be much smaller than the plan assumes.
+
+Predbat estimates that baseline energy for the Power Down event (see [Predbat's Power Down baseline](#predbats-power-down-baseline) below), and if you turn on **switch.predbat_octopus_event_baseline** it will use the baseline energy figure to value what your real reward will be: event rate multiplied by the amount the plan's predicted net import (import minus export) exceeds the baseline, in each half hour of the event.
+
+If you don't want to turn on the baseline switch (or sufficient history has not yet built up for Predbat to determine the event baseline), and find that your Power Down events are over-valued, you can reduce or remove the event's influence on the plan while still letting Predbat auto-join, so you keep whatever reward you do earn:
 
 - Increase **octopus_saving_session_octopoints_per_penny** in `apps.yaml`. The session rate is the octopoints per kWh divided by this value, so e.g. `100000` makes it
   effectively zero and Predbat plans the session like any other day (any **input_number.predbat_load_scaling_saving** you have set below 1.0 still applies to the session).
 - Or raise **octopus_saving_session_min_octopoints_per_kwh** so low-value sessions are not joined at all.
 
-Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
-or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.
+#### Predbat's Power Down baseline
 
-If you do not have an export tariff then forced export will not apply and Predbat will just ensure you have enough battery charge to see you through the saving session period.
+To work out the real reward, Predbat keeps its own record of your half-hourly net import (import minus export), worked out from your **import_today** and **export_today**
+history, for the last 60 days (about 30 KB). It works the same whether you use the Octopus Energy integration or Predbat's direct Octopus connection.
+From this it calculates each upcoming event's baseline following NESO's published rules for the Demand Flexibility Service (the P376 method), which Octopus's Power Down events are part of:
 
-If you do not want Predbat to automatically join Octopus saving sessions and manage your battery activity for the session,
-simply delete or comment out the **octopus_saving_session** entry in `apps.yaml`.
+- **Weekday events:** the average of the same half hour on the 10 most recent eligible weekdays (or all of them if only 5-9 are available).
+- **Weekend and bank holiday events:** the 4 most recent eligible weekend or bank holiday days, averaging the middle two.
+- **Eligible days** exclude every day with an Octopus Power Down event, whether you joined it or not, and days with an Axle event that Predbat first saw on the day it ran
+  (Axle's short-notice events are Demand Flexibility Service events; its day-ahead events are not). Weekend Happy Hours do not count as event days.
+- Half hours are matched by UK clock time, so baselines stay correct across the clocks changing.
+
+The baseline of each upcoming event is published in **predbat.octopus_event_baseline**: the state is the next event's total baseline energy (kWh of net import - negative means
+you normally export at that time), and the `events` attribute lists every upcoming joined or available event with its per-half-hour baseline
+(`baseline_kwh`, net import per half hour, so negative means export). An event shows no baseline
+until there is enough history: at least 5 eligible weekdays for a weekday event, or 4 eligible weekend or bank holiday days for a weekend one.
+
+Building that history takes time. On a new install Predbat starts from whatever import and export entity state history Home Assistant already holds, usually only 7 to 10 days,
+and then adds each day as it goes. Every event day is left out, so if Octoplus runs events on most weekdays, as can happen in extended cold spells, it can take
+several weeks to collect 5 eligible weekdays. Until then events are planned assuming no baseline, with the event rate on every net kWh, and the sensor shows the baseline as `unknown`.
+
+The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
+
+Treat the baseline, and the reward worked out from it, as an estimate: in testing we have found that it rarely exactly matches Octopus's award.
+
+The main reason for the difference in the Predbat baseline and the baseline Octopus uses is which days count as event days. Predbat leaves out the days you had a Power Down event, but Octopus appears to leave out every
+working day on which it bid into a Demand Flexibility Service event in your DFS zone, regardless of whether or not NESO accepted that Octopus bid, and whether or not you were offered an event that day.
+
+NESO publishes every supplier's DFS bids, by zone, on [the NESO DFS data portal](https://www.neso.energy/data-portal/demand-flexibility), and in testing, also leaving out every day where Octopus bid for an event in your zone brought Predbat's baseline estimate much closer to Octopus's awards. Even then it was not exact.
+
+Predbat does not use the NESO data, because the gain is small next to the extra complexity (another data source, and needing to know each user's DFS zone, which is not the same as their Octopus or DNO region).
+
+Once a Power Down event has been identified, regardless of whether you have joined it or not, each Power Down event in `events`  shows how the plan would do against its baseline:
+
+- the plan's net import per half hour (`predicted_net_kwh`),
+- whether each half hour beats the baseline (`beats_baseline`, true or false),
+- the `expected_reward_pence` and `expected_octopoints`,
+- what a plan credit for the event would be when ignoring the baseline (`plan_assumed_pence`: the event rate on every kWh exported, with no baseline),
+- the difference to that plan credit taking account of the baseline energy (`correction_pence`).
+
+Once a Power Down event is joined, `next_expected_reward_pence` is the expected reward for the next joined event. To read the next event's expected reward from a dashboard without searching `events`, `next_event_expected_reward_pence` is the expected reward for the next event whether or not you have joined it, and `next_event_joined` is true or false to say which. Until you join, the plan has no reason to beat the baseline for the event, so its expected reward is the one for a plan made without the event's rate and is usually low or zero; it rises once you join and the plan responds. As Octopus only pays for the energy beyond the baseline in each half hour, the expected reward is usually well below `plan_assumed_pence`.
+
+Events from the Octopus Energy integration, which only lists Power Down events there, show `event_type` as `TURN_DOWN`.
+
+These figures do not change the plan unless you turn on **switch.predbat_octopus_event_baseline** (default Off).  With it On, whenever every joined event in the plan has a baseline, Predbat makes a second plan without the event's rate uplift, and compares the two with each valued at the reward Octopus would really pay for what that plan does during the event. It uses whichever works out cheaper from its next cycle on.
+
+A plan made without the Power Down event can be cheaper - for example when the baseline is a large export that the battery can't beat, and running down the battery would mean that you'd then have to grid import later in the evening.
+
+- A switch between the two plans needs to save at least **input_number.predbat_metric_min_improvement_plan** (default 2p), the same margin any new plan must beat the old one by, so the plan doesn't flip back and forth.
+- It also only switches when the two plans predict a different net import in the event's half hours (by more than 0.05 kWh in at least one). If both plans do the same thing during the event, any difference in cost comes from the rest of the plan, which Predbat's optimiser can settle slightly differently each time it plans, so there is nothing to gain by switching.
+- The second plan is made at most every 30 minutes, or when the joined events change, so the extra planning time is small. Every 30 minutes keeps the comparison close to the plan in force; comparing less often would mean weighing the event against an older plan, which is less meaningful.
+- With debug mode (`switch.predbat_debug_enable`) on, Predbat uses its much slower Python planner and writes far more to the log, so each plan, and the second plan for the comparison, takes many times longer: several minutes each on a Raspberry Pi. The comparison still runs in debug mode, so its working shows in the log, but only turn debug mode on when you need that level of detail.
+- If any joined event in the plan has no baseline yet, the plan prices the event in assuming no baseline - i.e. reward given for every kWh exported.
+- `plan_with_event` on **predbat.octopus_event_baseline** shows which plan is in use (empty when no comparison applies, such as with no joined event in the plan), and `plan_comparison` shows the last comparison: the true cost and expected
+  reward of each plan, in pence, whether they predict the same net import in the event (`same_event_net`), and when it was made.
+
+With the switch On and a baseline available for an event, Predbat will value each joined event with its real reward.
+The published Predbat plan, its Cost and Total Cost columns, the predicted cost sensors, **predbat.rates** and **predbat.rates_export**, and **predbat.cost_today** will all use an adjusted rate that takes account of the baseline in each half hour of the event: the reward Octopus would pay divided by the half hour's net import or export, or nothing extra when the half hour doesn't beat the baseline.
+Half hours still to come use the plan's prediction; half hours already over use the net import Predbat recorded, so cost today shows the reward actually earned.
+
+For example, an event whose headline 'Octopoints to money' rate is 16p/kWh might show as only a few pence extra on the import and export rates, because the baseline means most of the exported energy would not earn the Octopoints reward, only the energy exported in excess of the baseline.
+
+If you have no export tariff, or your battery exports very little during the event, the reward is spread over the predicted energy left in that half hour.
+A half hour that beats the baseline but still imports a little, or exports only a little, can then show an unusual rate: a negative import rate, or a very high export rate.
+
+For example, with no export tariff, a 25p tariff and a 100p/kWh event, a half hour that imports 1.2 kWh against a 2 kWh baseline earns 80p, which shows as an import rate of about -42p/kWh: 1.2 kWh × -42p = -50p, which is the 30p the import costs less the 80p reward.
+The plan's costs and **predbat.cost_today** are all correct; only the rate looks odd. Your export rate is never changed when you have no export tariff.
+
+Predbat's plan optimiser still optimises with the full Power Down event rate added to the import and export rates, because once the baseline is beaten every extra kWh does earn the full rate.
+
+Predbat's tariff comparison is not adjusted: by design it includes a joined Power Up/Down event only in the current tariff's figures, at the full event rate, and not in the tariffs it compares against.
+
+With the switch On, Predbat handles a Power Down event in two stages:
+
+1. **Joining.** With **switch.predbat_octopus_saving_auto_join** On, Predbat joins an event if its headline rate is at least `octopus_saving_session_min_octopoints_per_kwh`,
+   exactly as without this switch. Power Down events are usually announced on the day, often early afternoon for a late-afternoon event, before Predbat
+   can know much about how the event will go, and Octopus doesn't penalise you for missing the baseline. So joining generally costs nothing.
+2. **Planning.** Once an event is joined and has a baseline, Predbat decides every 30 minutes, using its latest load and solar forecasts, whether
+   chasing the event is worth changing the plan for, as above.
+
+So an event can be auto-joined and then planned without the event being priced in, typically when the baseline is a large export that the battery can't beat.
+That is expected: Predbat has judged that changing the plan won't earn more than it costs.
+Normal running can still beat the baseline in some half hours, so the event may still earn a little. `plan_comparison` on **predbat.octopus_event_baseline** shows the expected reward of each plan.
 
 ### Intelligent dispatches cancelled for an export
 
-With **switch.predbat_car_charging_cancel_for_export** On the plan can cancel a car charging slot to export over it, for example to export through a saving session that overlaps an Intelligent Octopus dispatch - see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
+With **switch.predbat_car_charging_cancel_for_export** On the plan can cancel a car charging slot to export over it, for example to export through a Power Down event that overlaps an Intelligent Octopus dispatch - see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
 Octopus bills a half hour of a dispatch at the cheap rate only when the car charges in it, so the plan prices a cancelled dispatch the way it would be billed:
 
 - Outside the fixed 23:30-05:30 off-peak window, the half hours of a cancelled dispatch are costed at the peak rate (the highest base import rate in the forecast) instead of the dispatch rate. Inside 23:30-05:30 they are cheap anyway and keep their rate.
-- A half hour that another car's dispatch, one that is not cancelled, still covers stays cheap, as the rate applies to the whole house. A saving session or free session rate on it still applies.
+- A half hour that another car's dispatch, one that is not cancelled, still covers stays cheap, as the rate applies to the whole house. A Power Down event or Power Up event rate on it still applies.
 - Under the window billing rule (**intelligent_dispatch_billing** set to `window`, the default with `kraken_provider: eon`) the supplier bills the whole planned dispatch at the cheap rate whether or not the car charges, so a cancelled dispatch keeps its cheap rate.
 - Octopus smart control is never touched: Predbat does not suspend smart charging or change your target. The car is held off at its charger, and Octopus goes on planning and reporting its dispatches as normal.
 
 ### Octopus free (Power Up) events
 
-Predbat can automatically detect Octopus free events - now called Power Up events - and adjust your battery plan accordingly. These are free Power Ups, priced at a zero import rate; a paid Power Up (`TURN_UP`), which rewards extra import in Octopoints, is priced differently - see [Octopus Saving sessions](#octopus-saving-sessions-power-down-events). Note that this is derived from external sources, which do not verify your eligibility for free sessions.
+Predbat can automatically detect Octopus free events - now called Power Up events - and adjust your battery plan accordingly. These are free Power Ups, priced at a zero import rate; a paid Power Up (`TURN_UP`), which rewards extra import in Octopoints, is priced differently - see [Octopus Saving sessions](#power-down-events-previously-octopus-saving-sessions). Note that this is derived from external sources, which do not verify your eligibility for free sessions.
 
 For Predbat to automatically manage Octopus free sessions the following additional configuration item in `apps.yaml` is used.
 
@@ -614,13 +699,13 @@ estimates in the Octopus account area, are the thing to check against.
 
 You can also override the import or export energy rates (regardless of whether they are set manually or via the Octopus Energy integration) by using the override feature in `apps.yaml`.
 
-Rate override is used to set the specific date and time period where your rates are different, e.g. an Octopus Power Up session (zero rate for an hour or two),
+Rate override is used to set the specific date and time period where your rates are different, e.g. an Octopus Power Up event (zero rate for an hour or two),
 or the British Gas half-price electricity on Sundays.
 
 Overrides are meant for events and adjustments on top of your tariff, not for describing the tariff itself.
 Set your normal day-to-day rates with [rate bands](#rate-bands-to-manually-configure-energy-rates) (or the Octopus integration/URL) and use overrides only for the periods that differ.
 Some features measure prices against your normal tariff with overrides left out: for example the
-[marginal cost cheap/moderate sensors](output-data.md#cheapmoderate-binary-sensors), so a free Power Up session entered as an override
+[marginal cost cheap/moderate sensors](output-data.md#cheapmoderate-binary-sensors), so a free Power Up event entered as an override
 does not stop other slots reading as cheap.
 
 Unfortunately, there aren't any API's available to feed this information automatically into Predbat so you will have to define your own input controls and use the [Predbat Manual API](manual-api.md#example-solution-to-over-ride-predicted-house-load),
@@ -653,11 +738,11 @@ Optionally you can add a predicted load scaling factor for these periods using *
 This instructs Predbat that during a 1-hour period at 5:30-6:30pm on 21st of Jan set the import rate to 150p and assume our load will be 80% of normal (20% lower).
 
 You can also make relative adjustments to your energy rates, e.g. if you want to avoid exporting during peak periods to improve your energy
-saving session results you could make a relative adjustment to your export rates using **rate_increment**.
-The reason not to just set **rate** is that when an energy saving session is active you do not want to ignore the higher export rate that is automatically provided by Octopus.
+Power Down event results you could make a relative adjustment to your export rates using **rate_increment**.
+The reason not to just set **rate** is that when an energy saving event is active you do not want to ignore the higher export rate that is automatically provided by Octopus.
 
-In this example we subtract 10p from our export rate during the period that saving sessions normally fall within and thus steer Predbat away from
-force exporting during that time. The saving session will still work correctly as a 10p adjustment on rates >100p will have little/no impact.
+In this example we subtract 10p from our export rate during the period that Power Down event normally fall within and thus steer Predbat away from
+force exporting during that time. The Power Down event will still work correctly as a 10p adjustment on rates >100p will have little/no impact.
 
 ```yaml
   rates_export_override:
