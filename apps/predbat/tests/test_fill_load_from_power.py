@@ -4,6 +4,7 @@ Test fill_load_from_power function
 
 import sys
 import os
+import threading
 
 # Add the apps/predbat directory to the path
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "apps", "predbat"))
@@ -19,6 +20,8 @@ class TestFetch(Fetch):
     def __init__(self):
         # Initialise minimal required attributes
         self.log_messages = []
+        self.load_power_warned = {}
+        self.load_power_warn_lock = threading.Lock()
         self.forecast_minutes = 24 * 60  # 24 hours
         self.plan_interval_minutes = 30
         self.now_utc = datetime.now(timezone.utc)
@@ -643,6 +646,284 @@ def test_fill_load_from_power_negative_power_corrupts_load_total():
     print("Test 9 PASSED")
 
 
+def check_load_warnings(fetch, now, gaps, expected, minutes=240, watts=600, power_minutes=None):
+    """Feed a fresh backwards series. Each pair gives the oldest and newest reading of a hold, in minutes ago."""
+    fetch.now_utc = now
+    load = {m: (minutes - m - sum(max(0, start - max(m, end)) for start, end in gaps)) / 100 for m in range(minutes + 1)}
+    power = {m: watts for m in range((minutes if power_minutes is None else power_minutes) + 1)}
+    before = load.copy()
+    fetch.log_messages.clear()
+    result = fetch.fill_load_from_power(load, power)
+    warnings = [s for s in fetch.log_messages if s.startswith("Warn: Found") and "periods of zero load" in s]
+    details = [s for s in fetch.log_messages if s.startswith("Zero load period")]
+    assert len(warnings) == int(bool(expected)), f"{now} {gaps}: expected {expected} new periods, got {warnings}"
+    if expected:
+        assert f"Found {expected} periods" in warnings[0], warnings
+    assert len(details) == min(5, expected), details
+    assert load == before, "The input counter changed"
+    if watts == 600 and power_minutes is None and minutes == 240 and all(start < minutes and start - end >= 31 for start, end in gaps):
+        assert result == {m: (minutes - m) / 100 for m in load}, "A repeated fill must still reconstruct every minute"
+    return details
+
+
+def test_load_warning_changes():
+    """Distinguish new, recurring, extending and replaced runs even when the count stays the same."""
+    fetch = TestFetch()
+    now = datetime(2026, 1, 15, 23, 55, tzinfo=timezone.utc)
+    later = now + timedelta(minutes=5)
+    check_load_warnings(fetch, now, [(180, 120)], 1)
+    check_load_warnings(fetch, later, [(185, 125)], 0)
+    details = check_load_warnings(fetch, later, [(185, 125), (80, 40)], 1)
+    assert "(40 minutes)" in details[0], details
+    check_load_warnings(fetch, later, [(80, 40)], 0)
+    check_load_warnings(fetch, later, [(185, 125)], 1)
+    check_load_warnings(fetch, later, [], 0)
+    check_load_warnings(fetch, later, [(185, 125)], 1)
+    check_load_warnings(fetch, later, [(195, 125)], 1)
+    check_load_warnings(fetch, later, [(185, 125)], 1)
+    check_load_warnings(fetch, later, [(40, 0)], 1)
+    check_load_warnings(fetch, later + timedelta(minutes=5), [(45, 0)], 0)
+    check_load_warnings(fetch, later + timedelta(minutes=10), [(50, 5)], 0)
+    check_load_warnings(TestFetch(), later, [(40, 0)], 1)
+
+    # A delayed ML scan taken before the run reached the threshold cannot clear a newer warning.
+    fetch = TestFetch()
+    check_load_warnings(fetch, later, [(30, 0)], 1)
+    check_load_warnings(fetch, now, [(25, 0)], 0)
+    check_load_warnings(fetch, later + timedelta(minutes=5), [(35, 0)], 0)
+
+
+def test_load_warning_history():
+    """ML, prediction and tariff comparison share the fill with different history lengths."""
+    fetch = TestFetch()
+    now = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    gaps = [(180, 120), (80, 40)]
+    check_load_warnings(fetch, now, gaps, 2, minutes=480)
+    for minutes in (110, 60, 240, 480):
+        check_load_warnings(fetch, now, gaps, 0, minutes=minutes)
+    check_load_warnings(fetch, now, [(180, 120), (75, 35)], 1)
+    check_load_warnings(fetch, now, gaps, 1)
+    # A failed read, no load, a truncated power history and a flat padded history cannot prove recovery.
+    fetch.fill_load_from_power({m: m for m in range(241)}, {})
+    fetch.fill_load_from_power({}, {0: 600})
+    check_load_warnings(fetch, now, gaps, 0, power_minutes=20)
+    fetch.fill_load_from_power({0: 1.0, 80: 0.2, 180: 0.1, 240: 0}, {0: 600})
+    check_load_warnings(fetch, now, gaps, 0, minutes=180)
+    fetch.fill_load_from_power(dict.fromkeys(range(241), 0), dict.fromkeys(range(241), 600))
+    for watts in (0, -600):
+        check_load_warnings(fetch, now, gaps, 0, watts=watts)
+    check_load_warnings(fetch, now, gaps, 0)
+    # A complete clean read can re-arm a gap previously seen in a longer history.
+    check_load_warnings(fetch, now, [], 0)
+    check_load_warnings(fetch, now, gaps, 2)
+    check_load_warnings(fetch, now + timedelta(minutes=60), [(240, 180)], 0)
+    check_load_warnings(fetch, now + timedelta(minutes=240), [], 0)
+    assert not fetch.load_power_warned, "Expired gaps retained"
+
+
+def test_load_warning_boundaries():
+    """A short view must not evict a wider observation or claim recovery at its oldest sample."""
+    fetch = TestFetch()
+    now = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+
+    def scan(t, width, present=True):
+        """Observe the same historical onset t minutes later."""
+        fetch.now_utc = now + timedelta(minutes=t)
+        load = {m: (width - m - (max(0, 180 + t - max(m, 120 + t)) if present else 0)) / 100 for m in range(width + 1)}
+        fetch.log_messages.clear()
+        fetch.fill_load_from_power(load, dict.fromkeys(load, 600))
+        return sum(line.startswith("Warn: Found") for line in fetch.log_messages)
+
+    # Widen exactly at the old expiry, then read a shorter window.
+    assert [scan(0, 240), scan(60, 480), scan(65, 120, False), scan(70, 480)] == [1, 0, 0, 0]
+    # A delayed positive must not let an older clean scan erase a later report.
+    assert [scan(10, 480), scan(15, 480, False), scan(75, 480)] == [0, 0, 0]
+    # The oldest sample cannot prove recovery. Expire at the full 480 minutes.
+    assert [scan(80, 260, False), scan(85, 480)] == [0, 0]
+    assert [scan(300, 120, False), scan(305, 600)] == [0, 1]
+    assert [scan(310, 600, False), scan(315, 600)] == [0, 1]
+    scan(-360, 120, False)
+    assert not fetch.load_power_warned
+    for elapsed in range(30, 241, 5):
+        check_load_warnings(fetch, now + timedelta(minutes=elapsed), [(elapsed, 0)], int(elapsed == 30), minutes=480)
+
+
+def test_load_warning_partial_sensors():
+    """A missing member of a sum changes its apparent onset without changing either meter."""
+    now = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    sensors = ["sensor.main", "sensor.other"]
+
+    def history(entity_id, days, **kwargs):
+        """The two counters freeze at 22:30 and 23:00 before resetting at midnight."""
+        backfill = entity_id == "predbat.load_energy_h0"
+        if entity_id in missing:
+            return []
+        records = []
+        for back in range(5760 if backfill else 2880, -1, -5):
+            stamp = fetch.now_utc - timedelta(minutes=back)
+            value = stamp.hour * 60 + stamp.minute
+            if backfill:
+                value = 6000 - back
+            elif stamp.day == 14 and not clean:
+                value = min(value, 1350 if aligned or entity_id == sensors[0] else 1380)
+            records.append({"state": str(value / 100), "last_updated": stamp.isoformat(), "attributes": {"unit_of_measurement": "kWh"}})
+        return [records]
+
+    partial = sensors[1:]
+    for views in ([[], partial] * 3, [partial, []] * 3):
+        fetch = TestFetch()
+        fetch.get_arg = lambda key, default=None, **kwargs: sensors if key == "load_today" else default
+        fetch.get_history_wrapper = history
+        fetch.max_days_previous = 4
+        fetch.prefix = "predbat"
+        fetch.local_tz = timezone.utc
+        counts = []
+        # Both meters confirm the partial onset, recover, then show the hold again either side of a read with only backfill.
+        for i, missing in enumerate(views + [[], [], [], sensors, []]):
+            aligned, clean = i >= 6, i == 7
+            fetch.now_utc = now + timedelta(minutes=5 * i)
+            fetch.log_messages.clear()
+            if i < 2:
+                load, _ = fetch.minute_data_load(fetch.now_utc, "load_today", 4, required_unit="kWh", interpolate=True, pad=False)
+            else:
+                fetch.minutes_now = fetch.now_utc.hour * 60 + fetch.now_utc.minute
+                fetch.fetch_load_today()
+                # Copying a partial sum or backfill alone must not turn it into evidence of recovery.
+                load = fetch.load_minutes.copy()
+                assert fetch.load_minutes_age == 4 and load[0] > load[1440], "Expected measured backfill"
+            fetch.fill_load_from_power(load, dict.fromkeys(range(1441), 600))
+            assert sum("Unable to fetch history for sensor." in line for line in fetch.log_messages) == len(missing)
+            counts.append(sum(line.startswith("Warn: Found") for line in fetch.log_messages))
+        assert counts[:8] == [1, 1, 0, 0, 0, 0, 0, 0], counts
+        assert counts[8:] == [1, 0, 0], counts[8:]  # Backfill alone cannot establish recovery.
+
+
+def test_load_warning_lock():
+    """Two concurrent readers must check and remember the same onset under the instance lock."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    fetch = TestFetch()
+    fetch.now_utc = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    ready = threading.Barrier(2, timeout=30)
+    load = {m: (240 - max(45, m)) / 100 for m in range(241)}
+
+    class Reports(dict):
+        """Check the critical section even if the scheduler runs one reader to completion."""
+
+        def __contains__(self, start):
+            """Check that looking up a report is protected."""
+            assert fetch.load_power_warn_lock.locked(), "Unprotected warning lookup"
+            return super().__contains__(start)
+
+        def __setitem__(self, start, value):
+            """Check that recording a report is protected."""
+            assert fetch.load_power_warn_lock.locked(), "Unprotected warning update"
+            super().__setitem__(start, value)
+
+    def read():
+        """Start both fills together without relying on a sleep."""
+        ready.wait()
+        return fetch.fill_load_from_power(load, dict.fromkeys(load, 600))
+
+    fetch.load_power_warned = Reports()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(read), pool.submit(read)
+        assert first.result() == second.result()
+    assert sum(line.startswith("Warn: Found") for line in fetch.log_messages) == 1
+
+
+def test_load_warning_threads():
+    """An ML read begun before a hold must not retire a newer prediction's warning when it finishes."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from load_ml_component import LoadMLComponent
+    from tests.test_fetch_sensor_data import _run_fetch
+    from unit_test import create_predbat
+
+    base = create_predbat()
+    fetch = base.fetch_sensor_data
+    start = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    waiting, resume = threading.Event(), threading.Event()
+    logs = []
+
+    def history(now, name, *args, **kwargs):
+        """Pause ML at its power read while the main loop observes the first eight minutes of a hold."""
+        if name == "load_power":
+            if now == start:
+                waiting.set()
+                assert resume.wait(30)
+            return dict.fromkeys(range(241), 600), 1
+        age = int((now - start).total_seconds() // 60) - 2
+        return {m: (240 - max(age, m)) / 100 for m in range(241)}, 1
+
+    def count():
+        """Count just the target warning between synchronisation points."""
+        total = sum(line.startswith("Warn: Found") and "periods of zero load" in line for line in logs)
+        logs.clear()
+        return total
+
+    def interleave(save):
+        """Run both production fetch paths on the same instance with a fixed completion order."""
+        base.update_time(now=start)
+        ml = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=1)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(asyncio.run, ml._fetch_load_data())
+            try:
+                assert waiting.wait(30)
+                base.update_time(now=start + timedelta(minutes=10))
+                fetch(save=True)
+                counts = [count()]
+            finally:
+                resume.set()
+            assert pending.result()[0]
+        counts.append(count())
+        base.update_time(now=start + timedelta(minutes=15))
+        fetch(save=True)
+        counts.append(count())
+        assert counts == [1, 0, 0], counts
+
+    args = dict(load_today="sensor.energy", load_power="sensor.power", load_filter_threshold=5, car_charging_hold=False, timezone="Europe/London")
+    _run_fetch(base, args=args, logs=logs, patches=dict(fetch_sensor_data=interleave, minute_data_load=history, load_forecast_only=True))
+    assert base.load_power_warned and not create_predbat().load_power_warned
+
+
+def test_load_warning_clocks():
+    """Use real elapsed minutes across both clock changes, including two distinct local 01:10 starts."""
+    import pytz
+
+    zone = pytz.timezone("Europe/London")
+    for month, day in [(3, 29), (10, 25)]:
+        fetch = TestFetch()
+        now = datetime(2026, month, day, 0, 55, tzinfo=timezone.utc)
+        check_load_warnings(fetch, now.astimezone(zone), [(180, 120)], 1)
+        check_load_warnings(fetch, (now + timedelta(minutes=5)).astimezone(zone), [(185, 125)], 0)
+    now = datetime(2026, 10, 25, 2, tzinfo=timezone.utc).astimezone(zone)
+    check_load_warnings(fetch, now, [(110, 75)], 1)
+    check_load_warnings(fetch, now, [(110, 75), (50, 15)], 1)
+
+
+def test_load_warning_limit():
+    """Remember all runs, even when a newly discovered one falls beyond the first five."""
+    fetch = TestFetch()
+    now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    gaps = [(m, m - 40) for m in range(60, 361, 60)]
+    check_load_warnings(fetch, now, gaps, 6, minutes=480)
+    check_load_warnings(fetch, now, gaps, 0, minutes=480)
+    details = check_load_warnings(fetch, now, gaps + [(420, 380)], 1, minutes=480)
+    assert "(380 minutes)" in details[0], details
+
+
+def test_load_warning_snapshot(my_predbat):
+    """The live lock and warning history must never be written to a debug snapshot."""
+    now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    load = {m: max(0, 60 - m) + max(0, 180 - max(120, m)) for m in range(181)}
+    power = dict.fromkeys(load, 600)
+    my_predbat.fill_load_from_power(load, power, load_time=now)
+    assert set(my_predbat.load_power_warned) == {int(now.timestamp() // 60) - 120}
+    dump = my_predbat.create_debug_yaml(write_file=False)
+    assert "load_power_warned" not in dump and "load_power_warn_lock" not in dump
+
+
 def run_all_tests(my_predbat=None):
     """Run all tests"""
     print("\n" + "=" * 60)
@@ -650,6 +931,16 @@ def run_all_tests(my_predbat=None):
     print("=" * 60)
 
     try:
+        test_load_warning_changes()
+        test_load_warning_history()
+        test_load_warning_boundaries()
+        test_load_warning_partial_sensors()
+        test_load_warning_lock()
+        test_load_warning_threads()
+        test_load_warning_clocks()
+        test_load_warning_limit()
+        if my_predbat is not None:
+            test_load_warning_snapshot(my_predbat)
         test_fill_load_from_power_basic()
         test_fill_load_from_power_no_power_data()
         test_fill_load_from_power_partial_power_data()

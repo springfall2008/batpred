@@ -1423,6 +1423,16 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
 
 Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus integration](https://github.com/Pho3niX90/solis_modbus).
 
+The integration's **RC Force Charge/Discharge** select has no hold option, and with it on `None` the inverter runs in self-use and ignores the RC force powers.
+So Predbat holds the battery (Hold for car, Hold for iBoost, and holding at a charge target) by selecting `Solis RC Force Battery Discharge` with the RC force discharge power at 0W.
+This has been confirmed to hold the battery during car charging on a Solis RAI-3K-48ES-5G ([#6772](https://github.com/springfall2008/batpred/issues/6772)).
+It is expected to stop the battery charging from solar for the length of the hold, the same trade-off as on Sigenergy; that part has not yet been checked on Solis hardware.
+
+If your `apps.yaml` came from an earlier copy of the template, add its `charge_freeze_service` and set `charge_discharge_with_rate: true` in the `inverter:` block.
+Without them, the battery keeps discharging while Predbat reports a hold.
+Always add both together: `charge_discharge_with_rate: true` is what sets the discharge power to 0W when SoC is just above a charge target (within 1%).
+With only `charge_freeze_service`, the inverter is put into force discharge at full power in that band and exports, which is worse than adding neither.
+
 ### Solis high-voltage battery inverters (e.g. RHI-3P)
 
 Solis three-phase hybrids such as the RHI-3P-10K-HVES-5G use a high-voltage battery (several hundred volts) rather than a 48V one.
@@ -1462,7 +1472,6 @@ Notes:
 - **Thermal management:** Sungrow inverters can get hot at full charge or export power. Rather than lowering **battery_rate_max**, you can leave it at the inverter maximum and use a Home Assistant automation that watches `sensor.inverter_temperature` and lowers `number.battery_forced_charge_discharge_power` when the inverter is hot. Predbat reads the lower limit back and replans around it
 - **Master/slave pairs** (e.g. two SH10RT with solar on the master only): users have run these as one Predbat inverter, with `soc_max`, `battery_rate_max` and `inverter_limit` set to the totals for both, and each service calling the EMS mode and forced command controls of both inverters (master first)
 - Freeze charge and freeze export are turned off in the inverter definition. Some users approximate them with `charge_freeze_service` and `discharge_freeze_service` services that set the battery max discharge (or charge) power to its minimum, but as Predbat also writes those controls as its **charge_rate** and **discharge_rate**, test this carefully on your own system first
-
 
 ## Sunsynk inverters
 

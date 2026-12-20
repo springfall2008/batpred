@@ -120,6 +120,7 @@ CHECKCODE
 chg
 Chrg
 citem
+cloudflared
 cloudfront
 cmax
 cmin
@@ -134,6 +135,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -501,6 +503,7 @@ maxrss
 maxsoc
 mbat
 mbuhansen
+mdat
 mdi
 mdlrc
 measurand
@@ -920,6 +923,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted

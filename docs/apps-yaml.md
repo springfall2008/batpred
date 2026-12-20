@@ -315,6 +315,19 @@ Sets your symbol to use for your main currency e.g. £, € or $ and for 1/100th
     - 'p'
 ```
 
+### currency_code
+
+Optional. The [ISO 4217 code](https://en.wikipedia.org/wiki/ISO_4217) for your currency, e.g. GBP, EUR or SEK.
+The web interface uses it to show money the way your browser's language expects, with the symbol in the right place and the right separators, e.g. `1 234,56 kr` rather than `kr1234.56`.
+By default Predbat uses the currency set in Home Assistant under **Settings > System > General** (read once, so restart Predbat after changing it there), so you only need this if you run Predbat without Home Assistant or want a different currency.
+The code is only used when its symbol matches the first entry of `currency_symbols` (for example GBP with `£`, SEK with `kr`); otherwise money is shown with your symbols as before.
+If `currency_code` isn't a three-letter code, Predbat logs a warning and ignores it, using Home Assistant's currency if there is one.
+Without a code, money is shown with your `currency_symbols` as before. Rates per kWh always use your minor-unit symbol.
+
+```yaml
+  currency_code: SEK
+```
+
 ### currency_scale
 
 Optional, default 1. Predbat plans in your minor currency unit (pence, cents, øre, haléř...), and the ranges of its money settings,
@@ -446,6 +459,8 @@ Docker users can change the web port for the Predbat web interface by setting **
   web_port: 5052
 ```
 
+**web_bind** selects the network address on which the web server listens. It defaults to `0.0.0.0` (all IPv4 interfaces) for compatibility. Set `web_bind: "127.0.0.1"` for access only from the same host, or use a specific private interface address. This restricts network reachability; it does not add authentication. Home Assistant ingress must be able to reach the selected address, so keep the default for the app unless you have verified its ingress networking. Restart Predbat after changing this setting.
+
 If you do not use the web interface you can turn it off entirely by setting **web_enable** to `false`. Predbat then does not start the web server or open its port, so nothing on your network can reach it.
 
 ```yaml
@@ -469,10 +484,11 @@ The views that only show data (Dash, Metrics, Plan, Charts, Entities, Compare an
 There is a single login with no different levels of access.
 
 - The login is HTTP Basic authentication, which is not encrypted, so on a network you do not trust put the web interface behind an HTTPS reverse proxy.
-- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, so a malicious web page you visit in the same browser could still submit a change (cross-site request forgery). Only a proxy with token-based authentication, or not exposing the web interface at all, closes that.
+- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, but Predbat refuses a change a browser sends on behalf of another site (cross-site request forgery), using the `Sec-Fetch-Site` header that current browsers send. Older browsers and a proxy that strips that header are not covered.
 - If only one of the two is set then every protected page is refused until you set the other.
 - Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.
 - The `/api/ping`, `/api/status`, `/api/state` (read), `/api/log`, `/api/entities` and `/metrics` data endpoints are not protected, nor is the `/images` route.
+- With or without a login, a change a current browser sends from any other origin, including another port or subdomain of the same site, is refused.
 - The `/api/login` request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.
 - Pages added by plugins are only protected for changes (POST), not for viewing.
 
@@ -958,7 +974,7 @@ e.g.
   load_history_fill_enable: false
 ```
 
-See [Load filtering warning in FAQ's](faq.md#i-see-repeated-log-messages-warn-found-1-periods-of-zero-load-with-power-data-filling-using-power-integration).
+See [Load filtering warning in the FAQ](faq.md#why-does-predbat-warn-about-periods-of-zero-load-with-power-data).
 
 ## iBoost energy
 
@@ -966,6 +982,38 @@ See [Load filtering warning in FAQ's](faq.md#i-see-repeated-log-messages-warn-fo
 for more accurate predictions.
 
 The iboost energy sensor should reset to zero each day so if your source sensor doesn't, then its recommended to wrap it in a utility meter and configure Predbat to use the utility meter.
+
+## Excluding other loads
+
+- **load_exclude_energy** - Loads other than your EV charger that Predbat should take out of your historical house load, so that its load forecast leaves them out.
+Give each load a name of your choosing and a daily incrementing kWh sensor for it: the same kind of sensor **car_charging_energy** needs,
+which [increments through the day and resets to zero only at midnight](car-charging.md#filtering-car-charging-energy-from-house-load).
+
+Use it for a load whose history does not predict when it will next run, or that something else already forecasts:
+a heat pump whose load [Predheat](predheat.md#exclude-heat-pump-load) or **load_forecast** adds, a hot water tank you sometimes heat on gas and sometimes on electricity, a kiln.
+Predbat removes these loads whatever **switch.predbat_car_charging_hold** is set to, and applies them to the [ML load forecast](load-ml.md) too.
+Dynamic load adjustment also leaves them out when it checks whether the last five minutes' load was high enough to raise the forecast.
+**predbat.load_energy_last_period** still shows the measured load, with the share these loads took in its **excluded** attribute.
+
+```yaml
+  load_exclude_energy:
+    heat_pump: sensor.ashp_energy_today
+    hot_water: sensor.mixergy_ID_energy
+```
+
+List each sensor in only one place. A sensor also in **car_charging_energy** or **iboost_energy_today** is removed once, through that setting while it is in use, and Predbat logs a note. For a solar diverter, use **iboost_energy_today** instead.
+
+### Do I need to set load_exclude_energy?
+
+- **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.
+    - If one of Predbat's charger integrations sets **car_charging_energy** for you (myenergi, Wallbox, Hypervolt, GivEnergy EV chargers, AlphaESS or a GivEnergy Gateway OCPP charger), it replaces your whole list
+      with its own chargers, so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
+      (Ohme leaves a list you set alone.)
+    - Otherwise they are still removed for now, but only while **switch.predbat_car_charging_hold** is On, and Predbat logs a message when the list is longer than **num_cars**.
+      With more than one car, an entry in a car's place in the list is also read as that car's charger when Predbat [tracks the car's charge itself](car-charging.md#predbat-led-charging),
+      so a heat pump there would be counted as charging the car.
+- **car_charging_energy only lists your EV chargers, or is set for you**: there is nothing to do.
+- **You don't want to exclude any loads**: there is nothing to do.
 
 ## apps.yaml: forecasts and rates
 
@@ -1003,6 +1051,7 @@ set **switch.predbat_car_energy_reported_load** to Off in Home Assistant. Predba
 Details of configuring `apps.yaml` for EV charging are described in [Configure apps.yaml for your car charging](car-charging.md#configure-appsyaml-for-your-car-charging), and a list of these configuration items is included below for completeness:
 
 - **num_cars** number of cars you want Predbat to plan for
+- **car_names** - Optional display names for cars in the modern Overview EV card, in the same order as other car settings. Empty or missing names use numbered labels counting from `Car 1`; Predbat's car entities count from 0, so `Car 2` is car 1.
 - **car_charging_exclusive** for multiple EV's to indicate if they can be charged independently or not
 - **car_charging_plan_enable** - Set to False to stop Predbat planning car charging (see [car charging documentation](car-charging.md#turning-off-predbats-car-planning))
 - **car_energy_reported_load** - Set to False if your EV charger is wired outside the inverter's CT clamp (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))
