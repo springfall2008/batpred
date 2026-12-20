@@ -223,7 +223,8 @@ function batterySocTone(socPercent: number, boundaries: { low: number; medium: n
   return 'is-healthy'
 }
 
-function useCurrentTime() {
+/** The current time, refreshed on each whole step (a second by default). */
+function useCurrentTime(stepMs = 1000) {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -234,17 +235,39 @@ function useCurrentTime() {
 
       interval = window.setInterval(() => {
         setNow(new Date())
-      }, 1000)
-    }, 1000 - Date.now() % 1000)
+      }, stepMs)
+    }, stepMs - Date.now() % stepMs)
 
     return () => {
       window.clearTimeout(timeout)
       window.clearInterval(interval)
     }
-  }, [])
+  }, [stepMs])
 
   return now
+}
 
+// The clock and refresh age tick in their own components, so the rest of the Overview re-renders once a minute, not every second.
+function OverviewClock() {
+  const now = useCurrentTime(60_000)
+  const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(now)
+  const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(now)
+  return (
+    <time dateTime={now.toISOString()}>
+      <strong className="date">{date}</strong>
+      <br />
+      <strong className="time">{time}</strong>
+    </time>
+  )
+}
+
+function UpdatedAge({ updatedAt }: { updatedAt: number }) {
+  const now = useCurrentTime()
+  return (
+    <time className="overview-updated" dateTime={new Date(updatedAt).toISOString()} title="Last completed power-data refresh">
+      Updated {formatMetricAge(updatedAt / 1000, now.getTime() / 1000)}
+    </time>
+  )
 }
 
 function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, mainSubvalue, connector, children }: OverviewCardProps) {
@@ -422,25 +445,13 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
   const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
   const isNight = sceneKey.startsWith('night-')
-  const now = useCurrentTime()
+  const now = useCurrentTime(60_000)
   const location = powerFlow.location
   const skyBodies = options.weatherEffects.enabled && location && !['fog', 'rain', 'snow', 'storm'].includes(weatherEffect ?? '') ? getOverviewSkyBodies(location.latitude, location.longitude, now) : null
   // A previewed day or night still shows its sun or moon when the real one is below the horizon
   const previewBody = (body: OverviewSkyBody) => (devBuild && preview.sun !== 'live' && body.elevation < 0 ? { azimuth: 200, elevation: 30 } : body)
   const skyBody = skyBodies ? previewBody(isNight ? skyBodies.moon : skyBodies.sun) : null
 
-
-  const time = new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(now)
-
-  const date = new Intl.DateTimeFormat(undefined, {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long'
-  }).format(now)
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -546,11 +557,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
           <h1>Overview</h1>
         </div>
         <div className="date-time-display">
-          <time dateTime={now.toISOString()}>
-            <strong className="date">{date}</strong>
-            <br />
-            <strong className="time">{time}</strong>
-          </time>
+          <OverviewClock />
         </div>
       </header>
 
@@ -715,11 +722,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             </OverviewCard>
           )}
           <footer className="overview-footer">
-            {updatedAt !== null && (
-              <time className="overview-updated" dateTime={new Date(updatedAt).toISOString()} title="Last completed power-data refresh">
-                Updated {formatMetricAge(updatedAt / 1000, now.getTime() / 1000)}
-              </time>
-            )}
+            {updatedAt !== null && <UpdatedAge updatedAt={updatedAt} />}
             <div className="overview-display-controls">
               {devBuild && (
                 <div className="overview-dev-preview" role="group" aria-label="Developer weather preview" title="Dev builds only: preview the Overview with another sun and weather">
