@@ -107,10 +107,11 @@ FORCE_RE = re.compile(r"Inverter 0 Adjust force export to (True|False), change t
 WINDOW_RE = re.compile(r"(\d\d-\d\d) (\d\d):(\d\d):\d\d - (\d\d-\d\d) (\d\d):(\d\d):\d\d @ ([\d.]+)\S+ ([\d.]+)%")
 # The four day counters in the order the log prints them, and the history arrays that mirror them
 COUNTER_ARRAYS = ("load_minutes", "import_today", "export_today", "pv_today")
-# Other backwards cumulative histories read alongside the load history (the load filter subtracts car and
-# iBoost energy from it). The log has no per-run figure for these, so they age with nothing added - right
-# while the car is not charging and iBoost is idle, which is the case the replay supports so far.
-AGED_ARRAYS = ("car_charging_energy", "iboost_energy_today")
+# Other backwards cumulative histories read alongside the load history (the load filter subtracts car,
+# iBoost and load_exclude_energy energy from it). The log has no per-run figure for these, so they age with
+# nothing added - right while the car is not charging and iBoost and the excluded loads are idle, which is the
+# case the replay supports so far.
+AGED_ARRAYS = ("car_charging_energy", "iboost_energy_today", "load_exclude_energy")
 # The midnight run goes on to plan every tariff in the comparison list, logging a full plan for each; none of
 # that is the live plan, so a run stops collecting once it starts
 COMPARE_RE = re.compile(r"Starting comparison of tariffs")

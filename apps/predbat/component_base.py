@@ -355,11 +355,17 @@ class ComponentBase(ABC):
         raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
         raw_value = raw_args.get(arg)
         user_configured = raw_value is not None and raw_value != value
+        overridden = getattr(self.base, "apps_yaml_overridden", None)
+        if user_configured and overwrite and overridden is not None:
+            overridden.add(arg)
         warned = getattr(self.base, "apps_yaml_override_warned", None)
         if user_configured and warned is not None and arg not in warned:
             warned.add(arg)
             if overwrite:
-                self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
+                # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
+                # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
+                if arg != "car_charging_energy":
+                    self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
             else:
                 self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
         return user_configured
@@ -512,6 +518,11 @@ class ComponentBase(ABC):
     def currency_symbols(self):
         """Get the currency symbols from the base system"""
         return self.base.currency_symbols
+
+    @property
+    def currency_code(self):
+        """Get the ISO currency code the last plan cycle resolved, or None; never calls Home Assistant"""
+        return self.base.currency_code
 
     @property
     def arg_errors(self):
