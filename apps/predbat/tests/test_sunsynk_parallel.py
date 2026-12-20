@@ -17,8 +17,8 @@ from datetime import datetime, timedelta
 from unittest.mock import PropertyMock, patch
 import pytz
 import sunsynk
-from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
-from tests.test_sunsynk_config import RunSunsynk, _fake_token, _live_plan_entities
+from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+from tests.test_sunsynk_config import RunSunsynk, _fake_token, _live_plan_entities, _sk_opt_in_only
 from tests.test_sunsynk_publish import PublishingSunsynk
 from tests.test_infra import run_async as run_async_local
 
@@ -57,6 +57,8 @@ def _parallel_pair(s=None):
     s.device_list = [MASTER, SLAVE]
     s.device_roles = {MASTER: {"equip_mode": "M1", "plant": str(PLANT)}, SLAVE: {"equip_mode": "S2", "plant": str(PLANT)}}
     # 18 Oct ~10:00: the master charging from its own PV; the slave's battery block is garbage.
+    # grid_power is the site-wide CT reading (GH#6068), so both units report the same
+    # value - the group must publish 6.0, not the 12.0 summing would give.
     s.device_values[MASTER] = {
         "soc": 80,
         "battery_power": -1220.0,
@@ -78,7 +80,7 @@ def _parallel_pair(s=None):
         "battery_power": 6007.0,
         "battery_voltage": 54.0,
         "temperature": 0.0,
-        "grid_power": -2.0,
+        "grid_power": 6.0,
         "load_power": 305.0,
         "pv_power": 504.0,
         "capacity": 400.0,
@@ -263,11 +265,11 @@ def test_parallel_filter_warns_when_the_list_has_no_roles():
 
 
 def test_parallel_group_values():
-    """Grid, PV and load are summed; SoC and temperature come from the master; battery power from the BMS."""
+    """PV and load are summed; grid is the master's site-wide CT reading; SoC and temperature come from the master; battery power from the BMS."""
     failed = False
     s = _parallel_pair()
     values = s.group_values(MASTER)
-    expected = {"soc": 80, "battery_voltage": 54.1, "temperature": 29.0, "grid_power": 4.0, "load_power": 611.0, "pv_power": 2066.0, "battery_power": -1244.0}
+    expected = {"soc": 80, "battery_voltage": 54.1, "temperature": 29.0, "grid_power": 6.0, "load_power": 611.0, "pv_power": 2066.0, "battery_power": -1244.0}
     for leaf, want in expected.items():
         if values.get(leaf) != want:
             print(f"ERROR: group {leaf} {values.get(leaf)!r}, expected {want!r}")
@@ -278,6 +280,98 @@ def test_parallel_group_values():
     s.device_values["INV1"] = {"battery_power": -500.0, "bmsCurrent": 99.0, "battery_voltage": 50.0}
     if s.group_values("INV1") != s.device_values["INV1"]:
         print(f"ERROR: a standalone inverter's values must be unchanged, got {s.group_values('INV1')}")
+        failed = True
+    return failed
+
+
+def test_parallel_group_grid_power_sums_pac_fallback_shares():
+    """GH#6068 follow-up (triage-bot review 5828306042): a pac-only parallel pair sums its shares.
+
+    The live pair's own transport serves grid payloads with no limiterTotalPower on
+    either unit, so both fall back to pac: master pac -6 W exports 6.0 W, slave pac
+    +2 W imports 2.0 W. The group's grid_power must be their sum, 4.0 W - taking
+    only the master's 6.0 W under-reads the site by the slave's share, the exact
+    regression the review's inline finding (comment 4514604393) describes. On main
+    the summed pacs matched the supplier meter; the CT case below is the one that
+    must stay master-only.
+    """
+    failed = False
+    s = _parallel_pair()
+    fake_get, _fake_post = _pair_transport([])
+    with patch.object(s, "_get", side_effect=fake_get):
+        run_async_local(s.fetch_device_data(MASTER))
+        run_async_local(s.fetch_device_data(SLAVE))
+    if s.device_values[MASTER].get("grid_power") != 6.0:
+        print(f"ERROR: the master's pac fallback should read 6.0 W, got {s.device_values[MASTER].get('grid_power')}")
+        failed = True
+    if s.device_values[SLAVE].get("grid_power") != -2.0:
+        print(f"ERROR: the slave's pac fallback should read -2.0 W, got {s.device_values[SLAVE].get('grid_power')}")
+        failed = True
+    if getattr(s, "grid_power_source", {}) != {MASTER: "pac", SLAVE: "pac"}:
+        print(f"ERROR: both units should record a pac grid_power source, got {getattr(s, 'grid_power_source', {})}")
+        failed = True
+    if s.group_values(MASTER).get("grid_power") != 4.0:
+        print(f"ERROR: a pac-only group's grid_power should be the summed shares 4.0 W, got {s.group_values(MASTER).get('grid_power')}")
+        failed = True
+    return failed
+
+
+def test_parallel_group_grid_power_uses_master_ct_reading():
+    """GH#6068 follow-up: when both units report the site-wide CT, the group takes the master's reading once.
+
+    Both grid payloads carry the same limiterTotalPower -1805 W (the site flow) while
+    their pac shares differ (-3389 W master, -1200 W slave). Summing would publish
+    3610 W; the group must publish 1805.0 W. Guards the pac-sum fix against
+    over-correcting into always summing.
+    """
+    failed = False
+    s = _parallel_pair()
+    fake_get_base, _fake_post = _pair_transport([])
+
+    async def fake_get_ct(endpoint_key, sn=None, params=None):
+        """Serve the pair's other endpoints as live, but with a CT on both grid payloads."""
+        if endpoint_key == "grid":
+            return {"pac": -3389, "limiterTotalPower": -1805, "etodayFrom": 22.8, "etodayTo": 1.4} if sn == MASTER else {"pac": -1200, "limiterTotalPower": -1805, "etodayFrom": 22.8, "etodayTo": 1.4}
+        return await fake_get_base(endpoint_key, sn=sn, params=params)
+
+    with patch.object(s, "_get", side_effect=fake_get_ct):
+        run_async_local(s.fetch_device_data(MASTER))
+        run_async_local(s.fetch_device_data(SLAVE))
+    if getattr(s, "grid_power_source", {}) != {MASTER: "ct", SLAVE: "ct"}:
+        print(f"ERROR: both units should record a CT grid_power source, got {getattr(s, 'grid_power_source', {})}")
+        failed = True
+    if s.group_values(MASTER).get("grid_power") != 1805.0:
+        print(f"ERROR: a CT group's grid_power should be the master's site-wide reading 1805.0 W, got {s.group_values(MASTER).get('grid_power')}")
+        failed = True
+    return failed
+
+
+def test_parallel_group_grid_power_mixed_ct_and_pac_prefers_ct():
+    """GH#6068 follow-up: a master CT reading already is the site flow, so it wins over a slave's pac share.
+
+    The master's grid payload carries limiterTotalPower -1805 W; the slave's payload
+    has no CT field, so it falls back to its pac share (+500 W import, -500.0 W
+    published). The group must publish the master's 1805.0 W, not 1805 + (-500) =
+    1305 W: adding a per-unit share to a site-wide reading double-counts it.
+    """
+    failed = False
+    s = _parallel_pair()
+    fake_get_base, _fake_post = _pair_transport([])
+
+    async def fake_get_mixed(endpoint_key, sn=None, params=None):
+        """Serve the pair's other endpoints as live, with a CT on the master only."""
+        if endpoint_key == "grid":
+            return {"pac": -3389, "limiterTotalPower": -1805, "etodayFrom": 22.8, "etodayTo": 1.4} if sn == MASTER else {"pac": 500, "etodayFrom": 22.8, "etodayTo": 1.4}
+        return await fake_get_base(endpoint_key, sn=sn, params=params)
+
+    with patch.object(s, "_get", side_effect=fake_get_mixed):
+        run_async_local(s.fetch_device_data(MASTER))
+        run_async_local(s.fetch_device_data(SLAVE))
+    if getattr(s, "grid_power_source", {}) != {MASTER: "ct", SLAVE: "pac"}:
+        print(f"ERROR: the master should record a CT source and the slave a pac source, got {getattr(s, 'grid_power_source', {})}")
+        failed = True
+    if s.group_values(MASTER).get("grid_power") != 1805.0:
+        print(f"ERROR: a mixed group's grid_power should be the master's CT reading 1805.0 W, got {s.group_values(MASTER).get('grid_power')}")
         failed = True
     return failed
 
@@ -354,6 +448,54 @@ def test_parallel_group_energy_and_balance():
     return failed
 
 
+def test_parallel_export_today_from_the_site_ct():
+    """GH#6542: a group with a CT publishes the site-wide CT integrated once, not the members' etodayTo summed.
+
+    The CT is the whole site's flow, so it is integrated once for the master from the first
+    non-zero reading among the members polled; the slave's raw counter is not added to it.
+    """
+    failed = False
+    s = _parallel_pair()
+    start = LONDON.localize(datetime(2026, 10, 18, 18, 0))
+    saved = {}
+
+    async def fake_fetch(sn):
+        """Leave the pair's readings as they are and report the poll as successful."""
+        return True
+
+    async def fake_save(name, data):
+        """Capture what would be written to storage."""
+        saved[name] = data
+
+    # The master reads 0 (as a unit that cannot see the CT might); the slave carries the site reading.
+    # Both members are polled through refresh_live, so its inverter_list filter decides who integrates.
+    s.grid_power_ct = {MASTER: 0.0, SLAVE: 2400.0}
+    for minutes in (0, 5):
+        with patch.object(s, "fetch_device_data", side_effect=fake_fetch), patch.object(s, "save_cache", side_effect=fake_save), _clock(s, start + timedelta(minutes=minutes)):
+            run_async_local(s.refresh_live())
+    if "grid_energy" not in saved:
+        print("ERROR: refresh_live should have integrated and saved the site CT total")
+        failed = True
+    with _clock(s, start + timedelta(minutes=5)):
+        energy = s.group_energy(MASTER)
+    # 2.4 kW for 5 minutes = 0.2 kWh; summing etodayTo would give 4.7.
+    if energy.get("export_today") != 0.2:
+        print(f"ERROR: group export_today {energy.get('export_today')}, expected 0.2 kWh from the CT")
+        failed = True
+    if energy.get("import_today") != 42.3:
+        print(f"ERROR: group import_today should still be summed (42.3), got {energy.get('import_today')}")
+        failed = True
+    # The slave was polled and carries a non-zero CT reading, so only the filter keeps it out.
+    if set(s.grid_energy) != {MASTER}:
+        print(f"ERROR: only the driven master integrates the CT, got {s.grid_energy}")
+        failed = True
+    # A member whose poll failed this cycle must not supply its stale reading.
+    if s._site_ct_power(MASTER, {MASTER}) != 0.0:
+        print(f"ERROR: an unpolled slave's CT reading was used, got {s._site_ct_power(MASTER, {MASTER})}")
+        failed = True
+    return failed
+
+
 def test_parallel_battery_integrator():
     """Trapezoidal integration, split at a sign change, skipping gaps and restarting at local midnight."""
     failed = False
@@ -423,12 +565,12 @@ def test_parallel_ratings():
 
 
 def test_parallel_automatic_config_registers_one_inverter():
-    """automatic_config() binds one SunsynkCloud inverter, on the master's entities only."""
+    """The previous automatic configuration (_legacy_bindings()) binds one SunsynkCloud inverter, on the master's entities only."""
     failed = False
     s = _parallel_pair()
     s.battery_energy[MASTER] = {"date": "2026-10-18", "charge": 1.0, "discharge": 1.0, "time": LONDON.localize(datetime(2026, 10, 18, 9, 0)).isoformat(), "power": 0.0}
     with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
-        captured = capture_automatic_config(s)
+        captured = s._legacy_bindings()
     if captured.get("num_inverters") != 1 or captured.get("inverter_type") != ["SunsynkCloud"]:
         print(f"ERROR: expected one SunsynkCloud inverter, got {captured.get('num_inverters')} {captured.get('inverter_type')}")
         failed = True
@@ -436,11 +578,36 @@ def test_parallel_automatic_config_registers_one_inverter():
         if isinstance(value, list) and any(SLAVE in str(item) for item in value):
             print(f"ERROR: {setting} is bound to the slave: {value}")
             failed = True
-    for setting in ("soc_max", "battery_rate_max", "inverter_limit", "export_limit", "import_today", "export_today", "battery_charge_today", "battery_discharge_today", "schedule_write_button"):
+    for setting in ("soc_max_fallback", "battery_rate_max", "inverter_limit", "export_limit", "import_today", "export_today", "battery_charge_today", "battery_discharge_today", "schedule_write_button"):
         if setting not in captured:
             print(f"ERROR: {setting} was not bound")
             failed = True
     return failed
+
+
+def test_accept_parallel_group_one_slot():
+    """Through the real Coordinator: a parallel group is one slot on the master's entities, and the checker is quiet."""
+    from tests.test_sunsynk_config import _attach_coordinator
+
+    s = _parallel_pair()
+    s.automatic = True
+    s.battery_energy[MASTER] = {"date": "2026-10-18", "charge": 1.0, "discharge": 1.0, "time": LONDON.localize(datetime(2026, 10, 18, 9, 0)).isoformat(), "power": 0.0}
+    with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
+        base, harness = _attach_coordinator(s)
+        assert run_async_local(s.automatic_config()) is True
+    lines = list(harness.log_lines) + list(s.log_messages)
+    if base.args.get("num_inverters") != 1 or base.args.get("inverter_type") != ["SunsynkCloud"]:
+        print(f"ERROR: expected one SunsynkCloud slot, got {base.args.get('num_inverters')} {base.args.get('inverter_type')}")
+        return True
+    for setting, value in base.args.items():
+        if isinstance(value, list) and any(SLAVE.lower() in str(item) for item in value):
+            print(f"ERROR: {setting} is bound to the slave: {value}")
+            return True
+    warnings = [line for line in lines if line.startswith("Warn: Sunsynk: discovery")]
+    if warnings:
+        print(f"ERROR: the checker should be quiet, got {warnings}")
+        return True
+    return False
 
 
 def test_parallel_discovery_record():
@@ -449,7 +616,7 @@ def test_parallel_discovery_record():
     s = _parallel_pair()
     with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
         records = validated_inverters(s.build_discovery())
-        captured = capture_automatic_config(s)
+        captured = s._legacy_bindings()
     if [record["device_id"] for record in records] != [f"sunsynk:{MASTER}"]:
         print(f"ERROR: expected one record for the master, got {[record['device_id'] for record in records]}")
         return True
@@ -470,8 +637,8 @@ def test_parallel_publish():
     s = _parallel_pair()
     with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
         run_async_local(s.publish_data())
-    if s.published.get(s._sensor_name(MASTER, "grid_power"), {}).get("state") != 4.0:
-        print(f"ERROR: the master's grid_power should be the group sum, got {s.published.get(s._sensor_name(MASTER, 'grid_power'))}")
+    if s.published.get(s._sensor_name(MASTER, "grid_power"), {}).get("state") != 6.0:
+        print(f"ERROR: the master's grid_power should be the site-wide CT reading, not the group sum, got {s.published.get(s._sensor_name(MASTER, 'grid_power'))}")
         failed = True
     if s.published.get(s._sensor_name(MASTER, "import_today"), {}).get("state") != 42.3:
         print(f"ERROR: the master's import_today should be the group sum, got {s.published.get(s._sensor_name(MASTER, 'import_today'))}")
@@ -492,6 +659,7 @@ def test_parallel_run_drives_the_master_only():
     failed = False
     s = RunSunsynk(control_enable=True)
     s.automatic = True
+    _sk_opt_in_only(s)
     _live_plan_entities(s, MASTER)
     posts = []
     fake_get, fake_post = _pair_transport(posts)
@@ -500,8 +668,8 @@ def test_parallel_run_drives_the_master_only():
         run_async_local(s.run(0, True))
         run_async_local(s.switch_event(s._control_name("switch", MASTER, "battery_schedule_charge_write"), "turn_on"))
         run_async_local(s.run(0, False))
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: expected one inverter, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: expected one inverter configured, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
     if any(SLAVE.lower() in entity and "battery_schedule" in entity for entity in s.published):
         print("ERROR: the slave must not get control entities")
@@ -524,13 +692,14 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
     slave_up = [False]
     s = RunSunsynk()
     s.automatic = True
+    _sk_opt_in_only(s)
     fake_get, fake_post = _pair_transport([], slave_battery=lambda: slave_up[0])
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
         if run_async_local(s.run(0, True)) is not False:
             print("ERROR: startup must wait while the slave's battery reading is missing")
             failed = True
-        if "num_inverters" in s.args_set:
-            print(f"ERROR: automatic_config() must not run before the slave is read, got {s.args_set.get('num_inverters')}")
+        if s.automatic_config_done:
+            print("ERROR: automatic configuration must not opt in before the slave is read")
             failed = True
         if not any("waiting for parallel slave" in message for message in s.log_messages):
             print(f"ERROR: the wait must be logged, got {s.log_messages}")
@@ -539,13 +708,14 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
         if run_async_local(s.run(0, True)) is not True:
             print("ERROR: startup must complete once the slave answers")
             failed = True
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: expected one inverter once the slave is read, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: expected one inverter configured once the slave is read, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
 
     # A slave that never answers must not keep the master uncontrolled for ever.
     s = RunSunsynk()
     s.automatic = True
+    _sk_opt_in_only(s)
     fake_get, fake_post = _pair_transport([], slave_battery=lambda: False)
     results = []
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
@@ -554,8 +724,8 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
     if results != [False] * sunsynk.SUNSYNK_SLAVE_STARTUP_RETRIES + [True]:
         print(f"ERROR: expected {sunsynk.SUNSYNK_SLAVE_STARTUP_RETRIES} waits and then a start, got {results}")
         failed = True
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: the master must be configured after giving up on the slave, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: the master must be configured after giving up on the slave, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
     if not any("treated as sharing" in message for message in s.log_messages):
         print(f"ERROR: giving up on the slave must be logged, got {s.log_messages}")
@@ -714,9 +884,13 @@ def test_parallel_cli_never_writes_to_a_slave():
 
     args = argparse.Namespace(username=None, password=None, region="sunsynk", auth_method="password", serial=None, dump_settings=False, write_test=False, tou_test=True, automatic=False)
     buffer = io.StringIO()
-    with patch("sunsynk._build_sunsynk", return_value=client), patch.object(client, "run", side_effect=_async_true), patch("sunsynk._tou_round_trip", side_effect=fake_round_trip), _clock(
-        client, LONDON.localize(datetime(2026, 10, 18, 9, 5))
-    ), redirect_stdout(buffer):
+    with (
+        patch("sunsynk._build_sunsynk", return_value=client),
+        patch.object(client, "run", side_effect=_async_true),
+        patch("sunsynk._tou_round_trip", side_effect=fake_round_trip),
+        _clock(client, LONDON.localize(datetime(2026, 10, 18, 9, 5))),
+        redirect_stdout(buffer),
+    ):
         run_async_local(run_cli_once(args))
     output = buffer.getvalue()
     if tested != [MASTER]:
@@ -763,13 +937,18 @@ def run_sunsynk_parallel_tests(my_predbat):
         ("filter_own_battery_slave", test_parallel_filter_leaves_out_a_slave_with_its_own_battery),
         ("filter_no_roles_warns", test_parallel_filter_warns_when_the_list_has_no_roles),
         ("group_values", test_parallel_group_values),
+        ("group_grid_power_sums_pac", test_parallel_group_grid_power_sums_pac_fallback_shares),
+        ("group_grid_power_ct_master", test_parallel_group_grid_power_uses_master_ct_reading),
+        ("group_grid_power_mixed_ct_pac", test_parallel_group_grid_power_mixed_ct_and_pac_prefers_ct),
         ("battery_sign", test_parallel_battery_power_follows_the_bms_sign),
         ("battery_fallback", test_parallel_battery_power_without_a_bms_link_falls_back_to_the_master),
         ("missing_value_withheld", test_parallel_group_value_missing_on_one_unit_is_withheld),
         ("energy_and_balance", test_parallel_group_energy_and_balance),
+        ("export_today_site_ct", test_parallel_export_today_from_the_site_ct),
         ("battery_integrator", test_parallel_battery_integrator),
         ("ratings", test_parallel_ratings),
         ("automatic_config", test_parallel_automatic_config_registers_one_inverter),
+        ("accept_parallel_group_one_slot", test_accept_parallel_group_one_slot),
         ("discovery_record", test_parallel_discovery_record),
         ("publish", test_parallel_publish),
         ("run_drives_master_only", test_parallel_run_drives_the_master_only),

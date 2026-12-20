@@ -66,6 +66,33 @@ def test_annual_bootstrap(my_predbat):
         print("  ERROR: call_service should be a no-op returning None")
         failed = True
 
+    print("Test: AnnualNullHA stores a state written as a mapping and reads its fields back")
+    # set_state() keeps only the state value (attributes are discarded), so a mapping
+    # state is read field-by-field: attribute names look up mapping keys, and a plain
+    # read falls back to the mapping's own "state" field.
+    null_ha.set_state("sensor.dict_state", {"state": "on", "unit": "kWh"})
+    if null_ha.get_state("sensor.dict_state", attribute="unit") != "kWh":
+        print("  ERROR: a mapping state should expose its fields as attributes, got {}".format(null_ha.get_state("sensor.dict_state", attribute="unit")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", attribute="missing") != "":
+        print("  ERROR: an unknown attribute of a mapping state should read as empty, got {}".format(null_ha.get_state("sensor.dict_state", attribute="missing")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state") != "on":
+        print("  ERROR: a mapping state should read back its 'state' field, got {}".format(null_ha.get_state("sensor.dict_state")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", default="off") != "on":
+        print("  ERROR: a stored state should win over the supplied default")
+        failed = True
+    if null_ha.get_state("sensor.written", attribute="unit") is not None:
+        print("  ERROR: a scalar state has no attributes; reading one should give the default, got {}".format(null_ha.get_state("sensor.written", attribute="unit")))
+        failed = True
+    if null_ha.get_state("sensor.dict_state", raw=True) != {"state": "on", "unit": "kWh"}:
+        print("  ERROR: raw=True should return the stored value untouched, got {}".format(null_ha.get_state("sensor.dict_state", raw=True)))
+        failed = True
+    if null_ha.get_state("sensor.written", raw=True) != "5":
+        print("  ERROR: raw=True on a scalar state should return the scalar, got {}".format(null_ha.get_state("sensor.written", raw=True)))
+        failed = True
+
     print("Test: apply_hardware maps the battery block onto PredBat's internal units")
     battery = {"size_kwh": 9.5, "inverter_kw": 5.0, "hybrid": True, "charge_rate_kw": 3.7, "discharge_rate_kw": 4.2}
     # A grid cap well above the inverter's own rating, so it does not bite here - this
@@ -161,7 +188,6 @@ def test_annual_bootstrap(my_predbat):
     my_predbat.soc_kw = 3.3
     my_predbat.manual_charge_times = [1, 2, 3]
     my_predbat.manual_export_times = [4]
-    my_predbat.manual_all_times = [5]
     my_predbat.cost_today_sofar = 123.0
     my_predbat.import_today_now = 4.0
     my_predbat.export_today_now = 5.0
