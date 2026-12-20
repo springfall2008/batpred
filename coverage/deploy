@@ -12,8 +12,28 @@ if [ -d /Volumes/app_configs/6adb4f0d_predbat ]; then
 else
     predbat_dir=/Volumes/addon_configs/6adb4f0d_predbat
 fi
-echo "$GIT_HASH" > ${predbat_dir}/git_version.txt
-cp ../apps/predbat/*.py ${predbat_dir}
-cp ../apps/predbat/*.proto ${predbat_dir}
-cp ../apps/predbat/*.so ${predbat_dir}
-cp ../apps/predbat/predbat_ui* ${predbat_dir}
+
+# Predbat restarts as soon as it sees a changed .py file, and at startup it re-downloads the release
+# over any file that is missing or empty. A plain cp truncates each file before writing it, so a
+# restart mid-copy could replace the deploy with the release. Copy each file to a temporary name
+# and rename it into place instead, so Predbat only ever sees whole files.
+failed=0
+deploy_file() {
+    target="${predbat_dir}/$(basename "$1")"
+    if cp "$1" "${target}.deploying" && mv -f "${target}.deploying" "${target}"; then
+        return 0
+    fi
+    echo "Error: failed to deploy $1" >&2
+    failed=1
+}
+
+echo "$GIT_HASH" > "${predbat_dir}/git_version.txt.deploying" && mv -f "${predbat_dir}/git_version.txt.deploying" "${predbat_dir}/git_version.txt"
+# The .py files go last, so the restart they trigger finds everything else already in place
+for file in ../apps/predbat/*.proto ../apps/predbat/*.so ../apps/predbat/predbat_ui* ../apps/predbat/*.py; do
+    [ -e "$file" ] && deploy_file "$file"
+done
+if [ "$failed" -ne 0 ]; then
+    echo "Deploy incomplete: re-run ./deploy" >&2
+    exit 1
+fi
+echo "Deployed ${GIT_HASH} to ${predbat_dir}"
