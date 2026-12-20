@@ -15,7 +15,7 @@ from gecloud import EVC_COMMAND_START, EVC_COMMAND_STOP, EVCCommandFailed, GEClo
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters, GE_API_INVERTER_METER
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
-from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
+from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_COOLDOWN_SECONDS, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
 from gecloud import STATUS_TIME_CARRY_MARGIN_SECONDS, allowance_hold_until, last_clock_mark, next_allowance_reset, status_poll_seconds_from
 from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS, apply_legacy_bindings, discovery_review_lines
 from utils import dp4, givenergy_model_is_hybrid
@@ -96,6 +96,8 @@ class MockGECloudDirect(GECloudDirect):
         self.device_refresh_retry_at = None
         self.failed_reads = 0
         self.rate_limit_allowance = False
+        self.rate_limit_cooldown_until = None
+        self.rate_limit_cooldown_seconds = 0
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
         self.status_time_carried_published = {}
@@ -339,7 +341,9 @@ def test_ge_cloud(my_predbat=None):
         ("inverter_error_dropped_with_device", _test_inverter_error_dropped_with_device, "A device leaving the account drops its Error start, so a re-add starts the clock again"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_rate_limit_one_request", _test_rate_limit_retry_makes_one_request, "A 429 is not retried"),
-        ("api_rate_limit_backoff", _test_rate_limit_backoff_and_status, "429 hold doubles, honours Retry-After, reported once"),
+        ("api_rate_limit_backoff", _test_rate_limit_backoff_and_status, "429 hold doubles, a shorter Retry-After does not cut it, reported once"),
+        ("api_rate_limit_retry_after_floor", _test_rate_limit_retry_after_floor, "Retry-After is a floor for the 429 hold, not a replacement"),
+        ("api_rate_limit_cooldown", _test_rate_limit_cooldown_continues_backoff, "A 429 soon after a hold ends doubles it rather than starting again"),
         ("api_rate_limit_allowance", _test_rate_limit_allowance_used, "Allowance-used 429 holds until midnight UK time"),
         ("api_rate_limit_after_reset", _test_rate_limit_allowance_just_after_reset, "Allowance 429 just after midnight backs off instead"),
         ("api_rate_limit_write_logged", _test_rate_limit_write_logged, "Held-off write is logged, no request"),
@@ -1318,7 +1322,7 @@ def _test_rate_limit_retry_makes_one_request(my_predbat):
 
 
 def _test_rate_limit_backoff_and_status(my_predbat):
-    """A refused probe doubles the hold up to RATE_LIMIT_MAX_SECONDS, Retry-After overrides it, and
+    """A refused probe doubles the hold up to RATE_LIMIT_MAX_SECONDS, a shorter Retry-After does not cut it, and
     refusals lasting RATE_LIMIT_REPORT_SECONDS are put in Predbat's status once (#6471)."""
 
     async def test():
@@ -1347,8 +1351,8 @@ def _test_rate_limit_backoff_and_status(my_predbat):
         if got[:-1] != expected:
             print("ERROR: Expected holds {}, got {}".format(expected, got[:-1]))
             return 1
-        if got[-1] != 300:
-            print("ERROR: Expected Retry-After to set a 300s hold, got {}".format(got[-1]))
+        if got[-1] != RATE_LIMIT_MAX_SECONDS:
+            print("ERROR: Expected a 300s Retry-After not to cut the {}s backoff, got {}".format(RATE_LIMIT_MAX_SECONDS, got[-1]))
             return 1
         if len(statuses) != 1 or "daily API allowance" not in statuses[0]:
             print("ERROR: Expected one status report, got {}".format(statuses))
@@ -1941,6 +1945,66 @@ def _test_evc_stop_no_status_read(my_predbat):
         await ge_cloud.charger_control_send("evc-1", True, 0)
         if reads != ["evc-1"] or sent != [EVC_COMMAND_STOP, EVC_COMMAND_START]:
             print("ERROR: a start should re-read the out-of-date status first, got reads {} sent {}".format(reads, sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_retry_after_floor(my_predbat):
+    """Retry-After is the least GivEnergy asks for, not the hold: a short one (a per-minute window resetting in seconds)
+    keeps the backoff, so a refused probe still doubles it, and a long one lengthens the hold."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        mock_session = _rate_limit_session([(429, {"Retry-After": "8"}), (429, {"Retry-After": "8"})])
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                mock_session_class.return_value = mock_session
+                got = []
+                for _ in range(2):
+                    try:
+                        await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                    except GECloudRateLimited:
+                        pass
+                    got.append(ge_cloud.rate_limit_seconds)
+                    ge_cloud._now_utc_exact = ge_cloud.rate_limit_until
+        if got != [RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_INITIAL_SECONDS * 2]:
+            print("ERROR: Expected a short Retry-After to keep the backoff {}, got {}".format([RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_INITIAL_SECONDS * 2], got))
+            return 1
+
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.start_rate_limit_hold("x", "300")
+        if ge_cloud.rate_limit_seconds != 300:
+            print("ERROR: Expected a 300s Retry-After to lengthen the hold to 300s, got {}".format(ge_cloud.rate_limit_seconds))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_cooldown_continues_backoff(my_predbat):
+    """One answered call between refusals does not reset the backoff: a 429 within RATE_LIMIT_COOLDOWN_SECONDS of the
+    last hold ending doubles that hold, so a site refused on and off backs off instead of retrying every minute. Once the
+    cooldown has passed with no refusal, the next 429 starts again at RATE_LIMIT_INITIAL_SECONDS."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.start_rate_limit_hold("a", None)
+        ge_cloud._now_utc_exact = ge_cloud.rate_limit_until
+        ge_cloud.end_rate_limit_hold()
+        ge_cloud._now_utc_exact += timedelta(minutes=2)
+        ge_cloud.start_rate_limit_hold("b", "8")
+        if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS * 2:
+            print("ERROR: Expected a 429 soon after the hold ended to double it to {}s, got {}s".format(RATE_LIMIT_INITIAL_SECONDS * 2, ge_cloud.rate_limit_seconds))
+            return 1
+
+        ge_cloud._now_utc_exact = ge_cloud.rate_limit_until
+        ge_cloud.end_rate_limit_hold()
+        ge_cloud._now_utc_exact += timedelta(seconds=RATE_LIMIT_COOLDOWN_SECONDS + 1)
+        ge_cloud.start_rate_limit_hold("c", None)
+        if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS:
+            print("ERROR: Expected a 429 after the cooldown to start again at {}s, got {}s".format(RATE_LIMIT_INITIAL_SECONDS, ge_cloud.rate_limit_seconds))
             return 1
         return 0
 
@@ -11716,6 +11780,27 @@ def _test_enable_default_options(my_predbat):
             return 1
         if write_calls[0]["value"] != 4:
             print("ERROR: Expected value=4 for discharge down to percent, got {}".format(write_calls[0]["value"]))
+            return 1
+
+        # Test 22a: an inverter whose Discharge Down To % accepts no less than 5 (a 3-phase, between:5,100) already at 5
+        # is left alone: writing 4 is accepted but the inverter keeps 5, so every pass would write it again
+        write_calls = []
+        registers = {223: {"name": "Discharge_Down_To_Percent", "value": 5, "validation_rules": ["between:5,100"]}}
+
+        result = await ge_cloud.enable_default_options("test123", registers)
+
+        if result or write_calls:
+            print("ERROR: Expected no write for discharge down to percent already at its 5% minimum, got {}".format(write_calls))
+            return 1
+
+        # Test 22b: the same inverter above its minimum is brought down to the minimum, not to 4
+        write_calls = []
+        registers = {223: {"name": "Discharge_Down_To_Percent", "value": 15, "validation_rules": ["between:5,100"]}}
+
+        result = await ge_cloud.enable_default_options("test123", registers)
+
+        if not result or len(write_calls) != 1 or write_calls[0]["value"] != 5:
+            print("ERROR: Expected discharge down to percent set to its 5% minimum, got {}".format(write_calls))
             return 1
 
         # Test 23: Charge power percentage reset to 100 when the direct power register is present
