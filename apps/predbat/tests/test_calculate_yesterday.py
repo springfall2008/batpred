@@ -391,10 +391,21 @@ def _test_basic_no_car(my_predbat, failed):
     num_cars_before = my_predbat.num_cars
 
     captured_load, original_run_pred = _apply_mocks(my_predbat, now_utc, cost_value=100.0, soc_value=5.0)
+    # An export series left by a simulation run, which the History replay must not show as the recorded day's export
+    export_series_before = {minute: minute / 30.0 for minute in range(0, 48 * 60, 5)}
+    my_predbat.predict_export_best = export_series_before
+    export_series_at_replay = []
+    my_predbat.publish_html_plan = lambda *a, **kw: (export_series_at_replay.append(dict(my_predbat.predict_export_best)), ("", {}))[1]
 
     my_predbat.calculate_yesterday()
 
     # --- State restoration checks ---
+    if my_predbat.predict_export_best is not export_series_before:
+        print("ERROR: predict_export_best was not restored")
+        failed = True
+    if export_series_at_replay != [{}]:
+        print("ERROR: the History replay should render with no export series, got {} renders, series sizes {}".format(len(export_series_at_replay), [len(series) for series in export_series_at_replay]))
+        failed = True
     if my_predbat.rate_import != rate_import_before:
         print("ERROR: rate_import was not restored")
         failed = True

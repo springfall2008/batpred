@@ -2429,6 +2429,117 @@ def test_web_annual_pages(my_predbat):
     return failed
 
 
+def test_web_annual_compare_page(my_predbat):
+    """Drive the GET /annual_compare handler itself, not just its renderer.
+
+    test_web_annual_pages exercises the compare table by calling
+    ``page.render_compare`` directly, and test_web_annual_routes_registered only
+    checks the route table - so nothing had ever driven the handler that wires
+    request, storage, backfill and renderer together, and its body sat at 0%
+    coverage. This drives it against two runs genuinely stored through
+    ``save_run``, asserting the page's own figures and wiring rather than its
+    mere existence.
+    """
+    failed = False
+    print("**** Testing web_annual compare page handler ****")
+
+    saved_args = dict(my_predbat.args)
+    try:
+        # The coverage fixture ships a demo compare_list whose entries reuse the
+        # built-ins' URL templates; clearing it keeps the catalogue naming
+        # deterministic for the assertions below (same reasoning as
+        # test_web_annual_form's own clearing of the demo entries).
+        my_predbat.args.pop("compare_list", None)
+
+        page = make_page(my_predbat)
+        storage = RaceStorage()
+        page._storage = lambda: storage
+
+        # Two genuinely different systems, stored through the real save_run path so
+        # the index entries and summaries are the production ones, not hand-built.
+        agile_run = copy.deepcopy(sample_run_results())
+        big_run = copy.deepcopy(sample_run_results())
+        big_run["config"]["battery"]["size_kwh"] = 20.0
+        big_run["config"]["solar"] = [{"kwp": 12.0, "declination": 35, "azimuth": 180}]
+        big_run["annual"]["costs"]["total_kwp"] = 12.0
+        big_run["annual"]["costs"]["battery_kwh"] = 20.0
+        big_run["annual"]["costs"]["total_gbp"] = 25000.0
+        big_run["annual"]["scenarios"]["no_pvbat"]["cost_p"] = 20000.0
+        big_run["annual"]["scenarios"]["with_predbat"]["cost_p"] = 5000.0
+        asyncio.run(save_run(storage, agile_run, agile_run["config"], "20260728-0900"))
+        asyncio.run(save_run(storage, big_run, big_run["config"], "20260728-0800"))
+
+        print("Test: the handler returns a 200 HTML page that closes its document and claims the compare tab")
+        response = asyncio.run(page.html_annual_compare(FakeRequest(query={"run": "20260728-0900"})))
+        text = response.text
+        if response.status != 200:
+            print("  ERROR: expected a 200 response, got {}".format(response.status))
+            failed = True
+        if "text/html" not in response.content_type:
+            print("  ERROR: expected a text/html response, got {!r}".format(response.content_type))
+            failed = True
+        if page.web.default_page != "./annual_compare":
+            print("  ERROR: the handler should claim the compare page, default_page was {!r}".format(page.web.default_page))
+            failed = True
+        if not text.endswith("</body></html>\n"):
+            print("  ERROR: the handler must close the document it opened, got {!r}".format(text[-40:]))
+            failed = True
+        if 'name="solar_kwp_0"' in text:
+            print("  ERROR: the compare page must not render the configuration form")
+            failed = True
+
+        print("Test: the nav marks Compare as the current tab, and the progress area is on the page")
+        if '<a class="annual-nav-tab annual-nav-current" href="./annual_compare">Compare</a>' not in text:
+            print("  ERROR: the nav should mark the Compare tab as current")
+            failed = True
+        if '<div class="annual-progress" id="annual-progress"' not in text:
+            print("  ERROR: the compare page should carry the progress area")
+            failed = True
+
+        print("Test: each stored run is listed as its own row, carrying its own figures and not the other's")
+        data_rows = [row for row in re.findall(r"<tr[^>]*>.*?</tr>", text, re.S) if "<th>" not in row]
+        if len(data_rows) != 2:
+            print("  ERROR: expected one row per stored run, got {}".format(len(data_rows)))
+            failed = True
+        else:
+            for row_id, must_contain, must_not_contain in [
+                ("20260728-0900", ["5.6 kWp", "9.5 kWh", "£66.00", "£114.00", "£12,250"], ["12 kWp", "20 kWh", "£50.00", "£150.00", "£25,000"]),
+                ("20260728-0800", ["12 kWp", "20 kWh", "£50.00", "£150.00", "£25,000"], ["5.6 kWp", "9.5 kWh", "£66.00", "£114.00", "£12,250"]),
+            ]:
+                matching = [row for row in data_rows if row_id in row]
+                if len(matching) != 1:
+                    print("  ERROR: expected exactly one row for {}, got {}".format(row_id, matching))
+                    failed = True
+                    continue
+                row = matching[0]
+                for expected in must_contain:
+                    if expected not in row:
+                        print("  ERROR: the {} row should show {}, got {}".format(row_id, expected, row))
+                        failed = True
+                for unexpected in must_not_contain:
+                    if unexpected in row:
+                        print("  ERROR: the {} row should not show {}, got {}".format(row_id, unexpected, row))
+                        failed = True
+
+        print("Test: the ?run query marks exactly the queried run's row, and no row is marked without one")
+        selected_rows = [row for row in data_rows if "annual-compare-current" in row]
+        if len(selected_rows) != 1 or "20260728-0900" not in selected_rows[0]:
+            print("  ERROR: the ?run query should mark exactly the queried run's row, got {!r}".format(selected_rows))
+            failed = True
+        # Checked per row, not against the page text: the stylesheet itself defines
+        # the .annual-compare-current rule on every compare page, selected or not.
+        plain_rows = [row for row in re.findall(r"<tr[^>]*>.*?</tr>", asyncio.run(page.html_annual_compare(FakeRequest())).text, re.S) if "<th>" not in row]
+        if any("annual-compare-current" in row for row in plain_rows):
+            print("  ERROR: with no query string no row should carry the selected-row class")
+            failed = True
+
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+
+    return failed
+
+
 def _collect_stringy_numbers(node, path, failures):
     """Recursively record every path in ``node`` whose value is a string that parses as a number.
 
@@ -2531,7 +2642,7 @@ def test_web_annual_post_numeric_coercion(my_predbat):
 
 
 def test_web_annual_routes_registered(my_predbat):
-    """Verify all nine Annual routes are registered, so a typo'd path cannot ship green."""
+    """Verify Annual routes and the modern UI entry point are registered."""
     failed = False
     print("**** Testing web_annual route registration ****")
 
@@ -2557,6 +2668,15 @@ def test_web_annual_routes_registered(my_predbat):
     missing = expected - registered
     if missing:
         print("  ERROR: missing route registrations: {}".format(missing))
+        failed = True
+
+    print("Test: the classic What If route remains available")
+    modern_interface = WebInterface(my_predbat, web_port=5057)
+    modern_app = aiohttp_web.Application()
+    modern_interface._register_annual_routes(modern_app)
+    modern_routes = {(route.method, route.resource.canonical): route.handler for route in modern_app.router.routes()}
+    if modern_routes[("GET", "/annual")].__name__ != "html_annual":
+        print("  ERROR: /annual should retain the classic page")
         failed = True
 
     return failed

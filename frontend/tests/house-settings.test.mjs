@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const source = fs.readFileSync(new URL('../src/components/houseSettings.ts', import.meta.url), 'utf8')
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
+const module = { exports: {} }
+vm.runInNewContext(compiled, { module, exports: module.exports })
+const { housePointFromPointer, DEFAULT_HOUSE_POSITIONS, HOUSE_VARIANTS } = module.exports
+
+test('pointer coordinates map to the same image-relative point for wide and tall previews', () => {
+  for (const bounds of [{ left: 10, top: 20, width: 800, height: 400 }, { left: 30, top: 40, width: 300, height: 700 }]) {
+    const point = housePointFromPointer(bounds.left + bounds.width / 4, bounds.top + bounds.height / 2, bounds)
+    assert.equal(point.x, 375)
+    assert.equal(point.y, 600)
+  }
+  const clamped = housePointFromPointer(-10, 500, { left: 0, top: 0, width: 100, height: 100 })
+  assert.equal(clamped.x, 0)
+  assert.equal(clamped.y, 1200)
+})
+
+test('defaults cover all supported scenes and stay within the image', () => {
+  assert.equal(HOUSE_VARIANTS.length, 16)
+  assert.equal(new Set(HOUSE_VARIANTS).size, 16)
+  assert.equal(Object.keys(DEFAULT_HOUSE_POSITIONS).length, 18)
+  for (const point of Object.values(DEFAULT_HOUSE_POSITIONS)) {
+    assert.ok(point.x >= 0 && point.x <= 1500 && point.y >= 0 && point.y <= 1200)
+  }
+})

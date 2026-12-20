@@ -206,6 +206,11 @@ COMPONENT_LIST = {
                 "default": False,
                 "config": "ge_cloud_poll_settings",
             },
+            "status_poll_minutes": {
+                "required": False,
+                "default": None,
+                "config": "ge_cloud_status_poll_minutes",
+            },
             "auth_method": {"required": False, "config": "ge_cloud_auth_method"},
             "token_expires_at": {"required": False, "config": "ge_cloud_token_expires_at"},
             "token_hash": {"required": False, "config": "ge_cloud_token_hash", "secret": True},

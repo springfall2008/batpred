@@ -1033,6 +1033,7 @@ class AlphaESSAPI(ComponentBase):
             inverters.append(
                 inverter_record(
                     "alphaess:{}".format(sn),
+                    connection="cloud",
                     inverter_type="AlphaESSCloud",
                     composition="direct",
                     functions=functions,
