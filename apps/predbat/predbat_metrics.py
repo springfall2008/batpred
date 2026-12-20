@@ -69,6 +69,7 @@ class PredbatMetrics:
     def __init__(self):
         # -- Currency (plain string, not a Prometheus metric) ------------------
         self.currency_symbol = "\u00A3"  # default £, overridden by PredBat at runtime
+        self.currency_code = None  # ISO 4217 code, set by PredBat at runtime when known
 
         # -- Application health ------------------------------------------------
         self.up = _gauge("predbat_up", "Application is running", ["version"])
@@ -238,6 +239,7 @@ class PredbatMetrics:
             "data_age_required_days": _val(self.data_age_required_days),
             # Currency symbol
             "currency_symbol": self.currency_symbol,
+            "currency_code": self.currency_code,
             # Cost
             "cost_today": _val(self.cost_today),
             "savings_today_pvbat": _val(self.savings_today_pvbat),
