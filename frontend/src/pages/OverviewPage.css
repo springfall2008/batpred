@@ -516,12 +516,12 @@
   border-radius: 50%;
   pointer-events: none;
   transform: translate(-50%, -50%);
-  transition: left 60s linear, top 60s linear;
 }
 
+/* One gradient for disc and glow, fading out before the box edge so no ring shows on dark skies. */
 .overview-sky-body.is-sun {
-  background: radial-gradient(circle, #fff7d6 0 38%, #ffd75e 46%, rgb(255 205 80 / 35%) 60%, transparent 72%);
-  box-shadow: 0 0 2.5rem 1rem rgb(255 214 102 / 28%);
+  width: 12%;
+  background: radial-gradient(circle closest-side, #fffbe8 0 22%, #ffd75e 27%, rgb(255 210 90 / 45%) 31%, rgb(255 214 102 / 18%) 55%, rgb(255 214 102 / 0%) 100%);
 }
 
 .overview-sky-body.is-moon {
