@@ -676,6 +676,35 @@
   animation: overview-rain-fall ease-in infinite;
 }
 
+/* Wind: each gust draws in, sweeps across and fades; a leftward wind mirrors the whole layer. */
+.overview-wind {
+  container-type: size;
+}
+
+.overview-wind.is-leftward {
+  transform: scaleX(-1);
+}
+
+.overview-wind-wisp {
+  position: absolute;
+  left: 0;
+  overflow: visible;
+  animation: overview-wind-sweep linear infinite;
+}
+
+.overview-wind-wisp path {
+  fill: none;
+  stroke: rgb(255 255 255 / 55%);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  animation: overview-wind-draw ease-in-out infinite;
+}
+
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-wind-wisp path {
+  stroke: rgb(100 116 139 / 55%);
+}
+
 /* Fewer drops on small or slow screens */
 @media (max-width: 900px), (update: slow) {
   .overview-rain-drop:nth-child(n + 201) {
@@ -1166,6 +1195,19 @@
   to { transform: translate3d(28rem, 0, 0); }
 }
 
+@keyframes overview-wind-sweep {
+  from { transform: translateX(-25vmin); }
+  to { transform: translateX(calc(100cqw + 5vmin)); }
+}
+
+@keyframes overview-wind-draw {
+  0% { stroke-dashoffset: 100; opacity: 0; }
+  15% { opacity: 1; }
+  50% { stroke-dashoffset: 0; }
+  85% { opacity: 1; }
+  100% { stroke-dashoffset: -100; opacity: 0; }
+}
+
 @keyframes overview-rain-fall {
   from { transform: rotate(var(--rain-angle, 90deg)) translateX(0); }
   to { transform: rotate(var(--rain-angle, 90deg)) translateX(calc(115cqh + 10vmin)); }
@@ -1189,6 +1231,8 @@
   .overview-snow-layer::before,
   .overview-snow-layer::after,
   .overview-rain-drop,
+  .overview-wind-wisp,
+  .overview-wind-wisp path,
   .overview-card-ashp.is-running .overview-card-icon > svg,
   .overview-battery-soc.is-charging .overview-battery-track span,
   .overview-battery-soc.is-charging .overview-battery-track span::after {

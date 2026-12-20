@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -378,6 +378,24 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
+/** Gusts drawn as lines ending in a curl that sweep across the scene the way the wind blows; more and faster as it strengthens. */
+function WindWisps({ strength, rightward }: { strength: number; rightward: number }) {
+  const count = Math.round(6 + strength * 10)
+  const duration = 7 - strength * 4
+  return (
+    <div className={`overview-weather-effect overview-wind ${rightward < 0 ? 'is-leftward' : ''}`} aria-hidden="true">
+      {Array.from({ length: count }, (_, index) => {
+        const timing = { animationDuration: `${(duration * (0.8 + rainSpread(index, 8) * 0.5)).toFixed(2)}s`, animationDelay: `${(-rainSpread(index, 9) * duration * 2).toFixed(2)}s` }
+        return (
+          <svg key={index} className="overview-wind-wisp" viewBox="0 -2 120 24" style={{ ...timing, top: `${(6 + rainSpread(index, 6) * 72).toFixed(1)}%`, width: `${(10 + rainSpread(index, 7) * 12).toFixed(1)}vmin` }}>
+            <path d="M2 18 H80 C98 18 106 8 98 3 C91 -1 85 7 92 10" pathLength={100} style={timing} />
+          </svg>
+        )
+      })}
+    </div>
+  )
+}
+
 function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed, sleet }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; rainSpeed: number; sleet: boolean }) {
   // Sleet (snowy-rainy) keeps the snow and adds rain over it
   const raining = effect === 'rain' || effect === 'storm' || sleet
@@ -466,6 +484,9 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const isNight = sceneKey.startsWith('night-')
   const now = useCurrentTime(60_000)
   const location = powerFlow.location
+  // Rain shows the wind by leaning, so the gusts only appear when it's dry
+  const windData = options.weatherEffects.enabled && !sleet && weatherEffect !== 'rain' && weatherEffect !== 'storm' ? getOverviewWind(weather, location?.latitude ?? 0) : null
+  const wind = windData && windData.strength > 0 ? windData : null
   const skyBodies = options.weatherEffects.enabled && location && !['fog', 'rain', 'snow', 'storm'].includes(weatherEffect ?? '') ? getOverviewSkyBodies(location.latitude, location.longitude, now) : null
   // A previewed day or night still shows its sun or moon when the real one is below the horizon
   const previewBody = (body: OverviewSkyBody) => (devBuild && preview.sun !== 'live' && body.elevation < 0 ? { azimuth: 200, elevation: 30 } : body)
@@ -570,6 +591,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
+      {wind && <WindWisps strength={wind.strength} rightward={wind.rightward} />}
       {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} rainSpeed={sleet ? getOverviewRainSpeed(false, null) : getOverviewRainSpeed(weather?.state === 'pouring' || weatherEffect === 'storm', devBuild && preview.weather !== 'live' ? null : forecast, now)} sleet={sleet} />}
       <header className="overview-page-header">
         <div>

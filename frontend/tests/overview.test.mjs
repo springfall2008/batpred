@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -238,4 +238,14 @@ test('rain speed follows this hour\'s forecast rainfall', () => {
   assert.equal(getOverviewRainSpeed(false, forecast(0.2, 'in'), now), FAST)
   // No amount for this hour falls back to the condition
   assert.equal(getOverviewRainSpeed(true, forecast(null), now), FAST)
+})
+
+test('wind strength grows from 15 to 60 km/h and keeps its direction across the view', () => {
+  assert.equal(getOverviewWind({ wind_speed: null, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), null)
+  const calm = getOverviewWind({ wind_speed: 10, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5)
+  assert.equal(calm.strength, 0)
+  const gale = getOverviewWind({ wind_speed: 50, wind_speed_unit: 'mph', wind_bearing: 270 }, 51.5)
+  assert.equal(gale.strength, 1)
+  // A westerly blows towards the east, on the left in the northern hemisphere
+  assert.ok(gale.rightward < -0.99)
 })

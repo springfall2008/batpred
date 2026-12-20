@@ -176,9 +176,9 @@ export function applyOverviewPreview<T extends Pick<PowerFlowData, 'sun_state' |
   if (preview.sun !== 'live') result.sun_state = preview.sun === 'day' ? 'above_horizon' : 'below_horizon'
   // The live cloud cover is dropped so the clouds follow the previewed condition
   if (preview.weather !== 'live') {
-    // 'rainy-windy' isn't a Home Assistant state: it previews rain in a strong westerly
-    const windy = preview.weather === 'rainy-windy'
-    result.weather = { temperature: null, temperature_unit: '°C', ...flow.weather, state: windy ? 'rainy' : preview.weather, cloud_coverage: null, wind_speed: windy ? 50 : null, wind_speed_unit: 'km/h', wind_bearing: windy ? 270 : null }
+    // 'rainy-windy' isn't a Home Assistant state: it previews rain in a strong westerly, as the windy states preview wind
+    const windy = preview.weather === 'rainy-windy' || preview.weather.startsWith('windy')
+    result.weather = { temperature: null, temperature_unit: '°C', ...flow.weather, state: preview.weather === 'rainy-windy' ? 'rainy' : preview.weather, cloud_coverage: null, wind_speed: windy ? 50 : null, wind_speed_unit: 'km/h', wind_bearing: windy ? 270 : null }
   }
   return result
 }
@@ -316,19 +316,25 @@ export function getOverviewSkyPoint(body: OverviewSkyBody, latitude: number): { 
 
 const KMH_PER_UNIT: Record<string, number> = { 'km/h': 1, mph: 1.609, 'm/s': 3.6, kn: 1.852, 'ft/s': 1.097 }
 
+type OverviewWindWeather = Pick<NonNullable<PowerFlowData['weather']>, 'wind_speed' | 'wind_speed_unit' | 'wind_bearing'> | null
+
 /**
- * The rain's fall angle for the Overview: 90deg is straight down, less leans right, more leans left.
- * It starts to lean at 15 km/h and leans furthest (25deg) from 60 km/h, blowing the way the wind goes,
- * with east on the left as for the sun (on the right south of the equator).
+ * The wind as the Overview draws it: strength runs from 0 at 15 km/h to 1 at 60 km/h, and rightward is how much
+ * of it blows across the view (1 = left to right), with east on the left as for the sun (on the right south of
+ * the equator). Null without a speed and bearing.
  */
-export function getOverviewRainAngle(weather: Pick<NonNullable<PowerFlowData['weather']>, 'wind_speed' | 'wind_speed_unit' | 'wind_bearing'> | null, latitude: number): number {
+export function getOverviewWind(weather: OverviewWindWeather, latitude: number): { strength: number; rightward: number } | null {
   const speed = weather?.wind_speed
   const bearing = weather?.wind_bearing
-  if (typeof speed !== 'number' || typeof bearing !== 'number') return 90
+  if (typeof speed !== 'number' || typeof bearing !== 'number') return null
   const kmh = speed * (KMH_PER_UNIT[weather?.wind_speed_unit ?? 'km/h'] ?? 1)
-  const lean = Math.min(1, Math.max(0, (kmh - 15) / 45)) * 25
-  const rightward = sinD(bearing + 180) * (latitude < 0 ? 1 : -1)
-  return 90 - rightward * lean
+  return { strength: Math.min(1, Math.max(0, (kmh - 15) / 45)), rightward: sinD(bearing + 180) * (latitude < 0 ? 1 : -1) }
+}
+
+/** The rain's fall angle: 90deg is straight down, leaning up to 25deg the way the wind blows. */
+export function getOverviewRainAngle(weather: OverviewWindWeather, latitude: number): number {
+  const wind = getOverviewWind(weather, latitude)
+  return wind ? 90 - wind.rightward * wind.strength * 25 : 90
 }
 
 const RAIN_SPEED_SLOW = 0.55
