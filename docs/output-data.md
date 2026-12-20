@@ -787,6 +787,7 @@ These sensors can be ignored and excluded from the recorder history if you wish.
 Predbat checks that the battery actually does what it was commanded during each Charging, Exporting (force export), Freeze charging and Freeze exporting slot.
 Five minutes after an inverter enters one of these modes (for a GivEnergy Cloud inverter with `ge_cloud_status_poll_minutes` above 5, one minute longer than that interval, as its readings arrive only that often), Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
 If the battery stays well short of it (below 25% of that rate) or, in a freeze mode, flows the wrong way by more than 200W, for three readings in a row, the slot is counted as a control failure.
+Near the end of a charge, where the battery's charge curve at the current state of charge is half or less of the curve's peak at the current battery temperature, the curve is only an estimate of what the battery will take, so falling short of it is not evidence the command was ignored: there a charge only fails if it has stalled (below 50W). This depends on the shape of the curve, not on the charge rate Predbat wrote. A cold battery limited at every state of charge is still judged at 25% of its limited rate.
 Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.
 
