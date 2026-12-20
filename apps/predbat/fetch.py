@@ -18,7 +18,7 @@ battery temperature, and other sensor inputs. Converts all data to per-minute
 dictionaries for use by the prediction engine.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from utils import (
     average_temperature_minutes,
     battery_temperature_entities,
@@ -33,9 +33,12 @@ from utils import (
     minute_data,
     get_now_from_cumulative,
     MinuteArray,
+    PackedRates,
     strptime_aware,
     is_entity_id,
     intelligent_device_is_charger,
+    load_exclude_entity_ids,
+    load_exclude_split,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
@@ -52,7 +55,10 @@ from const import (
     LOAD_FORECAST_RECORDED_MIN_MINUTES,
     PREDBAT_MAX_CARS,
     CAR_CHARGING_LIMIT_UNCAPPED,
+    DISPATCH_SOURCE_CHARGER_SCHEDULE,
     CAR_CHARGING_NOW_POWER_W,
+    CAR_CHARGING_NOW_RESPONSE,
+    CAR_CHARGING_PLANNED_RESPONSE,
     CAR_MANUAL_SOC_LATE_MINUTES,
     CAR_MANUAL_SOC_UNPLUG_MINUTES,
     CAR_MANUAL_SOC_IDLE_MINUTES,
@@ -77,7 +83,6 @@ from futurerate import FutureRate
 from axle import fetch_axle_sessions, load_axle_slot, fetch_axle_active
 
 import ast
-import copy
 import math
 import re
 
@@ -462,6 +467,8 @@ class Fetch:
             raw += self.get_from_incrementing(data, idx)
             if self.car_charging_hold and self.car_charging_energy:
                 subtract_energy += self.get_from_incrementing(self.car_charging_energy, idx)
+            if self.load_exclude_subtract and self.load_exclude_energy:
+                subtract_energy += self.get_from_incrementing(self.load_exclude_energy, idx)
             if self.iboost_energy_subtract and self.iboost_energy_today:
                 subtract_energy += self.get_from_incrementing(self.iboost_energy_today, idx)
         load = max(0.0, raw - subtract_energy)
@@ -544,7 +551,37 @@ class Fetch:
             divisor = math.gcd(divisor, gap)
         return divisor / 10000.0
 
-    def fill_load_from_power(self, load_minutes, load_power_data):
+    def new_load_power_runs(self, now, filled_runs, flat_starts, covered, max_minute):
+        """Report a flat run once, even when prediction, comparison and Load ML read different history windows."""
+        # Minute zero is now. The largest index is the chronological start, stable even as the run grows.
+        # Use elapsed minutes so the two occurrences of a local time at the autumn clock change stay distinct.
+        minute_now = int(now.timestamp() // 60)
+        current = {minute_now - run[1]: run for run in filled_runs}
+        with self.load_power_warn_lock:
+            warned = self.load_power_warned
+            # Keep a run outside a shorter read until it ages out of the widest window that saw it.
+            # Missing power or a flat padded history alone cannot show that the counter recovered.
+            # Only a rewind of the live clock makes a start future-dated. An ML read can finish late.
+            live_minute = int(self.now_utc.timestamp() // 60)
+            for start, (window, last_seen) in list(warned.items()):
+                age = minute_now - start
+                resolved = last_seen is not None and minute_now >= last_seen and age < covered and age not in flat_starts
+                if start not in current and (start > live_minute or age >= window or resolved):
+                    del warned[start]
+
+            new_runs = [run for start, run in current.items() if start not in warned]
+            for start in current:
+                # A partial sum can have its own onset. Until a complete read confirms it,
+                # absence from the full sum cannot prove recovery. Let it age out instead.
+                window, last_seen = warned.get(start, (0, None))
+                if last_seen is not None:
+                    last_seen = max(minute_now, last_seen)
+                elif covered:
+                    last_seen = minute_now
+                warned[start] = (max(max_minute, window), last_seen)
+        return new_runs
+
+    def fill_load_from_power(self, load_minutes, load_power_data, *, load_time=None):
         """
         This function helps to deal with load sensors which don't increment very often leading to poor quality load data
         For example if its in kWh units then it might take many hours to increment.
@@ -569,6 +606,8 @@ class Fetch:
             self.log("Warn: No power data provided to fill_load_from_power")
             return load_minutes
 
+        now = load_time or self.now_utc
+
         # Create a copy to avoid modifying the original
         new_load_minutes = load_minutes.copy()
 
@@ -586,6 +625,7 @@ class Fetch:
         # Preprocessing: Fill periods of zero load where power data exists
         # Find zero-load periods by looking for consecutive minutes with the same value (or 0)
         zero_periods = []
+        flat_starts = set()
         period_start = None
         last_value = None
 
@@ -609,6 +649,8 @@ class Fetch:
                         period_length = minute - period_start
                         # Only consider it zero load if it exceeds the gap_size threshold
                         if period_length >= gap_size:
+                            # Remember the oldest reading even when power is missing, to avoid re-arming a warning.
+                            flat_starts.add(minute)
                             # Check if there's power data in this period
                             has_power = any(load_power_data.get(m, 0) > 0 for m in range(period_start, minute))
                             if has_power and (last_value == 0 or last_value == new_load_minutes.get(minute, 0)):
@@ -620,7 +662,14 @@ class Fetch:
         # widening below can't walk a closed run into it, so it is never filled here. That is deliberate: the history starts at 0,
         # so a flat run there can't tell a counter that didn't exist yet from one that stalled, and is left for the history and gap fillers
 
+        # Only a complete scan can clear a warning. Exclude any unclosed run at the oldest edge.
+        covered = period_start if period_start is not None else max_minute
+        if len(load_minutes) <= max_minute or getattr(load_minutes, "missing_load_sensor", False):
+            covered = 0
+
         # Fill zero periods with integrated power data
+        filled_runs = []
+        quantum = 0
         if zero_periods:
             # Work on the whole flat run: detection leaves out the minutes at either edge that still hold the
             # plateau value, and filling inside them alone would let the series step backwards
@@ -638,7 +687,6 @@ class Fetch:
             # power's energy on top as well counts it twice (#5855). Only a flat run holding well over a step's
             # worth of power has lost readings.
             quantum = self.load_counter_quantum(load_minutes, max_minute)
-            filled_runs = []
             lift_after = {}
             for period_start, period_end, base_value in flat_runs:
                 # The value at a minute is the reading at that time, so the energy up to it is the power of the
@@ -704,12 +752,13 @@ class Fetch:
                     if lift_total:
                         new_load_minutes[minute] = new_load_minutes.get(minute, 0) + lift_total
 
-            if filled_runs:
-                self.log("Warn: Found {} periods of zero load with power data, filling using power integration (load sensor steps {} kWh)".format(len(filled_runs), dp4(quantum)))
-                # Print the first 5 periods for debugging
-                for period_start, period_end, base_value, added in filled_runs[:5]:
-                    start_timestamp = self.now_utc - timedelta(minutes=period_start)
-                    self.log("Zero load period starting at {} ({} minutes) for {} minutes with base value {}, {} kWh added from load_power".format(start_timestamp.strftime(TIME_FORMAT), period_start, period_end - period_start + 1, base_value, dp4(added)))
+        new_runs = self.new_load_power_runs(now, filled_runs, flat_starts, covered, max_minute)
+        if new_runs:
+            self.log("Warn: Found {} periods of zero load with power data, filling using power integration (load sensor steps {} kWh)".format(len(new_runs), dp4(quantum)))
+            # Print the first 5 periods for debugging
+            for period_start, period_end, base_value, added in new_runs[:5]:
+                start_timestamp = now - timedelta(minutes=period_start)
+                self.log("Zero load period starting at {} ({} minutes) for {} minutes with base value {}, {} kWh added from load_power".format(start_timestamp.strftime(TIME_FORMAT), period_start, period_end - period_start + 1, base_value, dp4(added)))
 
         # Process in 30-minute periods
         period_length = 30
@@ -829,8 +878,9 @@ class Fetch:
 
         history_age = (self.now_utc - str2time(records[0]["last_updated"])).days
         # No extrapolation past the newest record: load_energy_h0 is republished every cycle, so extrapolating
-        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle
-        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False)
+        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle.
+        # Each record is a measurement, so a repeated reading means nothing was used: don't spread a rise back over it
+        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False, spread_held=False)
 
         # Mark the minutes before load_today's history that load_energy_h0 measured, then walk from oldest to
         # newest carrying the energy added so far forward, so the data keeps incrementing all the way to minute 0
@@ -855,6 +905,9 @@ class Fetch:
             load_minutes_age = min(max(load_minutes_age, history_age), self.max_days_previous)
 
         self.log("Filled load_today before its history starts {} minutes ago with {}kWh from {} history, data now goes back {} days".format(gap_start, dp2(added), entity_id, load_minutes_age))
+        # With no load sensors available, backfill created a new array with no marker to copy.
+        if not load_minutes:
+            data.missing_load_sensor = True
         return data, load_minutes_age
 
     def clock_change_minutes_today(self):
@@ -1060,8 +1113,11 @@ class Fetch:
                          e.g. the rate history the ML load model adds as a training feature. A missing
                          history is then reported once as information instead of as a fetch failure, as
                          Home Assistant legitimately has no history for entities its recorder isn't storing.
+        :param key: an apps.yaml item name, an entity id, or a list of entity ids whose histories are summed
         """
-        if "." not in key:
+        if isinstance(key, list):
+            entity_ids = key
+        elif "." not in key:
             entity_ids = self.get_arg(key, indirect=False)
         else:
             entity_ids = key
@@ -1146,6 +1202,7 @@ class Fetch:
 
         load_minutes = {}
         age_days = None
+        missing_load_sensor = False
         for entity_id in entity_ids:
             if (not entity_id) or ("." not in entity_id):
                 # Invalid entity ID, might be a fixed value
@@ -1183,6 +1240,7 @@ class Fetch:
                     can_modify_history=True,  # history is not accessed after this point, so minute_data can freely modify it
                 )
             else:
+                missing_load_sensor = True
                 if history is None:
                     # Only record as a failure if it was None (not just empty but failure)
                     self.log("Warn: Failure to fetch history for {}".format(entity_id))
@@ -1195,6 +1253,9 @@ class Fetch:
         if load_minutes:
             size = (max_days_previous * 24 * 60 + 2) if pad else (max(load_minutes.keys()) + 2)
             load_minutes = MinuteArray(load_minutes, size)
+            if missing_load_sensor and entity_name == "load_today":
+                # Even a partial sum is dense. Keep this warning-only marker on the read, not the instance.
+                load_minutes.missing_load_sensor = True
         return load_minutes, age_days
 
     def log_replay_changed(self, attribute, signature_of, build, what):
@@ -1614,6 +1675,8 @@ class Fetch:
         self.load_minutes_age = 0
         self.load_forecast = {}
         self.load_forecast_array = []
+        self.house_load_additional_forecast_adjust = {}
+        self.house_load_additional_forecasts = {}
         # The PV forecasts are not reset here: fetch_pv_forecast_and_dawn() below replaces all three
         # at once, and until then a debug dump taken mid-fetch keeps last cycle's forecast rather
         # than capturing it empty (#4317)
@@ -1652,8 +1715,11 @@ class Fetch:
         # Fetch extra load forecast
         self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
 
+        # Fetch named additional load forecast deltas
+        self.rebuild_additional_load_forecasts()
+
         # Load previous load data
-        if self.get_arg("ge_cloud_data", False):
+        if self.use_ge_cloud_data():
             self.download_ge_data(self.now_utc)
 
             if ("load_power" in self.args) and self.get_arg("load_power_fill_enable", True):
@@ -1680,16 +1746,19 @@ class Fetch:
                     self.load_minutes_source = "load_forecast"
                     self.load_minutes_age = 0
                     self.load_last_period = 0
-                elif self.get_arg("load_forecast", None, indirect=False):
-                    # A forecast sensor is configured but gave nothing: it is unavailable. Load ML is not a
-                    # source here, as it trains on load_today and so cannot forecast without it
-                    self.log("Error: No load data: load_today is not set and the load forecast returned no data. Skipping this cycle")
-                    self.record_status(message="Error: No load data - load_today not set and the load forecast returned no data", had_errors=True)
-                    raise LoadSourceMissing("load_today is not set and the load forecast returned no data")
                 else:
-                    self.log("Error: No load data: load_today or load_forecast is not set. Set one in apps.yaml, or if your inverter component configures it automatically, wait for it to start. Skipping this cycle")
-                    self.record_status(message="Error: No load data - load_today not set (in apps.yaml, or by a component's automatic configuration)", had_errors=True)
-                    raise LoadSourceMissing("load_today or load_forecast is not set")
+                    # ge_cloud_data on but GE Cloud Data declining behind a GivEnergy EMS (use_ge_cloud_data()): say so, as it is why load_today is needed
+                    ge_cloud_data = self.components.get_component("gecloud_data") if self.components and self.get_arg("ge_cloud_data", False) else None
+                    ems_hint = ". GE Cloud Data is not used behind a GivEnergy EMS - set load_today" if ge_cloud_data and not ge_cloud_data.active() else ""
+                    if self.get_arg("load_forecast", None, indirect=False):
+                        # A forecast sensor is configured but gave nothing: it is unavailable. Load ML is not a
+                        # source here, as it trains on load_today and so cannot forecast without it
+                        self.log("Error: No load data: load_today is not set and the load forecast returned no data{}. Skipping this cycle".format(ems_hint))
+                        self.record_status(message="Error: No load data - load_today not set and the load forecast returned no data{}".format(ems_hint), had_errors=True)
+                        raise LoadSourceMissing("load_today is not set and the load forecast returned no data{}".format(ems_hint))
+                    self.log("Error: No load data: load_today or load_forecast is not set{}. Set one in apps.yaml, or if your inverter component configures it automatically, wait for it to start. Skipping this cycle".format(ems_hint))
+                    self.record_status(message="Error: No load data - load_today not set (in apps.yaml, or by a component's automatic configuration){}".format(ems_hint), had_errors=True)
+                    raise LoadSourceMissing("load_today or load_forecast is not set{}".format(ems_hint))
 
             # Load import today data
             if "import_today" in self.args:
@@ -1719,6 +1788,10 @@ class Fetch:
         # Car charging hold - when enabled battery is held during car charging in simulation
         self.car_charging_energy = self.load_car_energy(self.now_utc)
 
+        # Other loads the user takes out of the load history (load_exclude_energy)
+        self.load_exclude_energy = self.load_excluded_energy(self.now_utc)
+        self.load_last_period_exclude()
+
         # Log current values
         self.log("Current data so far today: load {}kWh, import {}kWh, export {}kWh, PV {}kWh".format(dp2(self.load_minutes_now), dp2(self.import_today_now), dp2(self.export_today_now), dp2(self.pv_today_now)))
         m = metrics()
@@ -1732,8 +1805,8 @@ class Fetch:
         if "rates_import_octopus_url" in self.args:
             # Fixed URL for rate import
             self.log("Downloading import rates directly from URL {}".format(self.get_arg("rates_import_octopus_url", indirect=False)))
-            # Need to take a copy, as saving sessions will repeatedly increment cached import rates
-            import_rates = copy.deepcopy(self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            import_rates = self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False))
         elif "metric_octopus_import" in self.args:
             # Octopus import rates
             entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
@@ -1772,12 +1845,20 @@ class Fetch:
                 self.log("Warn: metric_octopus_gas is not set correctly in apps.yaml, or no energy rates can be read")
                 self.record_status(message="Warn: rate_import_gas not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
             else:
-                self.rate_gas, self.rate_gas_replicated = self.rate_replicate(self.rate_gas, is_import=False, is_gas=False)
+                rate_gas, self.rate_gas_replicated = self.rate_replicate(self.rate_gas, is_import=False, is_gas=False)
+                # Only ever read from here on (get, in), so held packed rather than as a dict per minute
+                self.rate_gas = PackedRates.pack(rate_gas)
                 self.rate_scan_gas(self.rate_gas, print=True)
         elif "rates_gas" in self.args:
-            self.rate_gas = self.basic_rates(self.get_arg("rates_gas", [], indirect=False), "rates_gas")
-            self.rate_gas, self.rate_gas_replicated = self.rate_replicate(self.rate_gas, is_import=False, is_gas=False)
+            rate_gas = self.basic_rates(self.get_arg("rates_gas", [], indirect=False), "rates_gas")
+            rate_gas, self.rate_gas_replicated = self.rate_replicate(rate_gas, is_import=False, is_gas=False)
+            self.rate_gas = PackedRates.pack(rate_gas)
             self.rate_scan_gas(self.rate_gas, print=True)
+        elif self.rate_gas:
+            # The gas setting has gone since the last fetch (e.g. the Octopus gas agreement ended, GH#6493): drop the old rates
+            self.log("Gas rates are no longer configured, clearing them")
+            self.rate_gas = {}
+            self.rate_gas_min = self.rate_gas_max = self.rate_gas_average = self.rate_gas_min_minute = self.rate_gas_max_minute = 0
 
         # Carbon intensity data
         if self.carbon_enable and ("carbon_intensity" in self.args):
@@ -1819,8 +1900,8 @@ class Fetch:
         if "rates_export_octopus_url" in self.args:
             # Fixed URL for rate export
             self.log("Downloading export rates directly from URL {}".format(self.get_arg("rates_export_octopus_url", indirect=False)))
-            # Need to take a copy, as saving sessions will repeatedly increment cached export rates
-            export_rates = copy.deepcopy(self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            export_rates = self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False))
         elif "metric_octopus_export" in self.args:
             # Octopus export rates
             entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
@@ -1855,6 +1936,8 @@ class Fetch:
         self.axle_sessions = fetch_axle_sessions(self)
         # Fetch octopus saving sessions and free sessions
         self.octopus_free_slots, self.octopus_saving_slots = self.fetch_octopus_sessions(self.axle_sessions)
+        # Record the saving session baseline history and publish upcoming sessions' baselines (#2090)
+        self.update_saving_session_baseline()
 
         # Standing charge
         self.metric_standing_charge = self.get_arg("metric_standing_charge", 0.0) * 100.0
@@ -1862,12 +1945,19 @@ class Fetch:
 
         # futurerate data
         futurerate = FutureRate(self)
-        self.future_energy_rates_import, self.future_energy_rates_export = futurerate.futurerate_analysis(import_rates, export_rates)
+        future_energy_rates_import, future_energy_rates_export = futurerate.futurerate_analysis(import_rates, export_rates)
+        # The per-minute series below are only read once built (get, [], in, iteration), so each is held packed
+        # (PackedRates) rather than as a dict per minute; one that is not a run of float minutes stays a dict
+        self.future_energy_rates_import = PackedRates.pack(future_energy_rates_import)
+        self.future_energy_rates_export = PackedRates.pack(future_energy_rates_export)
+        del future_energy_rates_import, future_energy_rates_export
 
         # Replicate and scan import rates
         if import_rates:
             self.rate_scan(import_rates, print=False)
-            self.rate_import_base, self.rate_min_base, self.rate_max_base = self.rate_base_min_max(import_rates)
+            rate_import_base, self.rate_min_base, self.rate_max_base = self.rate_base_min_max(import_rates)
+            self.rate_import_base = PackedRates.pack(rate_import_base)
+            del rate_import_base
             previous_surplus = self.octopus_surplus
             self.octopus_surplus = self.octopus_surplus_minutes()
             # The rates can move without the slots moving (the car's SoC changes how many half hours it needs)
@@ -1877,7 +1967,8 @@ class Fetch:
             import_rates = self.dynamic_load_car_strip_feed_rates(import_rates)
             import_rates = self.octopus_strip_withdrawn_feed_rates(import_rates, save=save)
             import_rates, self.rate_import_replicated = self.rate_replicate(import_rates, self.io_adjusted, is_import=True, use_future=True)
-            self.rate_import_no_io = import_rates.copy()
+            # A packed copy: import_rates goes on to have the dispatch slots and sessions added to it
+            self.rate_import_no_io = PackedRates.pack_copy(import_rates)
             for car_n in range(self.num_cars):
                 import_rates = self.rate_add_io_slots(car_n, import_rates, self.octopus_slots[car_n])
             # Snapshot the tariff as it stands AFTER the IOG/SmartFlex dispatch overlay but BEFORE any
@@ -1891,7 +1982,10 @@ class Fetch:
             # the tariff before any saving/free/Axle session - a one-off free hour tomorrow is not what refilling
             # the battery costs
             self.rate_min_forward = self.rate_min_forward_calc(import_rates)
-            self.load_saving_slot(self.octopus_saving_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            self.load_saving_slot(self.saving_slots_priced(), import_rates, export=False, rate_replicate=self.rate_import_replicated)
+            # A joined session planned without its rate (#2090) still has the household cutting its usage, so both plans
+            # choose_saving_session_plan() compares assume the same load
+            self.load_saving_slot(self.saving_slots_unpriced(), import_rates, export=False, scale_only=True)
             self.load_free_slot(self.octopus_free_slots, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             load_axle_slot(self, self.axle_sessions, import_rates, export=False, rate_replicate=self.rate_import_replicated)
             # Snapshot which minutes a saving/free/Axle session tagged "saving" here, before
@@ -1900,6 +1994,8 @@ class Fetch:
             # override active during a saving session). set_rate_thresholds() reads this frozen set,
             # not the live rate_import_replicated dict, so a later overwrite here can't erase the
             # "this was a saving minute" provenance it depends on (GH#5050).
+            # Compare.apply_axle_sessions() repeats the Axle part of this sequence for a compared tariff's own
+            # rates (#4042) - keep the two in step.
             self.rate_import_saving_minutes = {minute for minute, tag in self.rate_import_replicated.items() if tag == "saving"}
             import_rates, self.rate_import_pre_saving = self.apply_rate_overrides(
                 import_rates, self.rate_import_pre_saving, self.rate_import_saving_minutes, self.get_arg("rates_import_override", [], indirect=False), "rates_import_override", self.manual_import_rates, True, self.rate_import_replicated
@@ -1907,6 +2003,18 @@ class Fetch:
             self.rate_scan(import_rates, print=True)
         else:
             self.rate_import_no_io = {}
+            # Only rate_scan() sets these, so without this a lost rate source (e.g. a component's sensor gone after an
+            # HA restart) keeps the last tariff's stats and plan_once()'s "all zero" guard never fires, while every
+            # import minute is priced at 0 and the plan exports the battery (#6813). Back to their startup values, with the
+            # scanned min/max minutes and the base table so a debug dump or replay line agrees with the empty import table.
+            # rate_min_base/rate_max_base and rate_min_forward deliberately keep the last good tariff: the next cycle's
+            # load_octopus_slots() runs before the rates are rebuilt and prices dispatch chunks on rate_min_base/rate_max_base
+            # (rate_import is still empty then), and battery_value_rate() reads them as the replacement cost of a stored kWh,
+            # where zero would fall through to the export floor.
+            self.rate_min = self.rate_max = self.rate_average = 0
+            self.rate_min_minute = self.rate_max_minute = 0
+            self.rate_import_tariff_max = 0
+            self.rate_import_base = {}
             self.log("Warning: No import rate data provided")
             self.record_status(message="Error: No import rate data provided", had_errors=True)
         # Atomic publish: readers (e.g. async components) never see a half-built or transiently-empty rate_import during rebuild.
@@ -1920,7 +2028,8 @@ class Fetch:
         if export_rates:
             self.rate_scan_export(export_rates, print=False)
             export_rates, self.rate_export_replicated = self.rate_replicate(export_rates, is_import=False, use_future=True)
-            self.rate_export_base = export_rates.copy()
+            # A packed copy: export_rates goes on to have the sessions and overrides added to it
+            self.rate_export_base = PackedRates.pack_copy(export_rates)
             # Built here, from the base rates, so the saving session and overrides applied below stay
             # out of it - battery_value_rate needs the tariff's own export price, not an event price
             self.rate_export_max_forward = self.rate_export_max_forward_calc(self.rate_export_base)
@@ -1928,11 +2037,11 @@ class Fetch:
             self.rate_export_min_base = self.rate_minmax(self.rate_export_base)[0]
             # Export has no IOG overlay, so the pre-saving tariff matches rate_export_base - copied
             # rather than aliased so the two can never be corrupted together by a future in-place
-            # mutation of either.
-            self.rate_export_pre_saving = self.rate_export_base.copy()
+            # mutation of either. export_rates still holds the base rates here: nothing above changes it.
+            self.rate_export_pre_saving = export_rates.copy()
             # For export tariff only load the saving session if enabled
             if self.rate_export_max > 0:
-                self.load_saving_slot(self.octopus_saving_slots, export_rates, export=True, rate_replicate=self.rate_export_replicated)
+                self.load_saving_slot(self.saving_slots_priced(), export_rates, export=True, rate_replicate=self.rate_export_replicated)
             load_axle_slot(self, self.axle_sessions, export_rates, export=True, rate_replicate=self.rate_export_replicated)
             # See the import block's equivalent comment above (GH#5050).
             self.rate_export_saving_minutes = {minute for minute, tag in self.rate_export_replicated.items() if tag == "saving"}
@@ -1963,11 +2072,8 @@ class Fetch:
 
         # Find discharging windows
         if self.rate_export:
-            self.high_export_rates, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=self.rate_import)
-            # Update threshold automatically
-            self.log("High export rate found rates in range {}{} to {}{}".format(lowest, curr, highest, curr))
-            if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
-                self.rate_export_cost_threshold = lowest
+            lowest, highest = self.scan_export_windows(alt_rates=self.rate_import)
+            self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
 
         # Find charging windows
         if self.rate_import:
@@ -1986,6 +2092,7 @@ class Fetch:
             self.log_replay_cars()
         # Publish the car plan
         self.publish_car_plan()
+        self.publish_octopus_cap()
 
         # Work out iBoost plan
         if self.iboost_enable and (((not self.iboost_solar) and (not self.iboost_charging)) or self.iboost_smart):
@@ -2009,7 +2116,15 @@ class Fetch:
 
         # Work out cost today
         if self.import_today:
-            self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            # Today's saving sessions are costed at the reward actually earned when planning against the baseline (#2090)
+            rate_import_display, rate_export_display = self.saving_display_rates(self.import_kwh_time_best, self.export_kwh_time_best)
+            rates = (self.rate_import, self.rate_export)
+            if rate_import_display is not None:
+                self.rate_import, self.rate_export = rate_import_display, rate_export_display
+            try:
+                self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            finally:
+                self.rate_import, self.rate_export = rates
 
         if self.load_minutes and not self.load_forecast_only and not self.load_forecast_history:
             # Apply modal filter to historical data. Skipped for days_previous_auto: the weighted-bucket
@@ -2064,6 +2179,10 @@ class Fetch:
         return force_replan
 
     def fetch_sensor_data_car_planning(self):
+        """
+        Plan each car's charging: Octopus Intelligent cars keep the slots Octopus gave them, cars with
+        car_charging_plan_enable off are not planned, and the rest are planned by Predbat when plugged in or charging.
+        """
         # Work out car plan?
         # Determine which cars are configured with Octopus Intelligent to avoid calling plan_car_charging for them
         iog_entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2074,12 +2193,17 @@ class Fetch:
         else:
             iog_entity_ids = []
 
+        self.car_planned_by_predbat = set()
         for car_n in range(self.num_cars):
             if self.octopus_intelligent_charging and car_n < len(iog_entity_ids) and iog_entity_ids[car_n]:
                 if self.car_charging_planned[car_n]:
                     self.log("Car {} on Octopus Intelligent, active plan for charge".format(car_n))
                 else:
                     self.log("Car {} on Octopus Intelligent, no active plan".format(car_n))
+            elif not self.car_charging_plan_enable[car_n]:
+                # Nothing will start the charger from a Predbat plan, so planning one would only hold the battery for a
+                # charge that never comes. car_charging_now still holds it while the car is actually charging.
+                self.log("Car {} charging is not planned as car_charging_plan_enable is off".format(car_n))
             elif self.car_charging_planned[car_n] or self.car_charging_now[car_n]:
                 limit_percent = dp1(self.car_charging_limit[car_n] / self.car_charging_battery_size[car_n] * 100) if self.car_charging_battery_size[car_n] else 0
                 self.log(
@@ -2094,6 +2218,7 @@ class Fetch:
                 )
                 # The tariff's own windows: a car cannot export, so the plan's pre-event windows are no use to it
                 self.car_charging_slots[car_n] = self.plan_car_charging(car_n, self.low_rates_tariff)
+                self.car_planned_by_predbat.add(car_n)
             else:
                 self.log("Car {} charging is not planned as it is not plugged in".format(car_n))
 
@@ -2109,6 +2234,56 @@ class Fetch:
             if (self.car_charging_planned[car_n] or self.car_charging_now[car_n]) and self.car_charging_exclusive[car_n] and self.car_charging_slots[car_n]:
                 self.log("Car {} charging is exclusive, will not plan other cars".format(car_n))
                 break
+
+    def octopus_smart_control_off(self, car_n, save=True):
+        """
+        Whether Octopus Smart Control is explicitly switched off for car_n, so its planned dispatches will not happen.
+
+        The switch is octopus_intelligent_smart_control (one per car), which the apps.yaml template points at the Octopus
+        Energy integration's intelligent smart charge switch. Only an explicit "off" counts - an unset, missing or
+        unavailable switch leaves the planned slots trusted as before.
+
+        The change is logged once, and only when save is True (not in compare.py's re-runs for other tariffs).
+        """
+        switch_config = self.get_arg("octopus_intelligent_smart_control", None, indirect=False)
+        if switch_config and not isinstance(switch_config, list):
+            switch_config = [switch_config]
+        switch_id = switch_config[car_n] if switch_config and car_n < len(switch_config) else None
+        # An unresolved 're:' template default or a fixed value names no switch
+        if not switch_id or not isinstance(switch_id, str) or switch_id.startswith("re:"):
+            return False
+        state = self.get_state_wrapper(entity_id=switch_id)
+        off = isinstance(state, str) and state.lower() == "off"
+        if save and off != self.octopus_smart_control_off_logged.get(car_n, False):
+            self.octopus_smart_control_off_logged[car_n] = off
+            if off:
+                self.log("Car {} Octopus Smart Control is now Off ({}), planned Octopus dispatches are ignored".format(car_n, switch_id))
+            else:
+                # Not necessarily On: unknown or unavailable is no evidence either way, so say what the switch reports
+                self.log("Car {} Octopus Smart Control is no longer Off ({} is {}), planned Octopus dispatches are used".format(car_n, switch_id, state))
+        return off
+
+    def smart_control_off_slots(self, slots, charger_plan):
+        """
+        The dispatches still used for a car while Octopus Smart Control is off (#5339).
+
+        A charger's own schedule is kept. Other dispatches, manual bump/boost ones included, are
+        Octopus's plan, which will not happen, as Octopus dispatches nothing to a suspended device
+        (matching planned_dispatches_for_state() in the built-in component), unless charger_plan says they came from the charger's
+        own sensor (octopus_intelligent_planned_slot): those are kept as car load but re-tagged as a
+        charger schedule, as Octopus is not dispatching them and so they are not off-peak. Kept slots
+        carry their source at the top level, which is where load_octopus_slots() reads it from.
+        """
+        used = []
+        for slot in slots or []:
+            if not isinstance(slot, dict):
+                continue
+            source = slot.get("source") or (slot.get("meta") or {}).get("source")
+            if source == DISPATCH_SOURCE_CHARGER_SCHEDULE:
+                used.append(slot if slot.get("source") == source else dict(slot, source=source))
+            elif charger_plan:
+                used.append(dict(slot, source=DISPATCH_SOURCE_CHARGER_SCHEDULE))
+        return used
 
     def car_planned_slot_entity(self, planned_entity_id_list, car_n, slot_entity_id):
         """
@@ -2526,6 +2701,10 @@ class Fetch:
         iog_slot_cars = []
         # The planned dispatches each car's plan used this cycle, for octopus_held_update()
         self.octopus_slots_planned = {}
+        if save:
+            # Read below once the dispatches are in; none without Octopus Intelligent slots. A compare.py run (save False)
+            # keeps this cycle's, as the record is the same whatever the tariff
+            self.octopus_cap_idle = None
 
         if entity_id_list:
             # Process each car's intelligent slot configuration
@@ -2537,6 +2716,8 @@ class Fetch:
                 completed = []
                 planned = []
                 started = []
+                planned_entity_id = None
+                planned_completed = []
 
                 if entity_id and "octopus_intelligent_slot_action_config" in self.args:
                     config_entry = self.get_arg("octopus_intelligent_slot_action_config", None, indirect=False)
@@ -2567,21 +2748,41 @@ class Fetch:
                         # completed list: it covers a slot from when it ends until the slot sensor lists
                         # it, and load_octopus_slots() drops whatever of it the slot sensor has by then
                         try:
-                            planned = self.get_state_wrapper(entity_id=planned_entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="plannedDispatches")
+                            charger_planned = self.get_state_wrapper(entity_id=planned_entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="plannedDispatches")
                             planned_completed = self.get_state_wrapper(entity_id=planned_entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="completedDispatches")
-                            completed = (completed or []) + (planned_completed or [])
+                            # Only once both reads have worked, so a failure leaves the slot sensor's plan whole
+                            planned = charger_planned
+                            planned_completed = planned_completed or []
                         except (ValueError, TypeError):
-                            self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_planned_slot may not be set correctly in apps.yaml".format(planned_entity_id, car_n))
+                            # planned still holds the slot sensor's own plan, so treat it as that below
+                            planned_entity_id = None
+                            planned_completed = []
+                            self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_planned_slot may not be set correctly in apps.yaml".format(planned_entity_id_list[car_n], car_n))
                             self.record_status(message="Error: octopus_intelligent_planned_slot not set correctly in apps.yaml for car {}".format(car_n), had_errors=True)
 
+                # Octopus keeps returning the plan it made before Smart Control was switched off, but nothing will act
+                # on it (#5339), bump/boost charges included: Octopus dispatches nothing to a suspended device, as the
+                # built-in component's planned_dispatches_for_state() assumes. Slots already delivered (completed) are
+                # real, so those are still counted. So is a charger's own schedule: the Ohme
+                # component wires that in when Octopus no longer drives the charger, and Smart Control has no say in it.
+                # Slots taken from octopus_intelligent_planned_slot are the charger's own plan, so they are kept as car
+                # load - but with Octopus no longer dispatching they are not off-peak, so they are re-tagged as a charger
+                # schedule (the Ohme component leaves them untagged while it follows Octopus's dispatches). The same goes
+                # for what that sensor has seen finish: one Octopus did dispatch is on the slot sensor's completed list,
+                # which is merged first and so wins in load_octopus_slots()
+                smart_control_off = self.octopus_smart_control_off(car_n, save=save)
+
+                if planned_completed:
+                    completed = (completed or []) + (self.smart_control_off_slots(planned_completed, True) if smart_control_off else planned_completed)
                 # Completed and planned slots - merge from all cars
                 if completed:
                     self.octopus_slots[car_n] += completed
+                planned_kept = self.smart_control_off_slots(planned, bool(planned_entity_id)) if smart_control_off else planned
                 planned_used = []
-                if planned and (not self.octopus_intelligent_ignore_unplugged or self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
+                if planned_kept and (not self.octopus_intelligent_ignore_unplugged or self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
                     # We only count planned slots if the car is plugged in or we are ignoring unplugged cars. A car
                     # charging now is plugged in, even before car_charging_planned catches up with an ad-hoc dispatch
-                    planned_used = planned
+                    planned_used = planned_kept
                 # The half hours a planned dispatch has already run in, until the completed list has them (#5520).
                 # After the completed list, which is the record once it arrives, and ahead of the planned one
                 self.octopus_slots[car_n] += self.octopus_held_dispatches(car_n, completed or [], planned_used)
@@ -2684,6 +2885,14 @@ class Fetch:
             # Get rate for import to compute charging costs
             if self.rate_import:
                 self.rate_scan(self.rate_import, print=False)
+
+            # The past minutes no car charged in, which use none of the Octopus Intelligent daily cap (#6252): read once
+            # every car's dispatches are in, before the car plans below and the rates count the cap with them
+            if save:
+                # Stamped when read, not with the cycle's clock, which was taken before the fetch and the poll's last reading
+                self.octopus_cap_record(datetime.now(timezone.utc), save="cycle")
+                self.octopus_cap_idle = self.octopus_cap_idle_load()
+                self.octopus_cap_idle_midnight = self.midnight_utc
 
             # Use octopus slots for charging - process for each car
             if self.octopus_intelligent_charging:
@@ -2956,6 +3165,18 @@ class Fetch:
         )
         return predicted_temp
 
+    def use_ge_cloud_data(self):
+        """
+        Whether load history comes from GE Cloud Data rather than the load_today path.
+
+        Only when ge_cloud_data is on and the GE Cloud Data component exists and is active(): behind a GivEnergy EMS it
+        declines, and Predbat then uses load_today exactly as if ge_cloud_data were off. ge_cloud_data itself is never changed.
+        """
+        if not self.get_arg("ge_cloud_data", False):
+            return False
+        ge_cloud_data = self.components.get_component("gecloud_data") if self.components else None
+        return bool(ge_cloud_data) and ge_cloud_data.active()
+
     def download_ge_data(self, now_utc):
         """
         Gets the GE Cloud data into the required format
@@ -3084,6 +3305,17 @@ class Fetch:
                 rate_last = rates[minute]
                 rate_last_valid = True
             minute += 1
+
+        # The rates can arrive out of minute order (basic_rates() seeds today before stamping yesterday), and a
+        # filled minute is added after the ones already held, so a feed starting later than -24h or with a gap ends
+        # up out of order too. Readers index by minute, so the order only matters to PackedRates.pack(), which holds
+        # a run of ascending minutes; sort in place so it can, keeping the dict the caller passed in
+        minutes = list(rates)
+        ascending = sorted(minutes)
+        if minutes != ascending:
+            ordered = [(minute, rates[minute]) for minute in ascending]
+            rates.clear()
+            rates.update(ordered)
 
         return rates, replicated_rates
 
@@ -3277,7 +3509,11 @@ class Fetch:
                 rate = rates[minute]
                 if ((not find_high) and (rate <= threshold_rate)) or (find_high and (rate >= threshold_rate) and (rate > 0)) or (minute in manual_all_times) or (rate_low_start in manual_all_times):
                     rate_diff = abs(rate - rate_low_rate)
-                    if (rate_low_start >= 0) and rate_diff > self.combine_rate_threshold:
+                    # A window that opened on a manual slot always runs the whole slot, even when the rate steps inside it
+                    # (e.g. an Intelligent dispatch cancelled mid-slot). Keyed on where the window started, as the minute
+                    # of the step itself is not a manual time. The slot is then priced at its average rate.
+                    inside_manual_slot = (rate_low_start >= 0) and (rate_low_start in manual_all_times) and ((minute - rate_low_start) < self.plan_interval_minutes)
+                    if (rate_low_start >= 0) and (not inside_manual_slot) and rate_diff > self.combine_rate_threshold:
                         # Refuse mixed rates that are different by more than threshold
                         rate_low_end = minute
                         break
@@ -3699,7 +3935,6 @@ class Fetch:
         Work out lowest rate from time forwards
         """
         rate_array = []
-        rate_min_forward = {}
         rate = self.rate_min
 
         for minute in range(self.forecast_minutes + self.minutes_now + 48 * 60):
@@ -3708,15 +3943,40 @@ class Fetch:
             rate_array.append(rate)
 
         # Work out the min rate going forward — O(n) right-to-left scan avoids O(n²) slice allocations
+        end_minute = self.forecast_minutes + 24 * 60 + self.minutes_now
         running_min = rate_array[-1] if rate_array else self.rate_min
+        forward = []
         for minute in range(len(rate_array) - 1, self.minutes_now - 1, -1):
             running_min = min(running_min, rate_array[minute])
-            if minute < self.forecast_minutes + 24 * 60 + self.minutes_now:
-                rate_min_forward[minute] = running_min
+            if minute < end_minute:
+                forward.append(running_min)
+        # Held packed, last minute first as it was built; only read from here on (get, [])
+        rate_min_forward = PackedRates.from_descending(end_minute - 1, forward)
 
         self.log("Rate min forward looking: now {}{} at end of forecast {}{}".format(dp2(rate_min_forward[self.minutes_now]), self.currency_symbols[1], dp2(rate_min_forward[self.forecast_minutes]), self.currency_symbols[1]))
 
         return rate_min_forward
+
+    def scan_export_windows(self, alt_rates=None):
+        """
+        Find the export windows, after set_rate_thresholds().
+
+        The export counterpart of find_low_rate_windows()'s low_rates / low_rates_tariff (GH#5050).
+        high_export_rates is what the optimiser is offered (calculate_plan() seeds export_window_best from it):
+        every window at or above rate_export_candidate_threshold, which in automatic mode is every export slot.
+        high_export_rates_tariff is the tariff's own high-rate windows, at or above rate_export_cost_threshold,
+        and drives the high_rate_export sensors - publishing the tariff's cheapest band as the next high rate
+        would be wrong. In automatic mode the threshold is then ratcheted to the cheapest high-rate window.
+        Returns the lowest and highest average of the high-rate windows.
+        """
+        self.high_export_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=alt_rates)
+        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold:
+            self.high_export_rates, _, _ = self.rate_scan_window(self.rate_export, 5, self.rate_export_candidate_threshold, True, alt_rates=alt_rates)
+        else:
+            self.high_export_rates = self.high_export_rates_tariff
+        if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
+            self.rate_export_cost_threshold = lowest
+        return lowest, highest
 
     def rate_scan_window(self, rates, rate_low_min_window, threshold_rate, find_high, return_raw=False, alt_rates=None, pv_light_dark=None, start_minute=0):
         """
@@ -3873,12 +4133,19 @@ class Fetch:
         # Compute the export rate threshold
         if self.rate_high_threshold > 0:
             self.rate_export_cost_threshold = dp2(rate_export_average * self.rate_high_threshold)
+            self.rate_export_candidate_threshold = self.rate_export_cost_threshold
         else:
             # In automatic mode select the only rate or everything but the most cheapest
             if (rate_export_max == rate_export_min) or (rate_export_min > rate_min) or have_alerts:
                 self.rate_export_cost_threshold = rate_export_min - 0.1
             else:
                 self.rate_export_cost_threshold = rate_export_min + 0.5
+            # The optimiser is offered every export rate, the cheapest included (scan_export_windows). Leaving the
+            # cheapest out hid the one export a dual-rate tariff needs when the solar will clip: a battery still
+            # holding energy at dawn before an export-limited solar day earns the night rate by exporting it, or
+            # nothing once the solar that displaces it is clipped (#6214). Whether an export is worth making is the
+            # optimiser's decision. rate_export_cost_threshold above stays the high-rate one the entities publish.
+            self.rate_export_candidate_threshold = rate_export_min - 0.1
 
         self.log(
             "Rate thresholds (for charge/export) are import {}{} ({}{}), export {}{} ({}{})".format(
@@ -3911,7 +4178,6 @@ class Fetch:
         cannot sell a single kWh.
         """
         rate_array = []
-        rate_export_max_forward = {}
         rate = 0.0
 
         for minute in range(self.forecast_minutes + self.minutes_now + 48 * 60):
@@ -3920,13 +4186,16 @@ class Fetch:
             rate_array.append(rate)
 
         # Work out the max rate going forward — O(n) right-to-left scan avoids O(n²) slice allocations
+        end_minute = self.forecast_minutes + 24 * 60 + self.minutes_now
         running_max = rate_array[-1] if rate_array else 0.0
+        forward = []
         for minute in range(len(rate_array) - 1, self.minutes_now - 1, -1):
             running_max = max(running_max, rate_array[minute])
-            if minute < self.forecast_minutes + 24 * 60 + self.minutes_now:
-                rate_export_max_forward[minute] = running_max
+            if minute < end_minute:
+                forward.append(running_max)
 
-        return rate_export_max_forward
+        # Held packed, last minute first as it was built; only read from here on (get)
+        return PackedRates.from_descending(end_minute - 1, forward)
 
     def rate_scan_gas(self, rates, print=True):
         """
@@ -4019,9 +4288,10 @@ class Fetch:
         self.car_charging_max_rate = [0.0 for c in range(max(self.num_cars, 1))]
         self.car_charging_slots = [[] for c in range(self.num_cars)]
         self.car_charging_exclusive = [False for c in range(self.num_cars)]
+        self.car_charging_plan_enable = [True for c in range(self.num_cars)]
 
-        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", ["yes", "on", "enable", "true"])]
-        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", ["yes", "on", "enable", "true", "charging"])]
+        self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", CAR_CHARGING_PLANNED_RESPONSE)]
+        self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", CAR_CHARGING_NOW_RESPONSE)]
         self.car_charging_from_battery = self.get_arg("car_charging_from_battery")
 
         # Car charging planned sensor
@@ -4046,6 +4316,11 @@ class Fetch:
             self.car_charging_rate[car_n] = self.car_rate_capped(car_n, self.car_charging_rate[car_n])
             self.car_charging_limit[car_n] = dp3((float(self.get_arg("car_charging_limit", 100.0, index=car_n)) * self.car_charging_battery_size[car_n]) / 100.0)
             self.car_charging_exclusive[car_n] = self.get_arg("car_charging_exclusive", False, index=car_n)
+            # A bool default, so get_arg turns text ("false", "off", a switch reading "off") into True/False - with no
+            # default, bool("off") would read as on. A list shorter than num_cars still reads None past its end
+            # (resolve_arg warns "Out of range index"): those cars keep the default, on.
+            plan_enable = self.get_arg("car_charging_plan_enable", True, index=car_n)
+            self.car_charging_plan_enable[car_n] = True if plan_enable is None else bool(plan_enable)
         self.car_max_rate_save()
 
         if self.num_cars > 0:
@@ -4931,6 +5206,30 @@ class Fetch:
             self.log("Warn: export_more_solar is enabled but has no effect, as it works by enabling Freeze Export on idle solar slots and " + reason)
         self.export_more_solar_warned_reason = reason
 
+    def fetch_site_import_limit(self):
+        """
+        Read site_import_limit, the whole site's grid import cap that Predbat plans within but never enforces (#5490).
+
+        A number in watts, or an entity - an input_number or a sensor in W or kW - read again every cycle so a
+        change takes effect on the next plan. Returns kW per minute like the other power limits, 0 for no limit
+        (also when the entity is unavailable or not a number).
+        """
+        # No float default, so get_arg hands back an unavailable or unknown entity as it is instead of reporting
+        # an error every cycle: the limit is optional, and a source that drops out just means no limit until it
+        # returns (transient_ok in APPS_SCHEMA keeps validate_config quiet the same way)
+        limit_w = self.get_arg("site_import_limit", None, required_unit="W")
+        if isinstance(limit_w, str) and limit_w.strip().lower() in ("unavailable", "unknown", "none", ""):
+            limit_w = 0.0
+        try:
+            limit_w = max(float(limit_w or 0.0), 0.0)
+        except (TypeError, ValueError):
+            self.log("Warn: site_import_limit value {} is not a number, planning with no site import limit".format(limit_w))
+            self.record_status("Warn: site_import_limit value {} is not a number".format(limit_w), had_errors=True)
+            limit_w = 0.0
+        if limit_w > 0:
+            self.log("Site import limit configured: {:.0f} W".format(limit_w))
+        return limit_w / MINUTE_WATT
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5058,6 +5357,7 @@ class Fetch:
         self.inverter_loss = 1.0 - self.get_arg("inverter_loss")
         self.inverter_hybrid = self.get_arg("inverter_hybrid")
         self.pv_ac_limit = self.get_arg("pv_ac_limit", 0.0) / MINUTE_WATT
+        self.site_import_limit = self.fetch_site_import_limit()
         self.inverter_freeze_export_discharge_rate = max(self.get_arg("inverter_freeze_export_discharge_rate", 0.0), 0.0) / MINUTE_WATT
         self.log("Freeze Export discharge rate configured: {:.0f} W".format(self.inverter_freeze_export_discharge_rate * MINUTE_WATT))
         self.base_load = self.get_arg("base_load", 100) / 1000.0
@@ -5223,6 +5523,9 @@ class Fetch:
         self.iboost_energy_today = {}
         self.iboost_plan = []
 
+        # Other loads (load_exclude_energy) are always subtracted; set every cycle, as calculate_yesterday() turns it off and back on
+        self.load_exclude_subtract = True
+
         # Car options
         self.car_charging_hold = self.get_arg("car_charging_hold")
         if not self.car_energy_reported_load:
@@ -5239,6 +5542,7 @@ class Fetch:
         self.manual_freeze_export_times = self.manual_times("manual_freeze_export")
         self.manual_demand_times = self.manual_times("manual_demand")
         self.manual_api = self.api_select_update("manual_api")
+        self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api")
         self.manual_import_rates = self.manual_rates("manual_import_rates", default_rate=self.get_arg("manual_import_value"))
         self.manual_export_rates = self.manual_rates("manual_export_rates", default_rate=self.get_arg("manual_export_value"))
         self.manual_load_adjust = self.manual_rates("manual_load_adjust", default_rate=self.get_arg("manual_load_value"))
@@ -5278,4 +5582,148 @@ class Fetch:
                 self.car_charging_energy_warned = False
         else:
             self.log("Car charging hold {}, threshold {}kWh".format(self.car_charging_hold, self.car_charging_threshold * 60.0))
+        self.car_charging_energy_check()
         return self.car_charging_energy
+
+    def car_charging_energy_check(self):
+        """
+        Point a car_charging_energy list that also names other loads at load_exclude_energy (#6769).
+
+        Before load_exclude_energy, other loads (a heat pump, a hot water tank) were listed in car_charging_energy to
+        take them out of the load history. Run every cycle, so it sees the list as it is now, whoever wrote it:
+
+        - When auto-discovery has replaced the list (apps_yaml_overridden, recorded by set_arg_auto()), an apps.yaml
+          entry not in the list in use is no longer removed from the load history, and it is warned about by name,
+          giving both remedies: delete an old charger name, move another load. Without a replacement nothing is
+          judged dropped.
+        - Only a sensor named outright is judged, here and below. An re: pattern or a template is how a charger is
+          usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
+          is no load to move.
+        - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
+        - Otherwise, more entries than num_cars means some are no car's and are only removed while
+          car_charging_hold is on. A second charger for one car lands here too, so that is information.
+
+        Each message is logged once, and again only if it changes.
+        """
+        raw = (getattr(self, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
+        if not raw:
+            return
+        entries = [entry for entry in (raw if isinstance(raw, list) else [raw]) if isinstance(entry, str) and entry]
+        live = self.get_arg("car_charging_energy", None, indirect=False)
+        live = [entity for entity in (live if isinstance(live, list) else [live]) if isinstance(entity, str)]
+
+        # A load already moved to load_exclude_energy is removed there, so it is neither dropped nor one to move
+        moved, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+
+        def named(entry):
+            """Whether this apps.yaml entry names a sensor outright, rather than as an re: pattern or a template, and is not already in load_exclude_energy."""
+            return is_entity_id(entry) and not entry.startswith("re:") and "{" not in entry and entry not in moved
+
+        replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
+        dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
+        extra = [entry for entry in entries[self.num_cars :] if named(entry)]
+        message = None
+        if dropped:
+            one = len(dropped) == 1
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
+                "If {} an EV charger under an old name, delete {} from apps.yaml; if {} another load (a heat pump or hot water tank, say), move {} to load_exclude_energy".format(
+                    dropped, live, "it is" if one else "they are", "it is" if one else "they are", "it" if one else "them", "it is" if one else "any is", "it" if one else "those"
+                )
+            )
+        elif replaced:
+            # Nothing judged dropped, so the usual note ComponentBase leaves to this check
+            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+        elif extra:
+            message = (
+                "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "
+                "If any of them is not an EV charger (a heat pump or hot water tank, say), move it to load_exclude_energy, which removes it whatever car_charging_hold is set to".format(len(entries), self.num_cars, extra, "is" if len(extra) == 1 else "are")
+            )
+        if message and message != self.car_charging_energy_check_logged:
+            self.log(message)
+        self.car_charging_energy_check_logged = message
+
+    def load_exclude_entities(self):
+        """
+        The sensors load_exclude_energy names, as a list of entity ids.
+
+        load_exclude_energy maps a name of the user's choosing to a kWh sensor that counts up through the day,
+        for a load (a heat pump, a hot water tank) to take out of the load history so the forecast leaves it
+        out. Anything other than such a mapping is warned about once and ignored.
+        """
+        value = self.get_arg("load_exclude_energy", None, indirect=False)
+        if not value:
+            return []
+        # Each problem is logged once (a different one is logged too), but kept on the status sensor every cycle
+        # while the setting is wrong, as a car_charging_energy with no data is
+        if not isinstance(value, dict):
+            self.load_exclude_warn("Warn: load_exclude_energy must give each load a name and a sensor, for example 'heat_pump: sensor.ashp_energy_today' - ignoring {}".format(value))
+            self.record_status("Warn: load_exclude_energy is not a list of named sensors", had_errors=True)
+            return []
+        entities, bad = load_exclude_entity_ids(value)
+        if bad:
+            self.load_exclude_warn("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
+            self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
+        return entities
+
+    def load_exclude_warn(self, message):
+        """Log a load_exclude_energy warning once, so that a different one is still logged."""
+        if message not in self.load_exclude_warned:
+            self.load_exclude_warned.add(message)
+            self.log(message)
+
+    def load_excluded_energy(self, now_utc):
+        """
+        The summed history of the load_exclude_energy sensors, as an incrementing series like car_charging_energy, or {} when none are set.
+
+        A sensor also in car_charging_energy or iboost_energy_today, while that is subtracted too, is left to it, so it is
+        removed once rather than twice - a mistake easily made while moving a load across - and that is logged once.
+        "Subtracted" is decided as get_filtered_load_window() decides it, on the history loaded (so this runs after
+        load_car_energy() and the iBoost fetch): a list with no history removes nothing, so the sensor stays here.
+        """
+        entities = self.load_exclude_entities()
+        if not entities:
+            return {}
+        entities, twice = load_exclude_split(
+            entities,
+            self.get_arg("car_charging_energy", None, indirect=False) if self.car_charging_hold and self.car_charging_energy else None,
+            self.get_arg("iboost_energy_today", None, indirect=False) if self.iboost_energy_subtract and self.iboost_energy_today else None,
+        )
+        if twice:
+            self.load_exclude_warn(
+                "Info: {} {} in load_exclude_energy and also in car_charging_energy or iboost_energy_today, so {} removed once, through the other - list each sensor once".format(
+                    twice, "is" if len(twice) == 1 else "are", "it is" if len(twice) == 1 else "they are"
+                )
+            )
+        if not entities:
+            return {}
+        missing = "Warn: load_exclude_energy is set ({}) but no history could be loaded for it, so those loads stay in the load forecast. Check the sensors exist and are recorded.".format(entities)
+        energy = self.minute_data_import_export(self.max_days_previous, now_utc, entities, required_unit="kWh")
+        if energy:
+            # Logged again if it comes back
+            self.load_exclude_warned.discard(missing)
+        else:
+            # As for car_charging_energy with no data: otherwise the loads silently stay in the forecast
+            self.load_exclude_warn(missing)
+            self.record_status("Warn: load_exclude_energy has no history, so its loads are not removed", had_errors=True)
+        return energy
+
+    def load_last_period_exclude(self):
+        """
+        The load_exclude_energy loads' share of load_last_period, the last PREDICT_STEP's load in kW, as load_last_period_excluded.
+
+        load_last_period itself stays the measured load: dynamic load takes this off only where it compares the load
+        with the forecast, which leaves these loads out (the "high" test and the load baseline), so a heat pump
+        starting up is not a forecast running low. The car "not charging" test keeps the measured load, as
+        load_power does: a counter that is polled late reports several periods at once, and must not make a
+        charging car look stopped. Worked out afresh each cycle, so a load_last_period left over from an earlier
+        cycle is never cut twice. Logged when the exclusion starts and stops; dynamic_load() shows it every cycle.
+        """
+        was_excluding = self.load_last_period_excluded > 0
+        self.load_last_period_excluded = 0
+        if self.load_exclude_subtract and self.load_exclude_energy:
+            excluded = sum(self.get_from_incrementing(self.load_exclude_energy, minute) for minute in range(PREDICT_STEP)) * 60 / PREDICT_STEP
+            if excluded > 0:
+                self.load_last_period_excluded = min(excluded, max(self.load_last_period, 0))
+        if (self.load_last_period_excluded > 0) != was_excluding:
+            self.log("Load last period {} load_exclude_energy".format("now excludes {:.2f}kW of".format(self.load_last_period_excluded) if self.load_last_period_excluded > 0 else "no longer excludes any"))

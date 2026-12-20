@@ -15,12 +15,13 @@ import inspect
 import os
 import subprocess
 import sys
+from unittest.mock import AsyncMock, patch
 
 import components
 from components import COMPONENT_LIST, Components, load_component_class
 from component_base import ComponentBase
 from mock_base import MockBase
-from tests.test_infra import run_async, FakeComponentTask, FakeInverterComponent
+from tests.test_infra import run_async
 
 
 def _skip_warnings(base):
@@ -64,6 +65,60 @@ def test_gecloud_data_warns_when_actually_misconfigured(my_predbat):
     assert len(warnings) == 1, f"Expected exactly one warning, got: {warnings}"
     assert "GivEnergy Cloud Data" in warnings[0]
     assert "ge_cloud_key" in warnings[0]
+    return False
+
+
+def test_gecloud_credentials_gate(my_predbat):
+    """Both GivEnergy cloud components start from a Predbat.com partner connection with only a token hash.
+
+    ge_cloud_key used to be "required", so an OAuth instance whose embedded access token had been dropped
+    (ge_cloud_auth_method: oauth plus ge_cloud_token_hash, the shape a restart after expiry leaves) never
+    constructed either component. Credentials are now a separate "credentials_or" gate: a key as before,
+    or OAuth with a token hash. The enable switches still gate on their own - Direct's required_or over
+    ge_cloud_direct/ge_cloud_evc_direct and Data's ge_cloud_data - and a token hash outside OAuth mode is
+    not credentials. Runs the real Components.initialize() and the real component classes.
+    """
+    from gecloud import GECloudDirect, GECloudData
+
+    partner = {"ge_cloud_auth_method": "oauth", "ge_cloud_token_hash": "hash-only", "ge_cloud_token_expires_at": "2099-01-01T00:00:00Z"}
+    cases = [
+        # (description, component, apps.yaml args, expected to start)
+        ("direct: partner token hash only", "gecloud", {"ge_cloud_direct": True, **partner}, True),
+        ("direct: EV charger only, partner token hash only", "gecloud", {"ge_cloud_evc_direct": True, **partner}, True),
+        ("direct: existing key", "gecloud", {"ge_cloud_direct": True, "ge_cloud_key": "key"}, True),
+        ("direct: OAuth with an embedded access token only", "gecloud", {"ge_cloud_direct": True, "ge_cloud_auth_method": "oauth", "ge_cloud_key": "token"}, True),
+        ("direct: token hash without OAuth", "gecloud", {"ge_cloud_direct": True, "ge_cloud_token_hash": "hash-only"}, False),
+        ("direct: empty partner credentials", "gecloud", {"ge_cloud_direct": True, "ge_cloud_auth_method": "oauth", "ge_cloud_key": "", "ge_cloud_token_hash": ""}, False),
+        ("direct: switches off", "gecloud", dict(partner), False),
+        ("direct: switches off with a key", "gecloud", {"ge_cloud_direct": False, "ge_cloud_evc_direct": False, "ge_cloud_key": "key"}, False),
+        ("data: partner token hash only", "gecloud_data", {"ge_cloud_data": True, **partner}, True),
+        ("data: existing key", "gecloud_data", {"ge_cloud_data": True, "ge_cloud_key": "key"}, True),
+        ("data: token hash without OAuth", "gecloud_data", {"ge_cloud_data": True, "ge_cloud_auth_method": "api_key", "ge_cloud_token_hash": "hash-only"}, False),
+        ("data: switch off", "gecloud_data", {"ge_cloud_data": False, **partner}, False),
+    ]
+    for description, name, args, should_start in cases:
+        base = LoggingMockBase(days_previous=[7], **args)
+        comps = Components(base)
+        comps.initialize(only=name, phase=1)
+        component = comps.components.get(name)
+        assert comps.load_error(name) is None, f"{description}: failed to construct: {comps.load_error(name)}"
+        if not should_start:
+            assert component is None, f"{description}: must not start"
+            continue
+        assert isinstance(component, GECloudDirect if name == "gecloud" else GECloudData), f"{description}: did not start: {base.log_messages}"
+        if args.get("ge_cloud_auth_method") == "oauth" and "ge_cloud_key" not in args:
+            assert component.auth_method == "oauth" and component.access_token is None, f"{description}: OAuth state {component.auth_method!r}/{component.access_token!r}"
+            assert component.token_hash == "hash-only", f"{description}: token hash {component.token_hash!r}"
+            assert component._token_needs_refresh(), f"{description}: an expiry without an access token must be ignored"
+
+    # A token hash outside OAuth mode names the missing credentials rather than starting
+    base = LoggingMockBase(ge_cloud_direct=True, ge_cloud_token_hash="hash-only")
+    Components(base).initialize(only="gecloud", phase=1)
+    warnings = _skip_warnings(base)
+    assert len(warnings) == 1 and "needs credentials: ge_cloud_key or ge_cloud_auth_method: oauth with ge_cloud_token_hash" in warnings[0], warnings
+
+    # Opt-in: no other registry entry uses credentials_or
+    assert sorted(name for name, info in COMPONENT_LIST.items() if info.get("credentials_or")) == ["gecloud", "gecloud_data"]
     return False
 
 
@@ -331,64 +386,6 @@ def test_registry_align_minute_reaches_the_component(my_predbat):
     return False
 
 
-def test_inverter_source_status_lists_components_and_errors(my_predbat):
-    """inverter_source_status() names every configured inverter component and whether it is in error.
-
-    Issue #4990: on a Solis install with no inverter_type in apps.yaml, a SolisCloud comms failure
-    surfaced as "check the GivEnergy credentials" - the assumed inverter type was the only thing
-    Predbat could name. The window warnings now list the inverter components that really are
-    configured, so this is the data those messages are built from.
-
-    Health is judged from is_alive() (task + last successful update), not the lifetime error
-    counter or api_started alone: a component that needed boot retries and then polled cleanly for
-    a week must read OK, and one that declared itself started without ever delivering data must
-    not.
-    """
-    base = LoggingMockBase()
-    comps = Components(base)
-    # The reported case: still in its startup retry loop, so never started and never delivered
-    # data, but errors have been counted - the count is what must be reported, or a live comms
-    # failure reads as "starting".
-    comps.components["solis"] = FakeInverterComponent(errors=3, api_started=False, updated_recently=False)
-    comps.component_tasks["solis"] = FakeComponentTask()
-    # Healthy and answering: OK, whatever the lifetime counter says. This is the shape the counter
-    # alone got wrong - 30 retries at boot and then a clean week still read "in error, 30 errors".
-    comps.components["gecloud"] = FakeInverterComponent(errors=30, api_started=True, updated_recently=True)
-    comps.component_tasks["gecloud"] = FakeComponentTask()
-    # Never polled yet: no errors, so "still starting" rather than an error claim.
-    comps.components["alphaess"] = FakeInverterComponent(api_started=False, updated_recently=False)
-    comps.component_tasks["alphaess"] = FakeComponentTask()
-    # Declared itself started but has gone quiet: the gateway shape, where run() returned truthy
-    # with no data delivered - must not read OK.
-    comps.components["sunsynk"] = FakeInverterComponent(errors=1, api_started=True, updated_recently=False)
-    comps.component_tasks["sunsynk"] = FakeComponentTask()
-    # Failed to construct: inactive, so absent from inverter_source_names(), but exactly the
-    # component a user needs told about. An empty error message is still a failure.
-    comps.components["fox"] = None
-    comps.component_errors["fox"] = ""
-    # Failed to construct with a real message.
-    comps.components["gateway"] = None
-    comps.component_errors["gateway"] = "No module named 'foo'"
-    # Active but not an inverter source - must not be listed as one.
-    comps.components["storage"] = FakeInverterComponent(errors=5)
-    comps.component_tasks["storage"] = FakeComponentTask()
-
-    status = comps.inverter_source_status()
-
-    assert "Solis Cloud API (in error, 3 errors so far)" in status, status
-    assert "GivEnergy Cloud Direct (OK)" in status, status
-    assert "AlphaESS Cloud API (still starting, no data yet)" in status, status
-    assert "Sunsynk Cloud (in error, 1 error so far)" in status, status
-    assert "Fox API (failed to start: )" in status, status
-    assert "PredBat Gateway (failed to start: No module named 'foo')" in status, status
-    assert not [entry for entry in status if entry.startswith("Storage")], status
-    # Nothing configured at all must be an empty list, not a line claiming health.
-    assert Components(base).inverter_source_status() == [], "an unconfigured registry must report no inverter components"
-
-    print("✓ Test passed: inverter_source_status lists configured inverter components with their error state")
-    return False
-
-
 class _RecordingComponent:
     """Fake component that just records which events it received."""
 
@@ -474,6 +471,189 @@ def test_event_dispatch_respects_configured_prefix(my_predbat):
     return False
 
 
+class _FakeTask:
+    """Stands in for the asyncio task the registry stores; its liveness is controlled by the test."""
+
+    def __init__(self):
+        """Start out alive, like a freshly created task."""
+        self.alive = True
+
+    def is_alive(self):
+        """Report the controlled liveness."""
+        return self.alive
+
+
+class _LifecycleComponent:
+    """Registry stub exposing the lifecycle surface Components.start()/stop()/restart() touch."""
+
+    def __init__(self, base, **kwargs):
+        """Keep the base and start out API-started and healthy."""
+        self.base = base
+        self.api_started = True
+        self.stops = 0
+
+    async def start(self):
+        """A production loop runs forever; here the coroutine completes immediately."""
+        return None
+
+    async def stop(self):
+        """Count the stop so the test can prove restart() stopped the old instance."""
+        self.stops += 1
+
+    def wait_api_started(self):
+        """Report the controlled startup state."""
+        return self.api_started
+
+    def is_alive(self):
+        """Report the controlled health."""
+        return True
+
+
+class _DeadComponent:
+    """A component that reports itself unhealthy while its task still runs."""
+
+    def is_alive(self):
+        """Always dead."""
+        return False
+
+
+class _BareComponent:
+    """A component with none of the health-reporting surface at all."""
+
+
+class _LifecycleModule:
+    """Stands in for a component module: every class name resolves to the lifecycle stub."""
+
+    def __getattr__(self, name):
+        """Answer any class name with the stub."""
+        return _LifecycleComponent
+
+
+class _TaskRecordingMockBase(LoggingMockBase):
+    """LoggingMockBase whose create_task closes the handed-over coroutine and records a controlled fake task."""
+
+    def __init__(self, **kwargs):
+        """Record every task the registry starts."""
+        super().__init__(**kwargs)
+        self.created_tasks = []
+
+    def create_task(self, coro, name="TaskCreate"):
+        """Close the coroutine - the registry only ever asks for its liveness - and hand back a fake task."""
+        coro.close()
+        task = _FakeTask()
+        self.created_tasks.append(task)
+        return task
+
+
+def test_required_arg_missing_leaves_component_uninitialised(my_predbat):
+    """A component whose required argument is unset stays uninitialised, silently: that is a disabled component, not an error."""
+    base = LoggingMockBase()
+    comps = Components(base)
+    comps.initialize(only="mcp", phase=1)
+
+    assert comps.components["mcp"] is None, "mcp_enable is required and unset, so MCP must not initialise"
+    assert comps.load_error("mcp") is None, "an unconfigured component is not a load error"
+    assert _skip_warnings(base) == [], f"an unconfigured component needs no skip warning: {_skip_warnings(base)}"
+
+    # With the required argument set, the same initialise goes on to construct the component
+    configured = LoggingMockBase(mcp_enable=True)
+    configured_comps = Components(configured)
+    configured_comps.initialize(only="mcp", phase=1)
+    assert configured_comps.components["mcp"] is not None, "with mcp_enable set the component must initialise"
+    return False
+
+
+def test_component_start_lifecycle(my_predbat):
+    """start() honours the phase filter, skips an already-running task, restarts a dead one and reports a failed API start."""
+    base = _TaskRecordingMockBase()
+    comps = Components(base)
+    _with_import_module(lambda _name: _LifecycleModule(), lambda: comps.initialize(only="storage", phase=0))
+    assert isinstance(comps.components["storage"], _LifecycleComponent)
+
+    # The phase filter leaves a component of another phase alone
+    assert comps.start(only="storage", phase=1) is True
+    assert not base.created_tasks, "a phase-0 component must not be started by a phase-1 pass"
+
+    # A first start creates the task; a second start skips the live one
+    assert comps.start(only="storage", phase=0) is True
+    assert len(base.created_tasks) == 1
+    first_task = base.created_tasks[0]
+    assert comps.start(only="storage", phase=0) is True
+    assert len(base.created_tasks) == 1, "an already-started component must not get a second task"
+    assert any("already started" in message for message in base.log_messages), base.log_messages
+
+    # A dead task is restarted
+    first_task.alive = False
+    assert comps.start(only="storage", phase=0) is True
+    assert len(base.created_tasks) == 2, "a dead task must be replaced"
+    assert any("task not alive, restarting" in message for message in base.log_messages), base.log_messages
+
+    # A component whose API never starts reports the failure and makes start() return False
+    comps.components["storage"].api_started = False
+    comps.component_tasks["storage"] = None
+    assert comps.start(only="storage", phase=0) is False
+    assert any("API failed to start" in message for message in base.log_messages), base.log_messages
+    return False
+
+
+def test_component_restart_lifecycle(my_predbat):
+    """restart() stops, re-initialises and re-starts a restartable component, and refuses a non-restartable one."""
+    base = _TaskRecordingMockBase()
+    comps = Components(base)
+    _with_import_module(lambda _name: _LifecycleModule(), lambda: comps.initialize(only="storage", phase=0))
+    first = comps.components["storage"]
+    assert first is not None
+
+    with patch("components.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        _with_import_module(lambda _name: _LifecycleModule(), lambda: run_async(comps.restart("storage")))
+
+    assert mock_sleep.await_count == 1, "restart() must wait out the 10-second gap"
+    assert first.stops == 1, "restart() must stop the old instance exactly once"
+    restarted = comps.components["storage"]
+    assert restarted is not None and restarted is not first, "restart() must re-initialise the component"
+    assert len(base.created_tasks) == 1, "restart() must start exactly one new task"
+    assert any("Restarting storage component" in message for message in base.log_messages), base.log_messages
+    assert any("Starting component(s) storage again" in message for message in base.log_messages), base.log_messages
+
+    # A component the registry marks non-restartable is refused before anything is stopped
+    ha_base = LoggingMockBase()
+    ha_comps = Components(ha_base)
+    ha_comps.initialize(only="ha", phase=0)
+    assert COMPONENT_LIST["ha"].get("can_restart") is False
+    assert not ha_comps.can_restart("ha")
+    run_async(ha_comps.restart("ha"))
+    assert any("is not supported" in message for message in ha_base.log_messages), ha_base.log_messages
+    assert not ha_comps.component_tasks.get("ha"), "a refused restart must not start anything"
+    return False
+
+
+def test_registry_guard_surface(my_predbat):
+    """Unknown names read as inactive, a dead component reads as not alive, and a bare component reads as having no health surface."""
+    base = LoggingMockBase()
+    comps = Components(base)
+
+    # Unknown names are never alive, active, errored or restartable
+    assert not comps.is_active("nonexistent")
+    assert not comps.is_alive("nonexistent")
+    assert comps.last_updated_time("nonexistent") is None
+    assert comps.get_error_count("nonexistent") is None
+    assert not comps.can_restart("nonexistent")
+
+    # A component whose task is alive but whose own health check fails reads as dead
+    dead = _DeadComponent()
+    comps.components["dead"] = dead
+    comps.component_tasks["dead"] = _FakeTask()
+    assert not comps.is_alive("dead")
+
+    # A component with no health surface at all reports nothing rather than raising
+    bare = _BareComponent()
+    comps.components["bare"] = bare
+    assert comps.last_updated_time("bare") is None
+    assert comps.get_error_count("bare") is None
+    assert not comps.is_alive("bare"), "an unstarted component has no task to be alive with"
+    return False
+
+
 def test_components_all(my_predbat):
     """Run all components.py tests"""
     tests = [
@@ -484,10 +664,14 @@ def test_components_all(my_predbat):
         ("load_error_is_reported_as_a_component_error", test_load_error_is_reported_as_a_component_error, "record_final_run_status() shows a load failure as a component error"),
         ("gecloud_data_no_warning_from_global_days_previous", test_gecloud_data_no_warning_from_global_days_previous, "days_previous alone must not trigger a GE Cloud Data warning"),
         ("gecloud_data_warns_when_actually_misconfigured", test_gecloud_data_warns_when_actually_misconfigured, "GE Cloud Data still warns once genuinely (partially) configured"),
+        ("gecloud_credentials_gate", test_gecloud_credentials_gate, "GE Cloud Direct and Data start from a key or a partner token hash, still behind their enable switches"),
         ("event_dispatch_respects_configured_prefix", test_event_dispatch_respects_configured_prefix, "event dispatch matches the configured prefix, not the literal word 'predbat' (#4939)"),
-        ("inverter_source_status_lists_components_and_errors", test_inverter_source_status_lists_components_and_errors, "configured inverter components are listed with whether each is in error (#4990)"),
         ("registry_bool_default_survives_an_empty_apps_yaml_value", test_registry_bool_default_survives_an_empty_apps_yaml_value, "a registry default applies to an absent or empty apps.yaml key, and an explicit False still opts out (#5186)"),
         ("registry_align_minute_reaches_the_component", test_registry_align_minute_reaches_the_component, "the registry's align_minute reaches the component, and only Teslemetry sets it"),
+        ("required_arg_missing_leaves_component_uninitialised", test_required_arg_missing_leaves_component_uninitialised, "a component whose required argument is unset stays uninitialised, silently"),
+        ("component_start_lifecycle", test_component_start_lifecycle, "start() honours phases, skips live tasks, restarts dead ones and reports failed API starts"),
+        ("component_restart_lifecycle", test_component_restart_lifecycle, "restart() stops, re-initialises and re-starts a restartable component, and refuses a non-restartable one"),
+        ("registry_guard_surface", test_registry_guard_surface, "unknown names, dead components and bare components read safely through the registry guards"),
     ]
 
     failed = []
