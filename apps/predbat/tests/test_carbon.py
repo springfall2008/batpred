@@ -27,6 +27,8 @@ class MockCarbonAPI(CarbonAPI):
         self.automatic = False
         self.last_fetch_error = None
         self.failing_since = None
+        self.failure_streak = 0
+        self.polls_to_skip = 0
         self.published_slot = None
         self.api_started = True
         self.failures_total = 0
@@ -107,6 +109,7 @@ def test_carbon(my_predbat=None):
         ("startup_failure", _test_startup_failure_starts, "A failed first fetch still starts the component"),
         ("grace_heartbeat", _test_grace_heartbeat, "Liveness heartbeat follows is_alive() through the grace period"),
         ("malformed_points", _test_malformed_points_skipped, "Malformed points are skipped, not the whole response"),
+        ("retry_backoff", _test_retry_backoff, "Failed refreshes back off 15, 30, 60, then 120 minutes, and reset on success"),
         ("publish_frequency", _test_publish_frequency, "The sensor is published on a fetch or a new half-hour slot, not every minute"),
         ("timeout", _test_fetch_carbon_data_timeout, "Timeout handling"),
         ("json_error", _test_fetch_carbon_data_json_error, "JSON parsing error"),
@@ -1280,12 +1283,14 @@ def _test_refresh_health(my_predbat=None):
     api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
     assert not api.is_alive()
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        api.polls_to_skip = 0  # Due for a retry despite the back-off (covered by retry_backoff)
         # The run still succeeds: the failure is reported as a component error through is_alive() / health_message()
         assert run_async(api.run(2700, False)) is True
     message = api.health_message()
     assert message == "Refresh failing since {}: {}".format(api.failing_since.strftime("%a %H:%M"), api.last_fetch_error) and "TimeoutError" in message, message
     # The text stays the same as the outage goes on, so it doesn't raise a new status notification every few minutes
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        api.polls_to_skip = 0  # Due for a retry despite the back-off (covered by retry_backoff)
         run_async(api.run(3600, False))
     assert api.health_message() == message, api.health_message()
     # While the next attempt is in flight the streak's error stays readable, so the status never pairs the start time with no error
@@ -1296,6 +1301,7 @@ def _test_refresh_health(my_predbat=None):
         seen.append(api.health_message())
         return create_aiohttp_mock_session(exception=asyncio.TimeoutError())
 
+    api.polls_to_skip = 0  # Due for a retry despite the back-off
     with patch("carbon.aiohttp.ClientSession", side_effect=session_factory):
         run_async(api.run(4500, False))
     assert seen == [message], seen
@@ -1303,6 +1309,7 @@ def _test_refresh_health(my_predbat=None):
     assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
     response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        api.polls_to_skip = 0  # Due for a retry despite the back-off (covered by retry_backoff)
         assert run_async(api.run(1800, False)) is True
     assert api.is_alive() and api.last_fetch_error is None and api.failing_since is None and api.health_message() is None
     updated = api.last_updated_timestamp
@@ -1436,4 +1443,30 @@ def _test_publish_frequency(my_predbat=None):
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
         run_async(api.run(1800, False))
     assert len(publishes) == 4 and "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"], "a failed refresh publishes its error"
+    return 0
+
+
+def _test_retry_backoff(my_predbat=None):
+    """While the API keeps failing the gap between attempts doubles from 15 minutes up to 2 hours, and a success resets it (#6857)."""
+    api = MockCarbonAPI()
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=5), 48)
+    attempts = []
+
+    def failing_session(*args, **kwargs):
+        """Record the poll an attempt was made on, then fail it."""
+        attempts.append(poll)
+        return create_aiohttp_mock_session(exception=asyncio.TimeoutError())
+
+    with patch("carbon.aiohttp.ClientSession", side_effect=failing_session):
+        for poll in range(1, 30):
+            run_async(api.run(poll * 900, False))
+    # Gaps of 1, 2, 4 then 8 polls (15, 30, 60, 120 minutes) between attempts
+    assert attempts == [1, 2, 4, 8, 16, 24], attempts
+    assert api.failures_total == len(attempts) and any("next attempt in 120 minutes" in line for line in api.log_messages)
+    # The next due attempt succeeds and resets the back-off to the normal 15 minute poll
+    api.polls_to_skip = 0
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        assert run_async(api.run(30 * 900, False)) is True
+    assert api.failure_streak == 0 and api.polls_to_skip == 0 and api.last_fetch_error is None
     return 0

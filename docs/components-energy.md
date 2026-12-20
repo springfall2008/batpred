@@ -243,7 +243,7 @@ Retrieves current and forecast carbon intensity data for the UK electricity grid
 
 - Uses your postcode to get regional carbon intensity data
 - Provides both current intensity and forecasts
-- Updates automatically throughout the day, fetching a new forecast every 4 hours and retrying every 15 minutes after a failed refresh
+- Updates automatically throughout the day, fetching a new forecast every 4 hours and retrying after a failed refresh with a growing gap (15, 30, 60, then every 120 minutes) until one succeeds
 - Publishes **sensor.predbat_carbon_intensity**: the state is the current intensity, with `forecast`, `last_updated` and `refresh_error` attributes
 - When a refresh fails, Predbat carries on with the forecast it already has, and the sensor's `refresh_error` attribute gives the reason (null after a good refresh); `last_updated` is when the forecast in use was downloaded.
 - If the refresh keeps failing for an hour, or the forecast held no longer covers the current time, `binary_sensor.predbat_components_healthy` turns off and `predbat.status` reports the Carbon Intensity API component error with the reason.

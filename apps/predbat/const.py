@@ -231,6 +231,8 @@ CARBON_WARN_COVERAGE_HOURS = 24
 # The carbon component stays healthy through refresh failures while it holds a current forecast, until they have
 # continued this long (matching the Octopus token-mint grace period)
 CARBON_UNHEALTHY_AFTER_SECONDS = 60 * 60
+# Failed carbon refreshes back off by doubling the 15 minute poll interval, up to this many polls (2 hours) between attempts (#6857)
+CARBON_RETRY_MAX_POLLS = 8
 DEBUG_ENABLE_MAX_HOURS = 2  # Auto-disable switch.predbat_debug_enable after this long left on, to bound the raw per-cycle debug.yaml disk writes it triggers (and the C++ kernel bypass it forces) if left on by accident - the rotating debug-history buffer covers longer-term history at a coarser interval instead
 # How far ahead a manual override may be placed. The two horizons differ on purpose: a manual
 # charge/export/freeze/demand slot is bounded by the plan, since Predbat can only act on a slot the

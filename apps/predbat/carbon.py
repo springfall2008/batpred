@@ -19,7 +19,7 @@ from utils import strptime_aware
 import asyncio
 import sys
 import aiohttp
-from const import TIME_FORMAT_HA, CARBON_FETCH_SHORT_HOURS, CARBON_UNHEALTHY_AFTER_SECONDS
+from const import TIME_FORMAT_HA, CARBON_FETCH_SHORT_HOURS, CARBON_UNHEALTHY_AFTER_SECONDS, CARBON_RETRY_MAX_POLLS
 from component_base import ComponentBase
 from mock_base import MockBase as SharedMockBase
 from predbat_metrics import record_api_call
@@ -34,6 +34,8 @@ class CarbonAPI(ComponentBase):
         self.automatic = automatic
         self.last_fetch_error = None
         self.failing_since = None
+        self.failure_streak = 0
+        self.polls_to_skip = 0
         self.published_slot = None
         self.failures_total = 0
         self.last_updated_timestamp = None
@@ -117,6 +119,8 @@ class CarbonAPI(ComponentBase):
             # failing_since first: health_message() reads the error before the start time, so it never pairs a start with no error
             self.failing_since = None
             self.last_fetch_error = None
+            self.failure_streak = 0
+            self.polls_to_skip = 0
             record_api_call("carbon")
             self.update_success_timestamp()
             self.last_updated_timestamp = self.last_updated_time()
@@ -137,7 +141,10 @@ class CarbonAPI(ComponentBase):
         self.last_fetch_error = fetch_error or "No usable forecast returned (see Carbon API log)"
         if self.failing_since is None:
             self.failing_since = datetime.now(timezone.utc)
-        self.log("Warn: Carbon API: Refresh failed; retaining previous forecast from {}".format(self.last_updated_timestamp))
+        # Back off while the API keeps failing (#6857): retry after 15, 30, 60, then every 120 minutes, until a success resets it
+        self.failure_streak += 1
+        self.polls_to_skip = min(2 ** (self.failure_streak - 1), CARBON_RETRY_MAX_POLLS) - 1
+        self.log("Warn: Carbon API: Refresh failed; retaining previous forecast from {}, next attempt in {} minutes".format(self.last_updated_timestamp, (self.polls_to_skip + 1) * 15))
         return False
 
     def has_current_forecast(self):
@@ -239,7 +246,12 @@ class CarbonAPI(ComponentBase):
         Main run loop
         """
         success = True
-        if first or (seconds % (15 * 60) == 0):  # Existing startup backoff, then retry failed refreshes every 15 minutes
+        poll = first or (seconds % (15 * 60) == 0)  # Existing startup backoff, then a 15 minute poll
+        if poll and not first and self.polls_to_skip > 0:
+            # Backing off after failed refreshes, so this poll is skipped
+            self.polls_to_skip -= 1
+            poll = False
+        if poll:
             success = await self.fetch_carbon_data()
             if not success:
                 # A successful fetch has already published; a failed one publishes its refresh_error
