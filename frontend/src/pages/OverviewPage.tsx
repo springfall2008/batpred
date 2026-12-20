@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -295,6 +295,25 @@ function RainRow({ back = false }: { back?: boolean }) {
   )
 }
 
+function SkyBody({ body, latitude, moon }: { body: OverviewSkyBody; latitude: number; moon?: OverviewMoon }) {
+  const point = getOverviewSkyPoint(body, latitude)
+  // Moon terminator: an outer half circle and a half ellipse whose width follows the lit fraction
+  const terminator = moon ? Math.abs(1 - 2 * moon.illumination) * 10 : 0
+  // A waxing moon is lit on the right in the northern hemisphere and on the left in the southern
+  const litSide = moon?.waxing !== latitude < 0 ? 1 : 0
+  const bulge = moon && moon.illumination > 0.5 ? litSide : 1 - litSide
+  return (
+    <span className={`overview-sky-body ${moon ? 'is-moon' : 'is-sun'}`} style={{ left: `${point.x}%`, top: `${point.y}%` }} aria-hidden="true">
+      {moon && (
+        <svg viewBox="-12 -12 24 24">
+          <circle className="overview-moon-dark" r="10" />
+          <path className="overview-moon-lit" d={`M 0 -10 A 10 10 0 0 ${litSide} 0 10 A ${terminator} 10 0 0 ${bulge} 0 -10 Z`} />
+        </svg>
+      )}
+    </span>
+  )
+}
+
 function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   return (
     <div className="overview-cloud-composite" data-cover={cover}>
@@ -403,8 +422,13 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
   const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
   const isNight = sceneKey.startsWith('night-')
-
   const now = useCurrentTime()
+  const location = powerFlow.location
+  const skyBodies = options.weatherEffects.enabled && location && !['fog', 'rain', 'snow', 'storm'].includes(weatherEffect ?? '') ? getOverviewSkyBodies(location.latitude, location.longitude, now) : null
+  // A previewed day or night still shows its sun or moon when the real one is below the horizon
+  const previewBody = (body: OverviewSkyBody) => (devBuild && preview.sun !== 'live' && body.elevation < 0 ? { azimuth: 200, elevation: 30 } : body)
+  const skyBody = skyBodies ? previewBody(isNight ? skyBodies.moon : skyBodies.sun) : null
+
 
   const time = new Intl.DateTimeFormat(undefined, {
     hour: '2-digit',
@@ -610,6 +634,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
         </div>
 
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
+          {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
           <svg className="overview-flow-lines" viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-hidden="true">
             <defs>

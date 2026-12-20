@@ -13,6 +13,7 @@ export type PowerFlowData = {
   battery_discharging: boolean
   pv_generating: boolean
   sun_state: string | null
+  location?: { latitude: number; longitude: number } | null
   currency_symbols?: string | string[]
   pv_forecast_today: number | null
 

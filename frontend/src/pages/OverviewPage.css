@@ -507,6 +507,42 @@
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
 }
 
+/* Sun and moon sit behind the house render, so the roof covers them if they meet it. */
+.overview-sky-body {
+  position: absolute;
+  z-index: 0;
+  width: 6%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  transition: left 60s linear, top 60s linear;
+}
+
+.overview-sky-body.is-sun {
+  background: radial-gradient(circle, #fff7d6 0 38%, #ffd75e 46%, rgb(255 205 80 / 35%) 60%, transparent 72%);
+  box-shadow: 0 0 2.5rem 1rem rgb(255 214 102 / 28%);
+}
+
+.overview-sky-body.is-moon {
+  width: 4.5%;
+  filter: drop-shadow(0 0 0.8rem rgb(226 232 240 / 45%));
+}
+
+.overview-sky-body svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.overview-moon-dark {
+  fill: rgb(148 163 184 / 22%);
+}
+
+.overview-moon-lit {
+  fill: #eef2f7;
+}
+
 .overview-weather-effect {
   position: absolute;
   z-index: 1;

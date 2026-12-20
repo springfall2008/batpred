@@ -3225,6 +3225,11 @@ chart.render();
                     "cloud_coverage": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="cloud_coverage", default=None)),
                 }
 
+            # Rough home position (1 decimal place) so the Overview can place the sun and moon
+            home_latitude = _optional_float(self.get_state_wrapper(entity_id="zone.home", attribute="latitude", default=None))
+            home_longitude = _optional_float(self.get_state_wrapper(entity_id="zone.home", attribute="longitude", default=None))
+            location = {"latitude": round(home_latitude, 1), "longitude": round(home_longitude, 1)} if home_latitude is not None and home_longitude is not None else None
+
             pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))
             if pv_forecast_today is None:
                 pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
@@ -3359,6 +3364,7 @@ chart.render();
                     "battery_discharging": battery_discharging,
                     "pv_generating": pv_generating,
                     "sun_state": sun_state,
+                    "location": location,
                     "currency_symbols": self.currency_symbols,
                     "pv_forecast_today": pv_forecast_today,
                     "totals": {

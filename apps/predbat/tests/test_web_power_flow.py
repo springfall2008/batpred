@@ -407,6 +407,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         "weather.forecast_home",
         "weather.overview_test",
         "weather.predheat_test",
+        "zone.home",
         "sensor.predbat_pv_today",
         "sensor.configured_pv_forecast_today",
         "sensor.car_status",
@@ -443,6 +444,7 @@ def run_overview_api_tests(my_predbat, web_interface):
             {
                 "weather.forecast_home": {"state": "cloudy", "temperature": 12.0, "temperature_unit": "C"},
                 "weather.overview_test": {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40},
+                "zone.home": {"state": "0", "latitude": 51.4778, "longitude": -0.0015},
                 "sensor.predbat_pv_today": {"state": 12.12, "unit_of_measurement": "kWh"},
                 "sensor.configured_pv_forecast_today": {"state": 7.95, "unit_of_measurement": "kWh"},
                 "sensor.car_status": {"state": "EV Connected"},
@@ -474,6 +476,9 @@ def run_overview_api_tests(my_predbat, web_interface):
             failed += 1
         if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40.0}:
             print("  ERROR: weather data was not returned from the standalone Overview weather setting: " f"{data.get('weather')!r}, configured={web_interface.get_arg('weather', default=None, indirect=False)!r}")
+            failed += 1
+        if data.get("location") != {"latitude": 51.5, "longitude": -0.0}:
+            print(f"  ERROR: home location should be rounded to one decimal place: {data.get('location')!r}")
             failed += 1
         if data.get("pv_forecast_today") != 12.12:
             print("  ERROR: today's published PV forecast did not take precedence")

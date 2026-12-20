@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { applyOverviewPreview, getOverviewCloudCover, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -192,4 +192,24 @@ test('clouds follow the reported cover, falling back to the condition', () => {
   assert.equal(getOverviewCloudCover('sunny', null), null)
   // Rain and snow draw their own effects
   assert.equal(getOverviewCloudCover('rainy', 100), null)
+})
+
+test('sun and moon positions follow the date and place', () => {
+  const noon = getOverviewSkyBodies(51.5, 0, new Date('2026-06-21T12:00:00Z')).sun
+  assert.ok(Math.abs(noon.elevation - 62) < 1.5 && Math.abs(noon.azimuth - 180) < 3, JSON.stringify(noon))
+  const morning = getOverviewSkyBodies(51.5, 0, new Date('2026-12-21T09:00:00Z')).sun
+  assert.ok(morning.azimuth > 120 && morning.azimuth < 150 && morning.elevation > 3 && morning.elevation < 10, JSON.stringify(morning))
+  assert.ok(getOverviewSkyBodies(51.5, 0, new Date('2026-12-21T00:00:00Z')).sun.elevation < -50)
+  // Full moon 24 December 2026, new moon 9 December 2026
+  const full = getOverviewSkyBodies(51.5, 0, new Date('2026-12-24T01:00:00Z')).moon
+  assert.ok(full.illumination > 0.97 && full.elevation > 40, JSON.stringify(full))
+  const fresh = getOverviewSkyBodies(51.5, 0, new Date('2026-12-09T12:00:00Z')).moon
+  assert.ok(fresh.illumination < 0.03, JSON.stringify(fresh))
+  assert.equal(getOverviewSkyBodies(51.5, 0, new Date('2026-12-15T18:00:00Z')).moon.waxing, true)
+})
+
+test('sky points rise from the image edges towards the top, mirrored south of the equator', () => {
+  assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 180, elevation: 60 }, 51.5) }, { x: 50, y: 3 })
+  assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 45, elevation: -5 }, 51.5) }, { x: 6, y: 12 })
+  assert.ok(getOverviewSkyPoint({ azimuth: 90, elevation: 10 }, -33.9).x > 75)
 })

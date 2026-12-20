@@ -253,3 +253,57 @@ export function formatOverviewStatus(status: string | null): string {
   if (!status || ['unknown', 'unavailable', 'none'].includes(status.trim().toLowerCase())) return 'Unavailable'
   return status.replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
+
+export type OverviewSkyBody = { elevation: number; azimuth: number }
+export type OverviewMoon = OverviewSkyBody & { illumination: number; waxing: boolean }
+
+const RAD = Math.PI / 180
+const sinD = (degrees: number) => Math.sin(degrees * RAD)
+const cosD = (degrees: number) => Math.cos(degrees * RAD)
+const normaliseDegrees = (degrees: number) => ((degrees % 360) + 360) % 360
+
+/**
+ * Sun and moon positions from low-precision ecliptic formulas (good to about a degree, plenty for placing icons).
+ * Azimuth is degrees clockwise from north; elevation is degrees above the horizon.
+ */
+export function getOverviewSkyBodies(latitude: number, longitude: number, date: Date): { sun: OverviewSkyBody; moon: OverviewMoon } {
+  const days = date.getTime() / 86400000 - 10957.5 // days since J2000.0
+  const obliquity = 23.4397
+  const siderealTime = normaliseDegrees(280.16 + 360.9856235 * days + longitude)
+
+  const toHorizon = (eclipticLongitude: number, eclipticLatitude: number): OverviewSkyBody => {
+    const rightAscension = Math.atan2(sinD(eclipticLongitude) * cosD(obliquity) - Math.tan(eclipticLatitude * RAD) * sinD(obliquity), cosD(eclipticLongitude)) / RAD
+    const declination = Math.asin(sinD(eclipticLatitude) * cosD(obliquity) + cosD(eclipticLatitude) * sinD(obliquity) * sinD(eclipticLongitude)) / RAD
+    const hourAngle = siderealTime - rightAscension
+    const elevation = Math.asin(sinD(latitude) * sinD(declination) + cosD(latitude) * cosD(declination) * cosD(hourAngle)) / RAD
+    const azimuth = normaliseDegrees(Math.atan2(sinD(hourAngle), cosD(hourAngle) * sinD(latitude) - Math.tan(declination * RAD) * cosD(latitude)) / RAD + 180)
+    return { elevation, azimuth }
+  }
+
+  const sunAnomaly = 357.5291 + 0.98560028 * days
+  const sunLongitude = normaliseDegrees(sunAnomaly + 1.9148 * sinD(sunAnomaly) + 0.02 * sinD(2 * sunAnomaly) + 0.0003 * sinD(3 * sunAnomaly) + 102.9372 + 180)
+
+  const moonMeanLongitude = 218.316 + 13.176396 * days
+  const moonAnomaly = 134.963 + 13.064993 * days
+  const moonArgument = 93.272 + 13.22935 * days
+  const moonLongitude = normaliseDegrees(moonMeanLongitude + 6.289 * sinD(moonAnomaly))
+  const moonLatitude = 5.128 * sinD(moonArgument)
+
+  const elongation = normaliseDegrees(moonLongitude - sunLongitude)
+  return {
+    sun: toHorizon(sunLongitude, 0),
+    moon: { ...toHorizon(moonLongitude, moonLatitude), illumination: (1 - cosD(elongation) * cosD(moonLatitude)) / 2, waxing: elongation < 180 },
+  }
+}
+
+/**
+ * Where a sun or moon sits over the house image, as percentages of its width and height.
+ * East is on the left (on the right south of the equator, where the view faces north) and the
+ * whole arc stays in the strip above the roof.
+ */
+export function getOverviewSkyPoint(body: OverviewSkyBody, latitude: number): { x: number; y: number } {
+  const facing = latitude < 0 ? normaliseDegrees(body.azimuth + 180) : body.azimuth
+  const across = Math.min(1, Math.max(0, (facing - 45) / 270))
+  const height = Math.min(1, Math.max(0, body.elevation / 60))
+  return { x: 6 + across * 88, y: 12 - height * 9 }
+}
