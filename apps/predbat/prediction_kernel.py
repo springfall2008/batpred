@@ -36,13 +36,17 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-# ABI 16: main's ABI 15 plus battery_grid_charge_cost after iboost_rate_threshold_export.
-KERNEL_ABI_VERSION = 16
+# ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
+# ABI 17: battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext.
+KERNEL_ABI_VERSION = 17
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-# Parity 26: main's parity 25 plus metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
-KERNEL_PARITY_REVISION = 26
+# Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
+# Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+# Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
+# Parity 29: metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
+KERNEL_PARITY_REVISION = 29
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -105,6 +109,7 @@ class PkContext(ctypes.Structure):
         ("inverter_limit", ctypes.c_double),
         ("export_limit", ctypes.c_double),
         ("pv_ac_limit", ctypes.c_double),
+        ("site_import_limit", ctypes.c_double),
         ("battery_rate_min", ctypes.c_double),
         ("battery_rate_max_charge", ctypes.c_double),
         ("battery_rate_max_charge_dc", ctypes.c_double),
@@ -877,6 +882,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.inverter_limit = pred.inverter_limit
         ctx.export_limit = pred.export_limit
         ctx.pv_ac_limit = pred.pv_ac_limit
+        ctx.site_import_limit = pred.site_import_limit
         ctx.battery_rate_min = pred.battery_rate_min
         ctx.battery_rate_max_charge = pred.battery_rate_max_charge
         ctx.battery_rate_max_charge_dc = pred.battery_rate_max_charge_dc
@@ -1042,6 +1048,7 @@ def reset_kernel_run_state(pred):
     pred.predict_iboost_best = {}
     pred.predict_carbon_best = {}
     pred.predict_clipped_best = {}
+    pred.predict_export_best = {}
     pred.predict_car_hold_best = {}
     pred.iboost_running = False
     pred.iboost_running_solar = False
