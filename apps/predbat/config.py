@@ -557,6 +557,7 @@ CONFIG_ITEMS = [
     {
         "name": "metric_battery_grid_charge_cost",
         "friendly_name": "Metric Battery Grid Charge Cost",
+        "description": "Adds an extra cost per kWh of grid energy charged into the battery, for example a generation-meter subsidy that grid charging loses.",
         "type": "input_number",
         "min": 0,
         "max": 50.0,
