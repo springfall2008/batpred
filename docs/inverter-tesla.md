@@ -20,7 +20,7 @@ Keep the token in `secrets.yaml` rather than in `apps.yaml` - see [Storing secre
 
 Copy the template [teslemetry.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry.yaml) over the top of your `apps.yaml` and edit for your system. See [Tesla Powerwall Teslemetry API](components-inverters.md#tesla-powerwall-teslemetry-api-teslemetry) for details.
 
-`teslemetry_tbc_control` is on by default - that is the default *within* this beta component, which as a whole is still covered by the beta warning above; it is not a statement that the control path has graduated. Predbat pushes a control-signal tariff (0p over the charge window, 100p over the export window once it has started, 50p import elsewhere) and switches the Powerwall to Time-Based Control, so Tesla's own Opticaster runs the charge at full rate rather than the slower reserve-driven charge. When neither window is in the tariff it is a flat 50p, which gives Time-Based Control no reason to cover house load from the battery, so in that state Predbat uses Self-Powered mode instead and switches back to Time-Based Control as soon as a window is committed. Expect the Tesla app to move between the two modes during the day. While it is on, Predbat's charge and export target percentages are advisory, because Tesla decides how much energy actually moves. Grid charging under this mode is on inside a charge window that is below target, and off everywhere else (including the demand and export states) apart from the short top-up described next. Powerwall firmware since 25.18.4 honours a backup reserve of 0-80% or exactly 100%, nothing in between, and it fills a 100% reserve from the grid whatever the grid-charging setting says. So when Predbat wants to hold the battery somewhere from 81% to 96% - a freeze charge, a hold at a charge target, or a `set_reserve_min` set that high - it sets the reserve to 80% with grid charging off, so the battery covers the house, and once the battery falls more than 3% below the hold level it tops it back up with a 100% reserve, stopping at the hold level. A hold at 97% or above uses 100%, as the top-up is then at most a few percent. The hold is saved, so a restart within 30 minutes carries on from the same hold level. A change of control state (to charging, exporting or idle) ends the hold. The exception is a hold for the car: so the battery never feeds the car, above 80% it uses a 100% reserve, which tops the battery up from the grid while the car charges. Predbat logs this once, the first time it happens, and the same hold rule applies with `teslemetry_tbc_control` off. To opt out, set `teslemetry_tbc_control: False`: Predbat then pushes your real import/export rates and drives the charge through the backup reserve instead - slower, but the charge and export targets are enforced.
+`teslemetry_tbc_control` is on by default - that is the default *within* this beta component, which as a whole is still covered by the beta warning above; it is not a statement that the control path has graduated. Predbat pushes a control-signal tariff (0p over the charge window, 100p over the export window once it has started, 50p import elsewhere) and switches the Powerwall to Time-Based Control, so Tesla's own Opticaster runs the charge at full rate rather than the slower reserve-driven charge. The 100p band reaches at most 30 minutes ahead and is extended 20 minutes at a time while the export window runs, because over a long flat band Tesla can cover the house first and leave the export until the end, losing part of it. Each extension is a tariff push, so a long export window uses more Teslemetry commands: about 10 for a 3-hour window. When neither window is in the tariff it is a flat 50p, which gives Time-Based Control no reason to cover house load from the battery, so in that state Predbat uses Self-Powered mode instead and switches back to Time-Based Control as soon as a window is committed. Expect the Tesla app to move between the two modes during the day. While it is on, Predbat's charge and export target percentages are advisory, because Tesla decides how much energy actually moves. Grid charging under this mode is on inside a charge window that is below target, and off everywhere else (including the demand and export states) apart from the short top-up described next. Powerwall firmware since 25.18.4 honours a backup reserve of 0-80% or exactly 100%, nothing in between, and it fills a 100% reserve from the grid whatever the grid-charging setting says. So when Predbat wants to hold the battery somewhere from 81% to 96% - a freeze charge, a hold at a charge target, or a `set_reserve_min` set that high - it sets the reserve to 80% with grid charging off, so the battery covers the house, and once the battery falls more than 3% below the hold level it tops it back up with a 100% reserve, stopping at the hold level. A hold at 97% or above uses 100%, as the top-up is then at most a few percent. The hold is saved, so a restart within 30 minutes carries on from the same hold level. A change of control state (to charging, exporting or idle) ends the hold. The exception is a hold for the car: so the battery never feeds the car, above 80% it uses a 100% reserve, which tops the battery up from the grid while the car charges. Predbat logs this once, the first time it happens, and the same hold rule applies with `teslemetry_tbc_control` off. To opt out, set `teslemetry_tbc_control: False`: Predbat then pushes your real import/export rates and drives the charge through the backup reserve instead - slower, but the charge and export targets are enforced.
 
 ## Teslemetry local control
 
@@ -66,7 +66,9 @@ Exporting with Powerwall is tricky, as there is no built in button as such to do
 
 In order to do this you firstly need to create an API refresh token.
 
-- Create 8 input_text helpers to hold the Tesla access and refresh security tokens and your Tesla site id. These can be created via the HA UI, or added to `configuration.yaml`:
+- Create 17 input_text helpers to hold the Tesla access and refresh security tokens and your Tesla site id. These can be created via the HA UI, or added to `configuration.yaml`.
+  A Home Assistant `input_text` holds at most 255 characters, so each token is split across 8 helpers of 255 characters, enough for a token of up to 2040 characters.
+  Tesla's tokens have grown more than once (a current access token can be over 1400 characters); if you set this up with fewer parts, add the missing helpers and update every automation and REST command below, otherwise the token is cut short and the Tesla API calls fail with `401 invalid bearer token`:
 
 ```yaml
 input_text:
@@ -95,6 +97,21 @@ input_text:
     max: 255
     mode: password
 
+  tesla_refresh_token_part6:
+    name: "Tesla Refresh Token - Part 6"
+    max: 255
+    mode: password
+
+  tesla_refresh_token_part7:
+    name: "Tesla Refresh Token - Part 7"
+    max: 255
+    mode: password
+
+  tesla_refresh_token_part8:
+    name: "Tesla Refresh Token - Part 8"
+    max: 255
+    mode: password
+
   tesla_access_token_part1:
     name: "Tesla Access Token - Part 1"
     max: 255
@@ -117,6 +134,21 @@ input_text:
 
   tesla_access_token_part5:
     name: "Tesla Access Token - Part 5"
+    max: 255
+    mode: password
+
+  tesla_access_token_part6:
+    name: "Tesla Access Token - Part 6"
+    max: 255
+    mode: password
+
+  tesla_access_token_part7:
+    name: "Tesla Access Token - Part 7"
+    max: 255
+    mode: password
+
+  tesla_access_token_part8:
+    name: "Tesla Access Token - Part 8"
     max: 255
     mode: password
 
@@ -158,27 +190,42 @@ Now create an automation to populate the access token:
       target:
         entity_id: input_text.tesla_access_token_part1
       data:
-        value: "{{ token_response.stdout[0:250] }}"
+        value: "{{ token_response.stdout[0:255] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part2
       data:
-        value: "{{ token_response.stdout[250:500] }}"
+        value: "{{ token_response.stdout[255:510] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part3
       data:
-        value: "{{ token_response.stdout[500:750] }}"
+        value: "{{ token_response.stdout[510:765] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part4
       data:
-        value: "{{ token_response.stdout[750:1000] }}"
+        value: "{{ token_response.stdout[765:1020] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part5
       data:
-        value: "{{ token_response.stdout[1000:] }}"
+        value: "{{ token_response.stdout[1020:1275] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part6
+      data:
+        value: "{{ token_response.stdout[1275:1530] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part7
+      data:
+        value: "{{ token_response.stdout[1530:1785] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part8
+      data:
+        value: "{{ token_response.stdout[1785:] }}"
   mode: single
 ```
 
@@ -186,7 +233,7 @@ Now create an automation to populate the access token:
 
 - Consult either the [Tesla Fleet API Documentation](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens) or use the [Easy Tesla API Token Generator](https://www.myteslamate.com/tesla-token) to generate an access + refresh token.
 
-- This token needs to be copied, and then split into 4-5 parts (up to 255 characters long), so each part can be copied into the input helpers
+- This token needs to be copied, and then split into parts of up to 255 characters each (up to 8 parts), so each part can be copied into the input helpers in order. Set any parts you do not need to an empty value
 
 - An automation then uses the refresh token to generate an access token valid for 8 hours, and a new refresh token than is valid for ~30 days.<BR>
   Create the following automation using the HA UI or by adding to `configuration.yaml`, the automation triggers an automatic refresh of the access token every 8 hours:
@@ -205,52 +252,82 @@ automation:
       target:
         entity_id: input_text.tesla_access_token_part1
       data:
-        value: "{{ tesla_response.content.access_token[0:250] }}"
+        value: "{{ tesla_response.content.access_token[0:255] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part2
       data:
-       value: "{{ tesla_response.content.access_token[250:500] }}"
+        value: "{{ tesla_response.content.access_token[255:510] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part3
       data:
-        value: "{{ tesla_response.content.access_token[500:750] }}"
+        value: "{{ tesla_response.content.access_token[510:765] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part4
       data:
-        value: "{{ tesla_response.content.access_token[750:1000] }}"
+        value: "{{ tesla_response.content.access_token[765:1020] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part5
       data:
-        value: "{{ tesla_response.content.access_token[1000:] }}"
+        value: "{{ tesla_response.content.access_token[1020:1275] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part6
+      data:
+        value: "{{ tesla_response.content.access_token[1275:1530] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part7
+      data:
+        value: "{{ tesla_response.content.access_token[1530:1785] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part8
+      data:
+        value: "{{ tesla_response.content.access_token[1785:] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part1
       data:
-        value: "{{ tesla_response.content.refresh_token[0:250] }}"
+        value: "{{ tesla_response.content.refresh_token[0:255] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part2
       data:
-        value: "{{ tesla_response.content.refresh_token[250:500] }}"
+        value: "{{ tesla_response.content.refresh_token[255:510] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part3
       data:
-        value: "{{ tesla_response.content.refresh_token[500:750] }}"
+        value: "{{ tesla_response.content.refresh_token[510:765] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part4
       data:
-        value: "{{ tesla_response.content.refresh_token[750:1000] }}"
+        value: "{{ tesla_response.content.refresh_token[765:1020] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part5
       data:
-        value: "{{ tesla_response.content.refresh_token[1000:] }}"
+        value: "{{ tesla_response.content.refresh_token[1020:1275] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part6
+      data:
+        value: "{{ tesla_response.content.refresh_token[1275:1530] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part7
+      data:
+        value: "{{ tesla_response.content.refresh_token[1530:1785] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part8
+      data:
+        value: "{{ tesla_response.content.refresh_token[1785:] }}"
     - service: persistent_notification.create
       data:
         title: "Tesla Tokens Updated"
@@ -304,7 +381,10 @@ rest_command:
         (states('input_text.tesla_refresh_token_part2') or '') +
         (states('input_text.tesla_refresh_token_part3') or '') +
         (states('input_text.tesla_refresh_token_part4') or '') +
-        (states('input_text.tesla_refresh_token_part5') or '') }}&scope=openid%20email%20offline_access"
+        (states('input_text.tesla_refresh_token_part5') or '') +
+        (states('input_text.tesla_refresh_token_part6') or '') +
+        (states('input_text.tesla_refresh_token_part7') or '') +
+        (states('input_text.tesla_refresh_token_part8') or '') }}&scope=openid%20email%20offline_access"
 
   tesla_api_get_products:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/products"
@@ -315,7 +395,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
 
   tesla_api_get_current_tariff:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/energy_sites/{{ states('input_text.tesla_energy_site_id') }}/tariff_rate"
@@ -326,7 +409,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
 
   tesla_api_set_export_now_tariff:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/energy_sites/{{ states('input_text.tesla_energy_site_id') }}/time_of_use_settings"
@@ -337,7 +423,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
       Content-Type: application/json
     payload: >
       {% set now = now() %}
@@ -452,7 +541,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
       Content-Type: application/json
     payload: >
       {

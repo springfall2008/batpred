@@ -35,6 +35,8 @@ from const import (
     OCTOPUS_STATES_NOT_DISPATCHING,
     OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES,
     PREDICT_STEP,
+    PV_SCENARIO_PV10,
+    PV_SCENARIO_PV90,
     DYNAMIC_LOAD_CAR_START_MINUTES,
     OCTOPUS_API_URL,
     OCTOPUS_BACKEND_API_URL,
@@ -66,6 +68,8 @@ from utils import (
 from component_base import ComponentBase, new_http_session
 from rate_band import RateBand
 from billing import BillingReader, billing_slot_key, saving_session_rate
+import copy
+from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline, assumed_session_value_pence, expected_reward_pence, predicted_session_net, session_credit_pence
 from mock_base import MockBase as SharedMockBase
 import aiohttp
 import hashlib
@@ -90,6 +94,49 @@ _ATTRIBUTE_UNSET = object()
 # under OCTOPUS_URL_CACHE_LEGACY_NAME. That file is read only when there is no JSON cache, which is the first
 # start after upgrading, and is saved straight away as JSON. It stops loading 8 hours after the old version last
 # saved it, and the storage cleanup then removes it.
+# Planning saving sessions against their baselines (#2090): how often the second plan is made, and the plan state
+# that second plan changes beyond what Compare already puts back. A switch between planning with and without the
+# sessions priced in needs metric_min_improvement_plan in its favour, the margin any new plan must beat the old by
+SAVING_PLAN_REEVALUATE_MINUTES = 30
+# Two plans whose predicted net import in every session half hour is within this (kWh) behave the same in the sessions (#2090)
+SAVING_PLAN_NET_TOLERANCE_KWH = 0.05
+# Attribute names the sessions on predbat.octopus_event_baseline are published under, where they differ from the in-memory ones
+SAVING_SESSION_PUBLISHED_NAMES = {"baseline": "baseline_kwh", "predicted_net": "predicted_net_kwh"}
+# Rate tags (rate_import_replicated/rate_export_replicated) of a minute whose rate a rate override or manual rate replaced,
+# so a saving session's rate is no longer in it; an incremental override ("increment") adds to it and leaves it in
+SAVING_RATE_REPLACED_TAGS = ("user", "manual")
+SAVING_PLAN_EXTRA_STATE = (
+    "rate_import",
+    "rate_export",
+    "load_scaling_dynamic",
+    "prediction",
+    "predict_soc",
+    "predict_soc_best",
+    "predict_iboost_best",
+    "predict_metric_best",
+    "predict_carbon_best",
+    "predict_clipped_best",
+    "predict_car_hold_best",
+    "car_charging_soc_next",
+    "iboost_next",
+    "iboost_running",
+    "iboost_running_solar",
+    "iboost_running_full",
+    "import_kwh_time_best",
+    "export_kwh_time_best",
+    "pv_forecast_minute_step",
+    "pv_forecast_minute10_step",
+    "pv_forecast_minute90_step",
+    "load_minutes_step",
+    "load_minutes_step10",
+    "load_minutes_step90",
+    "metric_load_divergence",
+    "metric_cloud_coverage",
+    "plan_last_duration_seconds",
+    "charge_keep_target",
+    "car_cancel_keys",
+)
+
 OCTOPUS_URL_CACHE_MODULE = "octopus_free"
 OCTOPUS_URL_CACHE_NAME = "url_cache_json"
 OCTOPUS_URL_CACHE_LEGACY_NAME = "url_cache"
@@ -1999,7 +2046,16 @@ class OctopusAPI(ComponentBase):
         Automatic configuration of entities
         """
         self.log("OctopusAPI: Automatic configuration of entities")
+        previous_tariff_keys = self.automatic_config_tariff_keys or set()
         self.automatic_config_tariff_keys = set(tariffs)
+        # An export or gas agreement that has ended drops out of the tariffs, and its rates sensor is no longer
+        # published, so clear its setting - otherwise the plan keeps replicating its last rates until a restart (GH#6493).
+        # Only clear what is still this component's own wiring. Import is left alone: without it there is no plan.
+        for tariff in sorted({"export", "gas"} & (previous_tariff_keys - self.automatic_config_tariff_keys)):
+            arg = "metric_octopus_{}".format(tariff)
+            if self.get_arg(arg, default=None, indirect=False) == self.get_entity_name("sensor", tariff + "_rates"):
+                self.log("OctopusAPI: The {} tariff has ended, clearing {}".format(tariff, arg))
+                self.set_arg(arg, None)
         self.set_arg("octopus_saving_session", self.get_entity_name("binary_sensor", "saving_session"))
         self.set_arg("octopus_saving_session_join", self.get_entity_name("select", "saving_session_join"))
         self.set_arg("octopus_free_electricity", self.get_entity_name("sensor", "free_electricity"))
@@ -4075,9 +4131,12 @@ class Octopus:
                                 self.load_scaling_dynamic[minute] = self.load_scaling_free
                             rate_replicate[minute] = "saving"
 
-    def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None):
+    def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None, scale_only=False):
         """
         Load octopus saving session slot into rate_dict (in place)
+
+        With scale_only only the household's load scaling is applied, leaving the rates alone: for a joined session the
+        plan is made without pricing in (#2090), which the household still cuts its usage for.
 
         A Power Down (TURN_DOWN, or a slot with no event type) pays for importing less, so the session
         rate is added to both import and export: import costs more and export earns more. A Power Up
@@ -4116,7 +4175,12 @@ class Octopus:
                 start_minutes = minutes_to_time(start, self.midnight_utc)
                 end_minutes = min(minutes_to_time(end, self.midnight_utc), self.forecast_minutes + self.minutes_now)
 
-            if start_minutes < (self.forecast_minutes + self.minutes_now):
+            if start_minutes < (self.forecast_minutes + self.minutes_now) and scale_only:
+                if not turn_up:
+                    for minute in range(start_minutes, end_minutes):
+                        if minute in rate_dict:
+                            self.load_scaling_dynamic[minute] = self.load_scaling_saving
+            elif start_minutes < (self.forecast_minutes + self.minutes_now):
                 self.log("Octopus: Setting Octopus {} session in range {} - {} export {} rate {}".format("Power Up" if turn_up else "saving", self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
                 for minute in range(start_minutes, end_minutes):
                     if minute in rate_dict:
@@ -6248,6 +6312,8 @@ class Octopus:
                     self.octopus_saving_joined_events = list(joined_events or [])
                 joined_events = [] if joined_events is _ATTRIBUTE_UNSET else joined_events
                 available_events = [] if available_events is _ATTRIBUTE_UNSET else available_events
+                # Every announced session, before auto-join filtering, so the baseline excludes its day joined or not (#2090)
+                self.octopus_saving_available_events = list(available_events or [])
 
             if available_events and not self.get_arg("octopus_saving_auto_join", True):
                 self.log("Octopus: Saving session auto-join is disabled, not joining available events")
@@ -6411,6 +6477,599 @@ class Octopus:
                 if state:
                     self.log("Octopus Saving session is active!")
         return octopus_free_slots, octopus_saving_slots
+
+    def saving_sessions_configured(self):
+        """
+        True when octopus_saving_session is set to an entity: an Octopus Energy integration events entity the
+        apps.yaml regular expression matched, or the binary sensor Octopus Direct sets. False when it is missing,
+        empty or still an unmatched "re:" pattern (#2090).
+        """
+        if "octopus_saving_session" not in self.args:
+            return False
+        entity_id = self.get_arg("octopus_saving_session", indirect=False)
+        return bool(entity_id) and isinstance(entity_id, str) and not entity_id.startswith("re:")
+
+    def update_saving_session_baseline(self):
+        """
+        Record Predbat's own baseline history and calculate the baselines of upcoming saving sessions (#2090).
+
+        Each run records the completed half hours of net import from the import_today/export_today
+        history, the days of every announced Octopus session (joined or not) and when each Axle event
+        was first seen, saves the record if it changed, then publishes the per-half-hour baseline of
+        each upcoming session to predbat.octopus_event_baseline. Only runs when saving sessions are configured
+        and octopus_saving_session points at an entity: the default apps.yaml sets it to a regular expression,
+        which stays as its literal "re:" text when nothing matches (no Octopus integration, or its Power Down
+        events entity not enabled), so those households keep no history and get no sensor.
+        """
+        if not self.saving_sessions_configured():
+            return
+        storage = self.components.get_component("storage") if self.components else None
+        if self.saving_baseline is None:
+            data = None
+            if storage:
+                try:
+                    data = run_async(storage.load(SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME))
+                except Exception as e:
+                    self.log("Warn: Octopus: Failed to load saving session baseline history: {}".format(e))
+            self.saving_baseline = SavingBaseline(data)
+            self.saving_baseline.logged_days = self.saving_baseline.history_days()
+            if self.saving_baseline.logged_days:
+                self.log("Octopus: Loaded saving session baseline history, {} days".format(self.saving_baseline.logged_days))
+            else:
+                self.log("Octopus: No saving session baseline history saved yet, building it from Home Assistant history")
+
+        store = self.saving_baseline
+        changed = store.record_net_from_cumulative(self.import_today, self.export_today, self.now_utc, self.local_tz, self.max_days_previous * 24 * 60) > 0
+        # Log only when the history covers a different number of days (startup fill, then about once a day), not every run
+        if store.history_days() != store.logged_days:
+            store.logged_days = store.history_days()
+            self.log("Octopus: Saving session baseline history now covers {} days".format(store.logged_days))
+        changed |= store.record_session_events(self.octopus_saving_joined_events, self.local_tz, joined=True)
+        changed |= store.record_session_events(self.octopus_saving_available_events, self.local_tz)
+        changed |= store.record_axle_events(self.axle_sessions, self.now_utc, self.local_tz)
+        changed |= store.prune(self.now_utc.astimezone(self.local_tz).date())
+        if changed and storage:
+            try:
+                run_async(storage.save(SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, store.to_dict(), format="json"))
+            except Exception as e:
+                self.log("Warn: Octopus: Failed to save saving session baseline history: {}".format(e))
+
+        self.saving_session_baselines = self.calculate_saving_session_baselines()
+        self.publish_saving_session_baseline()
+
+    def calculate_saving_session_baselines(self):
+        """
+        Return the baseline of each upcoming joined or available saving session.
+
+        A list of dicts (start, end, joined, event_type, octopoints_per_kwh, baseline, days_used, day_type)
+        for sessions that have not yet ended and start within three days, earliest first. baseline is the
+        per-half-hour net import in kWh, or None when there are not enough eligible days yet.
+        """
+        sessions = []
+        seen = set()
+        for joined, events in ((True, self.octopus_saving_joined_events), (False, self.octopus_saving_available_events)):
+            for event in events or []:
+                start = event.get("start")
+                end = event.get("end")
+                if not start or not end or start in seen or event.get("event_type") == "WEEKEND_HAPPY_HOUR":
+                    continue
+                try:
+                    start_time = str2time(start)
+                    end_time = str2time(end)
+                except (ValueError, TypeError):
+                    continue
+                if end_time <= self.now_utc or (start_time - self.now_utc) > timedelta(days=3):
+                    continue
+                seen.add(start)
+                slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+                baseline, info = self.saving_baseline.baseline_for(start_time.astimezone(self.local_tz), slots)
+                sessions.append(
+                    {
+                        "start": start,
+                        "end": end,
+                        "joined": joined,
+                        # No type means a Power Down: the integration's saving-session entity lists only those
+                        "event_type": event.get("event_type") or "TURN_DOWN",
+                        "octopoints_per_kwh": event.get("octopoints_per_kwh"),
+                        "baseline": baseline,
+                        "days_used": info["days_used"],
+                        "day_type": info["day_type"],
+                    }
+                )
+        sessions.sort(key=lambda session: str2time(session["start"]))
+        return sessions
+
+    def value_saving_sessions(self, import_kwh_time, export_kwh_time):
+        """
+        Value each session in saving_session_baselines against a plan's predicted import and export running totals (#2090).
+
+        Returns one dict per session: its rate in pence, the predicted net import per half hour (half hours already
+        over use the net import Predbat recorded), whether each half hour beats the baseline, the expected reward
+        (None without a baseline), the value the plan credits it with when the session is priced into the rates
+        (plan_assumed_pence) and the difference between the two (correction_pence). plan_assumed_remaining_pence is the
+        part of plan_assumed_pence still to come, which is all the plan's metric includes once a session is under way.
+        """
+        octopoints_per_penny = self.get_arg("octopus_saving_session_octopoints_per_penny", 8) or 8
+        # The same fallback fetch_octopus_sessions() prices sessions with, so a session it leaves unpriced (no reported
+        # rate and no octopus_saving_session_rate) is not valued here either. Octopus Direct folds its own default into
+        # the session's octopoints, so it is unaffected.
+        default_rate_pence = self.get_arg("octopus_saving_session_rate", 0.0)
+        rewards = []
+        for session in self.saving_session_baselines or []:
+            try:
+                start_time = str2time(session["start"])
+                end_time = str2time(session["end"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+            rate_pence = saving_session_rate(session.get("octopoints_per_kwh"), octopoints_per_penny, default_rate_pence)
+            if rate_pence is None:
+                continue
+            predicted = predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc, self.import_today, self.export_today)
+            # Half hours already over use the net import Predbat recorded for them
+            for slot, value in enumerate(predicted):
+                if value is None:
+                    slot_local = (start_time + timedelta(minutes=30 * slot)).astimezone(self.local_tz)
+                    recorded = self.saving_baseline.net.get(slot_local.date().isoformat())
+                    index = slot_local.hour * 2 + slot_local.minute // 30
+                    if recorded and recorded[index] is not None:
+                        predicted[slot] = recorded[index]
+            baseline = session.get("baseline")
+            turn_up = session.get("event_type") == "TURN_UP"
+            reward = expected_reward_pence(baseline, predicted, rate_pence, turn_up=turn_up) if baseline else None
+            # The plan's metric only covers from now on, so its credit for a session under way is only for what is still to come,
+            # and only in the minutes whose rate still carries the session's (a rate override replaces it)
+            assumed_remaining = session_credit_pence(
+                import_kwh_time,
+                export_kwh_time,
+                start_time,
+                slots,
+                self.now_utc,
+                rate_pence,
+                import_share=lambda when, minutes: self.saving_rate_share(when, minutes),
+                export_share=lambda when, minutes: self.saving_rate_share(when, minutes, export=True),
+            )
+            # The whole session: the half hours already over at the session rate on every kWh, as before, plus what is to come
+            assumed_past = assumed_session_value_pence(predicted, rate_pence) - assumed_session_value_pence(predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc), rate_pence)
+            assumed = assumed_past + assumed_remaining
+            if turn_up:
+                # A Power Up's rate is taken off the plan's rates (#6470), so the plan credits it for net import
+                assumed = -assumed
+                assumed_remaining = -assumed_remaining
+            beats = None
+            if baseline:
+                beats = [None if base is None or actual is None else ((actual > base) if turn_up else (actual < base)) for base, actual in zip(baseline, predicted)]
+            rewards.append(
+                {
+                    "start": session["start"],
+                    "end": session["end"],
+                    "joined": session.get("joined", False),
+                    "rate_pence": rate_pence,
+                    "baseline": baseline,
+                    "predicted_net": predicted,
+                    "beats_baseline": beats,
+                    "expected_reward_pence": reward,
+                    "expected_octopoints": None if reward is None else int(reward * octopoints_per_penny),
+                    "plan_assumed_pence": assumed,
+                    "plan_assumed_remaining_pence": assumed_remaining,
+                    "correction_pence": None if reward is None else reward - assumed,
+                }
+            )
+        return rewards
+
+    def update_saving_session_reward(self):
+        """
+        Value each upcoming saving session from the plan just made, against its baseline (#2090).
+
+        For every session in saving_session_baselines, works out the plan's net import for each half hour,
+        the reward Octopus would pay (only the kWh beyond the baseline, per half hour, rounded to whole
+        pence) and what Predbat's plan currently credits it with (the session rate on every kWh of net
+        export, with no baseline); the difference is the
+        correction to the plan's cost. The results are added to each session in predbat.octopus_event_baseline.
+        Informational only: choose_saving_session_plan() is what acts on them.
+        """
+        if "octopus_saving_session" not in self.args or self.saving_baseline is None:
+            return
+        rewards = self.value_saving_sessions(self.import_kwh_time_best, self.export_kwh_time_best)
+        for reward in rewards:
+            # A session the plan was made without (choose_saving_session_plan()) is credited with nothing
+            if self.saving_session_unpriced(reward["start"]):
+                reward["plan_assumed_pence"] = 0
+                reward["correction_pence"] = reward["expected_reward_pence"]
+        self.saving_session_rewards = rewards
+        # One sensor for saving sessions: add the reward fields to each session's baseline entry and republish
+        by_start = {reward["start"]: reward for reward in rewards}
+        for session in self.saving_session_baselines or []:
+            reward = by_start.get(session["start"])
+            if reward:
+                for key in ("rate_pence", "predicted_net", "beats_baseline", "expected_reward_pence", "expected_octopoints", "plan_assumed_pence", "correction_pence"):
+                    session[key] = reward[key]
+        self.publish_saving_session_baseline()
+
+    def publish_saving_session_baseline(self):
+        """
+        Publish predbat.octopus_event_baseline, Predbat's one saving session (Octopus event) sensor.
+
+        The state is the next session's total baseline (kWh net import). The events attribute lists every
+        upcoming session with its per-half-hour baseline and, once a plan has been made, the plan's predicted
+        net import and the expected reward; next_expected_reward_pence is the next joined session's reward, and
+        next_event_expected_reward_pence the next session's whether or not it is joined (next_event_joined says which),
+        so a dashboard doesn't have to search the events list.
+        """
+        sessions = self.saving_session_baselines or []
+        next_reward = None
+        for session in sessions:
+            if session.get("joined"):
+                next_reward = session.get("expected_reward_pence")
+                break
+        # Sessions are sorted earliest first, so the first is the next one (possibly already under way)
+        next_event = sessions[0] if sessions else {}
+        # Home Assistant rejects a null state (the entity is never created), so publish "unknown" until there is a baseline
+        state = "unknown"
+        if sessions and sessions[0]["baseline"] is not None:
+            state = round(sum(sessions[0]["baseline"]), 3)
+        self.dashboard_item(
+            self.prefix + ".octopus_event_baseline",
+            state=state,
+            attributes={
+                "friendly_name": "Predbat Octopus event baseline",
+                "unit_of_measurement": "kWh",
+                "icon": "mdi:transmission-tower-export",
+                "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
+                "next_expected_reward_pence": next_reward,
+                "next_event_expected_reward_pence": next_event.get("expected_reward_pence"),
+                "next_event_joined": next_event.get("joined"),
+                # Published with their units in the names; the in-memory sessions keep the short ones
+                "events": [{SAVING_SESSION_PUBLISHED_NAMES.get(key, key): value for key, value in session.items()} for session in sessions],
+                # Only meaningful once choose_saving_session_plan() has compared the two plans; otherwise unset
+                "plan_with_event": None if self.saving_plan_comparison is None else not self.saving_plan_unpriced,
+                "plan_comparison": self.saving_plan_comparison,
+            },
+        )
+
+    def saving_display_rates(self, import_kwh_time, export_kwh_time):
+        """
+        The import and export rates Predbat publishes, with each joined saving session valued at its real reward (#2090).
+
+        The planner prices a joined session at its full rate on every kWh, which is the right incentive for
+        the kWh beyond the baseline but credits the session with export Octopus doesn't pay for. Everything
+        Predbat publishes - the plan, its costs, the rate sensors and cost today - uses these rates instead:
+        in each half hour of a session with a baseline, the full rate the planner added (none for a session
+        planned without it) is replaced by the reward Octopus would pay for that half hour divided by its net
+        export, or nothing when it doesn't beat the baseline. A half hour already over uses the net import
+        Predbat recorded, so cost today shows the reward actually earned; the rest use the plan's prediction
+        (import_kwh_time/export_kwh_time). Returns (rate_import, rate_export), or (None, None) when there is
+        nothing to adjust or octopus_event_baseline is off.
+        """
+        if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None or "octopus_saving_session" not in self.args:
+            return None, None
+        if not self.rate_import or not self.octopus_saving_slots:
+            return None, None
+        horizon_end = self.now_utc + timedelta(minutes=self.forecast_minutes)
+        rate_import = None
+        rate_export = None
+        for slot in self.octopus_saving_slots:
+            try:
+                start_time = str2time(slot["start"])
+                end_time = str2time(slot["end"])
+                rate = float(slot.get("rate") or 0.0)
+            except (ValueError, TypeError, KeyError):
+                continue
+            # Today's sessions (for cost today) and those in the plan
+            if end_time <= self.midnight_utc or start_time >= horizon_end or rate <= 0:
+                continue
+            slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+            baseline, _ = self.saving_baseline.baseline_for(start_time.astimezone(self.local_tz).replace(tzinfo=None), slots)
+            if not baseline:
+                continue
+            turn_up = slot.get("event_type") == "TURN_UP"
+            predicted = predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc, self.import_today, self.export_today)
+            applied = 0.0 if self.saving_session_unpriced(slot["start"]) else (-rate if turn_up else rate)
+            # baseline_for() stops at midnight, so a session running past it has baselines for its first part only;
+            # the half hours after midnight keep the planner's rate, as value_saving_sessions() leaves them out too
+            for index in range(min(slots, len(baseline))):
+                slot_start = start_time + timedelta(minutes=30 * index)
+                net = predicted[index]
+                if net is None:
+                    slot_local = slot_start.astimezone(self.local_tz)
+                    recorded = self.saving_baseline.net.get(slot_local.date().isoformat())
+                    position = slot_local.hour * 2 + slot_local.minute // 30
+                    net = recorded[position] if recorded and recorded[position] is not None else None
+                base = baseline[index]
+                if net is None or base is None:
+                    continue
+                reward = rate * max(0.0, (net - base) if turn_up else (base - net))
+                # The rate that makes the plan's cost for this half hour come out at its real reward: rate x net = -reward
+                adjusted = -reward / net if abs(net) >= 0.01 else 0.0
+                if rate_import is None:
+                    rate_import, rate_export = dict(self.rate_import), dict(self.rate_export)
+                first = int((slot_start - self.midnight_utc).total_seconds() // 60)
+                for minute in range(first, first + 30):
+                    # A minute a rate override or manual rate replaced has no session rate in it, so it keeps the user's rate
+                    if minute in rate_import and not self.saving_rate_overridden(minute):
+                        rate_import[minute] = rate_import[minute] - applied + adjusted
+                    if minute in rate_export and self.rate_export_max > 0 and not self.saving_rate_overridden(minute, export=True):
+                        rate_export[minute] = rate_export[minute] - applied + adjusted
+        return rate_import, rate_export
+
+    def saving_display_begin(self):
+        """
+        Switch the rates to saving_display_rates() for the runs that publish the plan (calculate_plan()), keeping
+        the planner's own rates to put back with saving_display_end(). The plan's energy flows don't depend on
+        its rates, so they are predicted once with the planner's rates to work out the display rates.
+        """
+        self.rate_import_display = None
+        self.rate_export_display = None
+        if self.saving_display_saved is not None:
+            return
+        if not self.get_arg("octopus_event_baseline", False) or self.saving_baseline is None:
+            return
+        # Which events are priced in changed after this cycle's rates were built, so the rates don't match it until the next
+        # fetch: publish the planner's rates this once rather than adjust them for events they don't price as assumed
+        if self.saving_plan_force_replan:
+            return
+        # Without an event saving_display_rates() has nothing to adjust, so skip the prediction it would be given
+        if not self.rate_import or not self.octopus_saving_slots:
+            return
+        self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
+        rate_import, rate_export = self.saving_display_rates(self.import_kwh_time_saving, self.export_kwh_time_saving)
+        if rate_import is None:
+            return
+        self.saving_display_saved = (self.rate_import, self.rate_export, self.prediction.rate_import, self.prediction.rate_export)
+        self.rate_import_display, self.rate_export_display = rate_import, rate_export
+        self.rate_import, self.rate_export = rate_import, rate_export
+        self.prediction.rate_import, self.prediction.rate_export = rate_import, rate_export
+
+    def saving_display_end(self):
+        """Put back the planner's own rates after saving_display_begin(); safe to call when nothing was switched."""
+        if self.saving_display_saved is None:
+            return
+        self.rate_import, self.rate_export, self.prediction.rate_import, self.prediction.rate_export = self.saving_display_saved
+        self.saving_display_saved = None
+
+    def saving_session_unpriced(self, start):
+        """True when the plan is made without the session that starts at start priced into the rates (#2090)."""
+        if not self.saving_plan_unpriced or not start:
+            return False
+        try:
+            return str2time(start) in self.saving_plan_unpriced
+        except (ValueError, TypeError):
+            return False
+
+    def saving_slots_priced(self):
+        """The saving session slots to price into the rates: all of them, less any choose_saving_session_plan() found better planned without (#2090)."""
+        if not self.saving_plan_unpriced:
+            return self.octopus_saving_slots
+        return [slot for slot in self.octopus_saving_slots if not self.saving_session_unpriced(slot.get("start"))]
+
+    def saving_slots_unpriced(self):
+        """The saving session slots the plan is made without pricing in (#2090): the ones saving_slots_priced() leaves out."""
+        if not self.saving_plan_unpriced:
+            return []
+        return [slot for slot in self.octopus_saving_slots if self.saving_session_unpriced(slot.get("start"))]
+
+    def set_saving_plan_unpriced(self, unpriced, reason=None):
+        """Change which sessions the plan leaves unpriced; a change makes the next cycle fetch its rates again and replan."""
+        unpriced = set(unpriced)
+        if unpriced == self.saving_plan_unpriced:
+            return
+        if reason:
+            self.log("Octopus: Saving session plan: {}".format(reason))
+        self.saving_plan_unpriced = unpriced
+        self.saving_plan_force_replan = True
+
+    def saving_plan_true_cost(self, priced, candidates):
+        """
+        What the plan in force really costs once its candidate saving sessions are valued against their baselines (#2090).
+
+        The plan's metric, plus what the rates credited the candidate sessions with from now on when they were priced in
+        (Octopus pays nothing for net import above the baseline), less the reward Octopus would pay on the plan's
+        predicted net import. Returns (cost in pence, the session values), or (None, None) when a candidate has no reward.
+
+        The metric blends the nominal, PV10 and PV90 scenarios (compute_metric()), each with the session credit priced into
+        its own rates, so the credit added back is the same blend of each scenario's credit. The reward is the nominal one.
+        """
+        metric = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)[0]
+        # The same weights the metric was blended with; run_prediction_metric() simulates PV90 only when it is weighted
+        weight_nominal, weight10, weight90 = self.pv_scenario_weights(self.pv_metric90_weight > 0)
+        scenario_credits = []
+        if priced:
+            # The other scenarios first, so the nominal run below is the last and leaves its state behind, as in run_prediction_metric()
+            for scenario, weight in ((PV_SCENARIO_PV10, weight10), (PV_SCENARIO_PV90, weight90)):
+                if weight <= 0:
+                    continue
+                self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, scenario, end_record=self.end_record, save="saving")
+                credits = {value["start"]: value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"]) for value in self.value_saving_sessions(self.import_kwh_time_saving, self.export_kwh_time_saving)}
+                scenario_credits.append((weight, credits))
+        self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
+        values = [value for value in self.value_saving_sessions(self.import_kwh_time_saving, self.export_kwh_time_saving) if str2time(value["start"]) in candidates]
+        cost = metric
+        for value in values:
+            if value["expected_reward_pence"] is None:
+                return None, None
+            cost -= value["expected_reward_pence"]
+            if priced:
+                # Only what the metric still includes: credit for half hours (or minutes) already over is not in it
+                credit = value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"])
+                blended = weight_nominal * credit
+                for weight, credits in scenario_credits:
+                    blended += weight * credits.get(value["start"], credit)
+                cost += blended
+        return cost, values
+
+    def saving_rate_overridden(self, minute, export=False):
+        """True when a rate override or manual rate replaced the rate at minute (from midnight_utc), so a saving session's rate is not in it (#2090)."""
+        tags = self.rate_export_replicated if export else self.rate_import_replicated
+        return (tags or {}).get(minute) in SAVING_RATE_REPLACED_TAGS
+
+    def saving_rate_share(self, when_utc, minutes, export=False):
+        """The fraction of the minutes from when_utc whose rate carries a priced-in saving session's, as load_saving_slot() adds it (#2090)."""
+        if export and self.rate_export_max <= 0:
+            # load_saving_slot() leaves the export rates alone without an export tariff
+            return 0.0
+        first = int((when_utc - self.midnight_utc).total_seconds() // 60)
+        carried = sum(1 for minute in range(first, first + minutes) if not self.saving_rate_overridden(minute, export))
+        return carried / minutes if minutes > 0 else 1.0
+
+    def saving_rate_deltas(self, candidates):
+        """The amount each candidate session adds to the import and export rates, by minute, as load_saving_slot() prices it."""
+        slots = [slot for slot in self.octopus_saving_slots if slot.get("start") and str2time(slot["start"]) in candidates]
+        delta_import = {minute: 0.0 for minute in self.rate_import}
+        delta_export = {minute: 0.0 for minute in self.rate_export}
+        load_scaling_dynamic = self.load_scaling_dynamic
+        self.load_scaling_dynamic = dict(load_scaling_dynamic)
+        try:
+            self.load_saving_slot(slots, delta_import, export=False, rate_replicate={})
+            if self.rate_export_max > 0:
+                self.load_saving_slot(slots, delta_export, export=True, rate_replicate={})
+        finally:
+            self.load_scaling_dynamic = load_scaling_dynamic
+        # A minute a rate override or manual rate replaced has no session rate in it either way, as fetch replaces it again
+        for minute in delta_import:
+            if delta_import[minute] and self.saving_rate_overridden(minute):
+                delta_import[minute] = 0.0
+        for minute in delta_export:
+            if delta_export[minute] and self.saving_rate_overridden(minute, export=True):
+                delta_export[minute] = 0.0
+        return delta_import, delta_export
+
+    def run_saving_plan_alternative(self, priced_now, candidates):
+        """
+        Make the other plan - with the candidate sessions priced in if the plan in force is without them, or without them
+        if it has them - and return its true cost and session values (saving_plan_true_cost()). Nothing is published,
+        and the plan in force, its rates and every other piece of plan state are put back afterwards, as Compare does.
+        """
+        from compare import COMPARE_RESTORED_STATE, COMPARE_RESTORED_COPIES
+
+        names = set(COMPARE_RESTORED_STATE) | set(SAVING_PLAN_EXTRA_STATE)
+        saved = {name: getattr(self, name) for name in names if hasattr(self, name)}
+        copies = set(COMPARE_RESTORED_COPIES) | {"charge_window_best", "charge_limit_best", "export_window_best", "export_limits_best"}
+        saved.update({name: copy.deepcopy(getattr(self, name)) for name in copies if hasattr(self, name)})
+        try:
+            delta_import, delta_export = self.saving_rate_deltas(candidates)
+            sign = -1 if priced_now else 1
+            self.rate_import = {minute: rate + sign * delta_import.get(minute, 0.0) for minute, rate in self.rate_import.items()}
+            self.rate_export = {minute: rate + sign * delta_export.get(minute, 0.0) for minute, rate in self.rate_export.items()}
+            self.calculate_plan(recompute=True, debug_mode=False, publish=False)
+            return self.saving_plan_true_cost(not priced_now, candidates)
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
+    @staticmethod
+    def saving_session_nets_match(values_a, values_b):
+        """
+        True when two plans' session values (value_saving_sessions()) predict the same net import, to within
+        SAVING_PLAN_NET_TOLERANCE_KWH, in every half hour of every session (#2090). A half hour either plan has no
+        prediction for, or a session only one plan has, counts as different.
+        """
+        nets_a = {value["start"]: value.get("predicted_net") for value in values_a or []}
+        nets_b = {value["start"]: value.get("predicted_net") for value in values_b or []}
+        if not nets_a or set(nets_a) != set(nets_b):
+            return False
+        for start, net_a in nets_a.items():
+            net_b = nets_b[start]
+            if not net_a or not net_b or len(net_a) != len(net_b):
+                return False
+            for kwh_a, kwh_b in zip(net_a, net_b):
+                if kwh_a is None or kwh_b is None or abs(kwh_a - kwh_b) > SAVING_PLAN_NET_TOLERANCE_KWH:
+                    return False
+        return True
+
+    def choose_saving_session_plan(self, recomputed=True):
+        """
+        Plan joined saving sessions against their baselines (#2090), when octopus_event_baseline is on.
+
+        Predbat normally prices a joined session into the rates, which credits every kWh the plan cuts, even
+        those above the baseline that Octopus pays nothing for. So when every joined session in the plan has a
+        baseline, the plan is also made without them priced in, and each plan is costed with the reward Octopus
+        would actually pay on its predicted net import. The cheaper one is used from the next cycle on, by
+        changing which sessions fetch prices in; a switch needs metric_min_improvement_plan in its favour, and the
+        plans must differ in their predicted net import in the sessions (otherwise the gap is optimiser noise). The
+        second plan is made at most every SAVING_PLAN_REEVALUATE_MINUTES, or when the sessions change, and only
+        in a cycle whose plan was itself just optimised (recomputed): a plan kept from an earlier cycle can be
+        stale, and comparing it with a freshly optimised one would favour whichever plan was made second.
+        """
+        enabled = self.get_arg("octopus_event_baseline", False)
+        if not enabled or "octopus_saving_session" not in self.args or self.saving_baseline is None:
+            self.set_saving_plan_unpriced(set(), "planning saving sessions against the baseline is off, pricing them in")
+            self.saving_plan_comparison = None
+            return
+        horizon_end = self.now_utc + timedelta(minutes=self.forecast_minutes)
+        candidates = set()
+        for session in self.saving_session_baselines or []:
+            if not session.get("joined"):
+                continue
+            try:
+                start = str2time(session["start"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if start >= horizon_end:
+                continue
+            if not session.get("baseline"):
+                # A session in the plan with no baseline can't be valued, so the plan stays as Predbat normally makes it
+                candidates = set()
+                break
+            candidates.add(start)
+        if not candidates:
+            self.set_saving_plan_unpriced(set(), "no joined saving session with a baseline in the plan, pricing them in")
+            self.saving_plan_comparison = None
+            return
+        # The plan in force prices either every candidate in or none of them; the comparison below relies on that
+        unpriced = self.saving_plan_unpriced & candidates
+        if unpriced and unpriced != candidates:
+            # A session joined while another was planned without its rate, so the rates in force mix the two. Price them
+            # all in, and compare once a fresh plan has been made with those rates
+            self.set_saving_plan_unpriced(set(), "a newly joined session mixes priced and unpriced sessions, pricing them all in to compare afresh")
+            self.saving_plan_key = None
+            return
+        if unpriced != self.saving_plan_unpriced:
+            # Forget sessions no longer in the plan
+            self.set_saving_plan_unpriced(unpriced)
+        key = tuple(sorted(candidates))
+        if self.saving_plan_key == key and self.saving_plan_evaluated and (self.now_utc - self.saving_plan_evaluated) < timedelta(minutes=SAVING_PLAN_REEVALUATE_MINUTES):
+            return
+        if not recomputed:
+            # Wait for a cycle that optimises the plan afresh, so both plans compared are equally up to date
+            return
+        if self.saving_plan_force_replan:
+            # Which events are priced in changed after this cycle's rates were built (here or earlier in the cycle), so the
+            # plan in force doesn't match it; compare once the next fetch has built the rates for it and replanned
+            return
+        priced_now = not (self.saving_plan_unpriced & candidates)
+        cost_now, values_now = self.saving_plan_true_cost(priced_now, candidates)
+        if cost_now is None:
+            return
+        cost_alt, values_alt = self.run_saving_plan_alternative(priced_now, candidates)
+        if cost_alt is None:
+            return
+        self.saving_plan_key = key
+        self.saving_plan_evaluated = self.now_utc
+        cost_priced, cost_unpriced = (cost_now, cost_alt) if priced_now else (cost_alt, cost_now)
+        values_priced, values_unpriced = (values_now, values_alt) if priced_now else (values_alt, values_now)
+        margin = max(self.metric_min_improvement_plan, 0)
+        same_net = self.saving_session_nets_match(values_priced, values_unpriced)
+        if same_net:
+            # Pricing the sessions in made no difference to what the plans do in them, so a gap in cost comes from the
+            # optimiser settling differently elsewhere in the plan, and switching would only churn the plan
+            self.log(
+                "Octopus: Saving session plan: keeping the plan {} the session priced in, both plans predict the same net import in the sessions (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced))
+            )
+        elif priced_now and cost_unpriced < cost_priced - margin:
+            self.set_saving_plan_unpriced(candidates, "planning without the session priced in is cheaper against the baseline ({}p v {}p), replanning without it".format(dp2(cost_unpriced), dp2(cost_priced)))
+        elif not priced_now and cost_priced < cost_unpriced - margin:
+            self.set_saving_plan_unpriced(set(), "planning with the session priced in is cheaper against the baseline ({}p v {}p), replanning with it".format(dp2(cost_priced), dp2(cost_unpriced)))
+        else:
+            self.log("Octopus: Saving session plan: keeping the plan {} the session priced in (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced)))
+        self.saving_plan_comparison = {
+            "evaluated": self.now_utc.isoformat(),
+            "priced_cost_pence": dp2(cost_priced),
+            "unpriced_cost_pence": dp2(cost_unpriced),
+            "priced_reward_pence": sum(value["expected_reward_pence"] for value in values_priced),
+            "unpriced_reward_pence": sum(value["expected_reward_pence"] for value in values_unpriced),
+            "same_event_net": same_net,
+        }
+        self.publish_saving_session_baseline()
 
 
 class MockBase(SharedMockBase):  # pragma: no cover
