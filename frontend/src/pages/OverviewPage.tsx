@@ -308,7 +308,9 @@ function rainSpread(index: number, salt: number): number {
 }
 
 /** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
-function RainDrops({ angle }: { angle: number }) {
+function RainDrops({ angle, heavy }: { angle: number; heavy: boolean }) {
+  // Falls take longer than the CodePen's, and ordinary rain falls more slowly than a downpour
+  const slowdown = heavy ? 1.5 : 2.2
   return (
     <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
       {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
@@ -322,7 +324,7 @@ function RainDrops({ angle }: { angle: number }) {
               left: `${(step(2, 1200) / 10 - 10).toFixed(1)}%`,
               opacity: step(3, 90) / 100,
               width: `${step(4, 80) / 10}vmin`,
-              animationDuration: `${(step(1, 15) * 0.15).toFixed(2)}s`,
+              animationDuration: `${(step(1, 15) * 0.15 * slowdown).toFixed(2)}s`,
               animationDelay: `${-step(5, 25) * 0.5}s`,
             }}
           />
@@ -377,14 +379,14 @@ function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   )
 }
 
-function WeatherEffect({ effect, cloudCover, rainAngle }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number }) {
+function WeatherEffect({ effect, cloudCover, rainAngle, heavyRain }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null; rainAngle: number; heavyRain: boolean }) {
   const raining = effect === 'rain' || effect === 'storm'
 
   return (
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
       {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
-      {raining && <RainDrops angle={rainAngle} />}
+      {raining && <RainDrops angle={rainAngle} heavy={heavyRain} />}
     </div>
   )
 }
@@ -566,7 +568,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
-      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} />}
+      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} rainAngle={getOverviewRainAngle(weather, location?.latitude ?? 0)} heavyRain={weather?.state === 'pouring' || weatherEffect === 'storm'} />}
       <header className="overview-page-header">
         <div>
           <h1>Overview</h1>
