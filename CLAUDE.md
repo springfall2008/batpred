@@ -23,16 +23,16 @@ source setup.csh
 # Run all tests:
 ./run_all
 
-# Skip slow tests (used by CI):
+# Skip slow tests (used by CI). A whole-suite run uses up to 4 worker processes at once; --jobs 1 runs it in one:
 ./run_all --quick
 
-# Run a specific test by name:
+# Run a specific test by name (its --list name or its function name):
 ./run_all --test basic_rates
 
 # Run multiple specific tests:
 ./run_all --test basic_rates --test units
 
-# Run tests matching a keyword:
+# Run tests matching a keyword (registry or function name; a leading test_ is ignored):
 ./run_all -k octopus_
 
 # List all available test names:
@@ -83,6 +83,9 @@ All checks are enforced via pre-commit and must pass before merging:
 
 ```bash
 ./run_pre_commit
+
+# Documentation-only change: run the checks and skip the test suite
+./run_pre_commit --checks-only
 ```
 
 Key constraints:
