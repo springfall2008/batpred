@@ -31,11 +31,33 @@ MAX_DESCRIPTION = 140
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # A Markdown task list item: "- [x] text" or "* [X] text", optionally indented
 TASK_ITEM = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*)$")
+# A line that starts a new block rather than continuing a wrapped list item: another list item,
+# a heading, a block quote or a code fence
+NEW_BLOCK = re.compile(r"^\s*([-*+]\s|\d+[.)]\s|#|>|```|~~~)")
 
 
 def normalise(text):
     """Return `text` in lower case with runs of whitespace collapsed to one space."""
     return " ".join(text.lower().split())
+
+
+def task_items(body):
+    """Return (mark, text) for each task list item in `body`, outside HTML comments.
+
+    A wrapped item's continuation lines (the non-blank lines after it, up to the next blank line
+    or block) are joined onto its text, as Markdown renders them, so a consent line that was
+    hard-wrapped when it was pasted still reads as one item.
+    """
+    items = []
+    for line in HTML_COMMENT.sub("", body).splitlines():
+        match = TASK_ITEM.match(line)
+        if match:
+            items.append([match.group(1), match.group(2)])
+        elif items and items[-1] is not None and line.strip() and not NEW_BLOCK.match(line):
+            items[-1][1] += " " + line
+        elif items and items[-1] is not None:
+            items.append(None)
+    return [tuple(item) for item in items if item is not None]
 
 
 def find_checkbox(body):
@@ -47,11 +69,10 @@ def find_checkbox(body):
     if not body:
         return None
     found = None
-    for line in HTML_COMMENT.sub("", body).splitlines():
-        match = TASK_ITEM.match(line)
-        if not match or normalise(TERMS_PHRASE) not in normalise(match.group(2)):
+    for mark, text in task_items(body):
+        if normalise(TERMS_PHRASE) not in normalise(text):
             continue
-        if match.group(1) in "xX":
+        if mark in "xX":
             return True
         found = False
     return found

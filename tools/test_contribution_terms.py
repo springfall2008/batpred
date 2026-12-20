@@ -6,6 +6,7 @@ Run directly with `python3 tools/test_contribution_terms.py`; nothing here touch
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -63,8 +64,25 @@ class FindCheckboxTests(unittest.TestCase):
                 self.assertIsNone(terms.find_checkbox(note))
 
     def test_spacing_and_case_do_not_matter(self):
-        """A box whose line was re-wrapped or re-cased still counts."""
+        """A box whose line was re-spaced or re-cased still counts."""
         self.assertTrue(terms.find_checkbox(TICKED.replace(" this contribution", "  This   contribution")))
+
+    def test_hard_wrapped_box_counts(self):
+        """A box whose line was hard-wrapped onto continuation lines is still found, ticked or not."""
+        for indent in ("", "  ", "      "):
+            wrapped_ticked = TICKED.replace(" made under", "\n" + indent + "made under").replace(" (License.md)", "\n" + indent + "(License.md)")
+            wrapped_unticked = terms.CHECKBOX_LINE.replace(" clause 8", "\n" + indent + "clause 8")
+            with self.subTest(indent=len(indent)):
+                self.assertTrue(terms.find_checkbox("Some description\n\n" + wrapped_ticked + "\n\nMore text"))
+                self.assertIs(terms.find_checkbox(wrapped_unticked), False)
+                self.assertEqual(terms.decide(pr(wrapped_ticked), OWNER)[0], "success")
+
+    def test_wrapping_stops_at_a_blank_line_or_a_new_item(self):
+        """Text after a blank line, or in the next list item, is not part of the box above it."""
+        head, tail = "- [x] I agree that this contribution is made", "under clause 8 of the Predbat licence (License.md)"
+        for body in (head + "\n\n" + tail, head + "\n- " + tail, head + "\n# " + tail, head + "\n> " + tail):
+            with self.subTest(body=body):
+                self.assertIsNone(terms.find_checkbox(body))
 
     def test_box_in_html_comment_does_not_count(self):
         """A ticked box hidden in an HTML comment is ignored."""
@@ -139,6 +157,15 @@ class TemplateAndDocsTests(unittest.TestCase):
     def test_docs_give_the_line_to_copy(self):
         """docs/developing.md has the line, for PRs opened without the template."""
         self.assertIn(terms.CHECKBOX_LINE, (REPO / "docs" / "developing.md").read_text(encoding="utf-8"))
+
+    def test_template_points_at_a_real_docs_section(self):
+        """Every section of docs/developing.md the template names is a heading there."""
+        sections = re.findall(r'"([^"]+)" in docs/developing\.md', TEMPLATE)
+        self.assertTrue(sections)
+        headings = {line.lstrip("#").strip() for line in (REPO / "docs" / "developing.md").read_text(encoding="utf-8").splitlines() if line.startswith("#")}
+        for section in sections:
+            with self.subTest(section=section):
+                self.assertIn(section, headings)
 
 
 class CommandLineTests(unittest.TestCase):

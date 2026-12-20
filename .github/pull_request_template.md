@@ -1,6 +1,6 @@
 <!--
 Describe what the change does and why it is needed, anything deliberately not changed,
-and how you tested it. See "Creating a pull request" in docs/developing.md.
+and how you tested it. See "Raising the pull request" in docs/developing.md.
 -->
 
 ## Contribution terms

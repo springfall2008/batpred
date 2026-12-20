@@ -23,6 +23,13 @@ name: contribution terms
 # Actions policy "Allow pull_request_target for the label-only bot workflows" (Settings -> Actions ->
 # Policies); an unlisted one ends in startup_failure and records nothing. Add this file to that list
 # before main's ruleset requires contribution-terms, or every PR waits for a status that never comes.
+#
+# A PR opened before this workflow reached main has no contribution-terms status until it is next edited,
+# reopened or pushed to, so requiring the status leaves it at "Expected - waiting for status to be
+# reported", with no message saying why. A contributor's PR records its status when they add and tick the
+# box (that edit fires edited), so ask the authors of the open PRs to do that; an owner or bot PR records
+# success on its next push. That policy only allows pull_request_target and pull_request_review for the
+# workflows it lists, which is why there is no workflow_dispatch here to record the status for them all.
 on:
   pull_request_target:
     types:
