@@ -24,6 +24,7 @@ its base a CoordinatorHarness instead, which holds a real discovery Coordinator.
 """
 
 import copy
+import re
 from datetime import datetime
 import json
 
@@ -85,7 +86,9 @@ class MockBase:
     def get_currency_code(self):
         """As PredBat.get_currency_code() with no Home Assistant: the apps.yaml currency_code, or None"""
         code = self.args.get("currency_code")
-        return code.upper() if isinstance(code, str) else None
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+            return code.strip().upper()
+        return None
 
     def log(self, message, quiet=True):
         """Print a timestamped log line.

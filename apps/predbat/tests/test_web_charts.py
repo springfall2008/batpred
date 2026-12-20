@@ -432,6 +432,7 @@ def run_web_charts_tests(my_predbat):
     try:
         history_stamp = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
         my_predbat.currency_symbols = ["€", "c"]
+        my_predbat.args["currency_code"] = "EUR"
         web.get_history_wrapper = lambda entity, *args, **kwargs: [] if ".savings_total_" in entity else [[{"state": 125, "last_updated": history_stamp}]]
         for entity, value in total_entities.items():
             my_predbat.ha_interface.dummy_items[entity] = {"state": value, "attributes": {}}
@@ -450,7 +451,7 @@ def run_web_charts_tests(my_predbat):
         if savings_data["totals"] != {"predbat": 3.01, "pv_battery": 4.5}:
             print(f"  ERROR: current savings totals are missing from chart JSON: {savings_data}")
             failed += 1
-        if savings_data["currency_symbol"] != "€":
+        if savings_data["currency_symbol"] != "€" or savings_data.get("currency_code") != "EUR":
             print(f"  ERROR: savings chart currency metadata is incorrect: {savings_data}")
             failed += 1
 
@@ -465,6 +466,7 @@ def run_web_charts_tests(my_predbat):
             failed += 1
     finally:
         my_predbat.currency_symbols = original_currency_symbols
+        my_predbat.args.pop("currency_code", None)
         web.get_history_wrapper = original_history_wrapper
         for entity, value in original_total_states.items():
             if value is None:
