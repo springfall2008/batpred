@@ -1463,6 +1463,7 @@ def _test_retry_backoff(my_predbat=None):
     # Gaps of 1, 2, 4 then 8 polls (15, 30, 60, 120 minutes) between attempts
     assert attempts == [1, 2, 4, 8, 16, 24], attempts
     assert api.failures_total == len(attempts) and any("next attempt in 120 minutes" in line for line in api.log_messages)
+    assert api.failure_streak == 4, "the streak stops growing once the gap is at its 2 hour cap"
     # The next due attempt succeeds and resets the back-off to the normal 15 minute poll
     api.polls_to_skip = 0
     response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))

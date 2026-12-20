@@ -142,7 +142,8 @@ class CarbonAPI(ComponentBase):
         if self.failing_since is None:
             self.failing_since = datetime.now(timezone.utc)
         # Back off while the API keeps failing (#6857): retry after 15, 30, 60, then every 120 minutes, until a success resets it
-        self.failure_streak += 1
+        # Capped where the gap stops growing (2 ** 3 = CARBON_RETRY_MAX_POLLS), so a months-long outage doesn't grow it for ever
+        self.failure_streak = min(self.failure_streak + 1, CARBON_RETRY_MAX_POLLS.bit_length())
         self.polls_to_skip = min(2 ** (self.failure_streak - 1), CARBON_RETRY_MAX_POLLS) - 1
         self.log("Warn: Carbon API: Refresh failed; retaining previous forecast from {}, next attempt in {} minutes".format(self.last_updated_timestamp, (self.polls_to_skip + 1) * 15))
         return False
