@@ -2003,6 +2003,18 @@ class Fetch:
             self.rate_scan(import_rates, print=True)
         else:
             self.rate_import_no_io = {}
+            # Only rate_scan() sets these, so without this a lost rate source (e.g. a component's sensor gone after an
+            # HA restart) keeps the last tariff's stats and plan_once()'s "all zero" guard never fires, while every
+            # import minute is priced at 0 and the plan exports the battery (#6813). Back to their startup values, with the
+            # scanned min/max minutes and the base table so a debug dump or replay line agrees with the empty import table.
+            # rate_min_base/rate_max_base and rate_min_forward deliberately keep the last good tariff: the next cycle's
+            # load_octopus_slots() runs before the rates are rebuilt and prices dispatch chunks on rate_min_base/rate_max_base
+            # (rate_import is still empty then), and battery_value_rate() reads them as the replacement cost of a stored kWh,
+            # where zero would fall through to the export floor.
+            self.rate_min = self.rate_max = self.rate_average = 0
+            self.rate_min_minute = self.rate_max_minute = 0
+            self.rate_import_tariff_max = 0
+            self.rate_import_base = {}
             self.log("Warning: No import rate data provided")
             self.record_status(message="Error: No import rate data provided", had_errors=True)
         # Atomic publish: readers (e.g. async components) never see a half-built or transiently-empty rate_import during rebuild.
@@ -5194,6 +5206,30 @@ class Fetch:
             self.log("Warn: export_more_solar is enabled but has no effect, as it works by enabling Freeze Export on idle solar slots and " + reason)
         self.export_more_solar_warned_reason = reason
 
+    def fetch_site_import_limit(self):
+        """
+        Read site_import_limit, the whole site's grid import cap that Predbat plans within but never enforces (#5490).
+
+        A number in watts, or an entity - an input_number or a sensor in W or kW - read again every cycle so a
+        change takes effect on the next plan. Returns kW per minute like the other power limits, 0 for no limit
+        (also when the entity is unavailable or not a number).
+        """
+        # No float default, so get_arg hands back an unavailable or unknown entity as it is instead of reporting
+        # an error every cycle: the limit is optional, and a source that drops out just means no limit until it
+        # returns (transient_ok in APPS_SCHEMA keeps validate_config quiet the same way)
+        limit_w = self.get_arg("site_import_limit", None, required_unit="W")
+        if isinstance(limit_w, str) and limit_w.strip().lower() in ("unavailable", "unknown", "none", ""):
+            limit_w = 0.0
+        try:
+            limit_w = max(float(limit_w or 0.0), 0.0)
+        except (TypeError, ValueError):
+            self.log("Warn: site_import_limit value {} is not a number, planning with no site import limit".format(limit_w))
+            self.record_status("Warn: site_import_limit value {} is not a number".format(limit_w), had_errors=True)
+            limit_w = 0.0
+        if limit_w > 0:
+            self.log("Site import limit configured: {:.0f} W".format(limit_w))
+        return limit_w / MINUTE_WATT
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5321,6 +5357,7 @@ class Fetch:
         self.inverter_loss = 1.0 - self.get_arg("inverter_loss")
         self.inverter_hybrid = self.get_arg("inverter_hybrid")
         self.pv_ac_limit = self.get_arg("pv_ac_limit", 0.0) / MINUTE_WATT
+        self.site_import_limit = self.fetch_site_import_limit()
         self.inverter_freeze_export_discharge_rate = max(self.get_arg("inverter_freeze_export_discharge_rate", 0.0), 0.0) / MINUTE_WATT
         self.log("Freeze Export discharge rate configured: {:.0f} W".format(self.inverter_freeze_export_discharge_rate * MINUTE_WATT))
         self.base_load = self.get_arg("base_load", 100) / 1000.0
