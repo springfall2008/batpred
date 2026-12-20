@@ -1521,8 +1521,13 @@ export default function PlanTable({
     }
     const fit = () => {
       table.style.zoom = '1'
-      const zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
+      let zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
       table.style.zoom = String(zoom)
+      // Safari doesn't shrink text exactly in proportion, so correct from the measured overflow
+      for (let step = 0; step < 3 && scroll.scrollWidth > scroll.clientWidth; step++) {
+        zoom *= scroll.clientWidth / scroll.scrollWidth
+        table.style.zoom = String(zoom)
+      }
       // The action bottom sheet sits inside the table, so it undoes the zoom to stay readable
       table.style.setProperty('--plan-fit-zoom', String(zoom))
     }
