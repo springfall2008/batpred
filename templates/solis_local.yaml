@@ -61,9 +61,6 @@ pred_bat:
 
     has_timed_pause: false
 
-    # Remote Dispatch Function Map 2 or later is required for this
-    # configuration. Function Map 1 does not support self_consumption,
-    # feed_in_priority or disable_discharge.
     support_charge_freeze: true
     support_discharge_freeze: true
     support_feedin_first: true
@@ -95,13 +92,6 @@ pred_bat:
   battery_power: 're:(sensor\.solis(_[a-z0-9_]+)?_battery_power_net)'
   soc_percent: 're:(sensor\.solis(_[a-z0-9_]+)?_battery_soc)'
 
-  # ---- Solis Remote Dispatch via Pho3niX90/solis_modbus ----
-  # Function Map 1 supports charge, discharge and battery hold;
-  # feed_in_priority requires Function Map 2 or later.
-  # Set normal inverter storage mode to Self-Use, and do not run RC Force
-  # Charge/Discharge in parallel with these services.
-  # Active commands repeat each Predbat run to refresh the 10-minute failsafe.
-  # Do not repeat stops; a later stop could cancel an active command.
   charge_start_service:
     - service: solis_modbus.solis_dispatch
       mode: battery_charge
