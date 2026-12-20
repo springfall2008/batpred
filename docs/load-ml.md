@@ -308,6 +308,8 @@ predbat:
     - sensor.my_ev_charger_energy
 ```
 
+Other loads listed in [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), such as a heat pump, are subtracted from the load history the model learns from too.
+
 ## Setup Instructions
 
 ### Step 1: Verify Prerequisites
@@ -606,5 +608,5 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 
 - [Components Documentation](components.md) - Overview of all Predbat components
 - [Configuration Guide](configuration-guide.md) - General configuration guidance
-- [Temperature Component](components.md#temperature-api-temperature) - Setup guide for temperature forecasts
+- [Temperature Component](components-energy.md#temperature-api-temperature) - Setup guide for temperature forecasts
 - [Customisation Guide](customisation.md) - Advanced customisation options
