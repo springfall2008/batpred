@@ -76,6 +76,8 @@ class MockSunsynk(SunsynkAPI):
         # A real (empty) apps.yaml: a MagicMock here answers .get() for every key, so
         # set_arg_auto(overwrite=False) would read every setting as user-configured and bind nothing.
         self.base.args_from_apps_yaml = {}
+        # No discovery coordinator, as on a bare base: a MagicMock here would accept every opt-in and configure nothing
+        self.base.components = None
         # A real clock on the mock base, not a MagicMock attribute: ComponentBase.minutes_now
         # derives from base.now_utc (GH#4804), and MagicMock would answer that arithmetic with a
         # value of its own rather than failing. Tests wanting a particular time of day call
@@ -634,7 +636,7 @@ def test_grid_power_sign_matches_the_live_export_sample():
     that can distinguish the two signs: pac -1939 W while PV 2708 W served a 117 W load and
     charged the battery at 544 W - a 2047 W surplus whose magnitude matches - with the day's
     counters reading 0.0 kWh imported against 2.8 kWh exported. Sunsynk reports export as
-    NEGATIVE, Predbat wants it positive (docs/apps-yaml.md), so this must publish +1939.
+    NEGATIVE, Predbat wants it positive (docs/apps-yaml-inverter.md), so this must publish +1939.
 
     Deliberately a high-power sample. Readings taken near the balance point say nothing:
     the same inverter read pac +19 W and +20 W against a computed surplus of ~0 W earlier
