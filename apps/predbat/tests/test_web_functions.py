@@ -361,9 +361,14 @@ def run_compare_empty_state_tests(my_predbat, web):
     if "7 day rolling average chart loading (please wait)" in text:
         print(f"  ERROR: should not show the stuck '7 day rolling average' message when nothing is configured")
         failed += 1
+    my_predbat.currency_code = "EUR"
     data = web.get_compare_data()
+    my_predbat.currency_code = None
     if data["configured"] or data["ready"] or data["tariffs"]:
         print(f"  ERROR: modern Compare API should return a clean unconfigured state")
+        failed += 1
+    if data.get("currency_code") != "EUR":
+        print(f"  ERROR: modern Compare API should carry the ISO currency code")
         failed += 1
 
     # -------------------------------------------------------------------------
