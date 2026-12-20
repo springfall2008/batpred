@@ -2002,6 +2002,70 @@ def test_export_cap_rounds_current_down(ha, inv):
     return False
 
 
+def test_export_cap_rate_step(test_name, ha, inv, prev_rate, rate, inverter_capacity_wh, rounding, expect_applied, expect_writes, expect_rate, stuck=False, nominal_capacity=15.67):
+    """
+    A strict export cap on an inverter that holds its rate as a whole percent of capacity (#6688).
+
+    The cap is written as the step at or below it, and any read-back up to the cap confirms, so the
+    export is no longer stopped every cycle; a read-back over the cap still fails. The inverter rounds
+    the percent itself, to the nearest (as in the #6688 report) or down (#5324), against its own
+    capacity, which can differ from Predbat's nominal_capacity. stuck models an inverter that ignores the write.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    entity = "number.discharge_rate"
+    saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api)
+    saved_percent = inv.base.args.pop("discharge_rate_percent", None)
+    saved_rate = ha.dummy_items.get(entity)
+    writes = []
+    applied = None
+    held = None
+    call_service = ha.call_service
+
+    def quantising_call_service(service, **kwargs):
+        """Store a rate write as the inverter would hold it."""
+        if service == "number/set_value" and kwargs.get("entity_id") == entity:
+            writes.append(kwargs.get("value"))
+            if stuck:
+                return None
+            percent = float(kwargs["value"]) * 100 / inverter_capacity_wh
+            percent = int(percent + 0.5) if rounding == "nearest" else int(percent)
+            kwargs["value"] = int(percent * inverter_capacity_wh / 100)
+        return call_service(service, **kwargs)
+
+    try:
+        inv.rest_data = None
+        inv.rest_api = None
+        inv.inv_rate_step_percent_of_capacity = 1
+        inv.nominal_capacity = nominal_capacity
+        inv.battery_rate_max_discharge = 3000 / MINUTE_WATT
+        inv.inv_output_charge_control = "power"
+        ha.call_service = quantising_call_service
+        ha.dummy_items[entity] = prev_rate
+        applied = inv.adjust_discharge_rate(rate, strict_limit=True)
+        held = float(ha.get_state(entity))
+    finally:
+        ha.call_service = call_service
+        if saved_percent is not None:
+            inv.base.args["discharge_rate_percent"] = saved_percent
+        inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api = saved
+        if saved_rate is None:
+            ha.dummy_items.pop(entity, None)
+        else:
+            ha.dummy_items[entity] = saved_rate
+
+    if bool(applied) != expect_applied:
+        print("ERROR: {} expected applied {} got {}".format(test_name, expect_applied, applied))
+        failed = True
+    if len(writes) != expect_writes:
+        print("ERROR: {} expected {} write(s) got {}: {}".format(test_name, expect_writes, len(writes), writes))
+        failed = True
+    if held != expect_rate:
+        print("ERROR: {} expected rate {} got {}".format(test_name, expect_rate, held))
+        failed = True
+    return failed
+
+
 def test_limit_export_rate(test_name, inv):
     """
     limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
@@ -2448,6 +2512,136 @@ def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inver
     if warning_found != expect_warning:
         print("ERROR: expected warning {} got {}".format(expect_warning, warning_found))
         failed = True
+
+    return failed
+
+
+def test_adjust_pause_mode_writes_the_window(test_name, ha, inv):
+    """
+    Test adjust_pause_mode's mainline write path: a GivTCP-spelled mode select plus start/end time
+    registers.
+
+    The pause_charge side is asked for, so the mode is written in the GivTCP spelling (PauseCharge,
+    not the GE-cloud "Pause Charge" the cloud branch would use), and because this inverter type keeps
+    time registers the window is written too: the start register to the full-day default 00:00:00 and
+    the end register to 23:59:00. The notify line is only sent with set_inverter_notify on, which is
+    turned on for the test and put back afterwards.
+    """
+    failed = False
+    print("Test: {} ".format(test_name))
+
+    # Save everything the test moves so the run order cannot leak it into a later test
+    orig_has_pause = inv.inv_has_timed_pause
+    orig_args = {}
+    for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+        if name in inv.base.args:
+            orig_args[name] = inv.base.args[name]
+    had_notify = hasattr(inv.base, "set_inverter_notify")
+    orig_notify = getattr(inv.base, "set_inverter_notify", None)
+    entities = ("select.pause_mode", "select.pause_start_time", "select.pause_end_time")
+    orig_states = {entity: ha.dummy_items[entity] for entity in entities if entity in ha.dummy_items}
+
+    try:
+        inv.inv_has_timed_pause = True
+        inv.base.args["pause_mode"] = "select.pause_mode"
+        inv.base.args["pause_start_time"] = "select.pause_start_time"
+        inv.base.args["pause_end_time"] = "select.pause_end_time"
+        ha.dummy_items["select.pause_mode"] = "Disabled"
+        ha.dummy_items["select.pause_start_time"] = "01:00:00"
+        ha.dummy_items["select.pause_end_time"] = "02:00:00"
+        inv.base.set_inverter_notify = True
+
+        inv.adjust_pause_mode(pause_charge=True, pause_discharge=False)
+
+        if ha.get_state("select.pause_mode") != "PauseCharge":
+            print("ERROR: pause_mode should hold the GivTCP spelling PauseCharge, got {}".format(ha.get_state("select.pause_mode")))
+            failed = True
+        if ha.get_state("select.pause_start_time") != "00:00:00":
+            print("ERROR: pause_start_time should be written to the full-day default 00:00:00, got {}".format(ha.get_state("select.pause_start_time")))
+            failed = True
+        if ha.get_state("select.pause_end_time") != "23:59:00":
+            print("ERROR: pause_end_time should be written to the full-day default 23:59:00, got {}".format(ha.get_state("select.pause_end_time")))
+            failed = True
+    finally:
+        inv.inv_has_timed_pause = orig_has_pause
+        for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+            if name in orig_args:
+                inv.base.args[name] = orig_args[name]
+            else:
+                inv.base.args.pop(name, None)
+        if had_notify:
+            inv.base.set_inverter_notify = orig_notify
+        else:
+            del inv.base.set_inverter_notify
+        for entity, state in orig_states.items():
+            ha.dummy_items[entity] = state
+        for entity in ("select.pause_start_time", "select.pause_end_time"):
+            if entity not in orig_states:
+                ha.dummy_items.pop(entity, None)
+
+    return failed
+
+
+def test_adjust_pause_mode_gives_up_without_entities(test_name, ha, inv):
+    """
+    Test adjust_pause_mode's graceful give-up: every configured pause entity reads back None.
+
+    The function's own comment says not all inverters have these options, so it must degrade to a
+    named warning rather than raise or write to entities that are not there. All three states missing
+    is the worst case: the mode read empties entity_mode, the start and end reads each log their Note
+    and empty themselves, and the mode check then gives up - writing nothing at all.
+    """
+    failed = False
+    print("Test: {} ".format(test_name))
+
+    # Save everything the test moves so the run order cannot leak it into a later test
+    orig_has_pause = inv.inv_has_timed_pause
+    orig_args = {}
+    for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+        if name in inv.base.args:
+            orig_args[name] = inv.base.args[name]
+    orig_log = inv.base.log
+    orig_inv_log = inv.log
+    orig_mode_state = ha.dummy_items.get("select.pause_mode")
+    had_mode_state = "select.pause_mode" in ha.dummy_items
+    log_messages = []
+
+    try:
+        inv.inv_has_timed_pause = True
+        inv.base.args["pause_mode"] = "select.pause_mode_gone"
+        inv.base.args["pause_start_time"] = "select.pause_start_gone"
+        inv.base.args["pause_end_time"] = "select.pause_end_gone"
+        inv.base.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+        inv.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+
+        inv.adjust_pause_mode(pause_charge=True, pause_discharge=True)
+
+        gone = ("select.pause_mode_gone", "select.pause_start_gone", "select.pause_end_gone")
+        for entity in gone:
+            if entity in ha.dummy_items:
+                print("ERROR: a give-up wrote to the missing entity {}".format(entity))
+                failed = True
+        if had_mode_state and ha.get_state("select.pause_mode") != orig_mode_state:
+            print("ERROR: the give-up changed the pause_mode state")
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_mode entity configured correctly" in msg) != 1:
+            print("ERROR: the give-up should warn exactly once, got {}".format(log_messages))
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_start_time entity" in msg) != 1:
+            print("ERROR: the missing start entity should be noted once, got {}".format(log_messages))
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_end_time entity" in msg) != 1:
+            print("ERROR: the missing end entity should be noted once, got {}".format(log_messages))
+            failed = True
+    finally:
+        inv.inv_has_timed_pause = orig_has_pause
+        for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+            if name in orig_args:
+                inv.base.args[name] = orig_args[name]
+            else:
+                inv.base.args.pop(name, None)
+        inv.base.log = orig_log
+        inv.log = orig_inv_log
 
     return failed
 
@@ -7070,6 +7264,8 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_enable", inv, False, None, False)
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_export", inv, True, None, False)
     failed |= test_adjust_ge_eco_toggle_warns_once(ha, inv)
+    failed |= test_adjust_pause_mode_writes_the_window("pause_window_write", ha, inv)
+    failed |= test_adjust_pause_mode_gives_up_without_entities("pause_give_up", ha, inv)
     failed |= test_fox_no_predbat_inverter_mode_control("fox_no_predbat_inverter_mode_control", my_predbat)
     failed |= test_reading_interval_from_poll_setting("reading_interval_from_poll_setting", my_predbat)
     if failed:
@@ -7117,6 +7313,24 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
     failed |= test_export_cap_rounds_current_down(ha, inv)
+    # #6688: 2171 W is 13.85% of 15.67 kWh; the cap is written as 13% (2037 W), never held at 14% (2193 W)
+    failed |= test_export_cap_rate_step("export_cap_step_nearest", ha, inv, 3000, 2171, 15664, "nearest", True, 1, 2036)
+    failed |= test_export_cap_rate_step("export_cap_step_floor", ha, inv, 3000, 2171, 15664, "floor", True, 1, 2036)
+    # The inverter's capacity 0.5% over Predbat's holds 13% a few watts over the written step: its own rounding, accepted
+    failed |= test_export_cap_rate_step("export_cap_step_capacity_over", ha, inv, 3000, 2171, 15750, "nearest", True, 1, 2047)
+    # Already on the step below the ceiling: no write
+    failed |= test_export_cap_rate_step("export_cap_step_already_held", ha, inv, 2036, 2171, 15664, "nearest", True, 0, 2036)
+    # A cap a fraction under a step (13% is 2037.1 W) goes to the step below it
+    failed |= test_export_cap_rate_step("export_cap_step_just_under", ha, inv, 3000, 2037, 15670, "nearest", True, 1, 1880)
+    # A cap exactly on a whole-watt step (10% of 10 kWh) stays on it; 1 W under goes to the step below
+    failed |= test_export_cap_rate_step("export_cap_step_exact", ha, inv, 3000, 1000, 10000, "nearest", True, 1, 1000, nominal_capacity=10.0)
+    failed |= test_export_cap_rate_step("export_cap_step_one_under", ha, inv, 3000, 999, 10000, "nearest", True, 1, 900, nominal_capacity=10.0)
+    # The inverter's capacity 2% over Predbat's rounds the written 13% up past a 2040 W cap (2080 W): still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_over_ceiling", ha, inv, 3000, 2040, 16000, "nearest", False, 10, 2080)
+    # Under one step: held at 0
+    failed |= test_export_cap_rate_step("export_cap_step_below_one", ha, inv, 3000, 150, 15664, "nearest", True, 1, 0)
+    # An inverter still holding the uncapped rate is still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_stuck", ha, inv, 3000, 2171, 15664, "nearest", False, 10, 3000, stuck=True)
     failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed
