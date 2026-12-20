@@ -764,6 +764,49 @@ Example:
 NB: pv_ac_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
 See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
+### **site_import_limit**
+
+Optional, one value for the whole site.
+
+Controls the way Predbat plans car and battery charging, this does not change the way anything is controlled.
+
+When set, defines the maximum power in watts your whole site can import from the grid, for example the rating of your main fuse
+or the import limit set in your inverter or load balancer (e.g. `14500` for a 16 kVA supply held at about 14.5 kW).
+If you do not set it, or set it to 0, import is assumed to be unlimited and Predbat plans as before.
+
+With it set, Predbat plans within the limit in every slot:
+
+- **House load comes first and is never reduced.** If the house load alone is over the limit, no car or battery charging is planned in that slot.
+- **The car comes next.** Each car slot is planned at **car_charging_rate**, reduced only if that plus the forecast house load would go over the limit.
+The car planner then adds more cheap slots so the car still reaches its target. With more than one car, car 0 is planned first and each later car gets what the cars before it leave,
+see [Multiple cars and a site import limit](car-charging.md#multiple-cars-and-a-site-import-limit).
+- **The battery uses what is left.** Where there is not room to charge the battery at its full rate, Predbat plans it to charge more slowly there and moves battery charging into other cheap slots.
+
+Example:
+
+```yaml
+  site_import_limit: 14500
+```
+
+It can also be an entity, such as an `input_number` or a power sensor in W or kW, if you want to change the limit yourself,
+for example lowering it on cold nights when a heat pump takes much of one phase of a 3-phase supply:
+
+```yaml
+  site_import_limit: input_number.site_import_limit
+```
+
+Predbat reads the entity again every cycle, so a change to the entity takes effect on the next plan.
+It is one value applied to every slot of the plan, so a lowered limit applies to the whole plan until you raise it again.
+If the entity is unavailable, or not a number, Predbat plans with no limit.
+
+NB: `site_import_limit` is ONLY used by Predbat to improve the quality of the plan. Predbat does not enforce it: it relies on your inverter's grid import limit,
+your EV charger's load balancing or your own automations to keep the site under the limit.
+Predbat does not throttle the car to make room for the battery - if the car is stopping the battery charging enough, reduce the car's rate with your charger's own controls
+and set **input_number.predbat_car_charging_rate** to match.
+
+The cars are planned around the same house load forecast the rest of the plan uses, including its in-day adjustment, so in every slot the cars Predbat plans plus the house stay within the limit (unless the house alone is over it).
+A car whose slots Predbat cannot move, such as one on Octopus Intelligent or one charging outside its plan, keeps its slots, so the house plus that car can still go over the limit; making it car 0 only means the cars planned after it are capped around it.
+
 ### **export_limit**
 
 One per inverter (optional).
@@ -775,6 +818,8 @@ This is used by Predbat in calculating the plan to emulate your inverter's softw
 approval was lower than your maximum inverter power (check your install information for details).
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
+
+When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
 
@@ -1204,9 +1249,12 @@ your **battery_temperature_charge_curve**'s coldest rate. Only the last 24 hours
 sensor costs at most a day of temperature trend.
 
 **export_limit** is also left to you if you set it. Predbat publishes the inverter's own export limit
-as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`, which is 0 for a
-zero-export site) and points **export_limit** at it only when `apps.yaml` does not set one. If your
-`apps.yaml` value differs from what the inverter reports, the log says so once - delete the
+as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`) and points
+**export_limit** at it only when `apps.yaml` does not set one. An `Export_Limit` of 0 is published as
+99999 W (no limit), because inverters reading 0 there still export. Before this was fixed it was read
+as a zero-export limit, so if your site really may not export, set `export_limit` in `apps.yaml` to a list with one `0` per inverter, for example `export_limit: [0, 0]` for two inverters;
+until you set one, the log says so after each restart. If your `apps.yaml` value differs from a
+non-zero limit the inverter reports, the log says so once - delete the
 `export_limit` line to use the inverter's figure instead. GivTCP v2 and three-phase inverters do not
 report an export limit, so for those keep setting it by hand. If only some of your inverters report
 one, Predbat leaves **export_limit** entirely to `apps.yaml` (deleting it would make every inverter
