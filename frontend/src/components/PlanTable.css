@@ -26,10 +26,17 @@
   color: var(--color-text-muted);
 }
 
-/* Preserve readable columns on narrow screens by scrolling the table horizontally. */
+/*
+ * Preserve readable columns on narrow screens by scrolling the table horizontally.
+ * The box scrolls vertically too, inside a viewport-high window, because sticky
+ * headers stick to their nearest scroll container: without a height limit this box
+ * never scrolls and the column names scroll away with the page (#6862).
+ */
 .plan-table-scroll {
   width: 100%;
-  overflow-x: auto;
+  max-height: calc(100dvh - 5rem);
+  overflow: auto;
+  overscroll-behavior-y: contain;
 }
 
 .plan-table {

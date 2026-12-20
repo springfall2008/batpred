@@ -495,3 +495,11 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
+
+test('the plan scroll box is height-bounded so its sticky column headers stay in view (#6862)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const block = css.match(/\.plan-table-scroll \{([^}]*)\}/)?.[1] ?? ''
+  assert.match(block, /max-height:/)
+  assert.match(block, /overflow: auto;/)
+  assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
+})
