@@ -121,9 +121,10 @@ SUNSYNK_CAPABILITIES = {
 }
 
 
-# Settings whose apps.yaml value wins over the inverter's, as the previous automatic configuration bound them with
-# set_arg_auto(overwrite=False). soc_max_fallback was bound that way too, but is reported tuning (bindings.WRITTEN_TUNING),
-# whose user value the coordinator keeps already.
+# Settings whose apps.yaml value wins over the inverter's: battery_size_power was previously bound with
+# set_arg_auto(overwrite=False), and battery_size_power_source_is_dc lets users override the automatic DC marking.
+# soc_max_fallback was bound that way too, but is reported tuning (bindings.WRITTEN_TUNING), whose user value the
+# coordinator keeps already.
 SUNSYNK_KEEP_USER_SETTINGS = ("battery_size_power", "battery_size_power_source_is_dc")
 # inverter_type values of a slot written by hand for a Sunsynk inverter (compared ignoring case): the HA template's SK, or SunsynkCloud
 SUNSYNK_INVERTER_TYPES = ("SK", "SunsynkCloud")
@@ -2017,7 +2018,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         driven inverter reports: the records bind such a total for no inverter, and a skipped setting is left as args
         hold it - the user's own value - where an unbound summed setting would otherwise be cleared and leave Predbat with
         no load data. keep_user_settings keeps an apps.yaml battery_size_power, as the previous configuration bound it
-        with overwrite=False (soc_max_fallback was too, but is reported tuning, kept already).
+        with overwrite=False, and lets a user override the automatic DC marking. soc_max_fallback was too, but is
+        reported tuning, kept already.
         """
         skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
         complete = self._counters_every_device_reports()

@@ -301,9 +301,10 @@ SIGENERGY_INVERTER_CEILING_FIELDS = {"charge": "inverterMaxAbsorptionActivePower
 # A reported ceiling more than this many times the inverters' rating is taken as a bad reading and ignored
 SIGENERGY_INVERTER_CEILING_MAX_RATIO = 1.5
 
-# Settings whose apps.yaml value wins over the system's, as the previous automatic configuration bound them with
-# set_arg_auto(overwrite=False). inverter_limit_charge and inverter_limit_discharge were bound that way too, but are
-# reported tuning (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
+# Settings whose apps.yaml value wins over the system's: export_limit and battery_min_soc were previously bound with
+# set_arg_auto(overwrite=False); battery_size_power_source_is_dc lets users override the automatic DC marking.
+# inverter_limit_charge and inverter_limit_discharge were bound that way too, but are reported tuning
+# (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
 SIGENERGY_KEEP_USER_SETTINGS = ("export_limit", "battery_min_soc", "battery_size_power_source_is_dc")
 # inverter_type values (lowercased) of a slot written by hand for a Sigenergy system: the Modbus template's SIG, or SIGCLOUD
 SIGENERGY_INVERTER_TYPES = ("sig", "sigcloud")
@@ -3001,10 +3002,11 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     async def automatic_config(self):
         """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit,
-        battery_min_soc and battery_size_power_source_is_dc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
-        the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
-        slots configured by hand in apps.yaml keep their place. No match_account_ids: no record carries an account id.
+        Sigenergy writes no inverter binding itself: it opts in with SIGENERGY_KEEP_USER_SETTINGS. export_limit and
+        battery_min_soc retain the previous overwrite=False behaviour; battery_size_power_source_is_dc lets the user
+        override the automatic DC marking. The coordinator binds what each record names - the third-party PV lifetime
+        through its extra_entities. Inverter slots configured by hand in apps.yaml keep their place. No match_account_ids:
+        no record carries an account id.
 
         Once opted in it binds car_charging_energy (bind_car_charging_energy(), the car stays with the integration until
         the coordinator gives out car slots) and logs any system still undecided between hybrid and AC coupled.
@@ -3030,9 +3032,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         """The previous automatic configuration as {setting: value}: what automatic_config() bound, one entry per system in self.systems order.
 
         Pure: it writes nothing. {} with no system. pv_today is every system's native PV lifetime followed by every
-        system's third-party one, as before. SIGENERGY_KEEP_USER_SETTINGS, inverter_limit_charge and
-        inverter_limit_discharge were bound with overwrite=False, the rest with set_arg. car_charging_energy is not here:
-        the integration still binds it.
+        system's third-party one, as before. export_limit, battery_min_soc, inverter_limit_charge and
+        inverter_limit_discharge were bound with overwrite=False; battery_size_power_source_is_dc is a new binding
+        that users may override through SIGENERGY_KEEP_USER_SETTINGS. The rest use set_arg. car_charging_energy is not
+        here: the integration still binds it.
         """
         system_ids = list(self.systems.keys())
         if not system_ids:
