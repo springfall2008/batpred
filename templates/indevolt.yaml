@@ -4,7 +4,7 @@
 # Uses the official INDEVOLT Home Assistant integration, which exposes
 # indevolt.charge / indevolt.discharge service calls rather than the
 # GivEnergy-style time-window + target-SoC control model. It is therefore
-# configured as a custom inverter (inverter_type: MINE) controlled through
+# configured as a custom inverter (inverter_type: Indevolt) controlled through
 # Predbat's Service API (the charge/discharge services defined below).
 #
 # Replace every <PLACEHOLDER> with your own values. Entity names shown in
@@ -182,10 +182,10 @@ pred_bat:
   - sensor.indevolt_soc_kwh
   soc_max:
   - <SENSOR_INDEVOLT_NOMINAL_CAPACITY>   # ..._nominal_capacitye
-  # It must be the real, writable discharge-limit entity. If Predbat cannot find
-  # one it silently creates a sensor.predbat_mine_0_reserve dummy that reads
-  # itself - which means your minimum SoC is never actually set on the
-  # battery.
+  # It must be the real, writable discharge-limit entity. The inverter
+  # definition sets has_reserve_soc: true, so Predbat writes the reserve to the
+  # entity named here and creates no fallback - if the name is wrong, the write
+  # goes nowhere and your minimum SoC is never actually set on the battery.
   reserve:
   - <NUMBER_INDEVOLT_DISCHARGE_LIMIT>    # number...._ontlaadlimiet
 

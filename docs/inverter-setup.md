@@ -228,6 +228,7 @@ Thanks @njhcarroll for this configuration, and @andrewmusty and @markbw999 for t
     - **area** to the Home Assistant area your GivEnergy devices are in, as Home Assistant includes the area at the start of the entity names (e.g. `sensor.garage_givenergy_...`). If your devices have no area, remove `{area}_` from every entity name
 - Check that every entity in `apps.yaml` exists in Developer Tools / States. GE Local can also write out a starting `apps.yaml` with the correct entity names for your install: in Home Assistant go to **Developer Tools → Actions** and run **GivEnergy Local: Generate Predbat Config**
 - Set **inverter_limit** to each inverter's AC rating, e.g. 3000 for a 3 kW AC-coupled inverter
+- Set **battery_rate_max** to each battery's maximum charge/discharge power in watts. Predbat plans with this figure and writes the charge and discharge rates as a percentage of it, so if it's missing or wrong, Predbat assumes 2600 W and the battery charges or exports faster or slower than planned
 - Delete the `template: True` line and restart Predbat
 
 The individual inverters must be set up so that they never override a command from the EMS:
@@ -1469,7 +1470,8 @@ Notes:
 - `idle_start_service` is not a Predbat setting and is ignored if you add it
 - Older versions of mkaiser's package used `input_select.set_sg_ems_mode`, `input_select.set_sg_battery_forced_charge_discharge_cmd` and `input_number.set_sg_*` helpers rather than the `select.` and `number.` entities, and their **Daily consumed energy** left out grid import, which skews Predbat's overnight load prediction.
   Update to the current version, or if you can't, use the helper names in the services and create a house load sensor as described in [Data from Home Assistant](apps-yaml.md#data-from-home-assistant)
-- **Thermal management:** Sungrow inverters can get hot at full charge or export power. Rather than lowering **battery_rate_max**, you can leave it at the inverter maximum and use a Home Assistant automation that watches `sensor.inverter_temperature` and lowers `number.battery_forced_charge_discharge_power` when the inverter is hot. Predbat reads the lower limit back and replans around it
+- **Thermal management:** Sungrow inverters can get hot at full charge or export power. If yours does, lower **battery_rate_max** to a power it can sustain, as that is the figure Predbat plans with.
+  An automation that lowers `number.battery_forced_charge_discharge_power` (or the battery max charge/discharge power) when `sensor.inverter_temperature` is high doesn't work as a substitute: Predbat writes those controls itself each time it starts a charge or export, so it overwrites the lower value and doesn't plan around it
 - **Master/slave pairs** (e.g. two SH10RT with solar on the master only): users have run these as one Predbat inverter, with `soc_max`, `battery_rate_max` and `inverter_limit` set to the totals for both, and each service calling the EMS mode and forced command controls of both inverters (master first)
 - Freeze charge and freeze export are turned off in the inverter definition. Some users approximate them with `charge_freeze_service` and `discharge_freeze_service` services that set the battery max discharge (or charge) power to its minimum, but as Predbat also writes those controls as its **charge_rate** and **discharge_rate**, test this carefully on your own system first
 

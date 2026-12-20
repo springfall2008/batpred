@@ -16,7 +16,7 @@
 #      devices have no area, remove "{area}_" from every entity name below.
 #   3. Check every entity name exists in Developer Tools / States. GE Local's
 #      "Generate Predbat Config" action lists the right names for your install.
-#   4. Set inverter_limit for each inverter.
+#   4. Set inverter_limit and battery_rate_max for each inverter.
 #   5. For a single inverter set num_inverters to 1 and delete the second
 #      entry of every list below.
 #   6. Delete the template: True line below once you have configured this file.
@@ -133,6 +133,12 @@ pred_bat:
   # ─── Inverter limits ──────────────────────────────────────────────────────
   # Inverter AC limit in W, one per inverter, e.g. 3000 for a 3 kW AC-coupled
   inverter_limit:
+    - 3000
+    - 3000
+  # Battery maximum charge/discharge power in W, one per inverter. Predbat plans
+  # with this figure and writes the charge/discharge rates as a percentage of it,
+  # so it must match the battery's real maximum (no GE Local entity reports it)
+  battery_rate_max:
     - 3000
     - 3000
   inverter_clock_skew_start: 0
