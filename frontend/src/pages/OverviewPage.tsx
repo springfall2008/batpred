@@ -309,8 +309,8 @@ function rainSpread(index: number, salt: number): number {
 
 /** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
 function RainDrops({ angle, heavy }: { angle: number; heavy: boolean }) {
-  // A downpour falls at half the CodePen's speed and ordinary rain at a quarter
-  const slowdown = heavy ? 2 : 4
+  // A downpour falls at 55% of the CodePen's speed and ordinary rain at 27.5%
+  const slowdown = heavy ? 1 / 0.55 : 1 / 0.275
   return (
     <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
       {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
