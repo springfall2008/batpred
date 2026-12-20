@@ -18,16 +18,21 @@ from tests.test_infra import reset_rates
 
 def pin_test_clock(my_predbat):
     """
-    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now).
+    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now, now_utc_real).
 
     midnight_utc has to be pinned alongside now_utc: update_time() derives it from
     datetime.now(Europe/London), so between 23:00 and 00:00 UTC under BST it lands on the
     following UTC date. Slot times built from the pinned now_utc are then before it, so
     decode_octopus_slot() clamps them to 0 and drops them - failing these tests for the one
     hour a day CI happens to run in that window. minutes_now=0 keeps slots out of the past.
+
+    now_utc_real is pinned with them: octopus_cap_idle_load() settles the cap record up to
+    now_utc_real less OCTOPUS_CAP_LAG_MINUTES, so left on the wall clock it falls before the
+    pinned midnight in the first minutes after midnight UTC and minute 0 is never idle.
     """
-    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now)
+    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real)
     my_predbat.now_utc = datetime.now(tz=timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    my_predbat.now_utc_real = my_predbat.now_utc
     my_predbat.midnight_utc = my_predbat.now_utc.replace(hour=0)
     my_predbat.minutes_now = 0
     return saved
@@ -37,7 +42,7 @@ def restore_test_clock(my_predbat, saved):
     """
     Restore the clock attributes saved by pin_test_clock() so they don't leak into later tests
     """
-    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now = saved
+    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real = saved
 
 
 def process_octopus_intelligent_slots(my_predbat):
@@ -88,6 +93,7 @@ def run_multi_car_iog_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -216,6 +222,7 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -263,6 +270,20 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
         },
     )
 
+    # Both cars have read not charging since yesterday, so the past minutes use none of the daily cap (#6252): recorded
+    # and read once the dispatches are in, so this must come after them in fetch_sensor_data_cars()
+    saved_slot_max = my_predbat.args.get("octopus_slot_max")
+    saved_sensors = my_predbat.dynamic_load_car_sensors
+    my_predbat.args["octopus_slot_max"] = 12
+    my_predbat.dynamic_load_car_sensors = {0: "binary_sensor.car1_charging", 1: "binary_sensor.car2_charging"}
+    my_predbat.car_charging_now_reading = lambda car_n: False
+    now_ts = my_predbat.now_utc_real.timestamp()
+    my_predbat.octopus_cap_runs = [[now_ts - 24 * 60 * 60, now_ts]]
+    # No previous reading: fetch_sensor_data_cars() records one at the real wall clock, and a previous reading at the
+    # pinned noon would bridge to it - pulling the stretch's end back to the real time in the first minute after
+    # midnight UTC, so minute 0 would no longer be idle. With none, the record starts a new stretch instead
+    my_predbat.octopus_cap_last = None
+
     # This is the real function that contained the bug - call it directly.
     # Before the fix, car_charging_soc was initialized AFTER the IOG loop, so
     # load_octopus_slots(car_n=1, ...) would raise IndexError: list index out of range.
@@ -271,6 +292,18 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     except IndexError as exc:
         print("ERROR: fetch_sensor_data_cars raised IndexError (regression of bug #3515): {}".format(exc))
         failed = True
+    finally:
+        idle_read = my_predbat.octopus_cap_idle
+        my_predbat.octopus_cap_idle = None
+        my_predbat.octopus_cap_idle_midnight = None
+        my_predbat.octopus_cap_runs = []
+        my_predbat.octopus_cap_last = None
+        my_predbat.__dict__.pop("car_charging_now_reading", None)
+        my_predbat.dynamic_load_car_sensors = saved_sensors
+        if saved_slot_max is None:
+            my_predbat.args.pop("octopus_slot_max", None)
+        else:
+            my_predbat.args["octopus_slot_max"] = saved_slot_max
 
     if not failed:
         # Both cars should have charging slots populated from their IOG dispatches
@@ -283,6 +316,9 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
         # car_charging_soc must be a 2-element list (not the old empty/wrong-length list)
         if len(my_predbat.car_charging_soc) != 2:
             print("ERROR: Expected car_charging_soc to have 2 entries, got {}".format(len(my_predbat.car_charging_soc)))
+            failed = True
+        if not idle_read or 0 not in idle_read:
+            print("ERROR: Expected the minutes no car charged in to be read once the dispatches are in, got {}".format(idle_read))
             failed = True
 
     restore_test_clock(my_predbat, saved_clock)
@@ -324,6 +360,7 @@ def run_multi_car_iog_unplugged_car_test(testname, my_predbat):
     my_predbat.car_charging_soc = [50.0, 40.0]
     my_predbat.car_charging_soc_next = [None, None]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -352,6 +389,8 @@ def run_multi_car_iog_unplugged_car_test(testname, my_predbat):
         {"start": 1440, "end": 1470, "average": 5.0},
         {"start": 1500, "end": 1530, "average": 5.0},
     ]
+    # With no event in the rates the plan and the tariff windows are the same list, as fetch leaves them
+    my_predbat.low_rates_tariff = my_predbat.low_rates
 
     # Call the real function under test
     my_predbat.fetch_sensor_data_car_planning()
@@ -405,6 +444,7 @@ def run_multi_car_shared_charger_exclusive_test(testname, my_predbat):
     my_predbat.car_charging_now = [True, True]
     my_predbat.car_charging_planned = [True, True]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_plan_smart = [False, False]
     my_predbat.car_charging_plan_max_price = [0, 0]
     my_predbat.car_charging_plan_time = ["23:59:00", "23:59:00"]
@@ -428,6 +468,8 @@ def run_multi_car_shared_charger_exclusive_test(testname, my_predbat):
         {"start": now + 60, "end": now + 90, "average": 5.0},
         {"start": now + 120, "end": now + 150, "average": 5.0},
     ]
+    # With no event in the rates the plan and the tariff windows are the same list, as fetch leaves them
+    my_predbat.low_rates_tariff = my_predbat.low_rates
 
     my_predbat.fetch_sensor_data_car_planning()
 
@@ -461,7 +503,9 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     car_charging_planned, so load_octopus_slots() was never called and car_charging_slots stayed
     empty - the plan/history "car" column silently showed nothing despite the car genuinely
     charging on a real (if ad-hoc) dispatch. This exercises the real fetch_sensor_data_cars() and
-    checks car_charging_slots gets populated purely off car_charging_now.
+    checks car_charging_slots gets populated from the real dispatch once car_charging_now shows the
+    car plugged in. car_charging_now adds no pretend dispatch of its own any more, so the dispatch
+    must pass the planned-dispatch gate on car_charging_now too - the slot must be the dispatch's.
     """
     failed = False
     print("**** Running Test: multi_car_iog {} ****".format(testname))
@@ -477,6 +521,7 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # the setting that gates on car_charging_planned
@@ -509,9 +554,209 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     if not my_predbat.car_charging_slots[0]:
         print("ERROR: car_charging_slots[0] is empty - the ignore_unplugged gate blocked load_octopus_slots() despite car_charging_now being True")
         failed = True
+    elif any(slot.get("source") == "car_charging_now" for slot in my_predbat.octopus_slots[0]) or not any(slot.get("source") == "smart-charge" for slot in my_predbat.octopus_slots[0]):
+        print("ERROR: octopus_slots[0] should hold only the real dispatch, got {}".format(my_predbat.octopus_slots[0]))
+        failed = True
     else:
         print("OK: car_charging_slots[0] populated from car_charging_now alone: {}".format(my_predbat.car_charging_slots[0]))
 
+    restore_test_clock(my_predbat, saved_clock)
+
+    if failed:
+        print("Test: {} FAILED".format(testname))
+    else:
+        print("Test: {} PASSED".format(testname))
+
+    return failed
+
+
+def run_planned_slot_sensor_test(testname, my_predbat):
+    """
+    Issue #5413: a charger such as Ohme knows the charge that is planned, but only for the session
+    in progress - unplug the car and its record of the slots already charged in is gone, and the
+    off-peak rate those minutes were billed at goes with it. octopus_intelligent_planned_slot names
+    a second sensor to take the planned dispatches from, leaving octopus_intelligent_slot as the
+    lasting record of the completed ones. This drives the real fetch_sensor_data_cars().
+    """
+    failed = False
+    print("**** Running Test: multi_car_iog {} ****".format(testname))
+
+    my_predbat.num_cars = 1
+    my_predbat.car_charging_planned = [True]
+    my_predbat.car_charging_now = [False]
+    my_predbat.car_charging_plan_smart = [False]
+    my_predbat.car_charging_plan_max_price = [0]
+    my_predbat.car_charging_plan_time = ["07:00:00"]
+    my_predbat.car_charging_battery_size = [100.0]
+    my_predbat.car_charging_limit = [100.0]
+    my_predbat.car_charging_rate = [7.4]
+    my_predbat.car_charging_slots = [[]]
+    my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
+    my_predbat.car_charging_manual_soc = [False]
+    my_predbat.octopus_intelligent_charging = True
+    my_predbat.octopus_intelligent_ignore_unplugged = True
+    my_predbat.octopus_intelligent_consider_full = False
+
+    saved_clock = pin_test_clock(my_predbat)
+    saved_planned_arg = my_predbat.args.get("octopus_intelligent_planned_slot")
+
+    slot_entity = "binary_sensor.octopus_energy_intelligent_dispatching_5413"
+    planned_entity = "binary_sensor.predbat_ohme_slot_active_5413"
+    my_predbat.args["car_charging_loss"] = 0.0
+    my_predbat.args["car_charging_soc"] = [50.0]
+    my_predbat.args["car_charging_limit"] = [100.0]
+    my_predbat.args["octopus_intelligent_slot"] = [slot_entity]
+    my_predbat.args["octopus_intelligent_planned_slot"] = [planned_entity]
+
+    def stamp(minutes):
+        """A dispatch time this many minutes from now"""
+        return (my_predbat.now_utc + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S%z")
+
+    octopus_completed = {"start": stamp(-180), "end": stamp(-150), "charge_in_kwh": -3.5, "source": "smart-charge", "location": "AT_HOME"}
+    octopus_planned = {"start": stamp(300), "end": stamp(330), "charge_in_kwh": -3.5, "source": "smart-charge", "location": "AT_HOME"}
+    ohme_completed = {"start": stamp(-60), "end": stamp(-30), "energy": -3.7, "location": "AT_HOME"}
+    ohme_planned = {"start": stamp(60), "end": stamp(120), "energy": -7.4, "location": "AT_HOME"}
+
+    def fetch(ohme_attributes, plugged):
+        """Run the real fetch against the two sensors, returning the car's raw slots"""
+        my_predbat.ha_interface.set_state(slot_entity, "off", attributes={"completed_dispatches": [octopus_completed], "planned_dispatches": [octopus_planned]})
+        my_predbat.ha_interface.set_state(planned_entity, "off", attributes=ohme_attributes)
+        my_predbat.car_charging_planned = [plugged]
+        my_predbat.octopus_slots = [[]]
+        my_predbat.fetch_sensor_data_cars(save=False)
+        return my_predbat.octopus_slots[0]
+
+    # Plugged in: the plan is the charger's, and what it has seen finish stands in until the slot sensor lists it
+    slots = fetch({"completed_dispatches": [ohme_completed], "planned_dispatches": [ohme_planned]}, plugged=True)
+    if slots != [octopus_completed, ohme_completed, ohme_planned]:
+        print("ERROR: expected the slot sensor's completed dispatches then the planned sensor's slots, got {}".format(slots))
+        failed = True
+    if octopus_planned in slots:
+        print("ERROR: the slot sensor's own planned dispatches should give way to the planned sensor's, got {}".format(slots))
+        failed = True
+
+    # Unplugged: the charger's session is over and it reports no slots at all. The completed
+    # dispatch is still on the slot sensor, so the minutes it covered keep their off-peak rate
+    slots = fetch({}, plugged=False)
+    if slots != [octopus_completed]:
+        print("ERROR: expected the completed dispatch kept once the car is unplugged, got {}".format(slots))
+        failed = True
+
+    # The same sensor named twice is read once
+    my_predbat.args["octopus_intelligent_planned_slot"] = [slot_entity]
+    slots = fetch({}, plugged=True)
+    if slots != [octopus_completed, octopus_planned]:
+        print("ERROR: expected the slot sensor read once when it is also named as the planned sensor, got {}".format(slots))
+        failed = True
+
+    # An unmatched regex, or no entry for the car, leaves the slot sensor supplying both
+    for value in (["re:(binary_sensor.no_such_sensor)"], [], None):
+        my_predbat.args["octopus_intelligent_planned_slot"] = value
+        slots = fetch({"planned_dispatches": [ohme_planned]}, plugged=True)
+        if slots != [octopus_completed, octopus_planned]:
+            print("ERROR: expected the slot sensor's own dispatches with octopus_intelligent_planned_slot {}, got {}".format(value, slots))
+            failed = True
+
+    if saved_planned_arg is None:
+        my_predbat.args.pop("octopus_intelligent_planned_slot", None)
+    else:
+        my_predbat.args["octopus_intelligent_planned_slot"] = saved_planned_arg
+    restore_test_clock(my_predbat, saved_clock)
+
+    if failed:
+        print("Test: {} FAILED".format(testname))
+    else:
+        print("Test: {} PASSED".format(testname))
+
+    return failed
+
+
+def run_charger_schedule_plan_test(testname, my_predbat):
+    """
+    Issue #5399: off Octopus Intelligent, and with Predbat not controlling the charger, the Ohme
+    component publishes the charger's own schedule as dispatches with source charger-schedule and
+    wires octopus_intelligent_slot to them. This drives the real fetch_sensor_data_cars() and
+    fetch_sensor_data_car_planning() to check that schedule becomes the car plan - rather than a plan
+    of Predbat's own from plan_car_charging() that nothing would carry out - and that a plugged in car
+    with no schedule gets no plan at all.
+    """
+    failed = False
+    print("**** Running Test: multi_car_iog {} ****".format(testname))
+
+    entity_id = "binary_sensor.predbat_ohme_slot_active"
+    my_predbat.num_cars = 1
+    my_predbat.car_charging_now = [False]
+    my_predbat.car_charging_plan_smart = [False]
+    my_predbat.car_charging_plan_max_price = [0]
+    my_predbat.car_charging_plan_time = ["07:00:00"]
+    my_predbat.car_charging_battery_size = [100.0]
+    my_predbat.car_charging_limit = [100.0]
+    my_predbat.car_charging_rate = [7.4]
+    my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
+    my_predbat.car_charging_manual_soc = [False]
+    my_predbat.octopus_intelligent_charging = True
+    my_predbat.octopus_intelligent_ignore_unplugged = True
+    my_predbat.octopus_intelligent_consider_full = False
+
+    saved_clock = pin_test_clock(my_predbat)
+    saved_plan_car_charging = my_predbat.plan_car_charging
+    plan_calls = []
+
+    def fake_plan_car_charging(car_n, low_rates):
+        """Record a call to Predbat's own car planner, which must not run for this car"""
+        plan_calls.append(car_n)
+        return [{"start": 0, "end": 60, "kwh": 99.0, "average": 10, "cost": 990.0, "octopus": False}]
+
+    my_predbat.plan_car_charging = fake_plan_car_charging
+
+    my_predbat.args["car_charging_loss"] = 0.0
+    my_predbat.args["car_charging_soc"] = [28.0]
+    my_predbat.args["car_charging_limit"] = [100.0]
+    my_predbat.args["octopus_intelligent_slot"] = entity_id
+
+    slot_start = (my_predbat.now_utc + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    slot_end = (my_predbat.now_utc + timedelta(minutes=180)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    schedule = [{"start": slot_start, "end": slot_end, "energy": -14.8, "location": "AT_HOME", "source": "charger-schedule"}]
+
+    for name, planned_dispatches in [("with a schedule", schedule), ("with no schedule", [])]:
+        # Plugged in either way - binary_sensor.predbat_ohme_connected, which is car_charging_planned
+        my_predbat.car_charging_planned = [True]
+        my_predbat.car_charging_slots = [[]]
+        my_predbat.octopus_slots = [[]]
+        del plan_calls[:]
+        attributes = {"planned_dispatches": planned_dispatches, "completed_dispatches": []} if planned_dispatches else {}
+        my_predbat.ha_interface.set_state(entity_id, "off", attributes=attributes)
+
+        my_predbat.fetch_sensor_data_cars()
+        my_predbat.fetch_sensor_data_car_planning()
+
+        slots = my_predbat.car_charging_slots[0]
+        if plan_calls:
+            print("ERROR: {}: plan_car_charging should not run when the charger schedules the car".format(name))
+            failed = True
+        if planned_dispatches:
+            total_kwh = sum(slot["kwh"] for slot in slots)
+            if not slots or slots[0]["start"] != 12 * 60 + 60 or slots[-1]["end"] != 12 * 60 + 180 or abs(total_kwh - 14.8) > 0.01 or not all(slot.get("octopus") for slot in slots):
+                print("ERROR: {}: car plan should be the charger's schedule, got {}".format(name, slots))
+                failed = True
+            if not my_predbat.car_charging_planned[0]:
+                print("ERROR: {}: car_charging_planned should be True".format(name))
+                failed = True
+            # The schedule is trusted over the SoC and battery size Ohme cannot report reliably
+            if not my_predbat.car_charging_limit_model or my_predbat.car_charging_limit_model[0] <= my_predbat.car_charging_limit[0]:
+                print("ERROR: {}: model charge limit should be uncapped, got {}".format(name, my_predbat.car_charging_limit_model))
+                failed = True
+        else:
+            if slots or my_predbat.car_charging_planned[0]:
+                print("ERROR: {}: no car charge should be planned, got slots {} planned {}".format(name, slots, my_predbat.car_charging_planned))
+                failed = True
+
+    my_predbat.plan_car_charging = saved_plan_car_charging
+    my_predbat.car_charging_slots = [[]]
+    my_predbat.octopus_slots = [[]]
+    my_predbat.car_charging_limit_model = None
     restore_test_clock(my_predbat, saved_clock)
 
     if failed:
@@ -560,6 +805,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
         "now_utc",
         "midnight_utc",
         "minutes_now",
+        "now_utc_real",
     ]
     saved = {attr: copy.deepcopy(getattr(my_predbat, attr)) for attr in snapshot_attrs if hasattr(my_predbat, attr)}
     arg_keys = ["car_charging_loss", "car_charging_soc", "car_charging_limit", "octopus_intelligent_slot"]
@@ -576,6 +822,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # car 1 is unplugged, so it must get no IOG slots
@@ -728,6 +975,7 @@ def run_iog_consider_full_predict_test(testname, my_predbat):
         "rate_export",
         "rate_min",
         "rate_max",
+        "rate_import_tariff_max",
         "rate_min_base",
         "rate_max_base",
         "rate_export_min",
@@ -788,7 +1036,7 @@ def run_iog_consider_full_predict_test(testname, my_predbat):
         for scenario, model_limit in [("clamped", None), ("uncapped", [CAR_CHARGING_LIMIT_UNCAPPED])]:
             my_predbat.car_charging_limit_model = model_limit
             pred = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
-            (metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g, predict_soc, car_soc_next, iboost_next, ib_run, ib_solar, ib_full) = pred.run_prediction(
+            metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g, predict_soc, car_soc_next, iboost_next, ib_run, ib_solar, ib_full = pred.run_prediction(
                 [], [], [], [], False, end_record
             )
             results[scenario] = {"import": import_kwh_battery + import_kwh_house, "soc": final_soc}
@@ -839,8 +1087,6 @@ def run_update_car_manual_soc_cap_test(testname, my_predbat):
     try:
         my_predbat.num_cars = 1
         my_predbat.car_charging_manual_soc = [True]
-        # The car_charging_manual_soc_kwh config item is enable-gated on the car_charging_manual_soc
-        # switch - turn it on so expose_config()/get_arg() actually store and return the value
         my_predbat.expose_config("car_charging_manual_soc", True)
         my_predbat.car_charging_soc = [4.0]
         my_predbat.car_charging_limit = [5.0]
@@ -885,4 +1131,6 @@ def run_multi_car_iog_tests(my_predbat):
     failed |= run_iog_model_limit_fetch_test("multi_car_iog_model_limit_fetch_4967", my_predbat)
     failed |= run_iog_consider_full_predict_test("multi_car_iog_consider_full_predict_4967", my_predbat)
     failed |= run_update_car_manual_soc_cap_test("multi_car_iog_manual_soc_cap_4967", my_predbat)
+    failed |= run_charger_schedule_plan_test("charger_schedule_is_the_car_plan_5399", my_predbat)
+    failed |= run_planned_slot_sensor_test("planned_slot_sensor_5413", my_predbat)
     return failed

@@ -30,6 +30,10 @@ Types covered (see APPS_SCHEMA in config.py):
 import os
 import tempfile
 
+import yaml
+
+from utils import SecretReference, secret_reference_yaml_loader
+
 
 def _run(my_predbat, extra_args, extra_states=None, expect_errors=(), expect_clean=()):
     """Inject args/states, run validate_config, assert per-field expectations.
@@ -53,7 +57,12 @@ def _run(my_predbat, extra_args, extra_states=None, expect_errors=(), expect_cle
         for name in expect_clean:
             assert name not in my_predbat.arg_errors, f"Unexpected validation error for '{name}': {my_predbat.arg_errors.get(name)}"
     finally:
-        my_predbat.args = saved_args
+        # In place, not my_predbat.args = saved_args - a ComponentBase aliases self.args = base.args
+        # at construction time (component_base.py), so reassigning here would leave any component
+        # already holding that reference still pointing at the old, now-extra_args-mutated dict
+        # even though my_predbat.args itself looks restored (#5053 review).
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
         my_predbat.ha_interface.dummy_items = saved_states
 
 
@@ -84,6 +93,16 @@ def test_validate_config(my_predbat):
 
     print("  [string empty:True] empty string fails")
     _run(my_predbat, {"predbat_repository": ""}, expect_errors=["predbat_repository"])
+
+    # predbat_branch is a string or a list of strings, and blank is allowed as it just means no extra branch entry
+    print("  [string|string_list] predbat_branch single branch name passes")
+    _run(my_predbat, {"predbat_branch": "fix/my-feature"}, expect_clean=["predbat_branch"])
+
+    print("  [string|string_list] predbat_branch list of branch names passes")
+    _run(my_predbat, {"predbat_branch": ["fix/one", "feat/two"]}, expect_clean=["predbat_branch"])
+
+    print("  [string|string_list] predbat_branch blank passes")
+    _run(my_predbat, {"predbat_branch": ""}, expect_clean=["predbat_branch"])
 
     # ==========================================================================
     # STRING_LIST type  (notify_devices: {"type": "string_list"})
@@ -127,6 +146,29 @@ def test_validate_config(my_predbat):
 
     print("  [integer zero:False] zero fails")
     _run(my_predbat, {"gateway_mqtt_port": 0}, expect_errors=["gateway_mqtt_port"])
+
+    # min/max constraint (log_count: {"type": "integer", "min": 2, "max": 100}) - declared in the
+    # schema but not actually enforced by validate_config()'s integer branch, so an out-of-range
+    # value silently passed validation despite the schema promising a range check
+    # (Copilot review on #5076).
+    print("  [integer min/max] in-range value passes")
+    _run(my_predbat, {"log_count": 25}, expect_clean=["log_count"])
+
+    print("  [integer min/max] below minimum fails")
+    _run(my_predbat, {"log_count": 1}, expect_errors=["log_count"])
+
+    print("  [integer min/max] above maximum fails")
+    _run(my_predbat, {"log_count": 101}, expect_errors=["log_count"])
+
+    print("  [integer min/max] exactly at the boundary passes")
+    _run(my_predbat, {"log_count": 2}, expect_clean=["log_count"])
+    _run(my_predbat, {"log_count": 100}, expect_clean=["log_count"])
+
+    print("  [ML retrain interval] whole hours within 1-48 pass; invalid values fail")
+    for hours in (1, 2, 24, 48):
+        _run(my_predbat, {"load_ml_retrain_interval_hours": hours}, expect_clean=["load_ml_retrain_interval_hours"])
+    for hours in (-1, 0, 49, 2.5, "daily"):
+        _run(my_predbat, {"load_ml_retrain_interval_hours": hours}, expect_errors=["load_ml_retrain_interval_hours"])
 
     # ==========================================================================
     # INTEGER_LIST type  (days_previous: {"type": "integer_list"})
@@ -184,6 +226,39 @@ def test_validate_config(my_predbat):
 
     print("  [dict] list of non-dict items fails")
     _run(my_predbat, {"alerts": ["not_a_dict"]}, expect_errors=["alerts"])
+
+    # ==========================================================================
+    # redact_strings / redact_strings_labelled  (GH#4770 log/debug redaction denylist)
+    # ==========================================================================
+    print("  [string_list] redact_strings list of strings passes")
+    _run(my_predbat, {"redact_strings": ["some-mpan-1234567890"]}, expect_clean=["redact_strings"])
+
+    print("  [dict] redact_strings_labelled name->value mapping passes")
+    _run(my_predbat, {"redact_strings_labelled": {"my_landlords_mpan": "1234567890123"}}, expect_clean=["redact_strings_labelled"])
+
+    print("  [dict] redact_strings_labelled rejects a non-dict value")
+    _run(my_predbat, {"redact_strings_labelled": "not_a_dict"}, expect_errors=["redact_strings_labelled"])
+
+    print("  [dict, scalar_value_dict] redact_strings_labelled warns (not errors) on a numeric value")
+    # An unquoted numeric MPAN (my_mpan: 1234567890123) loads from YAML as an int. It passed this
+    # branch silently before - the dict-type check only looks at the mapping itself, never its
+    # values - even though the collector that actually redacts log lines only matched strings, so
+    # the value would go unredacted with no warning at all (#5053 review). Warn, not error: the
+    # value is still usable once collect_log_secret_values() coerces it to a string.
+    saved_args = my_predbat.args.copy()
+    saved_log = my_predbat.log
+    captured = []
+    try:
+        my_predbat.log = lambda msg, quiet=True: captured.append(msg)
+        my_predbat.args.update({"redact_strings_labelled": {"my_mpan": 1234567890123}})
+        my_predbat.validate_config()
+        assert "redact_strings_labelled" not in my_predbat.arg_errors, "a numeric redact_strings_labelled value should warn, not error: {}".format(my_predbat.arg_errors.get("redact_strings_labelled"))
+        assert any("my_mpan" in msg and "not a string" in msg for msg in captured), "expected a 'not a string' warning naming my_mpan, got {}".format(captured)
+    finally:
+        # In place, not reassignment - see _run()'s equivalent comment above (#5053 review).
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.log = saved_log
 
     # ==========================================================================
     # DICT_LIST type  (rates_import: {"type": "dict_list"})
@@ -304,6 +379,14 @@ def test_validate_config(my_predbat):
         expect_errors=["charge_rate"],
     )
 
+    print("  [sensor_list blank_entries] inverter_mode None entry passes (GE Cloud full power eco inverter has no inverter_mode)")
+    _run(
+        my_predbat,
+        {"inverter_mode": [None, "switch.predbat_gecloud_test_enable_eco_mode"], "num_inverters": 2},
+        extra_states={"switch.predbat_gecloud_test_enable_eco_mode": "on"},
+        expect_clean=["inverter_mode"],
+    )
+
     print("  [sensor_list modify] sensor.predbat_ prefix is exempt from modify restriction")
     _run(
         my_predbat,
@@ -312,12 +395,48 @@ def test_validate_config(my_predbat):
         expect_clean=["charge_rate"],
     )
 
+    print("  [sensor_list modify] a placeholder named with a custom prefix is exempt too (#5242)")
+    saved_prefix = my_predbat.prefix
+    try:
+        my_predbat.prefix = "predbatsolcast"
+        _run(
+            my_predbat,
+            {"inverter_mode": ["sensor.predbatsolcast_solax_cloud_0_inverter_mode"], "num_inverters": 1},
+            extra_states={"sensor.predbatsolcast_solax_cloud_0_inverter_mode": "Eco"},
+            expect_clean=["inverter_mode"],
+        )
+        # The prefix only matches as a whole name part, and an ordinary sensor still fails
+        _run(
+            my_predbat,
+            {"charge_rate": ["sensor.predbatsolcast2_charge_rate"], "num_inverters": 1},
+            extra_states={"sensor.predbatsolcast2_charge_rate": 2.5},
+            expect_errors=["charge_rate"],
+        )
+    finally:
+        my_predbat.prefix = saved_prefix
+
     print("  [sensor_list modify] select. prefix is allowed for modification")
     _run(
         my_predbat,
         {"charge_rate": ["select.test_charge_rate"], "num_inverters": 1},
         extra_states={"select.test_charge_rate": 2.5},
         expect_clean=["charge_rate"],
+    )
+
+    print("  [sensor_list modify] input_select. prefix is allowed for modification (#5885)")
+    _run(
+        my_predbat,
+        {"inverter_mode": ["input_select.test_inverter_mode"], "num_inverters": 1},
+        extra_states={"input_select.test_inverter_mode": "Eco"},
+        expect_clean=["inverter_mode"],
+    )
+
+    print("  [sensor_list modify] input_boolean. prefix is allowed for modification (#5885)")
+    _run(
+        my_predbat,
+        {"scheduled_charge_enable": ["input_boolean.test_charge_enable"], "num_inverters": 1},
+        extra_states={"input_boolean.test_charge_enable": "on"},
+        expect_clean=["scheduled_charge_enable"],
     )
 
     # ==========================================================================
@@ -430,15 +549,67 @@ def test_validate_config(my_predbat):
     _run(my_predbat, {"car_charging_battery_size": [77.4, 64.0], "num_cars": 2}, expect_clean=["car_charging_battery_size"])
     _run(my_predbat, {"car_charging_battery_size": 77.4, "num_cars": 2}, expect_errors=["car_charging_battery_size"])
 
+    # A pointer to one entity repeated to the maximum car count (8). The validator trims a list to
+    # num_cars, so one 8-entry list passes for every num_cars up to 8, whereas a single entity name
+    # is rejected as the wrong type as soon as num_cars exceeds 1.
+    pointer = ["sensor.test_car_profile_battery_size"] * 8
+    for cars in (0, 1, 2, 8):
+        print("  [sensor float] 8-entry car_charging_battery_size pointer passes with num_cars={}".format(cars))
+        _run(
+            my_predbat,
+            {"car_charging_battery_size": pointer, "num_cars": cars},
+            extra_states={"sensor.test_car_profile_battery_size": "10.5"},
+            expect_clean=["car_charging_battery_size"],
+        )
+
+    print("  [sensor float] a single entity pointer fails once num_cars exceeds 1")
+    _run(
+        my_predbat,
+        {"car_charging_battery_size": "sensor.test_car_profile_battery_size", "num_cars": 2},
+        extra_states={"sensor.test_car_profile_battery_size": "10.5"},
+        expect_errors=["car_charging_battery_size"],
+    )
+
+    print("  [sensor float] every slot of the pointer resolves the entity as a float")
+    saved_args = my_predbat.args.copy()
+    saved_states = my_predbat.ha_interface.dummy_items.copy()
+    try:
+        my_predbat.args["car_charging_battery_size"] = pointer
+        my_predbat.ha_interface.dummy_items["sensor.test_car_profile_battery_size"] = "10.5"
+        for slot in (0, 1, 7):
+            value = my_predbat.get_arg("car_charging_battery_size", 100.0, index=slot)
+            assert value == 10.5, "slot {} resolved {!r}, expected 10.5".format(slot, value)
+    finally:
+        my_predbat.args = saved_args
+        my_predbat.ha_interface.dummy_items = saved_states
+
+    # inverter_reserve_max (#5369): single_value_ok lets one value cover every inverter, as the docs
+    # show, while a per-inverter list must still have an entry for each one
+    print("  [integer single_value_ok] inverter_reserve_max single value passes with two inverters")
+    _run(my_predbat, {"inverter_reserve_max": 98, "num_inverters": 2}, expect_clean=["inverter_reserve_max"])
+    print("  [integer single_value_ok] inverter_reserve_max list per inverter passes")
+    _run(my_predbat, {"inverter_reserve_max": [98, 98], "num_inverters": 2}, expect_clean=["inverter_reserve_max"])
+    print("  [integer single_value_ok] inverter_reserve_max short list still fails")
+    _run(my_predbat, {"inverter_reserve_max": [98], "num_inverters": 2}, expect_errors=["inverter_reserve_max"])
+    print("  [integer single_value_ok] inverter_reserve_max zero still fails")
+    _run(my_predbat, {"inverter_reserve_max": 0, "num_inverters": 2}, expect_errors=["inverter_reserve_max"])
+    # inverter_battery_rate_min has the same documented single-value form
+    print("  [integer single_value_ok] inverter_battery_rate_min single value passes with two inverters")
+    _run(my_predbat, {"inverter_battery_rate_min": 200, "num_inverters": 2}, expect_clean=["inverter_battery_rate_min"])
+    print("  [integer single_value_ok] inverter_battery_rate_min list per inverter passes")
+    _run(my_predbat, {"inverter_battery_rate_min": [200, 100], "num_inverters": 2}, expect_clean=["inverter_battery_rate_min"])
+    print("  [integer single_value_ok] inverter_battery_rate_min short list still fails")
+    _run(my_predbat, {"inverter_battery_rate_min": [200], "num_inverters": 2}, expect_errors=["inverter_battery_rate_min"])
+
     print("**** test_validate_config PASSED ****")
     return False
 
 
 def test_validate_config_secrets(my_predbat):
     """
-    Tests check_apps_yaml_secrets() (#4787) - re-reads apps.yaml with the ruamel round-trip
-    loader and flags credential-like values that are stored in plain text rather than
-    referenced via the '!secret' mechanism.
+    Tests check_apps_yaml_secrets() (#4787) - re-reads apps.yaml with PyYAML, keeping '!secret'
+    references as SecretReference, and flags credential-like values that are stored in plain
+    text rather than referenced via the '!secret' mechanism.
 
     Writes a real temp apps.yaml so the round-trip loader has something genuine to parse:
     provenance (whether a value came from a '!secret' tag or was written inline) only
@@ -458,6 +629,15 @@ pred_bat:
   kraken_key: ""
   forecast_solar:
     api_key: plaintext_nested_key
+  solar_sites:
+    - api_key: !secret solcast_key
+    - api_key: plaintext_list_key
+  solcast_api_key:
+    - !secret solcast_key_1
+    - !secret solcast_key_2
+  fox_key:
+    - !secret fox_key_1
+    - plaintext_fox_key
   gateway_mqtt_host: mqtt.example.com
   rates_import:
     - start: "00:00"
@@ -488,8 +668,40 @@ pred_bat:
         print("  Non-credential key is not flagged")
         assert "gateway_mqtt_host" not in warnings, f"Non-credential key must not be flagged, got {warnings}"
         assert not any(w.startswith("rates_import") for w in warnings), f"Non-credential nested list must not be flagged, got {warnings}"
+
+        print("  Inside a list, only the inline credential is flagged")
+        assert "solar_sites[1].api_key" in warnings, f"Expected inline solar_sites[1].api_key to be flagged, got {warnings}"
+        assert "solar_sites[0].api_key" not in warnings, f"'!secret'-referenced solar_sites[0].api_key must not be flagged, got {warnings}"
+
+        print("  A credential key holding a list of '!secret' references is not flagged")
+        assert not any(w.startswith("solcast_api_key") for w in warnings), f"A list of '!secret' references under solcast_api_key must not be flagged, got {warnings}"
+
+        print("  A credential key holding a mixed list flags only its inline entries")
+        assert "fox_key[1]" in warnings, f"Expected inline fox_key[1] to be flagged, got {warnings}"
+        assert "fox_key[0]" not in warnings and "fox_key" not in warnings, f"Only the inline entry of fox_key may be flagged, got {warnings}"
+        assert len(warnings) == 4, f"Expected exactly 4 warnings, got {warnings}"
+
+        print("  The '!secret' reference loads as its name, and stays off the shared SafeLoader")
+        with open(temp_path) as handle:
+            loaded = yaml.load(handle, Loader=secret_reference_yaml_loader())  # nosec B506 - a SafeLoader subclass
+        reference = loaded["pred_bat"]["mcp_secret"]
+        assert isinstance(reference, SecretReference) and reference == "my_mcp_secret", f"Expected SecretReference('my_mcp_secret'), got {reference!r}"
+        assert "!secret" not in yaml.SafeLoader.yaml_constructors, "secret_reference_yaml_loader() must not register !secret on yaml.SafeLoader"
     finally:
         os.remove(temp_path)
+
+    print("  An apps.yaml that will not parse warns and flags nothing")
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+        bad_path = f.name
+        f.write("pred_bat:\n  ohme_password: [unclosed\n")
+    try:
+        my_predbat.check_apps_yaml_secrets(apps_yaml_path=bad_path)
+        assert my_predbat.arg_warnings == {}, f"Expected no warnings for a file that will not parse, got {my_predbat.arg_warnings}"
+    finally:
+        os.remove(bad_path)
+
+    print("  A key written twice fails the check, naming the key and the line it was first written on")
+    check_duplicate_keys_refused(my_predbat)
 
     print("  A missing apps.yaml is handled without error")
     my_predbat.check_apps_yaml_secrets(apps_yaml_path="/tmp/does_not_exist_predbat_test_4787.yaml")
@@ -497,6 +709,66 @@ pred_bat:
 
     print("**** test_validate_config_secrets PASSED ****")
     return False
+
+
+# Each refused as a key written twice, with the line it was first written on
+DUPLICATE_KEY_APPS_YAML = {
+    "a credential written twice": ("pred_bat:\n  module: predbat\n  ohme_password: first\n  ohme_password: second\n", "ohme_password", 3, 4),
+    "a nested key written twice": ("pred_bat:\n  forecast_solar:\n    api_key: !secret one\n    api_key: plaintext\n", "api_key", 3, 4),
+    "a key written twice inside a list item": ("pred_bat:\n  solar_sites:\n    - api_key: a\n      api_key: b\n", "api_key", 3, 4),
+    "the pred_bat section written twice": ("pred_bat:\n  ohme_password: first\npred_bat:\n  module: predbat\n", "pred_bat", 1, 3),
+    "a key written twice in a flow mapping": ("pred_bat: {ohme_password: a, ohme_password: b}\n", "ohme_password", 1, 1),
+    "a member written twice in a !!set": ("pred_bat:\n  names: !!set\n    ? a\n    ? a\n", "a", 3, 4),
+    "an inner duplicate inside an outer one": ("pred_bat:\n  m:\n    a: 1\n    a: 2\n  m: 3\n", "m", 2, 5),
+    "a key written twice with YAML 1.1 boolean values": ("pred_bat:\n  a: yes\n  a: no\n", "a", 2, 3),
+    # Predbat reads apps.yaml as YAML 1.1, where yes, true and on are all the key True
+    "boolean keys that YAML 1.1 reads as the same key": ("pred_bat:\n  yes: 1\n  true: 2\n  on: 3\n", "True", 2, 3),
+}
+
+# Loaded as Predbat loads them: a key that overrides one merged in by '<<', and two '<<' merge keys
+MERGE_OVERRIDE_APPS_YAML = "base: &base\n  ohme_password: merged\npred_bat:\n  <<: *base\n  ohme_password: explicit\n"
+TWO_MERGE_KEYS_APPS_YAML = "base: &base\n  module: predbat\nother: &other\n  ohme_password: merged\npred_bat:\n  <<: *base\n  <<: *other\n"
+
+
+def check_duplicate_keys_refused(my_predbat):
+    """
+    The re-read must refuse an apps.yaml with a key written twice, naming the key and the line it was first on
+
+    Predbat's own load keeps the last value of a duplicate key without a word, so this check is where a duplicate
+    gets reported: check_apps_yaml_secrets() logs "Unable to re-read" with the key and both lines, and flags
+    nothing, as it did when the ruamel loader refused the file. A key that only overrides one merged in by '<<',
+    and a second '<<', load as Predbat loads them.
+    """
+
+    def run_check(content):
+        """Run the check on content written to a temporary file; return the file's path and the lines logged."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+            path = f.name
+            f.write(content)
+        logged = []
+        original_log = my_predbat.log
+        my_predbat.log = logged.append
+        try:
+            my_predbat.check_apps_yaml_secrets(apps_yaml_path=path)
+        finally:
+            my_predbat.log = original_log
+            os.remove(path)
+        return path, logged
+
+    for description, (content, key, first_line, second_line) in DUPLICATE_KEY_APPS_YAML.items():
+        path, logged = run_check(content)
+        assert len(logged) == 1 and logged[0].startswith("Warn: Unable to re-read {} to check for unmasked secrets: ".format(path)), f"For {description} expected one 'Unable to re-read' warning, got {logged}"
+        assert 'found duplicate key "{}", first written on line {}'.format(key, first_line) in logged[0], f"For {description} expected key {key} first on line {first_line}, got {logged[0]}"
+        assert "line {},".format(second_line) in logged[0], f"For {description} expected the duplicate on line {second_line}, got {logged[0]}"
+        assert my_predbat.arg_warnings == {}, f"For {description} expected no warnings, got {my_predbat.arg_warnings}"
+
+    _, logged = run_check(MERGE_OVERRIDE_APPS_YAML)
+    assert not any("Unable to re-read" in line for line in logged), f"A key overriding a merged one must load, got {logged}"
+    assert list(my_predbat.arg_warnings) == ["ohme_password"], f"Expected the inline ohme_password flagged, got {my_predbat.arg_warnings}"
+
+    _, logged = run_check(TWO_MERGE_KEYS_APPS_YAML)
+    assert not any("Unable to re-read" in line for line in logged), f"Two '<<' merge keys must load, as Predbat loads them, got {logged}"
+    assert list(my_predbat.arg_warnings) == ["ohme_password"], f"Expected the merged inline ohme_password flagged, got {my_predbat.arg_warnings}"
 
 
 def test_validate_config_retry(my_predbat):

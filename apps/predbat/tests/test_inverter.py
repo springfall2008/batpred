@@ -12,14 +12,16 @@ import json
 import copy
 import yaml
 import os
+import pytz
 from datetime import datetime, timedelta
 from utils import calc_percent_limit, is_entity_id
-from tests.test_infra import TestHAInterface
+from tests.test_infra import TestHAInterface, run_async
 from predbat import PredBat
-from inverter import Inverter
+from inverter import Inverter, within_fuzzy, SOLIS_MISSING_SWITCH_CHARGE, SOLIS_MISSING_SWITCH_DISCHARGE, SOLIS_MISSING_SWITCH_HOLD
 from givtcp_rest import GivTCPRest
+from gecloud import status_poll_seconds_from
 from config import INVERTER_DEF
-from const import MINUTE_WATT
+from const import INVERTER_MAX_RETRY, MINUTE_WATT, TIME_FORMAT_SECONDS
 
 
 def test_foxess_support_discharge_freeze_matches_foxcloud():
@@ -41,6 +43,458 @@ def test_foxess_support_discharge_freeze_matches_foxcloud():
     return failed
 
 
+def test_has_solis_energy_control_is_opt_in():
+    """
+    has_solis_energy_control says Predbat drives the Solis Energy Storage Control Switch. Both
+    Modbus Solis types need it - FB00 firmware moved the timed charge enable into the slot
+    registers, but the switch's grid charging bit still decides whether a charge slot can charge
+    from the grid at all, and a SolisCloud session can leave it cleared.
+    """
+    failed = False
+    expect_solis = {"GS", "GS_fb00"}
+
+    for inverter_type, definition in INVERTER_DEF.items():
+        declared = definition.get("has_solis_energy_control", False)
+        if declared != (inverter_type in expect_solis):
+            print("ERROR: {} has_solis_energy_control should be {}, got {}".format(inverter_type, inverter_type in expect_solis, declared))
+            failed = True
+
+    # FB00 freezes a charge by switching grid charging off inside the charge slot, and an export by
+    # switching to Feed-in priority
+    for key in ("support_charge_freeze", "support_discharge_freeze"):
+        if INVERTER_DEF["GS_fb00"][key] is not True:
+            print("ERROR: GS_fb00 {} should be True, got {}".format(key, INVERTER_DEF["GS_fb00"][key]))
+            failed = True
+    return failed
+
+
+def test_solis_energy_control(test_name, my_predbat, ha, inverter_type, switch_state, action, expect_state, configured=True):
+    """
+    The Solis Energy Storage Control Switch ends up where the inverter type needs it after action(inv).
+
+    GS has no target SoC, so adjust_battery_target reaches the switch through mimic_target_soc and
+    uses its Timed Charge/Discharge bit as the charge enable (35). GS_fb00 has a target SoC and slot
+    enables, so adjust_charge_immediate - which execute calls every cycle - keeps the switch on
+    Backup/Reserve (49): Self-Use with the Battery Reserve bit, so the reserve Predbat writes (the
+    Reserved SOC) is a real discharge floor, and grid charging allowed. A freeze or hold turns grid
+    charging off, Backup/Reserve - No Grid Charging (17), so the inverter cannot import to reach a reserve
+    raised to SoC + 1. Each type has exactly one writer, so the two never fight.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    entity_id = "select.solis_energy_storage_control_switch"
+    # Restored whole: constructing a GS Inverter repoints charge_limit and friends at Predbat-made sensors
+    saved_args = copy.deepcopy(my_predbat.args)
+    services = []
+    orig_call = my_predbat.call_service_wrapper
+    try:
+        my_predbat.args["inverter_type"] = [inverter_type]
+        if configured:
+            my_predbat.args["energy_control_switch"] = entity_id
+        else:
+            my_predbat.args.pop("energy_control_switch", None)
+        ha.dummy_items[entity_id] = switch_state
+        ha.dummy_items["number.charge_limit"] = 100
+
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.sleep = dummy_sleep
+        inv.soc_percent = 50
+        my_predbat.call_service_wrapper = lambda service, **kwargs: services.append((service, kwargs.get("entity_id"))) or orig_call(service, **kwargs)
+        action(inv)
+    finally:
+        my_predbat.call_service_wrapper = orig_call
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+
+    state = ha.get_state(entity_id)
+    if state != expect_state:
+        print("ERROR: {}: energy control switch should be {} got {}".format(test_name, expect_state, state))
+        failed = True
+
+    switch_writes = [service for service, target in services if target == entity_id]
+    if state == switch_state and switch_writes:
+        print("ERROR: {}: switch already at {} but was written {}".format(test_name, state, switch_writes))
+        failed = True
+    return failed
+
+
+def test_solis_gs_current_hold(my_predbat, ha):
+    """
+    A GS hold at 0 A survives every other writer of the timed current, in both directions, end to end on a real Inverter (#5972).
+
+    GS has no target SoC, so a hold at the target is mimic_target_soc writing 0 A to the timed current. In
+    execute_plan apply_inverter_rates then calls adjust_charge_rate / adjust_discharge_rate, whose #4415
+    re-assert used to write the full current straight back, and a forced export or a re-enabled charge
+    window wrote it before mimic_target_soc each cycle. cycle() runs one execute_plan's worth in order:
+    start the hold cycle, the in-loop body, end the hold cycle, then the rate pass. Each step is
+    (description, action, expected charge current, expected discharge current, expected register writes or
+    None), with the battery at 50 V.
+    """
+    failed = False
+    print("Test: solis_gs_current_hold")
+    charge_entity = "number.timed_charge_current"
+    discharge_entity = "number.timed_discharge_current"
+    touched = ["select.solis_energy_storage_control_switch", "number.charge_limit", charge_entity, discharge_entity]
+    saved_items = {key: ha.dummy_items[key] for key in touched if key in ha.dummy_items}
+    saved_args = copy.deepcopy(my_predbat.args)
+    try:
+        my_predbat.args["inverter_type"] = ["GS"]
+        my_predbat.args["energy_control_switch"] = "select.solis_energy_storage_control_switch"
+        my_predbat.args["timed_charge_current"] = charge_entity
+        my_predbat.args["timed_discharge_current"] = discharge_entity
+        ha.dummy_items["select.solis_energy_storage_control_switch"] = "Self-Use"
+        ha.dummy_items["number.charge_limit"] = 100
+        ha.dummy_items[charge_entity] = 60.0
+        ha.dummy_items[discharge_entity] = 60.0
+
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.sleep = dummy_sleep
+        inv.rest_data = None
+        inv.rest_api = None
+        inv.battery_voltage = 50.0
+        inv.inv_current_dp = 1
+
+        def at_soc(soc, action):
+            """Set the SoC, then run action."""
+            inv.soc_percent = soc
+            action()
+
+        # The rates are the inverter's maxima, which the rate entities Predbat creates for GS are seeded with
+        charge_w = inv.battery_rate_max_charge * MINUTE_WATT
+        discharge_w = inv.battery_rate_max_discharge * MINUTE_WATT
+        full_charge = round(charge_w / 50.0, 1)
+        full_discharge = round(discharge_w / 50.0, 1)
+        rates = lambda: (inv.adjust_charge_rate(charge_w), inv.adjust_discharge_rate(discharge_w))
+
+        def cycle(*body):
+            """One execute_plan: start the hold cycle, run the in-loop body, end the hold cycle, then the rate pass."""
+            inv.start_current_hold_cycle()
+            for action in body:
+                action()
+            inv.end_current_hold_cycle()
+            rates()
+
+        hold_charge = lambda: inv.adjust_battery_target(50, isCharging=True)
+        hold_export = lambda: inv.adjust_battery_target(50, isExporting=True)
+        # The writers that run before mimic_target_soc in the loop: a re-enabled charge window and a forced export
+        enable_charge = lambda: inv.enable_charge_discharge_with_time_current("charge", True)
+        enable_export = lambda: inv.enable_charge_discharge_with_time_current("discharge", True)
+        steps = [
+            ("rates with no hold", rates, full_charge, full_discharge, None),
+            ("charge hold at the target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            ("renewed hold: no writer lifts it and nothing is written", lambda: cycle(enable_charge, hold_charge), 0.0, full_discharge, 0),
+            ("60 s rebalance between cycles keeps the hold", rates, 0.0, full_discharge, 0),
+            ("a cycle that does not renew the hold restores the current, with no rate pass needed", lambda: (inv.start_current_hold_cycle(), inv.end_current_hold_cycle()), full_charge, full_discharge, None),
+            ("charge hold above the target (grid charge off)", lambda: at_soc(60, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            ("below the target the hold ends within the cycle", lambda: at_soc(40, lambda: cycle(enable_charge, hold_charge)), full_charge, full_discharge, None),
+            ("export hold at the target", lambda: at_soc(50, lambda: cycle(enable_export, hold_export)), full_charge, 0.0, None),
+            ("renewed export hold: the forced export does not lift it and nothing is written", lambda: cycle(enable_export, hold_export), full_charge, 0.0, 0),
+            ("above the export target the hold ends within the cycle", lambda: at_soc(60, lambda: cycle(enable_export, hold_export)), full_charge, full_discharge, None),
+            ("export hold again", lambda: at_soc(50, lambda: cycle(hold_export)), full_charge, 0.0, None),
+            ("plan leaves export within the cycle: mimic's ECO path releases the hold", lambda: cycle(lambda: inv.adjust_battery_target(100)), full_charge, full_discharge, None),
+            ("export hold before dipping below its target", lambda: at_soc(50, lambda: cycle(hold_export)), full_charge, 0.0, None),
+            ("below the export target the end of the cycle restores the current", lambda: at_soc(40, lambda: (inv.start_current_hold_cycle(), hold_export(), inv.end_current_hold_cycle())), full_charge, full_discharge, None),
+            ("charge hold for the rate-pass test", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            ("unrenewed hold the rate pass will write is only released: no write here", lambda: (inv.start_current_hold_cycle(), inv.end_current_hold_cycle(rate_pass_writes={"charge", "discharge"})), 0.0, full_discharge, 0),
+            ("then the rate pass writes the current", rates, full_charge, full_discharge, None),
+            ("charge hold for the read-only test", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            ("read-only writes nothing and keeps the hold", lambda: (inv.start_current_hold_cycle(), inv.end_current_hold_cycle(read_only=True)), 0.0, full_discharge, 0),
+            ("a rebalance during read-only cannot lift it", lambda: inv.adjust_charge_rate(charge_w), 0.0, full_discharge, 0),
+            ("battery voltage unknown: the hold is kept, as the restore can not be written", lambda: (setattr(inv, "battery_voltage", None), inv.start_current_hold_cycle(), inv.end_current_hold_cycle()), 0.0, full_discharge, 0),
+            (
+                "battery voltage unknown with a rate pass due: still kept, as the re-assert can not write either",
+                lambda: (setattr(inv, "battery_voltage", None), inv.start_current_hold_cycle(), inv.end_current_hold_cycle(rate_pass_writes={"charge", "discharge"})),
+                0.0,
+                full_discharge,
+                0,
+            ),
+            ("first control cycle afterwards restores it", lambda: (setattr(inv, "battery_voltage", 50.0), inv.start_current_hold_cycle(), inv.end_current_hold_cycle()), full_charge, full_discharge, None),
+            ("hold for the reset test", lambda: at_soc(50, lambda: cycle(hold_charge, hold_export)), 0.0, 0.0, None),
+            ("an export-only reset releases only the export hold", lambda: (inv.release_current_holds(["discharge"]), rates()), 0.0, full_discharge, None),
+            ("voltage unknown: a release keeps the hold, as the write after it can not happen", lambda: (setattr(inv, "battery_voltage", None), inv.release_current_holds(), setattr(inv, "battery_voltage", 50.0), rates()), 0.0, full_discharge, None),
+            ("reset or calibration releases every hold before writing full rates", lambda: (inv.release_current_holds(), rates()), full_charge, full_discharge, None),
+            ("charge hold before a 100% target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            # soc_percent rounds 99.5% up to 100, so a hold at a 100% target would stop the top-up short of full (#6501)
+            ("a 100% target reading 100% keeps charging: the hold is released", lambda: at_soc(100, lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True))), full_charge, full_discharge, None),
+            ("and is not re-sent each cycle", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True)), full_charge, full_discharge, 0),
+            # A freeze charge's target is the current SoC, which also reads 100 from 99.5%: a freeze still holds there
+            ("a freeze charge reading 100% still holds at 0 A", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True, isFreezeCharge=True)), 0.0, full_discharge, None),
+        ]
+        for description, action, expect_charge, expect_discharge, expect_writes in steps:
+            writes_before = inv.count_register_writes
+            action()
+            charge_current = ha.get_state(charge_entity)
+            discharge_current = ha.get_state(discharge_entity)
+            if charge_current != expect_charge or discharge_current != expect_discharge:
+                print("ERROR: solis_gs_current_hold: {}: currents should be charge {} discharge {}, got {} {}".format(description, expect_charge, expect_discharge, charge_current, discharge_current))
+                failed = True
+            writes = inv.count_register_writes - writes_before
+            if expect_writes is not None and writes != expect_writes:
+                print("ERROR: solis_gs_current_hold: {}: expected {} register writes, got {}".format(description, expect_writes, writes))
+                failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        for key in touched:
+            if key in saved_items:
+                ha.dummy_items[key] = saved_items[key]
+            else:
+                ha.dummy_items.pop(key, None)
+    return failed
+
+
+def test_solis_energy_control_missing_warnings(my_predbat, ha):
+    """
+    With no energy_control_switch on GS_fb00, a freeze or hold warns that it cannot be enforced, as a charge warns
+    that grid charging cannot be made sure of; each is a warning at most hourly and Info in between, and idle says
+    nothing. On GS the charge and discharge enables warn the same way, and eco says nothing (#5857).
+    """
+    failed = False
+    print("Test: solis_energy_control_missing_warnings")
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_charge_limit = ha.dummy_items.get("number.charge_limit")
+    saved_now = my_predbat.now_utc
+    try:
+        prefix = "energy_control_switch is not set in apps.yaml, so "
+        for inverter_type, steps, expected in (
+            (
+                "GS_fb00",
+                ("freeze", "freeze", "charge", "charge", "idle", "later", "freeze", "charge", "earlier", "freeze"),
+                [
+                    ("Warn", SOLIS_MISSING_SWITCH_HOLD),
+                    ("Info", SOLIS_MISSING_SWITCH_HOLD),
+                    ("Warn", SOLIS_MISSING_SWITCH_CHARGE),
+                    ("Info", SOLIS_MISSING_SWITCH_CHARGE),
+                    ("Warn", SOLIS_MISSING_SWITCH_HOLD),
+                    ("Warn", SOLIS_MISSING_SWITCH_CHARGE),
+                    ("Warn", SOLIS_MISSING_SWITCH_HOLD),
+                ],
+            ),
+            ("GS", ("enable_charge", "enable_charge", "enable_discharge", "enable_eco"), [("Warn", SOLIS_MISSING_SWITCH_CHARGE), ("Info", SOLIS_MISSING_SWITCH_CHARGE), ("Warn", SOLIS_MISSING_SWITCH_DISCHARGE)]),
+        ):
+            log_messages = []
+            orig_log = my_predbat.log
+            try:
+                my_predbat.args["inverter_type"] = [inverter_type]
+                my_predbat.args.pop("energy_control_switch", None)
+                ha.dummy_items["number.charge_limit"] = 100
+                inv = Inverter(my_predbat, 0, quiet=True)
+                inv.sleep = dummy_sleep
+                inv.soc_percent = 50
+                my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+                for step in steps:
+                    if step == "freeze":
+                        inv.adjust_charge_immediate(50, freeze=True)
+                    elif step in ("charge", "idle"):
+                        inv.adjust_charge_immediate(100 if step == "charge" else 0)
+                    elif step == "later":
+                        my_predbat.now_utc += timedelta(minutes=61)
+                    elif step == "earlier":
+                        my_predbat.now_utc -= timedelta(minutes=120)  # the clock set back: the next message warns again
+                    else:
+                        inv.alt_charge_discharge_enable(step.split("_")[1], True)
+            finally:
+                my_predbat.log = orig_log
+                my_predbat.now_utc = saved_now
+                my_predbat.args.clear()
+                my_predbat.args.update(saved_args)
+
+            missing = [msg for msg in log_messages if prefix in msg]
+            want = ["{}: Inverter 0 {}{}".format(level, prefix, text) for level, text in expected]
+            if missing != want:
+                print("ERROR: solis_energy_control_missing_warnings {}: expected {} got {}".format(inverter_type, want, missing))
+                failed = True
+    finally:
+        if saved_charge_limit is None:
+            ha.dummy_items.pop("number.charge_limit", None)
+        else:
+            ha.dummy_items["number.charge_limit"] = saved_charge_limit
+    return failed
+
+
+def test_custom_type_respects_configured_time_entity(my_predbat):
+    """
+    Regression test for issue #4738: for an inverter type whose charge_time_format is not
+    HH:MM:SS, a real time entity the user set in apps.yaml for charge/discharge start/end time must
+    be used, not silently replaced by a self-created dummy sensor.
+
+    "Set in apps.yaml" is judged from args_from_apps_yaml, the snapshot taken before Predbat's own
+    defaulting, so a dummy Predbat wrote into args on an earlier refresh never reads back as user
+    configuration. Since #5126 inverters persist and refresh_config() runs every plan cycle, so the
+    refresh path is tested on one object as well as fresh construction.
+    """
+    failed = False
+    print("Test: test_custom_type_respects_configured_time_entity")
+
+    # Restored in place: other objects hold a reference to this dict, so rebinding the attribute
+    # would leave them with the mutated one
+    saved_args = copy.deepcopy(my_predbat.args)
+    had_raw = hasattr(my_predbat, "args_from_apps_yaml")
+    saved_raw = copy.deepcopy(getattr(my_predbat, "args_from_apps_yaml", None))
+    # Each construction also writes its dummy entities into the shared HA mock
+    saved_items = dict(getattr(my_predbat.ha_interface, "dummy_items", {}))
+    test_types = ["TEST_TIME_ENTITY", "TEST_TIME_ENTITY_2"]
+    saved_defs = {name: copy.deepcopy(INVERTER_DEF.get(name)) for name in test_types}
+    time_args = ["charge_start_time", "charge_end_time", "discharge_start_time", "discharge_end_time"]
+
+    def configure(apps_yaml):
+        """Stand in for loading apps.yaml: args and its pre-defaulting snapshot both get the values."""
+        for arg in time_args:
+            my_predbat.args.pop(arg, None)
+        my_predbat.args.update(copy.deepcopy(apps_yaml))
+        my_predbat.args_from_apps_yaml = copy.deepcopy(apps_yaml)
+
+    def dummy(arg, inverter_type="TEST_TIME_ENTITY", inverter_id=0):
+        """The entity id create_entity() gives this inverter's dummy."""
+        return "sensor.{}_{}_{}_{}".format(my_predbat.prefix, inverter_type, inverter_id, arg)
+
+    def check(case, arg, expected, inverter_id=0):
+        """Report a mismatch in the live args slot."""
+        got = my_predbat.args[arg][inverter_id]
+        if got != expected:
+            print("ERROR: test_custom_type_respects_configured_time_entity: {}: {}[{}] should be {}, got {}".format(case, arg, inverter_id, expected, got))
+            return True
+        return False
+
+    try:
+        my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY"]
+        my_predbat.args["inverter"] = {"charge_time_format": "S", "has_time_window": True, "has_charge_enable_time": True, "has_discharge_enable_time": True}
+        my_predbat.args["givtcp_rest"] = None
+
+        # Case 1: real entities set in apps.yaml are kept, on construction and on every refresh
+        configure({arg: ["time.real_" + arg] for arg in time_args})
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.refresh_config()
+        for arg in time_args:
+            failed |= check("apps.yaml list value", arg, "time.real_" + arg)
+
+        # Case 2: a single (non-list) value in apps.yaml is kept too - create_missing_arg() turns a
+        # single value into a list of defaults, so it has to be put back
+        configure({"discharge_start_time": "time.real_single"})
+        Inverter(my_predbat, 0, quiet=True)
+        failed |= check("apps.yaml single value", "discharge_start_time", "time.real_single")
+
+        # Case 3: nothing set - the dummy is created
+        configure({})
+        inv = Inverter(my_predbat, 0, quiet=True)
+        failed |= check("unset", "discharge_start_time", dummy("discharge_start_time"))
+
+        # Case 4: persisted object - refresh keeps its own dummy (it is not in apps.yaml, so it never
+        # reads back as configuration) and re-creates the state if HA has lost it
+        my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time"), None)
+        inv.refresh_config()
+        failed |= check("refresh after HA lost the dummy", "discharge_start_time", dummy("discharge_start_time"))
+        if my_predbat.get_state_wrapper(dummy("discharge_start_time")) is None:
+            print("ERROR: test_custom_type_respects_configured_time_entity: refresh should re-create the dummy state HA lost")
+            failed = True
+
+        # Case 5: the inverter type changes on the persisted object, as it does in production (execute.py
+        # refreshes rather than rebuilds) - the old type's dummy is replaced by the new type's
+        my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY_2"]
+        inv.refresh_config()
+        failed |= check("type change on refresh", "discharge_start_time", dummy("discharge_start_time", "TEST_TIME_ENTITY_2"))
+        my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY"]
+
+        # Case 6: a bare placeholder set in apps.yaml (the shipped Sofar templates do this) is not an
+        # entity - the dummy replaces it. And it stays a dummy on refresh: apps.yaml did set the key,
+        # but not to an entity, so the dummy now in the live slot must not be trusted as configured
+        configure({"discharge_start_time": ["00:00:00"]})
+        inv = Inverter(my_predbat, 0, quiet=True)
+        failed |= check("bare placeholder", "discharge_start_time", dummy("discharge_start_time"))
+        my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time"), None)
+        inv.refresh_config()
+        if my_predbat.get_state_wrapper(dummy("discharge_start_time")) is None:
+            print("ERROR: test_custom_type_respects_configured_time_entity: bare placeholder: the dummy was read back as configured on refresh and its lost state not re-created")
+            failed = True
+
+        # Case 7: an entity in args that apps.yaml never set is not user configuration
+        configure({})
+        my_predbat.args["discharge_start_time"] = ["time.not_from_apps_yaml"]
+        Inverter(my_predbat, 0, quiet=True)
+        failed |= check("entity not from apps.yaml", "discharge_start_time", dummy("discharge_start_time"))
+
+        # Case 8: apps.yaml names inverter 0 only. Inverter 1 gets its own dummy, and it is still
+        # treated as a dummy on refresh - its live slot then holds an entity id, but apps.yaml set
+        # nothing for it, so a lost state must be re-created rather than the slot trusted as configured
+        my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY", "TEST_TIME_ENTITY"]
+        configure({"discharge_start_time": ["time.real_inverter0"]})
+        Inverter(my_predbat, 0, quiet=True)
+        inv1 = Inverter(my_predbat, 1, quiet=True)
+        my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time", inverter_id=1), None)
+        inv1.refresh_config()
+        failed |= check("multi-inverter, inverter 0", "discharge_start_time", "time.real_inverter0", 0)
+        failed |= check("multi-inverter, inverter 1", "discharge_start_time", dummy("discharge_start_time", inverter_id=1), 1)
+        if my_predbat.get_state_wrapper(dummy("discharge_start_time", inverter_id=1)) is None:
+            print("ERROR: test_custom_type_respects_configured_time_entity: multi-inverter: inverter 1's dummy was read back as configured and its lost state not re-created")
+            failed = True
+
+        # Case 8b: a single value in apps.yaml is inverter 0's - inverter 1 gets its own dummy and
+        # keeps treating it as one on refresh
+        configure({"discharge_start_time": "time.real_single"})
+        Inverter(my_predbat, 0, quiet=True)
+        inv1 = Inverter(my_predbat, 1, quiet=True)
+        my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time", inverter_id=1), None)
+        inv1.refresh_config()
+        failed |= check("single value, inverter 0", "discharge_start_time", "time.real_single", 0)
+        failed |= check("single value, inverter 1", "discharge_start_time", dummy("discharge_start_time", inverter_id=1), 1)
+        if my_predbat.get_state_wrapper(dummy("discharge_start_time", inverter_id=1)) is None:
+            print("ERROR: test_custom_type_respects_configured_time_entity: single value: inverter 1's dummy was read back as configured and its lost state not re-created")
+            failed = True
+        my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY"]
+
+        # Case 9: a malformed value (a nested list) must not crash the refresh; the dummy is used
+        configure({"discharge_start_time": [["time.nested"]]})
+        Inverter(my_predbat, 0, quiet=True)
+        failed |= check("malformed value", "discharge_start_time", dummy("discharge_start_time"))
+
+        # Case 10: a re: pattern that matched nothing. auto_config() deletes a single unmatched key and
+        # leaves None in an unmatched list slot, so the first cycle writes the dummy there - and from
+        # then on the pattern must not make that dummy read back as the user's entity
+        for shape, apps_yaml_value, live_value in (("single", "re:(time\\.nothing_.*)", None), ("list", ["re:(time\\.nothing_.*)"], [None])):
+            configure({})
+            my_predbat.args_from_apps_yaml = {"discharge_start_time": apps_yaml_value}
+            if live_value is not None:
+                my_predbat.args["discharge_start_time"] = live_value
+            inv = Inverter(my_predbat, 0, quiet=True)
+            failed |= check("unmatched re: ({})".format(shape), "discharge_start_time", dummy("discharge_start_time"))
+            my_predbat.ha_interface.dummy_items.pop(dummy("discharge_start_time"), None)
+            inv.refresh_config()
+            if my_predbat.get_state_wrapper(dummy("discharge_start_time")) is None:
+                print("ERROR: test_custom_type_respects_configured_time_entity: unmatched re: ({}): the dummy was read back as configured and its lost state not re-created".format(shape))
+                failed = True
+            my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY_2"]
+            inv.refresh_config()
+            failed |= check("unmatched re: ({}), type change".format(shape), "discharge_start_time", dummy("discharge_start_time", "TEST_TIME_ENTITY_2"))
+            my_predbat.args["inverter_type"] = ["TEST_TIME_ENTITY"]
+
+        # Case 11: a re: pattern that did match is the user's entity, and stays so across refreshes
+        configure({})
+        my_predbat.args_from_apps_yaml = {"discharge_start_time": ["re:(time\\.matched_.*)"]}
+        my_predbat.args["discharge_start_time"] = ["time.matched_x"]
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.refresh_config()
+        failed |= check("matched re:", "discharge_start_time", "time.matched_x")
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        if had_raw:
+            my_predbat.args_from_apps_yaml = saved_raw
+        elif hasattr(my_predbat, "args_from_apps_yaml"):
+            del my_predbat.args_from_apps_yaml
+        items = getattr(my_predbat.ha_interface, "dummy_items", None)
+        if items is not None:
+            items.clear()
+            items.update(saved_items)
+        for name, saved_def in saved_defs.items():
+            if saved_def is None:
+                INVERTER_DEF.pop(name, None)
+            else:
+                INVERTER_DEF[name] = saved_def
+
+    return failed
+
+
 def test_support_feedin_first_is_opt_in():
     """
     support_feedin_first says the inverter's Freeze Export really is a "Feed-in First" mode (load,
@@ -48,11 +502,12 @@ def test_support_feedin_first_is_opt_in():
     clipped. Only types whose component actually selects such a mode may opt in - the Fox hardware,
     plus the four clouds that switch work mode for the freeze: SolisCloud ("Feed-in priority",
     solis.py), SolaxCloud ("feedin", solax.py), SunsynkCloud and DeyeCloud (Selling First,
-    sunsynk.py/deye.py). Every other type must default off, because modelling recapture on an
+    sunsynk.py/deye.py) - and Solis FB00 over Modbus, which selects Feed-in priority on its Energy
+    Storage Control Switch (inverter.py adjust_export_immediate). Every other type must default off, because modelling recapture on an
     inverter that merely disables charging invents energy that never reaches the battery.
     """
     failed = False
-    expect_feedin_first = {"FoxESS", "FoxCloud", "SolisCloud", "SolaxCloud", "SunsynkCloud", "DeyeCloud"}
+    expect_feedin_first = {"FoxESS", "FoxCloud", "SolisCloud", "GS_fb00", "SolaxCloud", "SunsynkCloud", "DeyeCloud"}
 
     for inverter_type in expect_feedin_first:
         if INVERTER_DEF[inverter_type].get("support_feedin_first", False) is not True:
@@ -85,7 +540,22 @@ def _rest_client(inv, dummy_rest=None):
     """
     if dummy_rest is None:
         return GivTCPRest(inv.base, inv)
-    return GivTCPRest(inv.base, inv, rest_postCommand=dummy_rest.dummy_rest_postCommand, rest_getData=dummy_rest.dummy_rest_getData)
+
+    async def post_command(url, json):
+        """The client's POST coroutine, answered by the dummy."""
+        return dummy_rest.dummy_rest_postCommand(url, json)
+
+    async def get_data(url):
+        """The client's GET coroutine, answered by the dummy."""
+        return dummy_rest.dummy_rest_getData(url)
+
+    async def sleep(seconds):
+        """Take the client's waits between retries on the inverter's sleep(), which these tests replace and count."""
+        inv.sleep(seconds)
+
+    client = GivTCPRest(inv.base, inv, rest_postCommand=post_command, rest_getData=get_data)
+    client.sleep = sleep
+    return client
 
 
 def dummy_sleep(seconds):
@@ -143,6 +613,12 @@ def test_disable_charge_window(test_name, ha, inv, dummy_rest, prev_charge_start
     inv.rest_data = None
     inv.inv_time_button_press = has_inverter_time_button_press
     inv.inv_has_charge_enable_time = has_charge_enable_time
+    # Each case here is an independent scenario, not a successive cycle of one - see the same reset
+    # in test_adjust_charge_window(). disable_charge_window() shares the charge_window commit scope,
+    # so without this the second scenario to request an identical disable is correctly suppressed as
+    # a repeat and never presses.
+    inv.last_committed.pop("charge_window", None)
+    inv.commit_pending.pop("charge_window", None)
     ha.dummy_items["select.charge_start_time"] = prev_charge_start_time
     ha.dummy_items["select.charge_end_time"] = prev_charge_end_time
     ha.dummy_items["switch.scheduled_charge_enable"] = "on" if prev_enable_charge else "off"
@@ -195,6 +671,12 @@ def test_adjust_charge_window(
 
     inv.rest_data = None
     inv.inv_time_button_press = has_inverter_time_button_press
+    # Each case here is an independent scenario, not a successive cycle of one, so clear the
+    # commit-once memory the way the inverter's other state is reset - otherwise two cases with
+    # identical before/after state (5 and 6 below) look like a repeat cycle and the second is
+    # correctly suppressed (#4712).
+    inv.last_committed.pop("charge_window", None)
+    inv.commit_pending.pop("charge_window", None)
     ha.dummy_items["select.charge_start_time"] = prev_charge_start_time[:5] if short else prev_charge_start_time
     ha.dummy_items["select.charge_end_time"] = prev_charge_end_time[:5] if short else prev_charge_end_time
     ha.dummy_items["switch.scheduled_charge_enable"] = "on" if prev_enable_charge else "off"
@@ -344,6 +826,145 @@ def test_battery_rate_max_source(test_name, my_predbat, ha, inverter_type, charg
     return failed
 
 
+def test_inverter_reserve_max_forms(my_predbat):
+    """
+    Test
+       inverter_reserve_max and inverter_battery_rate_min are read both as one value for every inverter and as a
+       per-inverter list, without warning, and a manual API override still applies as it did before.
+
+    GH#5369: the validator wants one entry per inverter, but the reader took the whole list and failed
+    the int conversion, logging "Return bad int value" every cycle and falling back to 100.
+    """
+    failed = False
+    print("Test: test_inverter_reserve_max_forms")
+
+    saved = {arg: copy.deepcopy(my_predbat.args.get(arg, None)) for arg in ("inverter_type", "inverter_reserve_max", "inverter_battery_rate_min", "num_inverters")}
+    try:
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        for case, value, expect in (("list", [97, 98], [97, 98]), ("single", 98, [98, 98]), ("unset", None, [100, 100])):
+            if value is None:
+                my_predbat.args.pop("inverter_reserve_max", None)
+            else:
+                my_predbat.args["inverter_reserve_max"] = value
+            for inverter_id in (0, 1):
+                logged = []
+                saved_log = my_predbat.log
+                my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+                try:
+                    inv = Inverter(my_predbat, inverter_id)
+                finally:
+                    my_predbat.log = saved_log
+                if inv.reserve_max != expect[inverter_id]:
+                    print("ERROR: test_inverter_reserve_max_forms: {}: inverter {} reserve_max should be {} got {}".format(case, inverter_id, expect[inverter_id], inv.reserve_max))
+                    failed = True
+                warned = [message for message in logged if "inverter_reserve_max is incorrectly setup" in message]
+                if warned:
+                    print("ERROR: test_inverter_reserve_max_forms: {}: inverter {} should not warn, got {}".format(case, inverter_id, warned))
+                    failed = True
+        # inverter_battery_rate_min takes the same two forms, in watts
+        for case, value, expect in (("rate_min list", [200, 100], [200, 100]), ("rate_min single", 200, [200, 200]), ("rate_min unset", None, [0, 0])):
+            if value is None:
+                my_predbat.args.pop("inverter_battery_rate_min", None)
+            else:
+                my_predbat.args["inverter_battery_rate_min"] = value
+            for inverter_id in (0, 1):
+                # A single value read per inverter id gave the right number but warned "incorrectly setup" every refresh
+                logged = []
+                saved_log = my_predbat.log
+                my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+                try:
+                    inv = Inverter(my_predbat, inverter_id)
+                finally:
+                    my_predbat.log = saved_log
+                rate_min_w = round(inv.battery_rate_min * MINUTE_WATT)
+                if rate_min_w != expect[inverter_id]:
+                    print("ERROR: test_inverter_reserve_max_forms: {}: inverter {} battery_rate_min should be {}W got {}W".format(case, inverter_id, expect[inverter_id], rate_min_w))
+                    failed = True
+                warned = [message for message in logged if "inverter_battery_rate_min is incorrectly setup" in message]
+                if warned:
+                    print("ERROR: test_inverter_reserve_max_forms: {}: inverter {} should not warn, got {}".format(case, inverter_id, warned))
+                    failed = True
+        # A manual API override with no index applies to every inverter, as docs/manual-api.md says, and one
+        # with an index only to that inverter
+        my_predbat.args["inverter_reserve_max"] = 98
+        my_predbat.args["inverter_battery_rate_min"] = 200
+        try:
+            my_predbat.api_select("manual_api", "inverter_reserve_max=95")
+            my_predbat.api_select("manual_api", "inverter_battery_rate_min(1)=500")
+            my_predbat.manual_api = my_predbat.api_select_update("manual_api")
+            for inverter_id, expect_reserve, expect_rate in ((0, 95, 200), (1, 95, 500)):
+                inv = Inverter(my_predbat, inverter_id)
+                rate_min_w = round(inv.battery_rate_min * MINUTE_WATT)
+                if inv.reserve_max != expect_reserve or rate_min_w != expect_rate:
+                    print("ERROR: test_inverter_reserve_max_forms: API override on inverter {} should give reserve_max {} and rate_min {}W, got {} and {}W".format(inverter_id, expect_reserve, expect_rate, inv.reserve_max, rate_min_w))
+                    failed = True
+        finally:
+            my_predbat.api_select("manual_api", "off")
+            my_predbat.manual_api = my_predbat.api_select_update("manual_api")
+        # An item that is not single_value_ok still warns when a single value is read by index
+        logged = []
+        saved_log = my_predbat.log
+        my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+        try:
+            my_predbat.resolve_arg("inverter_limit", 3600, index=1)
+        finally:
+            my_predbat.log = saved_log
+        if not any("inverter_limit is incorrectly setup" in message for message in logged):
+            print("ERROR: test_inverter_reserve_max_forms: a single inverter_limit read by index should still warn, got {}".format(logged))
+            failed = True
+    finally:
+        for arg, value in saved.items():
+            if value is None:
+                my_predbat.args.pop(arg, None)
+            else:
+                my_predbat.args[arg] = value
+
+    return failed
+
+
+def test_solis_cloud_rate_limits(test_name, my_predbat, ha, user_limits, expect_charge, expect_discharge, expect_export):
+    """
+    Test
+       Inverter.__init__ plans each direction at its own limit with the SolisCloud automatic bindings.
+
+    GH#4940: Solis automatic config binds battery_rate_max to the larger of the inverter's max charge
+    and discharge power and inverter_limit_charge/_discharge to each one, so the reporter's battery
+    (2647W charge, 5559W discharge) is no longer planned discharging at its charge limit. user_limits
+    are apps.yaml values, which automatic config leaves in place of the bindings.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    entities = {"sensor.solis_battery_rate_max": 5559, "number.solis_max_charge_power": 2647, "number.solis_max_discharge_power": 5559}
+    bindings = {"battery_rate_max": "sensor.solis_battery_rate_max", "inverter_limit_charge": "number.solis_max_charge_power", "inverter_limit_discharge": "number.solis_max_discharge_power"}
+    saved_args = ("inverter_type", "charge_rate", "battery_rate_max", "inverter_limit_charge", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override")
+    saved = {arg: my_predbat.args.get(arg, None) for arg in saved_args}
+    try:
+        for arg in saved_args:
+            my_predbat.args.pop(arg, None)
+        my_predbat.args["inverter_type"] = ["SolisCloud"]
+        my_predbat.args.update(bindings)
+        my_predbat.args.update(user_limits)
+        ha.dummy_items.update(entities)
+
+        inv = Inverter(my_predbat, 0)
+        for label, value, expect in (("charge", inv.battery_rate_max_charge, expect_charge), ("discharge", inv.battery_rate_max_discharge, expect_discharge), ("export", inv.battery_rate_max_export, expect_export)):
+            if round(value * MINUTE_WATT) != expect:
+                print("ERROR: battery_rate_max_{} should be {}W got {}W".format(label, expect, round(value * MINUTE_WATT)))
+                failed = True
+    finally:
+        for arg, value in saved.items():
+            if value is None:
+                my_predbat.args.pop(arg, None)
+            else:
+                my_predbat.args[arg] = value
+        for entity_id in entities:
+            ha.dummy_items.pop(entity_id, None)
+
+    return failed
+
+
 def test_reserve_model_device_bounds(test_name, my_predbat, ha, set_reserve_min, device_min, device_max, expect_reserve_percent, set_reserve_enable=True):
     """
     Test
@@ -431,6 +1052,237 @@ def test_reserve_literal_value(test_name, my_predbat, ha, inverter_type, reserve
         my_predbat.args.update(saved_args)
         my_predbat.set_reserve_enable = saved_reserve_enable
         ha.dummy_items["number.reserve"] = saved_reserve_item
+
+    return failed
+
+
+def test_reserve_dummy_percent(test_name, my_predbat, ha, stale_state=None):
+    """
+    Test
+       Inverter.__init__ seeds the dummy reserve entity of a type with no reserve register in percent.
+
+    It was seeded with the kWh reserve while labelled %, and the next refresh read that back as
+    reserve_percent_current - the value balance_inverters() checks a peer's SoC against (#5850).
+    battery_min_soc is set low because its floor on that read otherwise hides the kWh number, and
+    stale_state pre-loads an existing kWh-seeded dummy, which create_entity() alone never overwrites;
+    reserve_percent_current must be the corrected value in the same pass that corrects it.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_reserve_min = my_predbat.get_arg("set_reserve_min")
+    saved_items = dict(ha.dummy_items)
+    entity_id = "sensor.{}_HU_0_reserve".format(my_predbat.prefix)
+    try:
+        my_predbat.args["inverter_type"] = ["HU"]
+        my_predbat.args["battery_min_soc"] = 3
+        my_predbat.expose_config("set_reserve_min", 50)
+        ha.dummy_items.pop(entity_id, None)
+        if stale_state is not None:
+            ha.dummy_items[entity_id] = {"state": stale_state, "unit_of_measurement": "%"}
+
+        inv = Inverter(my_predbat, 0)
+        # The pass that corrects a stale dummy reports the corrected value too, not the stale one a cycle late.
+        # A fresh dummy is never rewritten, so its construction pass still reports the arg it replaced (GH#5003)
+        if stale_state is not None and inv.reserve_percent_current != 50:
+            print("ERROR: reserve_percent_current should be 50 on construction got {}".format(inv.reserve_percent_current))
+            failed = True
+        inv.refresh_config()
+        if inv.reserve_percent != 50:
+            print("ERROR: reserve_percent should be 50 got {}".format(inv.reserve_percent))
+            failed = True
+        if my_predbat.args["reserve"][0] != entity_id:
+            print("ERROR: reserve should be the dummy {} got {}".format(entity_id, my_predbat.args["reserve"][0]))
+            failed = True
+        state = ha.get_state(entity_id)
+        unit = ha.get_state(entity_id, attribute="unit_of_measurement")
+        if state != 50 or unit != "%":
+            print("ERROR: dummy reserve should be 50 % got {} {} (reserve is {}kWh)".format(state, unit, inv.reserve))
+            failed = True
+        if inv.reserve_percent_current != 50:
+            print("ERROR: reserve_percent_current should be 50 got {}".format(inv.reserve_percent_current))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.expose_config("set_reserve_min", saved_reserve_min)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+
+    return failed
+
+
+def test_reserve_min_published_floor(test_name, my_predbat, ha):
+    """
+    Test
+       refresh_config() publishes the reserve floor as set_reserve_min's min, following it up and back down.
+
+    The entity used to carry the config item's static min of 0, so a UI driven by its attributes
+    accepted a value under battery_min_soc that the raise in refresh_config() reverted a cycle later
+    (GH#5995). The min must follow the floor down again without moving the value, fall back to the
+    declared 0 with no floor bound, and fold in the reserve register's own minimum.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    snapshot = _snapshot_fixture(my_predbat)
+    item = my_predbat.config_index["set_reserve_min"]
+    saved_value = item.get("value", None)
+    saved_min = item["min"]
+    entity = item["entity"]
+
+    def check(stage, expect_min, expect_value):
+        """Check the published min and value, and the item min the web slider reads"""
+        published_min = ha.get_state(entity, attribute="min")
+        published_value = ha.get_state(entity)
+        if published_min != expect_min or item["min"] != expect_min or published_value != expect_value:
+            print("ERROR: {}: {}: expected min {} value {}, published min {} value {}, item min {}".format(test_name, stage, expect_min, expect_value, published_min, published_value, item["min"]))
+            return True
+        return False
+
+    try:
+        my_predbat.args["inverter_type"] = ["GE"]
+        my_predbat.args["reserve"] = ["number.reserve"]
+        ha.dummy_items["number.reserve"] = 4.0
+        my_predbat.args["battery_min_soc"] = 15
+        my_predbat.expose_config("set_reserve_min", 12)
+
+        inv = Inverter(my_predbat, 0)
+        inv.refresh_config()
+        failed |= check("floor raised", 15, 15)
+
+        # The plant's cut-off is lowered: the min follows, the value stays where it was
+        my_predbat.args["battery_min_soc"] = 10
+        inv.refresh_config()
+        failed |= check("floor lowered", 10, 15)
+
+        # No floor bound at all: back to the declared min
+        del my_predbat.args["battery_min_soc"]
+        inv.refresh_config()
+        failed |= check("no floor", 0, 15)
+
+        # The reserve register's own minimum is a floor too
+        ha.dummy_items["number.reserve"] = {"state": 20.0, "min": 20, "max": 100}
+        inv.refresh_config()
+        failed |= check("register floor", 20, 15)
+    finally:
+        _restore_fixture(my_predbat, snapshot)
+        item["min"] = saved_min
+        item.pop("declared_min", None)
+        my_predbat.expose_config("set_reserve_min", saved_value, force_ha=True)
+
+    return failed
+
+
+def test_battery_min_soc_is_reserve_entity(test_name, my_predbat, ha):
+    """
+    Test
+       refresh_config() ignores a battery_min_soc that names the inverter's own reserve entity.
+
+    That entity reads back whatever Predbat last wrote to the reserve, and a hold writes the current
+    SoC there, so the one-way raise of set_reserve_min ratcheted the floor up with every hold - 8% to
+    97% over one overnight charge (GH#4013). The value and the published min must stay put, with a
+    warning, while a separate battery_min_soc entity still raises the floor as before.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    snapshot = _snapshot_fixture(my_predbat)
+    item = my_predbat.config_index["set_reserve_min"]
+    saved_value = item.get("value", None)
+    saved_min = item["min"]
+    entity = item["entity"]
+    log_messages = []
+    orig_log = my_predbat.log
+    orig_status = my_predbat.current_status
+    orig_had_errors = my_predbat.had_errors
+
+    try:
+        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+        my_predbat.args["inverter_type"] = ["GE"]
+        my_predbat.args["reserve"] = ["number.reserve"]
+        my_predbat.args["battery_min_soc"] = ["number.reserve"]
+        # Home Assistant states are strings
+        ha.dummy_items["number.reserve"] = "97"
+        my_predbat.expose_config("set_reserve_min", 8)
+
+        # Construction runs refresh_config() once, so this is the second cycle: one warning, then Info
+        inv = Inverter(my_predbat, 0)
+        inv.refresh_config()
+        value = ha.get_state(entity)
+        warned = [msg for msg in log_messages if msg.startswith("Warn: Inverter 0 battery_min_soc") and "number.reserve" in msg]
+        if not my_predbat.had_errors:
+            print("ERROR: {}: expected the warning on the status sensor too (had_errors)".format(test_name))
+            failed = True
+        noted = [msg for msg in log_messages if msg.startswith("Info:") and "battery_min_soc" in msg and "number.reserve" in msg]
+        # With no floor the published min falls back to the item's declared min, not the reserve's 97
+        declared_min = item.get("declared_min", saved_min)
+        if value != 8 or inv.reserve_min != 8 or item["min"] != declared_min:
+            print("ERROR: {}: same entity: expected set_reserve_min 8 and min {}, got value {} reserve_min {} min {}".format(test_name, declared_min, value, inv.reserve_min, item["min"]))
+            failed = True
+        if len(warned) != 1 or len(noted) != 1:
+            print("ERROR: {}: expected one warning then one Info naming the shared entity, got {} and {}".format(test_name, warned, noted))
+            failed = True
+
+        # Another inverter's reserve reads back that inverter's holds just the same
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["reserve"] = ["number.reserve_other", "number.Reserve"]
+        inv.refresh_config()
+        if inv.reserve_min != 8:
+            print("ERROR: {}: other inverter's reserve: expected set_reserve_min 8, got {}".format(test_name, inv.reserve_min))
+            failed = True
+
+        # Fixed numbers are not entities, so equal literals (huawei.yaml ships 12 for both) are a real floor
+        my_predbat.args["reserve"] = [12]
+        my_predbat.args["battery_min_soc"] = [12]
+        del log_messages[:]
+        inv.refresh_config()
+        if inv.reserve_min != 12 or any("is a reserve entity" in msg for msg in log_messages):
+            print("ERROR: {}: equal literals: expected set_reserve_min raised to 12 with no warning, got {}".format(test_name, inv.reserve_min))
+            failed = True
+        my_predbat.args["reserve"] = ["number.reserve"]
+        my_predbat.expose_config("set_reserve_min", 8)
+
+        # A reserve entry past num_inverters is never written, so it is a real floor: the older Growatt
+        # Solar Assistant templates list a second reserve entity for one inverter and point battery_min_soc at it
+        my_predbat.args["num_inverters"] = 1
+        my_predbat.args["reserve"] = ["number.load_first_stop", "number.grid_first_stop"]
+        my_predbat.args["battery_min_soc"] = ["number.grid_first_stop"]
+        ha.dummy_items["number.grid_first_stop"] = "10"
+        del log_messages[:]
+        inv.refresh_config()
+        if inv.reserve_min != 10 or any("is a reserve entity" in msg for msg in log_messages):
+            print("ERROR: {}: unused reserve entry: expected set_reserve_min raised to 10 with no warning, got {}".format(test_name, inv.reserve_min))
+            failed = True
+        my_predbat.args["reserve"] = ["number.reserve"]
+        my_predbat.expose_config("set_reserve_min", 8)
+
+        # A battery_min_soc entity of its own is still a floor that raises set_reserve_min
+        # An unavailable one falls back to the default as before, rather than raising
+        my_predbat.args["battery_min_soc"] = ["number.min_soc"]
+        ha.dummy_items["number.min_soc"] = "unavailable"
+        inv.refresh_config()
+        value = ha.get_state(entity)
+        if value != 8 or inv.reserve_min != 8:
+            print("ERROR: {}: unavailable entity: expected set_reserve_min 8, got value {} reserve_min {}".format(test_name, value, inv.reserve_min))
+            failed = True
+
+        ha.dummy_items["number.min_soc"] = "15"
+        inv.refresh_config()
+        value = ha.get_state(entity)
+        if value != 15 or inv.reserve_min != 15:
+            print("ERROR: {}: separate entity: expected set_reserve_min raised to 15, got value {} reserve_min {}".format(test_name, value, inv.reserve_min))
+            failed = True
+    finally:
+        my_predbat.log = orig_log
+        my_predbat.current_status = orig_status
+        my_predbat.had_errors = orig_had_errors
+        ha.dummy_items.pop("number.min_soc", None)
+        _restore_fixture(my_predbat, snapshot)
+        item["min"] = saved_min
+        item.pop("declared_min", None)
+        my_predbat.expose_config("set_reserve_min", saved_value, force_ha=True)
 
     return failed
 
@@ -711,6 +1563,570 @@ def test_adjust_charge_rate(test_name, ha, inv, dummy_rest, prev_rate, rate, exp
     return failed
 
 
+def test_rate_write_quantised(test_name, ha, inv, prev_rate, rate, expect_writes, expect_rate, discharge=False, rate_max=None):
+    """
+    A rate the inverter stores coarsely must verify from its quantised read-back, not be re-written (#5324).
+
+    The inverter is modelled as GivEnergy holds the rate - a whole percent of nominal battery capacity,
+    rounded down. rate_max is the rate ceiling, defaulting to the request as an inverter_limit_charge override caps it.
+    """
+    failed = False
+    print("Test: {} prev_rate {} rate {} expect_writes {} expect_rate {}".format(test_name, prev_rate, rate, expect_writes, expect_rate))
+    inv.rest_data = None
+    inv.rest_api = None
+    entity = "number.discharge_rate" if discharge else "number.charge_rate"
+    max_attr = "battery_rate_max_discharge" if discharge else "battery_rate_max_charge"
+    percent_arg = "discharge_rate_percent" if discharge else "charge_rate_percent"
+    saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, getattr(inv, max_attr))
+    # GivTCP configures the rate in watts only - with a percent entity too, the current rate is read from that instead
+    saved_percent = inv.base.args.pop(percent_arg, None)
+    capacity_wh = 13410
+    writes = []
+    call_service = ha.call_service
+
+    def quantising_call_service(service, **kwargs):
+        """Store a rate write as the inverter would hold it."""
+        if service == "number/set_value" and kwargs.get("entity_id") == entity:
+            writes.append(kwargs.get("value"))
+            kwargs["value"] = int(int(float(kwargs["value"]) * 100 / capacity_wh) * capacity_wh / 100)
+        return call_service(service, **kwargs)
+
+    try:
+        inv.inv_rate_step_percent_of_capacity = 1
+        inv.nominal_capacity = capacity_wh / 1000
+        setattr(inv, max_attr, (rate if rate_max is None else rate_max) / MINUTE_WATT)
+        ha.call_service = quantising_call_service
+        ha.dummy_items[entity] = prev_rate
+        if discharge:
+            inv.adjust_discharge_rate(rate)
+        else:
+            inv.adjust_charge_rate(rate)
+    finally:
+        ha.call_service = call_service
+        if saved_percent is not None:
+            inv.base.args[percent_arg] = saved_percent
+        inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, _ = saved
+        setattr(inv, max_attr, saved[2])
+
+    if len(writes) != expect_writes:
+        print("ERROR: {} expected {} write(s) got {}: {}".format(test_name, expect_writes, len(writes), writes))
+        failed = True
+    if float(ha.get_state(entity)) != expect_rate:
+        print("ERROR: {} expected rate {} got {}".format(test_name, expect_rate, ha.get_state(entity)))
+        failed = True
+    return failed
+
+
+def test_create_missing_arg_does_not_fill_sibling_entries(test_name, my_predbat):
+    """
+    create_missing_arg() pads every OTHER inverter's slot with None, not the default (#5359 follow-up).
+
+    When the key is entirely missing from args, create_missing_arg() used to fill all four slots
+    with the same default value, and only the caller's own index was then overwritten with its
+    dummy entity. On a mixed fleet where inverter 0 triggers this (e.g. inv_output_charge_control
+    != "power") before inverter 1 is even constructed, inverter 1's slot ended up holding a bare
+    number rather than None - which the per-entry "is this inverter's entry set" check added for
+    #5359 then misreads as a configured entity, since a truthy value is indistinguishable from one.
+
+    The padding applies to every arg create_missing_arg() builds, not just the rates, so every arg
+    that constructing inverter 0 turned into a list is checked.
+    """
+    failed = False
+    print(f"**** Running Test: {test_name} ****")
+
+    saved_args = copy.deepcopy(my_predbat.args)
+    try:
+        my_predbat.args["num_inverters"] = 2
+        # GS (Solis) drives charge rate via current rather than power and has no target SoC, so
+        # constructing inverter 0 takes several create_missing_arg() branches, charge_rate among them
+        my_predbat.args["inverter_type"] = ["GS", "GS"]
+        my_predbat.args.pop("charge_rate", None)
+        my_predbat.args.pop("charge_rate_percent", None)
+        before = {key: value for key, value in my_predbat.args.items() if isinstance(value, list)}
+
+        inv0 = Inverter(my_predbat, 0, quiet=True)
+        if inv0.inv_output_charge_control == "power":
+            print("ERROR: {} test assumes a non-power charge control to exercise create_missing_arg('charge_rate', ...)".format(test_name))
+            return 1
+
+        created = sorted(key for key, value in my_predbat.args.items() if isinstance(value, list) and key not in before)
+        if "charge_rate" not in created:
+            print("ERROR: {} expected charge_rate to be created as a per-inverter list, created {}".format(test_name, created))
+            failed = True
+        for key in created:
+            siblings = my_predbat.args[key][1:]
+            if any(slot is not None for slot in siblings):
+                print("ERROR: {} expected {}'s sibling slots to stay None until those inverters are constructed, got {}".format(test_name, key, siblings))
+                failed = True
+
+        # The consequence: a percent-only inverter 1 beside it must see its own charge_rate entry as unbound,
+        # not take inverter 0's leftover default number for a watts entity and write to it
+        my_predbat.args["inverter_type"] = ["GS", "GEC"]
+        my_predbat.args["charge_rate_percent"] = [None, "number.rate_percent"]
+        inv1 = Inverter(my_predbat, 1, quiet=True)
+        if inv1.rate_controls("charge_rate") != (False, True):
+            print("ERROR: {} expected inverter 1 to use only its percent control, got {}".format(test_name, inv1.rate_controls("charge_rate")))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+
+    return 1 if failed else 0
+
+
+def test_create_missing_arg_keeps_inverter_0_single_value(test_name, my_predbat):
+    """
+    A single (non-list) apps.yaml value is inverter 0's, and must survive another inverter creating its dummy.
+
+    On a mixed fleet where inverter 0 has the control and inverter 1 does not, inverter 1's
+    create_missing_arg() turned the single value into a fresh list and threw it away, so inverter 0
+    lost its own entity: it read the literal default (100%) instead of its real target SoC, and every
+    write to it failed with "not an entity id" (or, padded with None, "No entity_id").
+    """
+    failed = False
+    print(f"**** Running Test: {test_name} ****")
+
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_apps_yaml = getattr(my_predbat, "args_from_apps_yaml", None)
+    dummy_items = my_predbat.ha_interface.dummy_items
+    saved_entity = dummy_items.get("number.inv0_charge_limit")
+    try:
+        my_predbat.args["num_inverters"] = 2
+        # GE has a target SoC control, GS does not, so only inverter 1 builds a charge_limit dummy
+        my_predbat.args["inverter_type"] = ["GE", "GS"]
+        my_predbat.args["charge_limit"] = "number.inv0_charge_limit"
+        my_predbat.args_from_apps_yaml = copy.deepcopy(my_predbat.args)
+        dummy_items["number.inv0_charge_limit"] = 55
+
+        inv0 = Inverter(my_predbat, 0, quiet=True)
+        Inverter(my_predbat, 1, quiet=True)
+
+        expected = ["number.inv0_charge_limit", "sensor.{}_GS_1_charge_limit".format(my_predbat.prefix), None, None]
+        if my_predbat.args["charge_limit"] != expected:
+            print("ERROR: {} expected charge_limit {} got {}".format(test_name, expected, my_predbat.args["charge_limit"]))
+            failed = True
+        current = my_predbat.get_arg("charge_limit", index=0, default=100.0)
+        if current != 55:
+            print("ERROR: {} expected inverter 0 to read its own charge limit 55 got {}".format(test_name, current))
+            failed = True
+        if inv0.user_configured_entity("charge_limit") != "number.inv0_charge_limit":
+            print("ERROR: {} expected inverter 0's apps.yaml entity to still count as configured, got {}".format(test_name, inv0.user_configured_entity("charge_limit")))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.args_from_apps_yaml = saved_apps_yaml
+        if saved_entity is None:
+            dummy_items.pop("number.inv0_charge_limit", None)
+        else:
+            dummy_items["number.inv0_charge_limit"] = saved_entity
+
+    return 1 if failed else 0
+
+
+def test_custom_inverter_def_drops_rate_step(test_name, my_predbat, ha):
+    """
+    A custom inverter type is built from a copy of the GE row, but must not inherit GivEnergy's rate step (#5324).
+
+    Building an Inverter writes args (soc_max_nominal, battery_scaling_last_known) and publishes entities on
+    the shared fixture, so both are restored whole afterwards rather than just the args this test sets (#5079).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    try:
+        my_predbat.args["inverter_type"] = ["CUSTOM5324"]
+        my_predbat.args["inverter"] = {"name": "Custom", "has_rest_api": False}
+        inv = Inverter(my_predbat, 0, quiet=True)
+        if inv.inv_rate_step_percent_of_capacity != 0:
+            print("ERROR: {} custom inverter inherited rate step {}".format(test_name, inv.inv_rate_step_percent_of_capacity))
+            failed = True
+        if INVERTER_DEF["GE"].get("rate_step_percent_of_capacity") != 1:
+            print("ERROR: {} GE row lost its rate step".format(test_name))
+            failed = True
+    finally:
+        INVERTER_DEF.pop("CUSTOM5324", None)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
+def test_rate_control_is_per_inverter(test_name, my_predbat, ha):
+    """
+    An inverter reads and writes its rate through the control its own entry is bound to, whichever settings exist
+    for the fleet: a GE Cloud fleet mixing a unit with a power register and a 3-phase one with only the percentage
+    binds each setting for one inverter and leaves it empty for the other (#5359). It also means the 3-phase unit's
+    percentage entity is bound, so its grid_charge_only mark is seen in a mixed fleet (#5082).
+
+    Building an Inverter writes args and publishes entities on the shared fixture, so both are restored whole (#5079).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    try:
+        my_predbat.args["inverter_type"] = ["GEC"]
+        # this inverter's entry in each setting, the rate it should read, the entities a new rate is written to
+        for watts_entity, percent_entity, expect_read, expect_writes in (
+            ("number.rate_watts", None, 1500, ["number.rate_watts"]),
+            (None, "number.rate_percent", 1300, ["number.rate_percent"]),
+            ("number.rate_watts", "number.rate_percent", 1300, ["number.rate_watts", "number.rate_percent"]),
+        ):
+            for rate_arg, read_rate, adjust_rate in (("charge_rate", "get_current_charge_rate", "adjust_charge_rate"), ("discharge_rate", "get_current_discharge_rate", "adjust_discharge_rate")):
+                for name in ("charge_rate", "charge_rate_percent", "discharge_rate", "discharge_rate_percent"):
+                    my_predbat.args.pop(name, None)
+                # Both settings exist for the fleet; only this inverter's entries differ
+                my_predbat.args[rate_arg] = [watts_entity]
+                my_predbat.args[rate_arg + "_percent"] = [percent_entity]
+                ha.dummy_items["number.rate_watts"] = 1500
+                ha.dummy_items["number.rate_percent"] = {"state": 50, "unit_of_measurement": "%", "grid_charge_only": True}
+                inv = Inverter(my_predbat, 0, quiet=True)
+                inv.battery_rate_max_raw = 2600
+                inv.battery_rate_max_charge = inv.battery_rate_max_discharge = 2600 / MINUTE_WATT
+                got = getattr(inv, read_rate)()
+                if got != expect_read:
+                    print("ERROR: {} {} watts {} percent {} expected to read {} got {}".format(test_name, rate_arg, watts_entity, percent_entity, expect_read, got))
+                    failed = True
+                written = []
+                call_service = ha.call_service
+
+                def recording_call_service(service, **kwargs):
+                    """Record which entity a rate write went to."""
+                    if service == "number/set_value":
+                        written.append(kwargs.get("entity_id"))
+                    return call_service(service, **kwargs)
+
+                ha.call_service = recording_call_service
+                try:
+                    getattr(inv, adjust_rate)(0)
+                finally:
+                    ha.call_service = call_service
+                if sorted(set(written)) != sorted(expect_writes):
+                    print("ERROR: {} {} watts {} percent {} expected writes to {} got {}".format(test_name, rate_arg, watts_entity, percent_entity, expect_writes, written))
+                    failed = True
+                # The mark on the percentage charge rate is seen whenever this inverter is bound to it
+                if rate_arg == "charge_rate" and inv.inv_support_discharge_freeze is not (percent_entity is None):
+                    print("ERROR: {} watts {} percent {} Freeze Export support is {}".format(test_name, watts_entity, percent_entity, inv.inv_support_discharge_freeze))
+                    failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
+def test_grid_charge_only_disables_discharge_freeze(test_name, my_predbat, ha):
+    """
+    A charge rate entity marked grid_charge_only turns Freeze Export support off for that inverter: the GivEnergy
+    3-phase units have no pause register and their charge rate only limits grid charging, so a zero rate leaves
+    solar filling the battery (#5082). The hub marks its charge_rate entity, GE Cloud its percentage one.
+
+    Building an Inverter writes args and publishes entities on the shared fixture, so both are restored whole (#5079).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    try:
+        # inverter type, the arg the rate entity is bound to, the entity, expected Freeze Export support
+        for inverter_type, rate_arg, entity, expect in (
+            ("GWMQTT", "charge_rate", {"state": 1100, "grid_charge_only": True}, False),
+            ("GWMQTT", "charge_rate", {"state": 1100, "grid_charge_only": "true"}, False),
+            ("GWMQTT", "charge_rate", {"state": 1100, "grid_charge_only": False}, True),
+            ("GWMQTT", "charge_rate", {"state": 1100, "step_percent_of_capacity": 1}, True),
+            ("GWMQTT", "charge_rate", 1100, True),
+            ("GEC", "charge_rate_percent", {"state": 100, "grid_charge_only": True}, False),
+            ("GEC", "charge_rate_percent", {"state": 100, "unit_of_measurement": "%"}, True),
+            ("GEC", "charge_rate", {"state": 1100, "max": 6000}, True),
+        ):
+            my_predbat.args.pop("charge_rate", None)
+            my_predbat.args.pop("charge_rate_percent", None)
+            my_predbat.args[rate_arg] = "number.rate_under_test"
+            my_predbat.args["inverter_type"] = [inverter_type]
+            ha.dummy_items["number.rate_under_test"] = entity
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_support_discharge_freeze is not expect:
+                print("ERROR: {} type {} {} {} expected Freeze Export support {} got {}".format(test_name, inverter_type, rate_arg, entity, expect, inv.inv_support_discharge_freeze))
+                failed = True
+        for inverter_type in ("GWMQTT", "GEC"):
+            if INVERTER_DEF[inverter_type]["support_discharge_freeze"] is not True:
+                print("ERROR: {} the {} row must keep Freeze Export, only a marked inverter loses it".format(test_name, inverter_type))
+                failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
+def test_hub_midnight_capability_from_entity(test_name, my_predbat, ha):
+    """Read a device's can_span_midnight restriction per inverter and refresh, preserving other profiles."""
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    orig_log = my_predbat.log
+    try:
+        my_predbat.args["charge_start_time"] = ["select.ems_start", "select.other_start"]
+        my_predbat.args["inverter_type"] = ["GWMQTT", "GWMQTT"]
+        ha.dummy_items["select.ems_start"] = {"state": "00:00:00", "can_span_midnight": False}
+        ha.dummy_items["select.other_start"] = {"state": "00:00:00"}
+        first = Inverter(my_predbat, 0, quiet=True)
+        second = Inverter(my_predbat, 1, quiet=True)
+        if first.inv_can_span_midnight or not second.inv_can_span_midnight or not INVERTER_DEF["GWMQTT"]["can_span_midnight"]:
+            print("ERROR: {} the EMS capability must not affect another inverter or the GWMQTT profile".format(test_name))
+            failed = True
+        for value, expect in [(None, True), (False, False), (True, True), ("false", True), (0, True)]:
+            ha.dummy_items["select.ems_start"] = {"state": "00:00:00", "can_span_midnight": value}
+            first.refresh_config(quiet=True)
+            if first.inv_can_span_midnight is not expect:
+                print("ERROR: {} capability {} expected {} got {}".format(test_name, value, expect, first.inv_can_span_midnight))
+                failed = True
+        my_predbat.args["inverter_type"] = ["GEE", "GWMQTT"]
+        ha.dummy_items["select.ems_start"] = {"state": "00:00:00", "can_span_midnight": True}
+        first.refresh_config(quiet=True)
+        if first.inv_can_span_midnight:
+            print("ERROR: {} an entity must not loosen the direct EMS profile".format(test_name))
+            failed = True
+        # Any inverter type can be restricted, not only a Hub device
+        my_predbat.args["inverter_type"] = ["GE", "GWMQTT"]
+        for value, expect in [(None, True), (False, False), (True, True)]:
+            ha.dummy_items["select.ems_start"] = {"state": "00:00:00", "can_span_midnight": value}
+            first.refresh_config(quiet=True)
+            if first.inv_can_span_midnight is not expect:
+                print("ERROR: {} GE capability {} expected {} got {}".format(test_name, value, expect, first.inv_can_span_midnight))
+                failed = True
+        if not INVERTER_DEF["GE"]["can_span_midnight"]:
+            print("ERROR: {} an entity must not change the shared GE profile".format(test_name))
+            failed = True
+        # A fixed time (as the Sofar templates use) has no attributes, and must not warn every refresh
+        my_predbat.args["charge_start_time"] = ["00:00:00", "select.other_start"]
+        log_messages = []
+        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+        first.refresh_config(quiet=True)
+        my_predbat.log = orig_log
+        if not first.inv_can_span_midnight or any("fixed value" in message for message in log_messages):
+            print("ERROR: {} a fixed charge start time should be skipped quietly, logged {}".format(test_name, log_messages))
+            failed = True
+    finally:
+        my_predbat.log = orig_log
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
+def test_rate_step_from_charge_rate_entity(test_name, my_predbat, ha):
+    """
+    The charge_rate entity's step_percent_of_capacity attribute sets the rate step per inverter, for a type that
+    covers more than one brand - the hub is GWMQTT whatever it drives and marks only its GivEnergy inverters (#5324).
+
+    Building an Inverter writes args and publishes entities on the shared fixture, so both are restored whole (#5079).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(ha.dummy_items)
+    try:
+        my_predbat.args["charge_rate"] = "number.charge_rate"
+        # inverter type, charge_rate entity, expected step - an attribute that is absent, blank or not a percentage leaves the row's value
+        for inverter_type, entity, expect in (
+            ("GWMQTT", {"state": 1100, "step_percent_of_capacity": 1}, 1),
+            ("GWMQTT", {"state": 1100, "max": 6000}, 0),
+            ("GWMQTT", 1100, 0),
+            ("GWMQTT", {"state": 1100, "step_percent_of_capacity": 150}, 0),
+            ("GWMQTT", {"state": 1100, "step_percent_of_capacity": "bad"}, 0),
+            ("GE", {"state": 1100, "max": 6000}, 1),
+        ):
+            my_predbat.args["inverter_type"] = [inverter_type]
+            ha.dummy_items["number.charge_rate"] = entity
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_rate_step_percent_of_capacity != expect:
+                print("ERROR: {} type {} charge_rate {} expected rate step {} got {}".format(test_name, inverter_type, entity, expect, inv.inv_rate_step_percent_of_capacity))
+                failed = True
+        if "rate_step_percent_of_capacity" in INVERTER_DEF["GWMQTT"]:
+            print("ERROR: {} the GWMQTT row must not carry a rate step, it covers every brand the hub drives".format(test_name))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        ha.dummy_items.clear()
+        ha.dummy_items.update(saved_items)
+    return failed
+
+
+def test_rate_tolerances(test_name, inv):
+    """
+    A rate read-back gets 5% of the rate ceiling either side, widened below to one step only where the inverter declares one (#5324).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity)
+    try:
+        for step_percent, capacity, rate_max_watts, expect in ((0, 13.41, 1300, (65, None)), (1, 13.41, 1300, (65, 135.1)), (1, 13.41, 4000, (200, 200)), (1, 0, 1300, (65, None))):
+            inv.inv_rate_step_percent_of_capacity = step_percent
+            inv.nominal_capacity = capacity
+            got = inv.rate_tolerances(rate_max_watts / MINUTE_WATT)
+            if abs(got[0] - expect[0]) > 0.01 or (got[1] is None) != (expect[1] is None) or (got[1] is not None and abs(got[1] - expect[1]) > 0.01):
+                print("ERROR: {} step {}% capacity {}kWh rate {}W expected tolerances {} got {}".format(test_name, step_percent, capacity, rate_max_watts, expect, got))
+                failed = True
+        # value, target, fuzzy, fuzzy_below, expect - fuzzy_below only ever widens a read SHORT of target
+        for value, target, fuzzy, fuzzy_below, expect in ((1206, 1300, 65, 135.1, True), (1206, 1300, 65, None, False), (134, 0, 130, 135.1, False), (1365, 1300, 65, 135.1, True), (1366, 1300, 65, 135.1, False)):
+            if within_fuzzy(value, target, fuzzy, fuzzy_below) != expect:
+                print("ERROR: {} within_fuzzy({}, {}, {}, {}) expected {}".format(test_name, value, target, fuzzy, fuzzy_below, expect))
+                failed = True
+    finally:
+        inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity = saved
+    return failed
+
+
+def test_export_cap_rounds_current_down(ha, inv):
+    """A capped write must clear the deadband and round current down instead of up."""
+    ha.dummy_items["number.discharge_rate"] = 255
+    ha.dummy_items["number.timed_discharge_current"] = 5.1
+    percent_arg = inv.base.args.pop("discharge_rate_percent", None)
+    try:
+        applied = inv.adjust_discharge_rate(248, strict_limit=True)
+    finally:
+        if percent_arg is not None:
+            inv.base.args["discharge_rate_percent"] = percent_arg
+    if not applied or ha.get_state("number.discharge_rate") != 248 or ha.get_state("number.timed_discharge_current") != 4.9:
+        print("ERROR: Expected the 248 W discharge cap to be written as 4.9 A")
+        return True
+    return False
+
+
+def test_export_cap_rate_step(test_name, ha, inv, prev_rate, rate, inverter_capacity_wh, rounding, expect_applied, expect_writes, expect_rate, stuck=False, nominal_capacity=15.67):
+    """
+    A strict export cap on an inverter that holds its rate as a whole percent of capacity (#6688).
+
+    The cap is written as the step at or below it, and any read-back up to the cap confirms, so the
+    export is no longer stopped every cycle; a read-back over the cap still fails. The inverter rounds
+    the percent itself, to the nearest (as in the #6688 report) or down (#5324), against its own
+    capacity, which can differ from Predbat's nominal_capacity. stuck models an inverter that ignores the write.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    entity = "number.discharge_rate"
+    saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api)
+    saved_percent = inv.base.args.pop("discharge_rate_percent", None)
+    saved_rate = ha.dummy_items.get(entity)
+    writes = []
+    applied = None
+    held = None
+    call_service = ha.call_service
+
+    def quantising_call_service(service, **kwargs):
+        """Store a rate write as the inverter would hold it."""
+        if service == "number/set_value" and kwargs.get("entity_id") == entity:
+            writes.append(kwargs.get("value"))
+            if stuck:
+                return None
+            percent = float(kwargs["value"]) * 100 / inverter_capacity_wh
+            percent = int(percent + 0.5) if rounding == "nearest" else int(percent)
+            kwargs["value"] = int(percent * inverter_capacity_wh / 100)
+        return call_service(service, **kwargs)
+
+    try:
+        inv.rest_data = None
+        inv.rest_api = None
+        inv.inv_rate_step_percent_of_capacity = 1
+        inv.nominal_capacity = nominal_capacity
+        inv.battery_rate_max_discharge = 3000 / MINUTE_WATT
+        inv.inv_output_charge_control = "power"
+        ha.call_service = quantising_call_service
+        ha.dummy_items[entity] = prev_rate
+        applied = inv.adjust_discharge_rate(rate, strict_limit=True)
+        held = float(ha.get_state(entity))
+    finally:
+        ha.call_service = call_service
+        if saved_percent is not None:
+            inv.base.args["discharge_rate_percent"] = saved_percent
+        inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api = saved
+        if saved_rate is None:
+            ha.dummy_items.pop(entity, None)
+        else:
+            ha.dummy_items[entity] = saved_rate
+
+    if bool(applied) != expect_applied:
+        print("ERROR: {} expected applied {} got {}".format(test_name, expect_applied, applied))
+        failed = True
+    if len(writes) != expect_writes:
+        print("ERROR: {} expected {} write(s) got {}: {}".format(test_name, expect_writes, len(writes), writes))
+        failed = True
+    if held != expect_rate:
+        print("ERROR: {} expected rate {} got {}".format(test_name, expect_rate, held))
+        failed = True
+    return failed
+
+
+def test_limit_export_rate(test_name, inv):
+    """
+    limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    arg_names = ("discharge_rate", "discharge_rate_percent")
+    saved_args = {name: inv.base.args[name] for name in arg_names if name in inv.base.args}
+    attr_names = ("inv_output_charge_control", "battery_rate_min", "battery_rate_max_raw", "inv_rate_step_percent_of_capacity", "nominal_capacity", "battery_voltage", "inv_current_dp")
+    saved_attrs = {name: getattr(inv, name) for name in attr_names}
+
+    def configure(rate_entity=None, percent_entity=None, control="power", rate_min_w=0, step_percent=0, capacity=0, voltage=0):
+        """Bind only the given rate controls and set the inverter's limits for one case."""
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        if rate_entity:
+            inv.base.args["discharge_rate"] = rate_entity
+        if percent_entity:
+            inv.base.args["discharge_rate_percent"] = percent_entity
+        inv.inv_output_charge_control = control
+        inv.battery_rate_min = rate_min_w / MINUTE_WATT
+        inv.battery_rate_max_raw = 6300
+        inv.inv_rate_step_percent_of_capacity = step_percent
+        inv.nominal_capacity = capacity
+        inv.battery_voltage = voltage
+        inv.inv_current_dp = 1
+
+    # (case, configure kwargs, [(cap watts, expected)])
+    cases = (
+        # Nothing to write a rate to: the cap cannot be applied, so the export must stop
+        ("no_rate_control", dict(control="none"), [(3000, 0)]),
+        # Below battery_rate_min
+        ("rate_min", dict(rate_entity="number.discharge_rate", rate_min_w=500), [(499, 0), (500, 500)]),
+        # A watts register with no other limit still needs at least 1 W
+        ("one_watt", dict(rate_entity="number.discharge_rate"), [(0, 0), (1, 1)]),
+        # A percent register cannot hold less than 1% of battery_rate_max_raw (63 W of 6300 W)
+        ("percent_step", dict(percent_entity="number.discharge_rate_percent"), [(62, 0), (63, 63)]),
+        # A rate stored as a whole percent of capacity (GivEnergy): 1% of 13.41 kWh is 134.1 W
+        ("capacity_step", dict(rate_entity="number.discharge_rate", step_percent=1, capacity=13.41), [(134, 0), (135, 135)]),
+        # Current control: one 0.1 A step at 50 V is 5 W
+        ("current_step", dict(rate_entity="number.discharge_rate", control="current", voltage=50.0), [(4, 0), (5, 5)]),
+        # Current control without a battery voltage cannot convert the cap at all
+        ("current_no_voltage", dict(rate_entity="number.discharge_rate", control="current", voltage=0), [(3000, 0)]),
+    )
+    try:
+        for case, kwargs, checks in cases:
+            configure(**kwargs)
+            for watts, expect in checks:
+                got = inv.limit_export_rate(watts)
+                if got != expect:
+                    print("ERROR: {} {} cap {}W expected {}W got {}W".format(test_name, case, watts, expect, got))
+                    failed = True
+    finally:
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        inv.base.args.update(saved_args)
+        for name, value in saved_attrs.items():
+            setattr(inv, name, value)
+    return failed
+
+
 def test_current_reasserted_on_unchanged_rate(test_name, ha, inv, prev_current, rate, discharge=False):
     """
     Test that timed_charge_current / timed_discharge_current is re-asserted on every call to
@@ -839,13 +2255,220 @@ def test_adjust_ge_eco_toggle(test_name, ha, inv, prev_eco_state, force_export, 
     return failed
 
 
+def test_adjust_ge_eco_toggle_warns_once(ha, inv):
+    """
+    An eco toggle that cannot be written is warned about once, not every cycle (#4909).
+
+    A mode select bound in place of the enable_eco_mode switch has no turn_on service, so writing it would
+    retry an invalid call; an inverter_mode that is not configured at all has nothing to write. Both are
+    skipped with a single warning, which is said again only once the problem changes or has been fixed and
+    comes back. An empty entry in a configured inverter_mode is deliberate - GE Cloud leaves one for a
+    3-phase inverter, which has no eco mode, and for one that exports at full power in eco mode (#6005) -
+    so it is skipped without a warning.
+    """
+    failed = False
+    print("Test: eco_toggle_warns_once")
+
+    # refresh_config() below re-derives the inverter's whole state, so all of it is put back afterwards
+    orig_inv_state = dict(inv.__dict__)
+    orig_args = {key: (list(value) if isinstance(value, list) else value) for key, value in inv.base.args.items()}
+    orig_log = inv.base.log
+    orig_record_status = inv.base.record_status
+    orig_dummy_items = dict(ha.dummy_items)
+
+    inv.inv_has_ge_eco_toggle = True
+    inv.inv_has_ge_inverter_mode = False
+    inv.eco_toggle_warned = None
+    inv.rest_data = None
+    inv.rest_api = None
+    log_messages = []
+    status_errors = []
+    sleeps = []
+    inv.base.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+    inv.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+    inv.base.record_status = lambda msg, had_errors=False, **kwargs: status_errors.append(str(msg)) if had_errors else None
+    inv.sleep = lambda seconds: sleeps.append(seconds)
+    # Every switch write is recorded, so a refused binding can be shown never to reach one
+    switch_writes = []
+    real_write_and_poll_switch = inv.write_and_poll_switch
+
+    def recording_write_and_poll_switch(name, entity_id, new_value):
+        """Record the write, then carry it out."""
+        switch_writes.append(entity_id)
+        return real_write_and_poll_switch(name, entity_id, new_value)
+
+    inv.write_and_poll_switch = recording_write_and_poll_switch
+
+    def warnings(text):
+        """How many warnings so far mention text."""
+        return sum(1 for msg in log_messages if msg.startswith("Warn:") and text in msg)
+
+    try:
+        # No switch at all: one warning across several cycles, in both directions
+        # A cycle's refresh_config() runs between the calls, as execute does, and must not reset the warning
+        inv.base.args.pop("inverter_mode", None)
+        for force_export in [False, False, True, False]:
+            inv.adjust_inverter_mode(force_export)
+            inv.refresh_config(quiet=True)
+            inv.inv_has_ge_eco_toggle = True
+            inv.inv_has_ge_inverter_mode = False
+            inv.rest_data = None
+            inv.rest_api = None
+            inv.base.args.pop("inverter_mode", None)
+        if warnings("No entity_id for ECO Toggle") != 1:
+            print("ERROR: expected one missing-switch warning over four cycles, got {}: {}".format(warnings("No entity_id for ECO Toggle"), log_messages))
+            failed = True
+        if any("current mode is" in msg for msg in log_messages):
+            print("ERROR: a missing eco toggle should not log a mode change every cycle: {}".format(log_messages))
+            failed = True
+        if status_errors:
+            print("ERROR: a missing inverter_mode should only be logged, not be a status error: {}".format(status_errors))
+            failed = True
+        # Nothing can be written, so the window-change sleep that waits for the write to settle is skipped too
+        inv.adjust_inverter_mode(True, changed_start_end=True)
+        if sleeps:
+            print("ERROR: adjust_inverter_mode slept {} with no eco toggle to write".format(sleeps))
+            failed = True
+
+        # An empty entry in a configured inverter_mode, as GE Cloud leaves it, in each form it can take: skipped
+        # with no warning, no status error, no sleep and no write
+        for empty in [None, "", [None], ["switch.other_inverter_eco", None]]:
+            warnings_before = sum(1 for msg in log_messages if msg.startswith("Warn:"))
+            errors_before = len(status_errors)
+            del sleeps[:]
+            # Forget the missing-config warning above, so a warning here would be seen rather than deduplicated
+            inv.eco_toggle_warned = None
+            inv.base.args["inverter_mode"] = empty
+            inv.id = 1 if isinstance(empty, list) and len(empty) > 1 else 0
+            for force_export in [True, False]:
+                inv.adjust_inverter_mode(force_export, changed_start_end=True)
+            inv.id = orig_inv_state["id"]
+            if sum(1 for msg in log_messages if msg.startswith("Warn:")) != warnings_before or len(status_errors) != errors_before or sleeps:
+                print("ERROR: an empty inverter_mode entry {} should be skipped quietly: logs {} status {} sleeps {}".format(empty, log_messages[-3:], status_errors[errors_before:], sleeps))
+                failed = True
+            if any("current mode is" in msg for msg in log_messages):
+                print("ERROR: an empty inverter_mode entry {} should not log a mode change: {}".format(empty, log_messages))
+                failed = True
+
+        # A mode select bound in its place: a new problem, so warned once, and never written
+        inv.base.args["inverter_mode"] = "select.givtcp_mode"
+        ha.dummy_items["select.givtcp_mode"] = "Export (Paused)"
+        for force_export in [False, True, False]:
+            inv.adjust_inverter_mode(force_export)
+        if warnings("is not a switch") != 1:
+            print("ERROR: expected one not-a-switch warning over three cycles, got {}: {}".format(warnings("is not a switch"), log_messages))
+            failed = True
+        if ha.get_state("select.givtcp_mode") != "Export (Paused)":
+            print("ERROR: the select should not have been written, now {}".format(ha.get_state("select.givtcp_mode")))
+            failed = True
+        # A wrong entity is a configuration error, so the status keeps showing it every cycle
+        if len(status_errors) != 3:
+            print("ERROR: expected a status error on each of three cycles with a select bound, got {}".format(status_errors))
+            failed = True
+
+        # A fixed value is reported as one, not as an entity of the wrong kind, and is a status error too
+        errors_before = len(status_errors)
+        inv.base.args["inverter_mode"] = "Eco"
+        inv.adjust_inverter_mode(False)
+        if warnings("is the fixed value Eco") != 1 or len(status_errors) != errors_before + 1:
+            print("ERROR: expected a fixed-value warning and status error for inverter_mode Eco: {} {}".format(log_messages, status_errors))
+            failed = True
+
+        # YAML "inverter_mode: off" arrives as False - a fixed value too, not a missing entity
+        errors_before = len(status_errors)
+        inv.base.args["inverter_mode"] = False
+        inv.adjust_inverter_mode(True)
+        if warnings("is the fixed value False") != 1 or len(status_errors) != errors_before + 1:
+            print("ERROR: expected a fixed-value warning and status error for inverter_mode False: {} {}".format(log_messages, status_errors))
+            failed = True
+
+        # An integration's sensor is not a switch either: refused rather than overwritten with set_state
+        errors_before = len(status_errors)
+        inv.base.args["inverter_mode"] = "sensor.givtcp_mode"
+        ha.dummy_items["sensor.givtcp_mode"] = "Eco"
+        inv.adjust_inverter_mode(True)
+        if ha.get_state("sensor.givtcp_mode") != "Eco" or warnings("sensor.givtcp_mode is not a switch") != 1 or len(status_errors) != errors_before + 1:
+            print("ERROR: a sensor bound as the eco toggle should be refused with a status error, not written: state {} logs {}".format(ha.get_state("sensor.givtcp_mode"), log_messages))
+            failed = True
+
+        # None of the refused bindings - missing, select, fixed values, sensor - got as far as a write
+        if switch_writes:
+            print("ERROR: a refused eco toggle binding was written: {}".format(switch_writes))
+            failed = True
+
+        # An input_boolean standing in for the switch is written like one, with no warning or status error
+        warnings_before = sum(1 for msg in log_messages if msg.startswith("Warn:"))
+        errors_before = len(status_errors)
+        inv.base.args["inverter_mode"] = "input_boolean.eco_mode"
+        ha.dummy_items["input_boolean.eco_mode"] = "on"
+        inv.adjust_inverter_mode(True)
+        if ha.get_state("input_boolean.eco_mode") != "off":
+            print("ERROR: an input_boolean eco toggle should have been turned off for export, got {}".format(ha.get_state("input_boolean.eco_mode")))
+            failed = True
+        if sum(1 for msg in log_messages if msg.startswith("Warn:")) != warnings_before or len(status_errors) != errors_before:
+            print("ERROR: a working input_boolean eco toggle should raise no warning or status error: {} {}".format(log_messages[-3:], status_errors[errors_before:]))
+            failed = True
+
+        # A select fixed with a working toggle and then bound again is warned about again
+        inv.base.args["inverter_mode"] = "select.givtcp_mode"
+        inv.adjust_inverter_mode(False)
+        if warnings("select.givtcp_mode is not a switch") != 2:
+            print("ERROR: a select coming back after a working toggle should be warned about again, got {}".format(warnings("select.givtcp_mode is not a switch")))
+            failed = True
+
+        # Missing, then fixed with a real switch, then missing again: the fix resets the warning, so the same
+        # problem coming back is said again
+        inv.base.args.pop("inverter_mode", None)
+        inv.adjust_inverter_mode(False)
+        missing_warnings = warnings("No entity_id for ECO Toggle")
+        inv.base.args["inverter_mode"] = "switch.enable_eco_mode"
+        ha.dummy_items["switch.enable_eco_mode"] = "off"
+        inv.adjust_inverter_mode(False)
+        if ha.get_state("switch.enable_eco_mode") != "on":
+            print("ERROR: the eco switch should have been turned on, got {}".format(ha.get_state("switch.enable_eco_mode")))
+            failed = True
+        # A working switch still waits for a moved export window to settle before writing
+        del sleeps[:]
+        errors_before = len(status_errors)
+        inv.adjust_inverter_mode(True, changed_start_end=True)
+        if len(status_errors) != errors_before:
+            print("ERROR: a working eco switch should raise no status error: {}".format(status_errors[errors_before:]))
+            failed = True
+        if sleeps.count(30) != 1 or ha.get_state("switch.enable_eco_mode") != "off":
+            print("ERROR: a working eco switch should sleep 30s on a window change then write, slept {} state {}".format(sleeps, ha.get_state("switch.enable_eco_mode")))
+            failed = True
+        inv.base.args.pop("inverter_mode", None)
+        inv.adjust_inverter_mode(False)
+        if warnings("No entity_id for ECO Toggle") != missing_warnings + 1:
+            print("ERROR: a missing switch after a working one should be warned about again, got {} then {}".format(missing_warnings, warnings("No entity_id for ECO Toggle")))
+            failed = True
+    except Exception:
+        import traceback
+
+        print("ERROR: the eco toggle test raised:")
+        traceback.print_exc()
+        failed = True
+    finally:
+        inv.__dict__.clear()
+        inv.__dict__.update(orig_inv_state)
+        inv.base.args.clear()
+        inv.base.args.update(orig_args)
+        inv.base.log = orig_log
+        inv.base.record_status = orig_record_status
+        ha.dummy_items.clear()
+        ha.dummy_items.update(orig_dummy_items)
+
+    return failed
+
+
 def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inverter_mode_arg, expect_warning):
     """
     Test GE eco-toggle adjust_inverter_mode when inverter_mode entity is missing.
 
     inverter_mode_arg:
       - "unset": remove inverter_mode from args (expect warning)
-      - None: explicitly set inverter_mode to None (expect no warning)
+      - None: inverter_mode set but empty for this inverter, as GE Cloud leaves a 3-phase unit or one that
+        exports at full power in eco mode (expect no warning)
     """
     failed = False
     print("Test: {} force_export={}".format(test_name, force_export))
@@ -857,6 +2480,7 @@ def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inver
 
     inv.inv_has_ge_eco_toggle = True
     inv.inv_has_ge_inverter_mode = False
+    inv.eco_toggle_warned = None
     inv.rest_data = None
     inv.rest_api = None
     if inverter_mode_arg == "unset":
@@ -877,6 +2501,7 @@ def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inver
 
     inv.inv_has_ge_eco_toggle = orig_has_ge_eco_toggle
     inv.inv_has_ge_inverter_mode = orig_has_ge_inverter_mode
+    inv.eco_toggle_warned = None
     inv.base.log = orig_log
     inv.log = orig_inv_log
     if orig_has_inverter_mode_arg:
@@ -887,6 +2512,136 @@ def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inver
     if warning_found != expect_warning:
         print("ERROR: expected warning {} got {}".format(expect_warning, warning_found))
         failed = True
+
+    return failed
+
+
+def test_adjust_pause_mode_writes_the_window(test_name, ha, inv):
+    """
+    Test adjust_pause_mode's mainline write path: a GivTCP-spelled mode select plus start/end time
+    registers.
+
+    The pause_charge side is asked for, so the mode is written in the GivTCP spelling (PauseCharge,
+    not the GE-cloud "Pause Charge" the cloud branch would use), and because this inverter type keeps
+    time registers the window is written too: the start register to the full-day default 00:00:00 and
+    the end register to 23:59:00. The notify line is only sent with set_inverter_notify on, which is
+    turned on for the test and put back afterwards.
+    """
+    failed = False
+    print("Test: {} ".format(test_name))
+
+    # Save everything the test moves so the run order cannot leak it into a later test
+    orig_has_pause = inv.inv_has_timed_pause
+    orig_args = {}
+    for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+        if name in inv.base.args:
+            orig_args[name] = inv.base.args[name]
+    had_notify = hasattr(inv.base, "set_inverter_notify")
+    orig_notify = getattr(inv.base, "set_inverter_notify", None)
+    entities = ("select.pause_mode", "select.pause_start_time", "select.pause_end_time")
+    orig_states = {entity: ha.dummy_items[entity] for entity in entities if entity in ha.dummy_items}
+
+    try:
+        inv.inv_has_timed_pause = True
+        inv.base.args["pause_mode"] = "select.pause_mode"
+        inv.base.args["pause_start_time"] = "select.pause_start_time"
+        inv.base.args["pause_end_time"] = "select.pause_end_time"
+        ha.dummy_items["select.pause_mode"] = "Disabled"
+        ha.dummy_items["select.pause_start_time"] = "01:00:00"
+        ha.dummy_items["select.pause_end_time"] = "02:00:00"
+        inv.base.set_inverter_notify = True
+
+        inv.adjust_pause_mode(pause_charge=True, pause_discharge=False)
+
+        if ha.get_state("select.pause_mode") != "PauseCharge":
+            print("ERROR: pause_mode should hold the GivTCP spelling PauseCharge, got {}".format(ha.get_state("select.pause_mode")))
+            failed = True
+        if ha.get_state("select.pause_start_time") != "00:00:00":
+            print("ERROR: pause_start_time should be written to the full-day default 00:00:00, got {}".format(ha.get_state("select.pause_start_time")))
+            failed = True
+        if ha.get_state("select.pause_end_time") != "23:59:00":
+            print("ERROR: pause_end_time should be written to the full-day default 23:59:00, got {}".format(ha.get_state("select.pause_end_time")))
+            failed = True
+    finally:
+        inv.inv_has_timed_pause = orig_has_pause
+        for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+            if name in orig_args:
+                inv.base.args[name] = orig_args[name]
+            else:
+                inv.base.args.pop(name, None)
+        if had_notify:
+            inv.base.set_inverter_notify = orig_notify
+        else:
+            del inv.base.set_inverter_notify
+        for entity, state in orig_states.items():
+            ha.dummy_items[entity] = state
+        for entity in ("select.pause_start_time", "select.pause_end_time"):
+            if entity not in orig_states:
+                ha.dummy_items.pop(entity, None)
+
+    return failed
+
+
+def test_adjust_pause_mode_gives_up_without_entities(test_name, ha, inv):
+    """
+    Test adjust_pause_mode's graceful give-up: every configured pause entity reads back None.
+
+    The function's own comment says not all inverters have these options, so it must degrade to a
+    named warning rather than raise or write to entities that are not there. All three states missing
+    is the worst case: the mode read empties entity_mode, the start and end reads each log their Note
+    and empty themselves, and the mode check then gives up - writing nothing at all.
+    """
+    failed = False
+    print("Test: {} ".format(test_name))
+
+    # Save everything the test moves so the run order cannot leak it into a later test
+    orig_has_pause = inv.inv_has_timed_pause
+    orig_args = {}
+    for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+        if name in inv.base.args:
+            orig_args[name] = inv.base.args[name]
+    orig_log = inv.base.log
+    orig_inv_log = inv.log
+    orig_mode_state = ha.dummy_items.get("select.pause_mode")
+    had_mode_state = "select.pause_mode" in ha.dummy_items
+    log_messages = []
+
+    try:
+        inv.inv_has_timed_pause = True
+        inv.base.args["pause_mode"] = "select.pause_mode_gone"
+        inv.base.args["pause_start_time"] = "select.pause_start_gone"
+        inv.base.args["pause_end_time"] = "select.pause_end_gone"
+        inv.base.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+        inv.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+
+        inv.adjust_pause_mode(pause_charge=True, pause_discharge=True)
+
+        gone = ("select.pause_mode_gone", "select.pause_start_gone", "select.pause_end_gone")
+        for entity in gone:
+            if entity in ha.dummy_items:
+                print("ERROR: a give-up wrote to the missing entity {}".format(entity))
+                failed = True
+        if had_mode_state and ha.get_state("select.pause_mode") != orig_mode_state:
+            print("ERROR: the give-up changed the pause_mode state")
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_mode entity configured correctly" in msg) != 1:
+            print("ERROR: the give-up should warn exactly once, got {}".format(log_messages))
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_start_time entity" in msg) != 1:
+            print("ERROR: the missing start entity should be noted once, got {}".format(log_messages))
+            failed = True
+        if sum(1 for msg in log_messages if "does not have pause_end_time entity" in msg) != 1:
+            print("ERROR: the missing end entity should be noted once, got {}".format(log_messages))
+            failed = True
+    finally:
+        inv.inv_has_timed_pause = orig_has_pause
+        for name in ("pause_mode", "pause_start_time", "pause_end_time"):
+            if name in orig_args:
+                inv.base.args[name] = orig_args[name]
+            else:
+                inv.base.args.pop(name, None)
+        inv.base.log = orig_log
+        inv.log = orig_inv_log
 
     return failed
 
@@ -940,6 +2695,96 @@ def test_fox_no_predbat_inverter_mode_control(test_name, my_predbat):
             my_predbat.args["inverter_mode"] = saved_mode
         else:
             my_predbat.args.pop("inverter_mode", None)
+
+    return failed
+
+
+def test_reading_interval_from_poll_setting(test_name, my_predbat):
+    """
+    Test refresh_config() takes a GE Cloud inverter's reading interval from the running GE Cloud component (#6471)
+
+    The control-failure monitor waits max(5 minutes, interval + 1 minute) for these inverters. The interval used to be
+    parsed from ge_cloud_status_poll_minutes a second time, by rules that disagreed with the component's (5.5 became 5
+    while GE Cloud polled every 15), so the monitor could judge a command on readings taken before it and report false
+    control failures. Each case gives the component the interval its own parser picks for the setting, and the
+    inverter must report that same interval whatever args say.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    class FakeGECloud:
+        """Just the poll interval of a running GECloudDirect"""
+
+        def __init__(self, minutes):
+            self.status_poll_seconds = status_poll_seconds_from(minutes, lambda message: None)
+
+    class FakeComponents:
+        """A component registry holding at most a gecloud component"""
+
+        def __init__(self, gecloud):
+            self.gecloud = gecloud
+
+        def get_component(self, name):
+            """The named component, or None when it is not running"""
+            return self.gecloud if name == "gecloud" else None
+
+    snapshot = _snapshot_fixture(my_predbat)
+    saved_components = my_predbat.components
+    # (inverter type, poll setting the component started with, setting now in args, expected interval in seconds)
+    cases = [
+        ("GEC", None, None, 5 * 60),
+        ("GEC", 30, 30, 30 * 60),
+        ("GEC", "30", "30", 30 * 60),
+        ("GEE", 5, 5, 5 * 60),
+        # Values the component rounds up to an allowed interval: the inverter must not read them its own way
+        ("GEC", 20, 20, 30 * 60),
+        ("GEC", 5.5, 5.5, 10 * 60),
+        # Changed in args after the component started: the component still polls at its old interval
+        ("GEC", 30, 5, 30 * 60),
+        ("GE", 30, 30, None),
+    ]
+    try:
+        for inverter_type, started_with, poll, expected in cases:
+            my_predbat.components = FakeComponents(FakeGECloud(started_with))
+            my_predbat.args["inverter_type"] = [inverter_type]
+            if poll is None:
+                my_predbat.args.pop("ge_cloud_status_poll_minutes", None)
+            else:
+                my_predbat.args["ge_cloud_status_poll_minutes"] = poll
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_reading_interval_s != expected:
+                print("ERROR: {} started with {!r}, args {!r}: inv_reading_interval_s should be {}, got {}".format(inverter_type, started_with, poll, expected, inv.inv_reading_interval_s))
+                failed = True
+
+        # GE Cloud not running yet: the default interval
+        my_predbat.components = FakeComponents(None)
+        my_predbat.args["inverter_type"] = ["GEC"]
+        my_predbat.args["ge_cloud_status_poll_minutes"] = 30
+        inv = Inverter(my_predbat, 0, quiet=True)
+        if inv.inv_reading_interval_s != 5 * 60:
+            print("ERROR: GE Cloud not running: inv_reading_interval_s should be the 5-minute default, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+
+        # A persisted inverter follows the component once it is running, and drops the interval when its type changes
+        my_predbat.components = FakeComponents(FakeGECloud(30))
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: refresh_config should follow the running component's interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        # A restart leaves no component for a few seconds: the interval last seen is kept, not the default
+        my_predbat.components = FakeComponents(None)
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: a component restart should keep the last interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        my_predbat.args["inverter_type"] = ["GE"]
+        inv.refresh_config()
+        if inv.inv_reading_interval_s is not None:
+            print("ERROR: a GEC inverter changed to GE should drop its reading interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+    finally:
+        my_predbat.components = saved_components
+        _restore_fixture(my_predbat, snapshot)
 
     return failed
 
@@ -1037,7 +2882,7 @@ def test_rest_enable_charge_target(test_name, ha, inv, dummy_rest, enable, expec
     else:
         dummy_rest.rest_data = {"Control": {"Enable_Charge_Target": "enable" if enable else "disable"}}
 
-    _rest_client(inv, dummy_rest).enable_charge_target(enable)
+    run_async(_rest_client(inv, dummy_rest).enable_charge_target(enable))
 
     rest_commands = dummy_rest.get_commands()
     if json.dumps(expect_commands) != json.dumps(rest_commands):
@@ -1444,6 +3289,97 @@ def test_call_adjust_charge_immediate(test_name, my_predbat, ha, inv, dummy_item
     return failed
 
 
+def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
+    """
+    An overshot software charge target should hold, preserving native targets and stop fallbacks.
+    At a 100% target a rounded 100% SoC (99.5% reads 100) keeps charging rather than freezing (#6501).
+    """
+    failed = False
+    original_args = dict(my_predbat.args)
+    original_soc = inv.soc_percent
+    original_native_target = inv.inv_has_target_soc
+    original_solis_control = inv.inv_has_solis_energy_control
+    original_rate = dummy_items["number.charge_rate"]
+    # name, native target SoC, soc_percent, target, explicit freeze, freeze service configured, expected service
+    cases = [
+        ("software_overshoot", False, 22, 20, False, True, "charge_freeze"),
+        ("software_overshoot_without_freeze", False, 22, 20, False, False, "charge_stop"),
+        ("native_overshoot", True, 22, 20, False, True, "charge_start"),
+        ("native_overshoot_without_freeze", True, 22, 20, False, False, "charge_start"),
+        ("software_at_target", False, 22, 22, False, True, "charge_freeze"),
+        ("software_at_target_without_freeze", False, 22, 22, False, False, "charge_start"),
+        ("software_below_target", False, 22, 25, False, True, "charge_start"),
+        ("explicit_freeze", False, 22, 20, True, True, "charge_freeze"),
+        ("explicit_freeze_without_service", False, 22, 20, True, False, "charge_stop"),
+        ("charge_ended", False, 22, 0, False, True, "charge_stop"),
+        ("native_100_at_100", True, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100", False, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100_without_freeze", False, 100, 100, False, False, "charge_start"),
+        ("explicit_freeze_at_100", False, 100, 100, True, True, "charge_freeze"),
+        ("native_99_at_99", True, 99, 99, False, True, "charge_freeze"),
+    ]
+    try:
+        my_predbat.args.update({"charge_start_service": "charge_start", "charge_stop_service": "charge_stop", "discharge_stop_service": "discharge_stop", "charge_rate": "number.charge_rate", "device_id": "DID0"})
+        my_predbat.args.pop("charge_rate_percent", None)
+        dummy_items["number.charge_rate"] = 1101
+        inv.inv_has_solis_energy_control = False
+        ha.service_store_enable = True
+        for name, native_target, soc_percent, target, freeze, has_freeze, expected_service in cases:
+            print("**** Running Test: charge_target_{} ****".format(name))
+            inv.soc_percent = soc_percent
+            inv.inv_has_target_soc = native_target
+            my_predbat.args["charge_freeze_service"] = "charge_freeze" if has_freeze else None
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            ha.service_store = []
+            inv.adjust_charge_immediate(target, freeze=freeze)
+            expected = []
+            if target > 0:
+                expected.append(["discharge_stop", {"device_id": "DID0"}])
+            data = {"device_id": "DID0"}
+            if expected_service != "charge_stop":
+                data.update({"target_soc": target, "power": 1101})
+            expected.append([expected_service, data])
+            result = ha.get_service_store()
+            if result != expected:
+                print("ERROR: charge target {} expected {} got {}".format(name, expected, result))
+                failed = True
+            # Repeating the same hold must not issue another mode or power command.
+            ha.service_store = []
+            inv.adjust_charge_immediate(target, freeze=freeze)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target {} repeated commands {}".format(name, result))
+                failed = True
+
+        # #6501: SoC crossing 99.5% (rounded 99 -> 100) at a 100% target must not switch the charge to a freeze
+        my_predbat.args["charge_freeze_service"] = "charge_freeze"
+        for native_target in [True, False]:
+            print("**** Running Test: charge_target_100_rounding_crossing native={} ****".format(native_target))
+            inv.inv_has_target_soc = native_target
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            inv.soc_percent = 99
+            inv.adjust_charge_immediate(100)
+            ha.service_store = []
+            inv.soc_percent = 100
+            inv.adjust_charge_immediate(100)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target 100 crossing native={} sent {}".format(native_target, result))
+                failed = True
+    finally:
+        my_predbat.args = original_args
+        inv.soc_percent = original_soc
+        inv.inv_has_target_soc = original_native_target
+        inv.inv_has_solis_energy_control = original_solis_control
+        dummy_items["number.charge_rate"] = original_rate
+        ha.service_store_enable = False
+        my_predbat.last_service_hash.pop("charge", None)
+        my_predbat.last_service_hash.pop("discharge", None)
+    return failed
+
+
 def test_call_adjust_export_immediate(test_name, my_predbat, ha, inv, dummy_items, soc, repeat=False, freeze=False, clear=False, charge_stop=False, discharge_start_time="00:00:00", discharge_end_time="23:55:00", no_freeze=False):
     """
     Tests;
@@ -1737,6 +3673,47 @@ def test_charge_window_none_illegal_time(test_name, my_predbat, dummy_items):
     if inv.track_charge_end != "00:00:00":
         print(f"ERROR: {test_name} - track_charge_end should be '00:00:00', got {inv.track_charge_end}")
         failed = True
+
+    return failed
+
+
+def test_battery_power_validity(test_name, my_predbat, dummy_items):
+    """
+    update_status() records whether battery_power was actually read: a number (or numeric string)
+    is valid, an unavailable sensor or an unconfigured one is not - and both still read as 0W, as
+    before, so nothing else that uses battery_power changes.
+    """
+    failed = False
+    print(f"**** Running Test: {test_name} ****")
+
+    saved_state = dummy_items.get("sensor.battery_power")
+    saved_arg = my_predbat.args.get("battery_power")
+    try:
+        inv = Inverter(my_predbat, 0)
+        inv.sleep = dummy_sleep
+        if inv.battery_power_valid is not False or inv.requested_charge_w is not None or inv.requested_discharge_w is not None:
+            print(f"ERROR: {test_name} - a new inverter should start with no valid power and no requested rates")
+            failed = True
+
+        for state, expect_power, expect_valid in ((1500.0, 1500.0, True), ("-750", -750.0, True), ("unavailable", 0.0, False), ("unknown", 0.0, False), (None, 0.0, False)):
+            dummy_items["sensor.battery_power"] = state
+            inv.update_status(my_predbat.minutes_now, quiet=True)
+            if inv.battery_power != expect_power or inv.battery_power_valid is not expect_valid:
+                print(f"ERROR: {test_name} - state {state!r}: battery_power {inv.battery_power} valid {inv.battery_power_valid}, expected {expect_power} {expect_valid}")
+                failed = True
+
+        dummy_items["sensor.battery_power"] = 1500.0
+        my_predbat.args.pop("battery_power", None)
+        inv.update_status(my_predbat.minutes_now, quiet=True)
+        if inv.battery_power != 0.0 or inv.battery_power_valid is not False:
+            print(f"ERROR: {test_name} - unconfigured battery_power: {inv.battery_power} valid {inv.battery_power_valid}, expected 0.0 False")
+            failed = True
+    finally:
+        dummy_items["sensor.battery_power"] = saved_state
+        if saved_arg is None:
+            my_predbat.args.pop("battery_power", None)
+        else:
+            my_predbat.args["battery_power"] = saved_arg
 
     return failed
 
@@ -2110,15 +4087,12 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
     """
     Issue #4990: a Solis Cloud comms failure must not be reported as a GivEnergy credential problem.
 
-    inverter_type defaults to GE when apps.yaml does not set it, and on a Solis install it is
-    automatic_config() that sets it - which only runs once discovery has succeeded. So a SolisCloud
-    outage at startup leaves the type at the GE default, and the window-read warnings then tell a
-    Solis owner to "check the GivEnergy credentials", naming hardware they do not own and a
-    credential they cannot have got wrong.
-
-    With the type merely assumed the message must instead say so and list the inverter components
-    that ARE configured, with whether each is in error. An explicitly configured GE keeps the
-    original credentials wording: there the type is the user's own statement about their hardware.
+    On a Solis install it is automatic_config() that sets inverter_type - which only runs once
+    discovery has succeeded. When the type used to default to GE, a SolisCloud outage at startup left
+    the window-read warnings telling a Solis owner to "check the GivEnergy credentials". There is no
+    default now: with the type unset the inverter is not built at all, and the error names the
+    component it is waiting for rather than GivEnergy. An explicitly configured GE keeps the
+    credentials wording: there the type is the user's own statement about their hardware.
     """
     from components import Components
     from tests.test_infra import FakeComponentTask, FakeInverterComponent
@@ -2184,21 +4158,25 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
 
     try:
         # Case 1: inverter_type absent, Solis component registered and erroring - the reported case.
-        statuses = run_update("solis", FakeInverterComponent(errors=3, api_started=False, updated_recently=False))
-        charge_status, export_status = (statuses + ["", ""])[:2]
-        for status in (charge_status, export_status):
-            if "GivEnergy credentials" in status:
-                print(f"ERROR: {test_name} - an assumed inverter type must not send a Solis owner to check GivEnergy credentials, got: {status}")
+        # The inverter is not built; the error waits for the Solis component rather than naming GivEnergy.
+        my_predbat.components = Components(my_predbat)
+        my_predbat.components.components["solis"] = FakeInverterComponent(errors=3, api_started=False, updated_recently=False)
+        my_predbat.components.component_tasks["solis"] = FakeComponentTask()
+        original_record_status = my_predbat.record_status
+        my_predbat.record_status = lambda message, **kwargs: None
+        try:
+            Inverter(my_predbat, 0)
+            print(f"ERROR: {test_name} - an inverter with no inverter_type should not be built")
+            failed = True
+        except ValueError as e:
+            if "GivEnergy" in str(e):
+                print(f"ERROR: {test_name} - an unset inverter type must not send a Solis owner to GivEnergy, got: {e}")
                 failed = True
-            if "no inverter_type is set" not in status:
-                print(f"ERROR: {test_name} - status should say inverter_type was never set, got: {status}")
+            if "waiting for Solis Cloud API to configure this inverter - or set inverter_type in apps.yaml to match your inverter" not in str(e):
+                print(f"ERROR: {test_name} - the error should name the component it waits for and say how to set the type, got: {e}")
                 failed = True
-            if "Solis Cloud API" not in status:
-                print(f"ERROR: {test_name} - status should list the configured inverter component, got: {status}")
-                failed = True
-            if "in error, 3 errors so far" not in status:
-                print(f"ERROR: {test_name} - status should say whether the listed component is in error, got: {status}")
-                failed = True
+        finally:
+            my_predbat.record_status = original_record_status
 
         # Case 2: inverter_type explicitly configured - the credentials wording is still right.
         my_predbat.args["inverter_type"] = ["GE"]
@@ -2207,9 +4185,6 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
         for status in (charge_status, export_status):
             if "check the GivEnergy credentials" not in status:
                 print(f"ERROR: {test_name} - a configured GE type should still name its credentials, got: {status}")
-                failed = True
-            if "no inverter_type is set" in status:
-                print(f"ERROR: {test_name} - inverter_type was set, so the status must not claim otherwise, got: {status}")
                 failed = True
 
         if update_errors:
@@ -2575,7 +4550,7 @@ def test_discharge_target_read_back(test_name, ha, inv, dummy_rest):
         dummy_rest.get_commands()
         del errors[:]
 
-        if not _rest_client(inv, dummy_rest).set_discharge_target(20):
+        if not run_async(_rest_client(inv, dummy_rest).set_discharge_target(20)):
             print("ERROR: {}: string read back of the export target should count as success".format(test_name))
             failed = True
         if target_errors():
@@ -2686,7 +4661,7 @@ def test_discharge_target_settle_delay(test_name, ha, inv, dummy_rest):
         dummy_rest.queue_rest_data(settled)
         dummy_rest.get_commands()
 
-        if not _rest_client(inv, dummy_rest).set_discharge_target(20):
+        if not run_async(_rest_client(inv, dummy_rest).set_discharge_target(20)):
             print("ERROR: {}: write should be recognised as successful once the stale cache catches up".format(test_name))
             failed = True
 
@@ -2745,7 +4720,7 @@ def test_discharge_target_control_signal(test_name, ha, inv, dummy_rest):
         dummy_rest.queue_rest_data(settled_control)
         dummy_rest.get_commands()
 
-        if not _rest_client(inv, dummy_rest).set_discharge_target(20):
+        if not run_async(_rest_client(inv, dummy_rest).set_discharge_target(20)):
             print("ERROR: {}: write should be recognised as successful from Control.Discharge_Target_SOC_1 alone".format(test_name))
             failed = True
 
@@ -2874,6 +4849,162 @@ def test_force_export_unchanged_times_HM_format(test_name, ha, inv):
     return failed
 
 
+def test_button_press_counts_as_register_write(test_name, ha, inv):
+    """
+    Regression test for issue #4712: a commit button press is a real (on Solis, non-volatile) write
+    and must be counted, so repeated presses are visible to users rather than silently hidden from
+    the register-write counter.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    unset = object()
+    saved_button = inv.base.args.get("schedule_write_button", unset)
+    saved_item = ha.dummy_items.get("switch.inverter_button", unset)
+    try:
+        inv.base.args["schedule_write_button"] = "switch.inverter_button"
+        ha.dummy_items["switch.inverter_button"] = "off"
+
+        before_writes = inv.count_register_writes
+        if not inv.press_and_poll_button(side="charge"):
+            print(f"ERROR: {test_name}: button press should have succeeded")
+            failed = True
+
+        if inv.count_register_writes != before_writes + 1:
+            print(f"ERROR: {test_name}: a button press must count as one register write, was {before_writes} now {inv.count_register_writes}")
+            failed = True
+    finally:
+        if saved_button is unset:
+            inv.base.args.pop("schedule_write_button", None)
+        else:
+            inv.base.args["schedule_write_button"] = saved_button
+        if saved_item is unset:
+            ha.dummy_items.pop("switch.inverter_button", None)
+        else:
+            ha.dummy_items["switch.inverter_button"] = saved_item
+        inv.count_register_writes = before_writes
+
+    return failed
+
+
+def test_button_press_and_poll_counts_as_register_write(test_name, ha, inv):
+    """
+    Regression test for issue #4712, second success path: unlike schedule_write_button (a toggle
+    switch, covered above), charge_discharge_update_button goes through
+    _press_single_button_and_poll - a button entity whose success is read back by polling its
+    last_updated timestamp. That path increments count_register_writes separately, so it needs its
+    own coverage rather than relying on the toggle-button test to exercise it.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    unset = object()
+    saved_button = inv.base.args.get("charge_discharge_update_button", unset)
+    saved_schedule_button = inv.base.args.get("schedule_write_button", unset)
+    saved_item = ha.dummy_items.get("button.charge_discharge_update", unset)
+    saved_sleep = inv.sleep
+    try:
+        inv.base.args["charge_discharge_update_button"] = "button.charge_discharge_update"
+        inv.base.args.pop("schedule_write_button", None)
+        inv.sleep = lambda seconds: None
+
+        local_tz = pytz.timezone(inv.base.get_arg("timezone", "Europe/London"))
+        ha.dummy_items["button.charge_discharge_update"] = datetime.now(local_tz).strftime(TIME_FORMAT_SECONDS)
+
+        before_writes = inv.count_register_writes
+        if not inv.press_and_poll_button(side="charge"):
+            print(f"ERROR: {test_name}: button press should have succeeded")
+            failed = True
+
+        if inv.count_register_writes != before_writes + 1:
+            print(f"ERROR: {test_name}: a button press must count as one register write, was {before_writes} now {inv.count_register_writes}")
+            failed = True
+    finally:
+        inv.sleep = saved_sleep
+        if saved_button is unset:
+            inv.base.args.pop("charge_discharge_update_button", None)
+        else:
+            inv.base.args["charge_discharge_update_button"] = saved_button
+        if saved_schedule_button is unset:
+            inv.base.args.pop("schedule_write_button", None)
+        else:
+            inv.base.args["schedule_write_button"] = saved_schedule_button
+        if saved_item is unset:
+            ha.dummy_items.pop("button.charge_discharge_update", None)
+        else:
+            ha.dummy_items["button.charge_discharge_update"] = saved_item
+        inv.count_register_writes = before_writes
+
+    return failed
+
+
+def test_button_press_and_poll_clock_skew(test_name, ha, inv):
+    """
+    Regression test for issue #5694: _press_single_button_and_poll compared the press time with
+    timedelta.seconds, which is never negative, so a last_updated a few seconds ahead of Predbat's
+    clock read as ~86395s stale (pressed 10 times, then reported failed) and one a whole number of
+    days plus a few seconds old read as fresh.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    entity_id = "button.charge_discharge_update"
+    unset = object()
+    saved_item = ha.dummy_items.get(entity_id, unset)
+    saved_sleep = inv.sleep
+    saved_call_service = inv.base.call_service_wrapper
+    had_record_status = "record_status" in inv.base.__dict__
+    saved_record_status = inv.base.record_status
+    presses = []
+    before_writes = inv.count_register_writes
+    try:
+        inv.sleep = lambda seconds: None
+        inv.base.record_status = lambda *args, **kwargs: None
+
+        def counting_call_service(service, **kwargs):
+            """Count button presses, then pass through to the mock HA."""
+            if service == "button/press":
+                presses.append(kwargs.get("entity_id"))
+            return saved_call_service(service, **kwargs)
+
+        inv.base.call_service_wrapper = counting_call_service
+        local_tz = pytz.timezone(inv.base.get_arg("timezone", "Europe/London"))
+
+        for label, offset, expect_ok in [
+            ("5s ahead of the clock", timedelta(seconds=5), True),
+            ("3 days and 5s old", -timedelta(days=3, seconds=5), False),
+        ]:
+            presses.clear()
+            inv.count_register_writes = before_writes
+            ha.dummy_items[entity_id] = (datetime.now(local_tz) + offset).strftime(TIME_FORMAT_SECONDS)
+            result = inv._press_single_button_and_poll(entity_id)
+            if result != expect_ok:
+                print(f"ERROR: {test_name}: press with last_updated {label} should return {expect_ok}, got {result}")
+                failed = True
+            expected_presses = 1 if expect_ok else INVERTER_MAX_RETRY
+            if len(presses) != expected_presses:
+                print(f"ERROR: {test_name}: press with last_updated {label} should press {expected_presses} time(s), pressed {len(presses)}")
+                failed = True
+            expected_writes = before_writes + (1 if expect_ok else 0)
+            if inv.count_register_writes != expected_writes:
+                print(f"ERROR: {test_name}: press with last_updated {label} should leave count_register_writes {expected_writes}, got {inv.count_register_writes}")
+                failed = True
+    finally:
+        inv.sleep = saved_sleep
+        inv.base.call_service_wrapper = saved_call_service
+        if had_record_status:
+            inv.base.record_status = saved_record_status
+        else:
+            del inv.base.record_status
+        if saved_item is unset:
+            ha.dummy_items.pop(entity_id, None)
+        else:
+            ha.dummy_items[entity_id] = saved_item
+        inv.count_register_writes = before_writes
+
+    return failed
+
+
 def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     """
     Regression test for issue #4709: a stable export window must commit to the inverter once, not on
@@ -2915,7 +5046,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     te = datetime.strptime(export_end, "%H:%M:%S")
 
     # Nothing committed yet, as after a Predbat restart - this cycle must commit the schedule (#4000)
-    inv.last_export_schedule_committed = None
+    inv.last_committed.pop("export_window", None)
     ha.dummy_items["switch.inverter_button"] = "off"
     inv.adjust_force_export(True, ts, te)
 
@@ -2950,12 +5081,12 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     # than the schedule being treated as applied until it happens to change again on its own.
     saved_press = inv.press_and_poll_button
     try:
-        inv.last_export_schedule_committed = None
-        inv.press_and_poll_button = lambda side="both": False
+        inv.last_committed.pop("export_window", None)
+        inv.press_and_poll_button = lambda side="both", scope=None, commit_key=None, moved=False: False
         inv.adjust_force_export(True, ts, te)
 
         attempts = []
-        inv.press_and_poll_button = lambda side="both", _a=attempts: (_a.append(side), True)[1]
+        inv.press_and_poll_button = lambda side="both", scope=None, commit_key=None, moved=False, _a=attempts: (_a.append(side), True)[1]
         inv.adjust_force_export(True, ts, te)
 
         if not attempts:
@@ -2967,7 +5098,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     # The same retry rule applies when the combined schedule_write_button service itself is rejected.
     saved_call_service_wrapper = inv.base.call_service_wrapper
     try:
-        inv.last_export_schedule_committed = None
+        inv.last_committed.pop("export_window", None)
         ha.dummy_items["switch.inverter_button"] = "off"
 
         def fail_schedule_write_button(service, **kwargs):
@@ -2977,7 +5108,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
 
         inv.base.call_service_wrapper = fail_schedule_write_button
         inv.adjust_force_export(True, ts, te)
-        if inv.last_export_schedule_committed is not None:
+        if "export_window" in inv.last_committed:
             print(f"ERROR: {test_name}: a rejected schedule_write_button call must not be recorded as committed")
             failed = True
     finally:
@@ -2994,7 +5125,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     saved_write_and_poll_option = inv.write_and_poll_option
     changed_end = datetime.strptime("09:32:00", "%H:%M:%S")
     try:
-        inv.last_export_schedule_committed = None
+        inv.last_committed.pop("export_window", None)
         ha.dummy_items["switch.inverter_button"] = "off"
 
         def fail_discharge_end_hour(name, entity_id, new_value, ignore_fail=False):
@@ -3004,7 +5135,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
 
         inv.write_and_poll_option = fail_discharge_end_hour
         inv.adjust_force_export(True, ts, changed_end)
-        if inv.last_export_schedule_committed is not None:
+        if "export_window" in inv.last_committed:
             print(f"ERROR: {test_name}: a failed schedule-register write must not be recorded as committed")
             failed = True
     finally:
@@ -3016,7 +5147,7 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
         print(f"ERROR: {test_name}: the same stable window should retry after a failed schedule-register write")
         failed = True
 
-    inv.last_export_schedule_committed = None
+    inv.last_committed.pop("export_window", None)
     return failed
 
 
@@ -3043,13 +5174,14 @@ def test_force_export_enable_only_flip_skips_settle_sleep(test_name, ha, inv):
     saved_rest_data = inv.rest_data
     saved_inv_charge_time_format = inv.inv_charge_time_format
     saved_inv_time_button_press = inv.inv_time_button_press
-    saved_last_export_schedule_committed = inv.last_export_schedule_committed
+    saved_last_committed = dict(inv.last_committed)
+    saved_commit_pending = dict(inv.commit_pending)
     saved_sleep = inv.sleep
 
     inv.rest_data = None
     inv.inv_charge_time_format = "HH:MM:SS"
     inv.inv_time_button_press = True
-    inv.last_export_schedule_committed = None
+    inv.last_committed.pop("export_window", None)
 
     export_time = "18:00:00"
     export_end = "19:00:00"
@@ -3102,7 +5234,8 @@ def test_force_export_enable_only_flip_skips_settle_sleep(test_name, ha, inv):
         inv.rest_data = saved_rest_data
         inv.inv_charge_time_format = saved_inv_charge_time_format
         inv.inv_time_button_press = saved_inv_time_button_press
-        inv.last_export_schedule_committed = saved_last_export_schedule_committed
+        inv.last_committed = saved_last_committed
+        inv.commit_pending = saved_commit_pending
         for key, value in saved_args.items():
             if value is unset:
                 inv.base.args.pop(key, None)
@@ -3177,7 +5310,7 @@ def test_force_export_off_does_not_press_every_cycle(test_name, ha, my_predbat):
 
             presses = []
             # Must report success, as a real press does - a falsy return means "not committed, retry"
-            inv.press_and_poll_button = lambda side="both", _p=presses: (_p.append(side), True)[1]
+            inv.press_and_poll_button = lambda side="both", scope=None, commit_key=None, moved=False, _p=presses: (_p.append(side), True)[1]
 
             # Several cycles with nothing to export - the first may commit, the rest must be silent
             for _ in range(4):
@@ -3199,7 +5332,7 @@ def test_force_export_off_does_not_press_every_cycle(test_name, ha, my_predbat):
             if inverter_type == "GS":
                 # Once the idle disable window has been committed, drifting away from midnight while
                 # export is still off must trigger one more commit to restore it.
-                inv.last_export_schedule_committed = ("00:00:00", "00:00:00", False)
+                inv.last_committed["export_window"] = ("00:00:00", "00:00:00", False)
                 ha.dummy_items["select.discharge_start_time"] = "03:33:00"
                 ha.dummy_items["select.discharge_end_time"] = "04:44:00"
                 ha.dummy_items["switch.scheduled_discharge_enable"] = "off"
@@ -3236,6 +5369,10 @@ def test_time_entity_hour_write(test_name, ha, inv, dummy_rest, direction, new_s
 
     inv.rest_data = None
     inv.inv_charge_time_format = "H M"
+    # These assert a press, so start from nothing committed rather than whatever window an earlier
+    # test on this shared inverter left recorded - that would make the result depend on test order.
+    inv.last_committed.clear()
+    inv.commit_pending.clear()
 
     new_start_ts = datetime.strptime(new_start, "%H:%M:%S")
     new_end_ts = datetime.strptime(new_end, "%H:%M:%S")
@@ -3322,6 +5459,10 @@ def test_input_datetime_charge_window(test_name, ha, inv, dummy_rest, direction,
 
     inv.rest_data = None
     inv.inv_charge_time_format = "H M"
+    # These assert a press, so start from nothing committed rather than whatever window an earlier
+    # test on this shared inverter left recorded - that would make the result depend on test order.
+    inv.last_committed.clear()
+    inv.commit_pending.clear()
 
     new_start_ts = datetime.strptime(new_start, "%H:%M:%S")
     new_end_ts = datetime.strptime(new_end, "%H:%M:%S")
@@ -3425,51 +5566,142 @@ def test_battery_scaling_invalid_value_clamped(test_name, my_predbat):
             print("ERROR: battery_scaling should retain last known-good value 0.72 when source reads {}, got {}".format(bad_scaling, inv.battery_scaling))
             failed = True
 
+    # A source that keeps reading invalid warns once, then logs at Info, until a valid read (#5368)
+    log_messages = []
+    orig_log = my_predbat.log
+    try:
+        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+        my_predbat.args["battery_scaling"] = [0.0]
+        inv = Inverter(my_predbat, 0)  # __init__ runs the first refresh_config
+        inv.refresh_config(quiet=True)
+        inv.refresh_config(quiet=True)
+        my_predbat.args["battery_scaling"] = [0.8]
+        inv.refresh_config(quiet=True)
+        my_predbat.args["battery_scaling"] = [0.0]
+        inv.refresh_config(quiet=True)
+    finally:
+        my_predbat.log = orig_log
+    levels = [message.split(":")[0] for message in log_messages if "not a valid scaling factor" in message]
+    if levels != ["Warn", "Info", "Info", "Warn"]:
+        print("ERROR: invalid battery_scaling should warn once, then Info, and warn again after a valid read; got levels {}".format(levels))
+        failed = True
+
     del my_predbat.args["battery_scaling"]
     del my_predbat.args["battery_scaling_last_known"]
     return failed
 
 
-def test_inverter_type_default_warning(test_name, my_predbat):
+def test_inverter_type_required(test_name, my_predbat):
     """
-    Verify Inverter.__init__ warns when inverter_type is not set in apps.yaml and Predbat is
-    silently assuming GivEnergy (GE) - issue #4822, where a fully custom entity-based setup with
-    no inverter_type configured had its scheduled_discharge_enable entity silently overridden by
-    the GE fallback, with nothing in the log distinguishing an assumed GE from a configured one.
+    Verify Inverter refuses to build when inverter_type is not set for its slot, rather than
+    silently assuming GivEnergy (GE).
+
+    The GE default once overrode a fully custom setup's scheduled_discharge_enable entity (#4822)
+    and sent a Solis owner to check GivEnergy credentials (#4990). An unset type is now an error:
+    a "waiting" one while an inverter component is active and may yet configure the slot, and a
+    "must be set" one otherwise. A list shorter than num_inverters leaves the later slot unset too.
     """
     failed = False
     print("**** Running Test: {} ****".format(test_name))
 
-    orig_inverter_type = my_predbat.args.get("inverter_type")
+    class StubComponents:
+        """Just enough of the component registry for Inverter's inverter-source questions."""
+
+        def __init__(self, active, names):
+            """Record whether an inverter component is active and the names it reports."""
+            self.active = active
+            self.names = names
+
+        def inverter_source_active(self):
+            """Whether any inverter component is active."""
+            return self.active
+
+        def inverter_source_names(self):
+            """Display names of the active inverter components."""
+            return self.names
+
+    saved_args = {key: (key in my_predbat.args, my_predbat.args.get(key)) for key in ("inverter_type", "givtcp_rest", "num_inverters")}
+    orig_components = my_predbat.components
     orig_log = my_predbat.log
+    orig_record_status = my_predbat.record_status
+    log_messages = []
+    statuses = []
+    my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+    # Captured rather than recorded, so the error status this test provokes does not leak into later tests
+    my_predbat.record_status = lambda message, had_errors=False, **kwargs: statuses.append((str(message), had_errors))
     my_predbat.args["givtcp_rest"] = None
 
-    def warned(log_messages):
-        return any("inverter_type is not set" in msg for msg in log_messages)
+    def expect_error(index, expected):
+        """Build Inverter(index) and report a failure unless it raises ValueError containing expected."""
+        try:
+            Inverter(my_predbat, index)
+        except ValueError as e:
+            if expected not in str(e):
+                print("ERROR: expected ValueError containing '{}', got '{}'".format(expected, e))
+                return True
+            if not any(msg.startswith("Error: ") and expected in msg for msg in log_messages):
+                print("ERROR: expected the error '{}' to be logged".format(expected))
+                return True
+            if not any(message.startswith("Error: ") and expected in message and had_errors for message, had_errors in statuses):
+                print("ERROR: expected the error '{}' to be recorded as a status with had_errors".format(expected))
+                return True
+            return False
+        print("ERROR: Inverter {} built with no inverter_type, expected ValueError containing '{}'".format(index, expected))
+        return True
 
     try:
-        # inverter_type entirely absent - must warn
+        # 1. No type and no inverter component - the "must be set" error
+        my_predbat.components = StubComponents(False, [])
         my_predbat.args.pop("inverter_type", None)
-        log_messages = []
-        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
-        Inverter(my_predbat, 0)
-        if not warned(log_messages):
-            print("ERROR: expected a warning when inverter_type is not configured, got none")
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set in apps.yaml")
+
+        # 2. No type but an inverter component active - the "waiting" error naming it
+        my_predbat.components = StubComponents(True, ["GivEnergy Cloud Direct"])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set yet - waiting for GivEnergy Cloud Direct to configure this inverter - or set inverter_type in apps.yaml to match your inverter")
+
+        # 3. A type list shorter than num_inverters - slot 0 builds, slot 1 is unset
+        my_predbat.components = StubComponents(False, [])
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["inverter_type"] = ["GE"]
+        try:
+            Inverter(my_predbat, 0)
+        except ValueError as e:
+            print("ERROR: Inverter 0 with inverter_type ['GE'] should build, got ValueError({})".format(e))
+            failed = True
+        failed |= expect_error(1, "Inverter 1: inverter_type is not set in apps.yaml")
+        my_predbat.args["num_inverters"] = 1
+
+        # 4. inverter_type explicitly configured as GE - builds and assumes nothing
+        log_messages.clear()
+        inv = Inverter(my_predbat, 0)
+        if inv.inverter_type != "GE":
+            print("ERROR: inverter_type ['GE'] should give Inverter 0 type GE, got {}".format(inv.inverter_type))
+            failed = True
+        if any("assuming" in msg for msg in log_messages):
+            print("ERROR: unexpected 'assuming' log line when inverter_type is explicitly set to GE")
             failed = True
 
-        # inverter_type explicitly configured as GE - must not warn
-        my_predbat.args["inverter_type"] = ["GE"]
-        log_messages = []
-        Inverter(my_predbat, 0)
-        if warned(log_messages):
-            print("ERROR: unexpected warning when inverter_type is explicitly set to GE")
+        # 5. An empty slot below a configured one (the user's own slot with no inverter_type) gets the ordinary
+        # missing-type errors: discovery closes any gap a released device leaves, so there is nothing to restart for
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["inverter_type"] = [None, "GEC"]
+        my_predbat.components = StubComponents(False, [])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set in apps.yaml - set inverter_type to match your inverter, see the documentation")
+        my_predbat.components = StubComponents(True, ["GivEnergy Cloud Direct"])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set yet - waiting for GivEnergy Cloud Direct to configure this inverter")
+        if any("restart Predbat" in message for message in log_messages):
+            print("ERROR: the removed restart message should not be logged")
             failed = True
+        my_predbat.args["num_inverters"] = 1
     finally:
         my_predbat.log = orig_log
-        if orig_inverter_type is None:
-            my_predbat.args.pop("inverter_type", None)
-        else:
-            my_predbat.args["inverter_type"] = orig_inverter_type
+        my_predbat.record_status = orig_record_status
+        my_predbat.components = orig_components
+        for key, (present, value) in saved_args.items():
+            if present:
+                my_predbat.args[key] = value
+            else:
+                my_predbat.args.pop(key, None)
     return failed
 
 
@@ -3686,6 +5918,944 @@ def test_inverter_clock_skew_bands(my_predbat):
     return failed
 
 
+def test_inverter_time_space_no_tz_gh2444(my_predbat, dummy_items):
+    """Verify a space-separated inverter time with no offset parses and drives skew detection (#2444).
+
+    A Growatt read through the Solax Modbus integration (inverter_type SA) publishes its rtc sensor
+    as "2025-06-10 15:44:42" - a space separator with no timezone offset. That matched none of the
+    formats Inverter.__init__ tried (T-with-offset, space-with-offset, and the per-type
+    clock_time_format, "%Y-%m-%dT%H:%M:%S" for SA and "%H:%M:%S" for the GE type this fixture
+    normally uses), so inverter_time stayed None: clock-skew detection never ran for that inverter
+    and every 5-minute cycle logged a Warn and asked for an auto-restart. Checked for both the
+    fixture's own type and SA, the type in the report.
+    """
+    failed = False
+    print("**** Running Test: inverter_time_space_no_tz_gh2444 ****")
+
+    saved_time = dummy_items.get("sensor.inverter_time")
+    # Constructing an inverter of another type against this fixture rewrites base.args in place -
+    # create_missing_arg() swaps any entity list the type does not support for a dummy entity, and
+    # that swap outlives the test and silently redirects later inverters' writes. Snapshot the whole
+    # of args (lists copied, they are mutated in place too) and put it back afterwards.
+    saved_args = {key: (list(value) if isinstance(value, list) else value) for key, value in my_predbat.args.items()}
+    saved_sleep = Inverter.sleep
+    Inverter.sleep = lambda self, seconds: None
+    # now_utc is already in the configured timezone, so its wall clock is what a correctly parsed
+    # reading must read back as - comparing wall clocks keeps this independent of the host's own tz.
+    time_str = my_predbat.now_utc.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        for inverter_type in ["GE", "SA"]:
+            dummy_items["sensor.inverter_time"] = time_str
+            my_predbat.ha_interface.dummy_items = dummy_items
+            my_predbat.args["inverter_type"] = [inverter_type]
+            my_predbat.current_status = ""
+            my_predbat.restart_active = False
+            try:
+                inv = Inverter(my_predbat, 0)
+            except Exception as error:
+                # An unreadable time asks for an auto-restart, which the fixture's configured
+                # auto_restart raises on - report that rather than aborting the whole module.
+                print("ERROR: inverter type {} raised on time string {}: {}".format(inverter_type, time_str, error))
+                failed = True
+                continue
+            if inv.inverter_time is None:
+                print("ERROR: inverter type {} should parse time string {}, got None".format(inverter_type, time_str))
+                failed = True
+            elif inv.inverter_time.tzinfo is None:
+                print("ERROR: inverter type {} parsed {} as naive, skew detection needs it localized".format(inverter_type, time_str))
+                failed = True
+            elif inv.inverter_time.strftime("%Y-%m-%d %H:%M:%S") != time_str:
+                print("ERROR: inverter type {} parsed {} as {}".format(inverter_type, time_str, inv.inverter_time))
+                failed = True
+            if my_predbat.restart_active:
+                print("ERROR: inverter type {} with a readable time must not trigger an auto-restart".format(inverter_type))
+                failed = True
+            if "skew" in (my_predbat.current_status or "").lower():
+                print("ERROR: inverter type {} with a current time must not report clock skew, status={}".format(inverter_type, my_predbat.current_status))
+                failed = True
+    finally:
+        Inverter.sleep = saved_sleep
+        dummy_items["sensor.inverter_time"] = saved_time
+        my_predbat.ha_interface.dummy_items = dummy_items
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.current_status = ""
+        my_predbat.restart_active = False
+
+    if not failed:
+        print("**** Test inverter_time_space_no_tz_gh2444 PASSED ****")
+    return failed
+
+
+def test_charge_window_stuck_enable_presses_button_once(test_name, ha, inv, my_predbat):
+    """
+    Regression test for issue #4712: a stable charge window must commit once, not on every cycle.
+
+    adjust_charge_window() presses the commit button when the times moved *or* when
+    scheduled_charge_enable read back "off". On hardware that accepts the enable write but never
+    reports it back, that third term stays true forever, so the button was pressed every 5 minutes
+    for the whole window - the same failure #4711 fixed on the export side only. On Solis each press
+    is a non-volatile write (#2328) and zeroes the timed current registers (#4415/#4709).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    # run_inverter_tests() shares one PredBat/HA fixture across its scenarios, so anything mutated
+    # here has to be put back or a later scenario runs against altered config (batpred#5079, and
+    # the same review point raised on batpred#4711).
+    unset = object()
+    arg_keys = ("charge_start_time", "charge_end_time", "scheduled_charge_enable", "charge_start_hour", "charge_start_minute", "charge_end_hour", "charge_end_minute")
+    item_keys = ("select.charge_start_time", "select.charge_end_time", "switch.scheduled_charge_enable", "switch.inverter_button", "time.charge_start_hour", "time.charge_end_hour")
+    saved_args = {key: inv.base.args.get(key, unset) for key in arg_keys}
+    saved_items = {key: ha.dummy_items.get(key, unset) for key in item_keys}
+    saved_fields = (inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, dict(inv.last_committed), dict(inv.commit_pending))
+
+    try:
+        failed = _charge_window_stuck_enable_body(test_name, ha, inv, my_predbat)
+    finally:
+        for key, value in saved_args.items():
+            if value is unset:
+                inv.base.args.pop(key, None)
+            else:
+                inv.base.args[key] = value
+        for key, value in saved_items.items():
+            if value is unset:
+                ha.dummy_items.pop(key, None)
+            else:
+                ha.dummy_items[key] = value
+        inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, inv.last_committed, inv.commit_pending = saved_fields
+
+    return failed
+
+
+def _charge_window_stuck_enable_body(test_name, ha, inv, my_predbat):
+    """
+    Body of test_charge_window_stuck_enable_presses_button_once, run inside its state guard.
+    """
+    failed = False
+
+    inv.rest_data = None
+    inv.inv_charge_time_format = "H M"
+    inv.inv_time_button_press = True
+    inv.last_committed.pop("charge_window", None)
+    inv.commit_pending.pop("charge_window", None)
+
+    charge_start = my_predbat.midnight_utc + timedelta(minutes=23 * 60 + 30)
+    charge_end = my_predbat.midnight_utc + timedelta(minutes=(5 * 60 + 30) + 24 * 60)
+
+    ha.dummy_items["select.charge_start_time"] = charge_start.strftime("%H:%M:%S")
+    ha.dummy_items["select.charge_end_time"] = charge_end.strftime("%H:%M:%S")
+    # The inverter never reports the enable switch back as on - the condition that pinned the press.
+    ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+
+    inv.base.args["charge_start_time"] = "select.charge_start_time"
+    inv.base.args["charge_end_time"] = "select.charge_end_time"
+    inv.base.args["scheduled_charge_enable"] = "switch.scheduled_charge_enable"
+    # H M format also writes the hour/minute registers; map them as time entities (FB00 firmware)
+    # so those writes succeed - an unmapped one fails and would keep the commit permanently pending.
+    ha.dummy_items["time.charge_start_hour"] = charge_start.strftime("%H:%M:%S")
+    ha.dummy_items["time.charge_end_hour"] = charge_end.strftime("%H:%M:%S")
+    inv.base.args["charge_start_hour"] = "time.charge_start_hour"
+    inv.base.args["charge_end_hour"] = "time.charge_end_hour"
+    inv.base.args["charge_start_minute"] = "time.charge_start_hour"
+    inv.base.args["charge_end_minute"] = "time.charge_end_hour"
+
+    # Nothing committed yet, as after a Predbat restart - this cycle must commit the schedule.
+    ha.dummy_items["switch.inverter_button"] = "off"
+    inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+    if ha.dummy_items.get("switch.inverter_button") != "on":
+        print(f"ERROR: {test_name}: first cycle should commit the charge window (button pressed), got {ha.dummy_items.get('switch.inverter_button')}")
+        failed = True
+
+    # Subsequent cycles of the same window must not press again, even with the enable stuck off.
+    for cycle in range(2, 5):
+        ha.dummy_items["switch.inverter_button"] = "off"
+        ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+        inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+        if ha.dummy_items.get("switch.inverter_button") != "off":
+            print(f"ERROR: {test_name}: cycle {cycle} of an unchanged charge window should not press the button again")
+            failed = True
+
+    # A genuine change to the window must commit again.
+    ha.dummy_items["switch.inverter_button"] = "off"
+    inv.adjust_charge_window(charge_start, charge_end + timedelta(minutes=30), my_predbat.minutes_now)
+
+    if ha.dummy_items.get("switch.inverter_button") != "on":
+        print(f"ERROR: {test_name}: a changed charge window must be committed, got {ha.dummy_items.get('switch.inverter_button')}")
+        failed = True
+
+    # A failed button press must not be recorded as committed - it has to be retried next cycle.
+    saved_press = inv.press_and_poll_button
+    try:
+        inv.last_committed.pop("charge_window", None)
+        inv.press_and_poll_button = lambda side="both", scope=None, commit_key=None, moved=False: False
+        inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+        attempts = []
+        inv.press_and_poll_button = lambda side="both", scope=None, commit_key=None, moved=False, _a=attempts: (_a.append(side), True)[1]
+        inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+        if not attempts:
+            print(f"ERROR: {test_name}: a failed charge commit must be retried on the next cycle, not recorded as done")
+            failed = True
+    finally:
+        inv.press_and_poll_button = saved_press
+
+    # A failed schedule *write* must not be cached as committed either, even when the button press
+    # itself succeeds - otherwise later cycles keep rewriting the registers but never press again,
+    # leaving the window programmed and uncommitted (the batpred#4711 review point, charge side).
+    saved_write = inv.write_and_poll_option
+    try:
+        inv.last_committed.pop("charge_window", None)
+        inv.commit_pending.pop("charge_window", None)
+        ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+        inv.write_and_poll_option = lambda *args, **kwargs: False
+        inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+        if "charge_window" in inv.last_committed:
+            print(f"ERROR: {test_name}: a failed schedule write must not be recorded as committed")
+            failed = True
+    finally:
+        inv.write_and_poll_option = saved_write
+
+    # ...and the next cycle, with writes working again, must re-commit it.
+    ha.dummy_items["switch.inverter_button"] = "off"
+    ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+    inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+    if ha.dummy_items.get("switch.inverter_button") != "on":
+        print(f"ERROR: {test_name}: a window whose writes previously failed must be re-committed once they succeed")
+        failed = True
+
+    return failed
+
+
+def test_charge_window_unmapped_minute_entity_commits_once(test_name, ha, inv, my_predbat):
+    """
+    Regression test for #5126 review: an unmapped charge_start_minute/charge_end_minute entity
+    must not permanently poison the commit-once guard.
+
+    adjust_force_export() guards each hour/minute write with `elif start_hour_id:` - if the user's
+    config leaves that entity unmapped (falsy), the write is skipped rather than attempted.
+    adjust_charge_window() used a plain `else:` instead, so an unmapped entity's write was attempted
+    anyway, write_and_poll_option() returned False for it (check_write_entity() fails on a falsy
+    entity_id), and schedule_write_ok stayed False forever - so the charge window commit never
+    cleared and the button was pressed every single cycle, exactly the #2328/#4712 failure this PR
+    exists to fix.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    unset = object()
+    arg_keys = ("charge_start_time", "charge_end_time", "scheduled_charge_enable", "charge_start_hour", "charge_start_minute", "charge_end_hour", "charge_end_minute")
+    item_keys = ("select.charge_start_time", "select.charge_end_time", "switch.scheduled_charge_enable", "switch.inverter_button", "time.charge_start_hour", "time.charge_end_hour")
+    saved_args = {key: inv.base.args.get(key, unset) for key in arg_keys}
+    saved_items = {key: ha.dummy_items.get(key, unset) for key in item_keys}
+    saved_fields = (inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, dict(inv.last_committed), dict(inv.commit_pending))
+
+    try:
+        failed = _charge_window_unmapped_minute_body(test_name, ha, inv, my_predbat)
+    finally:
+        for key, value in saved_args.items():
+            if value is unset:
+                inv.base.args.pop(key, None)
+            else:
+                inv.base.args[key] = value
+        for key, value in saved_items.items():
+            if value is unset:
+                ha.dummy_items.pop(key, None)
+            else:
+                ha.dummy_items[key] = value
+        inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, inv.last_committed, inv.commit_pending = saved_fields
+
+    return failed
+
+
+def _charge_window_unmapped_minute_body(test_name, ha, inv, my_predbat):
+    """
+    Body of test_charge_window_unmapped_minute_entity_commits_once, run inside its state guard.
+    """
+    failed = False
+
+    inv.rest_data = None
+    inv.inv_charge_time_format = "H M"
+    inv.inv_time_button_press = True
+    inv.last_committed.pop("charge_window", None)
+    inv.commit_pending.pop("charge_window", None)
+
+    charge_start = my_predbat.midnight_utc + timedelta(minutes=23 * 60 + 30)
+    charge_end = my_predbat.midnight_utc + timedelta(minutes=(5 * 60 + 30) + 24 * 60)
+
+    ha.dummy_items["select.charge_start_time"] = charge_start.strftime("%H:%M:%S")
+    ha.dummy_items["select.charge_end_time"] = charge_end.strftime("%H:%M:%S")
+    # The inverter never reports the enable switch back as on - same as the stuck-enable scenario,
+    # so schedule_changed is driven by that third term rather than by the (unchanged) window times.
+    ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+
+    inv.base.args["charge_start_time"] = "select.charge_start_time"
+    inv.base.args["charge_end_time"] = "select.charge_end_time"
+    inv.base.args["scheduled_charge_enable"] = "switch.scheduled_charge_enable"
+    ha.dummy_items["time.charge_start_hour"] = charge_start.strftime("%H:%M:%S")
+    ha.dummy_items["time.charge_end_hour"] = charge_end.strftime("%H:%M:%S")
+    inv.base.args["charge_start_hour"] = "time.charge_start_hour"
+    inv.base.args["charge_end_hour"] = "time.charge_end_hour"
+    # The minute entities are left unmapped entirely - the reported config shape.
+    inv.base.args.pop("charge_start_minute", None)
+    inv.base.args.pop("charge_end_minute", None)
+
+    ha.dummy_items["switch.inverter_button"] = "off"
+    inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+    if ha.dummy_items.get("switch.inverter_button") != "on":
+        print(f"ERROR: {test_name}: first cycle should commit the charge window (button pressed), got {ha.dummy_items.get('switch.inverter_button')}")
+        failed = True
+
+    # With the fix, an unmapped minute entity must not poison schedule_write_ok - later cycles of
+    # the same unchanged window, with the enable switch still stuck off, must not press again.
+    # Before the fix this pressed every single cycle regardless (the reported #2328/#4712 signature).
+    for cycle in range(2, 5):
+        ha.dummy_items["switch.inverter_button"] = "off"
+        ha.dummy_items["switch.scheduled_charge_enable"] = "off"
+        inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+
+        if ha.dummy_items.get("switch.inverter_button") != "off":
+            print(f"ERROR: {test_name}: cycle {cycle} pressed the button again with unmapped minute entities - schedule_write_ok was poisoned by the unattempted write")
+            failed = True
+
+    return failed
+
+
+def test_commit_scopes_are_independent(test_name, inv):
+    """
+    The commit-once memory is keyed by scope, not by which button commits it.
+
+    Several scopes share the charge-side button - the charge window, the target SoC, and the window
+    disable. Keying the memory by button (the obvious reading of press_and_poll_button()'s `side`)
+    would let a target SoC commit overwrite the charge window's record, so the next window commit
+    would either be suppressed as a repeat or, worse, a pending window retry would be marked done by
+    an unrelated SoC press. Pins that the scopes do not interfere, and that pending is per scope.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    saved_last_committed = dict(inv.last_committed)
+    saved_commit_pending = dict(inv.commit_pending)
+
+    try:
+        inv.last_committed.clear()
+        inv.commit_pending.clear()
+
+        window = ("01:00:00", "02:00:00", True)
+        inv.record_commit("charge_window", window, True)
+
+        # A different scope sharing the same button must not read as already committed...
+        if not inv.commit_needed("target_soc", 90):
+            print(f"ERROR: {test_name}: target_soc read as committed off the back of a charge_window commit")
+            failed = True
+
+        # ...and committing it must not disturb the charge window's record.
+        inv.record_commit("target_soc", 90, True)
+        if inv.commit_needed("charge_window", window):
+            print(f"ERROR: {test_name}: a target_soc commit invalidated the charge_window record")
+            failed = True
+
+        # A failed commit leaves only its own scope pending.
+        inv.record_commit("target_soc", 80, False)
+        if not inv.commit_needed("target_soc", 80):
+            print(f"ERROR: {test_name}: a failed target_soc commit did not leave that scope pending")
+            failed = True
+        if inv.commit_needed("charge_window", window):
+            print(f"ERROR: {test_name}: a failed target_soc commit left charge_window pending too")
+            failed = True
+
+        # Pending wins over a matching key, so a retry is never suppressed...
+        inv.record_commit("charge_window", window, False)
+        if not inv.commit_needed("charge_window", window):
+            print(f"ERROR: {test_name}: a pending charge_window commit was suppressed by its own matching key")
+            failed = True
+
+        # ...and a later success clears it.
+        inv.record_commit("charge_window", window, True)
+        if inv.commit_needed("charge_window", window):
+            print(f"ERROR: {test_name}: a successful retry did not clear the pending flag")
+            failed = True
+    finally:
+        inv.last_committed = saved_last_committed
+        inv.commit_pending = saved_commit_pending
+
+    return failed
+
+
+def test_in_calibration_clears_when_battery_leaves_calibration(test_name, my_predbat, ha):
+    """
+    Regression test: in_calibration must clear when battery_calibration reports off again.
+
+    refresh_config() only ever sets in_calibration True - there is no matching "set it False" read,
+    because most inverter types never configure battery_calibration at all (absent means never
+    calibrating). Before Inverter objects persisted, that was fine: in_calibration was reseeded
+    False by __init__ every single cycle. With persistence (#4712) a stuck True would never clear
+    on its own once the real device left calibration - _init_attribute_defaults() must be the one place
+    that still clears it, run once at construction, not on every refresh.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    unset = object()
+    saved_calibration = my_predbat.args.get("battery_calibration", unset)
+    saved_inverters = my_predbat.inverters
+
+    try:
+        my_predbat.args["battery_calibration"] = "on"
+        my_predbat.inverters = []
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: fetch_inverter_data() failed")
+            return True
+
+        if not my_predbat.inverters[0].in_calibration:
+            print(f"ERROR: {test_name}: in_calibration should be True while battery_calibration is on")
+            failed = True
+
+        my_predbat.args["battery_calibration"] = "off"
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: fetch_inverter_data() failed after calibration cleared")
+            return True
+
+        if my_predbat.inverters[0].in_calibration:
+            print(f"ERROR: {test_name}: in_calibration is still True after battery_calibration went off - it is stuck on a persisted object")
+            failed = True
+    finally:
+        if saved_calibration is unset:
+            my_predbat.args.pop("battery_calibration", None)
+        else:
+            my_predbat.args["battery_calibration"] = saved_calibration
+        my_predbat.inverters = saved_inverters
+
+    return failed
+
+
+def test_refresh_failure_keeps_other_inverters(test_name, my_predbat, ha):
+    """
+    A transient refresh_config() failure on one inverter must not discard the others' state.
+
+    refresh_config() has ways to raise on a live system that have nothing to do with configuration
+    being wrong - an entity that reads back None reaching int(), say. Clearing self.inverters there
+    threw away every inverter's commit-once state, so the next successful cycle re-committed and
+    re-pressed the button on all of them - on Solis a non-volatile write per press, which is the
+    thing this PR exists to stop (#5126 review). The construction path still clears, because a
+    half-built list is not safe to reuse.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    saved_inverters = my_predbat.inverters
+
+    try:
+        my_predbat.inverters = []
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: initial fetch_inverter_data() failed")
+            return True
+
+        first = my_predbat.inverters[0]
+        first.last_committed["charge_window"] = ("marker", "marker", True)
+        before = list(my_predbat.inverters)
+
+        saved_refresh = first.refresh_config
+        try:
+            first.refresh_config = lambda quiet=False: (_ for _ in ()).throw(TypeError("simulated transient read failure"))
+            if my_predbat.fetch_inverter_data():
+                print(f"ERROR: {test_name}: a refresh_config() failure should make fetch_inverter_data() return False")
+                failed = True
+        finally:
+            first.refresh_config = saved_refresh
+
+        if my_predbat.inverters != before:
+            print(f"ERROR: {test_name}: a refresh failure discarded the inverter objects instead of leaving them intact")
+            failed = True
+        elif first.last_committed.get("charge_window") != ("marker", "marker", True):
+            print(f"ERROR: {test_name}: a refresh failure discarded the commit-once state")
+            failed = True
+
+        # The next good cycle must reuse the same objects rather than rebuilding.
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: fetch_inverter_data() failed after the simulated failure cleared")
+            failed = True
+        elif my_predbat.inverters[0] is not first:
+            print(f"ERROR: {test_name}: the inverter was rebuilt after a transient refresh failure")
+            failed = True
+    finally:
+        my_predbat.inverters = saved_inverters
+
+    return failed
+
+
+def _snapshot_fixture(my_predbat):
+    """
+    Copy the whole of args and the HA dummy entities, for _restore_fixture().
+
+    Switching the shared fixture to another inverter type runs refresh_config(), whose dummy-entity
+    block rewrites args entries (scheduled_charge_enable, charge_limit, the window times and more)
+    with Predbat's own sensor ids. Restoring only the keys a test set itself leaves those behind
+    for every later test in the module.
+    """
+    return copy.deepcopy(my_predbat.args), dict(my_predbat.ha_interface.dummy_items)
+
+
+def _restore_fixture(my_predbat, snapshot):
+    """Put back what _snapshot_fixture() copied, in place so existing references stay valid"""
+    args, dummy_items = snapshot
+    my_predbat.args.clear()
+    my_predbat.args.update(args)
+    my_predbat.ha_interface.dummy_items.clear()
+    my_predbat.ha_interface.dummy_items.update(dummy_items)
+
+
+def test_inverters_persist_across_cycles(test_name, my_predbat, ha):
+    """
+    Regression test for issue #4712: the Inverter objects must persist across cycles.
+
+    fetch_inverter_data() used to default to create=True and rebuild them every cycle - more than
+    once when the plan was recomputed before execute_plan() - so any state they accumulated was
+    wiped before it could be used. That is why #4711's commit-once guard held in the unit tests,
+    which reuse one long-lived Inverter, but not in production: a reporter's log on v9.0.3 shows
+    377 presses over one night with every register logging "No write needed".
+
+    Also asserts refresh_config() still re-reads runtime-changeable config, so persisting the object
+    does not freeze a setting the user can change while Predbat runs.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    saved_inverters = my_predbat.inverters
+    snapshot = _snapshot_fixture(my_predbat)
+
+    try:
+        my_predbat.inverters = []
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: first fetch_inverter_data() failed")
+            return True
+        first = my_predbat.inverters[0]
+
+        # A marker that only survives if the object itself does.
+        first.last_committed["charge_window"] = ("marker", "marker", True)
+
+        for cycle in range(2, 5):
+            if not my_predbat.fetch_inverter_data():
+                print(f"ERROR: {test_name}: fetch_inverter_data() failed on cycle {cycle}")
+                return True
+            if my_predbat.inverters[0] is not first:
+                print(f"ERROR: {test_name}: cycle {cycle} rebuilt the Inverter instead of reusing it")
+                failed = True
+                break
+            if first.last_committed.get("charge_window") != ("marker", "marker", True):
+                print(f"ERROR: {test_name}: cycle {cycle} lost the committed-schedule state")
+                failed = True
+                break
+
+        # A component whose startup is deferred can set inverter_type after the objects exist.
+        # refresh_config() re-reads the type and re-derives every inv_* capability flag from it, so
+        # this is absorbed without a rebuild - and must be, since rebuilding would discard the
+        # commit-once state and force the redundant commit this guard exists to prevent (#5126
+        # review). Asserts the flags actually followed the type, not merely that the object survived.
+        my_predbat.args["inverter_type"] = ["GS"]
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: fetch_inverter_data() failed after a type change")
+            return True
+        if my_predbat.inverters[0] is not first:
+            print(f"ERROR: {test_name}: a changed inverter_type rebuilt the Inverter, discarding its commit state")
+            failed = True
+        if my_predbat.inverters[0].inverter_type != "GS":
+            print(f"ERROR: {test_name}: Inverter has type {my_predbat.inverters[0].inverter_type} after the change, expected GS")
+            failed = True
+        if my_predbat.inverters[0].inv_charge_time_format != INVERTER_DEF["GS"]["charge_time_format"]:
+            print(f"ERROR: {test_name}: capability flags did not follow the type change - inv_charge_time_format is {my_predbat.inverters[0].inv_charge_time_format}")
+            failed = True
+        if first.last_committed.get("charge_window") != ("marker", "marker", True):
+            print(f"ERROR: {test_name}: a type change lost the committed-schedule state")
+            failed = True
+
+        # Runtime config must still be re-read on a persisted object.
+        my_predbat.args["battery_min_soc"] = 15
+        if not my_predbat.fetch_inverter_data():
+            print(f"ERROR: {test_name}: fetch_inverter_data() failed after a config change")
+            return True
+        if my_predbat.inverters[0].reserve_percent_current < 15:
+            print(f"ERROR: {test_name}: refresh_config() did not pick up a changed battery_min_soc, got {my_predbat.inverters[0].reserve_percent_current}")
+            failed = True
+    finally:
+        _restore_fixture(my_predbat, snapshot)
+        my_predbat.inverters = saved_inverters
+
+    return failed
+
+
+def test_set_current_from_power_before_battery_voltage_known(test_name, my_predbat):
+    """
+    Regression test: set_current_from_power() must not crash before update_status() has ever run.
+
+    battery_voltage is seeded to None (not a guessed 52.0) since #4712's __init__ split, precisely
+    so a caller that reaches the charge/discharge current path before the inverter's own state was
+    fetched - test_force_export_off_does_not_press_every_cycle does exactly this by construction -
+    gets an explicit skip rather than a silent divide against a made-up value.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    snapshot = _snapshot_fixture(my_predbat)
+
+    try:
+        my_predbat.args["inverter_type"] = ["GS"]
+        inv = Inverter(my_predbat, 0, quiet=True)
+
+        if inv.battery_voltage is not None:
+            print(f"ERROR: {test_name}: battery_voltage should be None before update_status() has run, got {inv.battery_voltage}")
+            failed = True
+
+        try:
+            inv.set_current_from_power("charge", 1000)
+        except TypeError as e:
+            print(f"ERROR: {test_name}: set_current_from_power() raised {e} instead of skipping cleanly")
+            failed = True
+
+        # A 0 reading is no more usable than a missing one
+        inv.battery_voltage = 0
+        try:
+            inv.set_current_from_power("charge", 1000)
+        except ZeroDivisionError as e:
+            print(f"ERROR: {test_name}: set_current_from_power() raised {e} for a 0 battery_voltage instead of skipping cleanly")
+            failed = True
+    finally:
+        _restore_fixture(my_predbat, snapshot)
+
+    return failed
+
+
+def _save_inverter_fields(inv):
+    """Copy the Inverter fields the commit-guard tests below change, for _restore_inverter_fields()"""
+    return (inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, inv.reserve_percent, dict(inv.last_committed), dict(inv.commit_pending))
+
+
+def _restore_inverter_fields(inv, saved):
+    """Put back what _save_inverter_fields() copied"""
+    inv.rest_data, inv.inv_charge_time_format, inv.inv_time_button_press, inv.reserve_percent, inv.last_committed, inv.commit_pending = saved
+
+
+def _setup_hm_charge_window(ha, inv, start, end):
+    """
+    Wire the shared inverter as an H M, button-press inverter whose charge window registers read start/end.
+
+    The hour and minute registers are time entities (FB00 firmware), so each takes the whole time
+    string and every write to them can be checked.
+    """
+    inv.rest_data = None
+    inv.inv_charge_time_format = "H M"
+    inv.inv_time_button_press = True
+    inv.last_committed.clear()
+    inv.commit_pending.clear()
+    for side, value in (("start", start), ("end", end)):
+        ha.dummy_items["select.charge_{}_time".format(side)] = value
+        ha.dummy_items["time.charge_{}_hour".format(side)] = value
+        inv.base.args["charge_{}_time".format(side)] = "select.charge_{}_time".format(side)
+        inv.base.args["charge_{}_hour".format(side)] = "time.charge_{}_hour".format(side)
+        inv.base.args["charge_{}_minute".format(side)] = "time.charge_{}_hour".format(side)
+    ha.dummy_items["switch.scheduled_charge_enable"] = "on"
+    inv.base.args["scheduled_charge_enable"] = "switch.scheduled_charge_enable"
+
+
+def _charge_window_cycle(ha, inv, my_predbat, charge_start, charge_end):
+    """Run one adjust_charge_window() cycle and report whether it pressed the commit button"""
+    ha.dummy_items["switch.inverter_button"] = "off"
+    inv.adjust_charge_window(charge_start, charge_end, my_predbat.minutes_now)
+    return ha.dummy_items.get("switch.inverter_button") == "on"
+
+
+def test_charge_window_external_reset_recommits(test_name, ha, inv, my_predbat):
+    """
+    A charge window put back by something outside Predbat is committed again, once.
+
+    The guard keys on Predbat's intent, which does not change when the vendor app or a firmware
+    reset moves the registers - so on its own it rewrote the registers and never pressed, leaving
+    the inverter holding the reset window until the plan changed (#5126 review, finding 1). The
+    window contains noon, the fixture's clock, so the disable path does not press on its behalf.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    snapshot = _snapshot_fixture(my_predbat)
+    saved = _save_inverter_fields(inv)
+    try:
+        charge_start = my_predbat.midnight_utc + timedelta(hours=11)
+        charge_end = my_predbat.midnight_utc + timedelta(hours=13)
+        _setup_hm_charge_window(ha, inv, "11:00:00", "13:00:00")
+
+        presses = [_charge_window_cycle(ha, inv, my_predbat, charge_start, charge_end) for _ in range(2)]
+
+        # The inverter's schedule is reset behind Predbat's back
+        ha.dummy_items["select.charge_start_time"] = "00:00:00"
+        ha.dummy_items["time.charge_start_hour"] = "00:00:00"
+        presses += [_charge_window_cycle(ha, inv, my_predbat, charge_start, charge_end) for _ in range(2)]
+
+        if presses != [True, False, True, False]:
+            print("ERROR: {}: presses per cycle {}, expected a commit, silence, a re-commit after the reset, silence".format(test_name, presses))
+            failed = True
+        if ha.dummy_items.get("time.charge_start_hour") != "11:00:00":
+            print("ERROR: {}: the reset start register was not rewritten, reads {}".format(test_name, ha.dummy_items.get("time.charge_start_hour")))
+            failed = True
+    finally:
+        _restore_inverter_fields(inv, saved)
+        _restore_fixture(my_predbat, snapshot)
+    return failed
+
+
+def test_charge_window_literal_minute_entity_commits_once(test_name, ha, inv, my_predbat):
+    """
+    A literal where an entity id is expected is reported, but does not press on every cycle.
+
+    apps.yaml can hold a fixed value where an entity is expected (GH#5003). The H M writes skipped
+    only a falsy id, so a literal went to write_and_poll_option(), failed check_write_entity() on
+    every cycle, kept the commit pending and pressed the button every 5 minutes (#5126 review,
+    finding 3). The warning check_write_entity() gives is still wanted, since only the user can fix it.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    snapshot = _snapshot_fixture(my_predbat)
+    saved = _save_inverter_fields(inv)
+    saved_log = inv.base.log
+    logged = []
+    try:
+        charge_start = my_predbat.midnight_utc + timedelta(hours=11)
+        charge_end = my_predbat.midnight_utc + timedelta(hours=13)
+        _setup_hm_charge_window(ha, inv, "11:00:00", "13:00:00")
+        inv.base.args["charge_start_minute"] = 0
+        inv.base.args["charge_end_minute"] = "30"
+        inv.base.log = lambda message, *args, **kwargs: (logged.append(str(message)), saved_log(message, *args, **kwargs))[1]
+
+        presses = [_charge_window_cycle(ha, inv, my_predbat, charge_start, charge_end) for _ in range(4)]
+
+        if presses != [True, False, False, False]:
+            print("ERROR: {}: presses per cycle {}, expected one commit then silence".format(test_name, presses))
+            failed = True
+        for name in ("charge_start_minute", "charge_end_minute"):
+            if not any("write_hm_time_part" in line and name in line for line in logged):
+                print("ERROR: {}: the literal {} was not reported".format(test_name, name))
+                failed = True
+    finally:
+        inv.base.log = saved_log
+        _restore_inverter_fields(inv, saved)
+        _restore_fixture(my_predbat, snapshot)
+    return failed
+
+
+def test_target_soc_external_reset_recommits(test_name, ha, inv, my_predbat):
+    """
+    A target SoC put back by something outside Predbat is committed again, but a limit the inverter
+    never reads back is not pressed on every cycle.
+
+    Two sides of the same guard. The press sits inside "current != target", which is pinned true on
+    hardware that never reads the limit back, so the key must suppress it there (#2328). But the key
+    alone also suppressed the press after an external reset to 100% that Predbat then corrected,
+    leaving the inverter on its old target (#5126 review, finding 1).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    snapshot = _snapshot_fixture(my_predbat)
+    saved = _save_inverter_fields(inv)
+    saved_write = inv.write_and_poll_value
+    try:
+        inv.inv_time_button_press = True
+        inv.reserve_percent = 4
+        inv.last_committed.clear()
+        inv.commit_pending.clear()
+        ha.dummy_items["number.charge_limit"] = 100
+        inv.base.args["charge_limit"] = "number.charge_limit"
+
+        def cycle():
+            """One adjust_battery_target() cycle; True when it pressed"""
+            ha.dummy_items["switch.inverter_button"] = "off"
+            inv.adjust_battery_target(80)
+            return ha.dummy_items.get("switch.inverter_button") == "on"
+
+        presses = [cycle(), cycle()]
+        # Reset to 100% behind Predbat's back
+        ha.dummy_items["number.charge_limit"] = 100
+        presses.append(cycle())
+        if presses != [True, False, True]:
+            print("ERROR: {}: presses per cycle {}, expected a commit, silence, a re-commit after the reset".format(test_name, presses))
+            failed = True
+
+        # Now hardware that accepts the write but never reads it back
+        ha.dummy_items["number.charge_limit"] = 100
+        inv.write_and_poll_value = lambda *args, **kwargs: False
+        stuck = [cycle() for _ in range(3)]
+        if any(stuck):
+            print("ERROR: {}: a limit that never reads back pressed on cycles {}, expected no presses".format(test_name, stuck))
+            failed = True
+    finally:
+        inv.write_and_poll_value = saved_write
+        _restore_inverter_fields(inv, saved)
+        _restore_fixture(my_predbat, snapshot)
+    return failed
+
+
+def test_quick_update_skips_refresh(test_name, my_predbat):
+    """
+    The quick update reads live status only; a plan cycle also refreshes config.
+
+    refresh_config() reaches check_clock_skew() -> auto_restart() and logs the inverter summary.
+    Running it from the INVERTER_QUICK_UPDATE_SECONDS path put both into the dashboard loop, several
+    times per plan cycle (#5126 review, finding 2).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    snapshot = _snapshot_fixture(my_predbat)
+    saved_inverters = my_predbat.inverters
+    try:
+        my_predbat.inverters = []
+        if not my_predbat.fetch_inverter_data():
+            print("ERROR: {}: first fetch_inverter_data() failed".format(test_name))
+            return True
+        inverter = my_predbat.inverters[0]
+        calls = []
+        real_refresh = inverter.refresh_config
+        real_update = inverter.update_status
+        inverter.refresh_config = lambda quiet=False: (calls.append("refresh"), real_refresh(quiet=quiet))[1]
+        inverter.update_status = lambda minutes_now, quiet=False: (calls.append("update quiet={}".format(quiet)), real_update(minutes_now, quiet=quiet))[1]
+
+        if not my_predbat.fetch_inverter_data(quick=True):
+            print("ERROR: {}: quick fetch_inverter_data() failed".format(test_name))
+            return True
+        if calls != ["update quiet=True"]:
+            print("ERROR: {}: quick update made calls {}, expected only a quiet update_status".format(test_name, calls))
+            failed = True
+
+        calls.clear()
+        if not my_predbat.fetch_inverter_data():
+            print("ERROR: {}: plan-cycle fetch_inverter_data() failed".format(test_name))
+            return True
+        if calls != ["refresh", "update quiet=False"]:
+            print("ERROR: {}: plan cycle made calls {}, expected refresh_config then a verbose update_status".format(test_name, calls))
+            failed = True
+    finally:
+        my_predbat.inverters = saved_inverters
+        _restore_fixture(my_predbat, snapshot)
+    return failed
+
+
+def test_export_commit_guard_latches_across_fetches(test_name, my_predbat):
+    """
+    Through the production entry point, an idle H M inverter commits its export schedule once.
+
+    GS rewrites its H M time registers every cycle, so adjust_force_export() relies on the recorded
+    commit to stay quiet. While fetch_inverter_data() rebuilt the Inverter every cycle that record
+    was always empty and the button was pressed every cycle - hidden from the other tests here,
+    which all reuse one hand-built Inverter (#4712).
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    snapshot = _snapshot_fixture(my_predbat)
+    saved_inverters = my_predbat.inverters
+    presses = []
+    real_press = Inverter.press_and_poll_button
+    real_sleep = Inverter.sleep
+    # On the class, so a rebuilt object would be counted too
+    Inverter.press_and_poll_button = lambda self, side="both", scope=None, commit_key=None, moved=False: (presses.append(side), True)[1]
+    Inverter.sleep = lambda self, seconds: None
+    try:
+        my_predbat.args["inverter_type"] = ["GS"]
+        my_predbat.inverters = []
+        per_cycle = []
+        for cycle in range(1, 6):
+            if not my_predbat.fetch_inverter_data():
+                print("ERROR: {}: fetch_inverter_data() failed on cycle {}".format(test_name, cycle))
+                return True
+            before = len(presses)
+            my_predbat.inverters[0].adjust_force_export(False)
+            per_cycle.append(len(presses) - before)
+        if per_cycle != [1, 0, 0, 0, 0]:
+            print("ERROR: {}: presses per cycle {}, expected one commit then none".format(test_name, per_cycle))
+            failed = True
+    finally:
+        Inverter.press_and_poll_button = real_press
+        Inverter.sleep = real_sleep
+        my_predbat.inverters = saved_inverters
+        _restore_fixture(my_predbat, snapshot)
+    return failed
+
+
+def test_balance_preserves_zero_rate_readback(my_predbat):
+    """A real status refresh must not turn an existing balancing hold into a release.
+
+    The prediction rate has a nonzero minimum, but a zero hardware rate means this battery is
+    already held. Exercise status -> snapshot -> balance -> apply after its power reaches zero,
+    on both sides, including convergence and a peer that can no longer carry the load/surplus.
+    """
+    print("Test: balance_preserves_zero_rate_readback")
+    failed = False
+    fixture = _snapshot_fixture(my_predbat)
+    saved_inverters = my_predbat.inverters
+    saved_scaling = my_predbat.battery_rate_max_scaling, my_predbat.battery_rate_max_scaling_discharge
+    try:
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        my_predbat.args["charge_rate"] = [3000, 3000]
+        my_predbat.args["discharge_rate"] = [3000, 3000]
+        my_predbat.args.pop("charge_rate_percent", None)
+        my_predbat.args.pop("discharge_rate_percent", None)
+        inverters = [Inverter(my_predbat, index, quiet=True) for index in range(2)]
+        my_predbat.inverters = inverters
+        my_predbat.battery_rate_max_scaling = 0.8
+        my_predbat.battery_rate_max_scaling_discharge = 0.9
+        for inverter in inverters:
+            inverter.battery_rate_min = 25 / MINUTE_WATT
+            inverter.battery_rate_max_charge = 3000 / MINUTE_WATT
+            inverter.battery_rate_max_discharge = 3000 / MINUTE_WATT
+            inverter.battery_rate_max_raw = 3000
+
+        from utils import balance_inverters
+
+        for side in ("charge", "discharge"):
+            for case, raw_rate, held_power, same_soc, peer_max, expected in (
+                ("first hold", 3000, 240, False, 3000, 0),
+                ("held with no flow", 0, 0, False, 3000, 0),
+                ("held with small flow", 0, 2, False, 3000, 0),
+                ("converged", 0, 0, True, 3000, 3000),
+                ("peer lacks capacity", 0, 0, False, 1000, 3000),
+                ("small nonzero rate is not a hold", 3, 0, False, 3000, 3000),
+            ):
+                my_predbat.args["charge_rate"] = [3000, raw_rate if side == "charge" else 3000]
+                my_predbat.args["discharge_rate"] = [3000, raw_rate if side == "discharge" else 3000]
+                for inverter in inverters:
+                    inverter.update_status(my_predbat.minutes_now, quiet=True)
+                    inverter.in_calibration = False
+                    inverter.reserve_percent_current = 10
+                    inverter.soc_percent = 72 if same_soc else (71 + inverter.id if side == "charge" else 72 - inverter.id)
+                    inverter.battery_power = (-1 if side == "charge" else 1) * (1546 if inverter.id == 0 else held_power)
+                    inverter.grid_power = 0
+                    inverter.battery_rate_max_charge = (peer_max if inverter.id == 0 else 3000) / MINUTE_WATT
+                    inverter.battery_rate_max_discharge = (peer_max if inverter.id == 0 else 3000) / MINUTE_WATT
+
+                # Prediction's minimum and nonzero scaling must retain their existing behaviour.
+                model_rate = getattr(inverters[1], side + "_rate_now") * MINUTE_WATT
+                expected_model_rate = max(raw_rate * (0.8 if side == "charge" else 0.9), 25)
+                if abs(model_rate - expected_model_rate) > 0.001:
+                    print("ERROR: {} {} changed prediction rate: {} != {}".format(side, case, model_rate, expected_model_rate))
+                    failed = True
+
+                intent = {index: {"charge_rate": None, "discharge_rate": None, "owner": "demand"} for index in range(2)}
+                balance_inverters(intent, my_predbat.build_inverter_snapshot(), side == "charge", side == "discharge", False, 1, 1)
+                writes = {}
+                # Capture the actuator boundary: no mock of status, snapshot, balancing or rate resolution.
+                inverters[1].adjust_charge_rate = lambda rate, notify=True: writes.update(charge=rate)
+                inverters[1].adjust_discharge_rate = lambda rate, notify=True: writes.update(discharge=rate)
+                my_predbat.apply_inverter_rates(inverters[1], intent[1])
+                if writes[side] != expected:
+                    print("ERROR: {} {} wrote {}W, expected {}W".format(side, case, writes[side], expected))
+                    failed = True
+    finally:
+        my_predbat.inverters = saved_inverters
+        my_predbat.battery_rate_max_scaling, my_predbat.battery_rate_max_scaling_discharge = saved_scaling
+        _restore_fixture(my_predbat, fixture)
+    return failed
+
+
 def run_inverter_tests(my_predbat_dummy):
     """
     Test the inverter functions
@@ -3697,6 +6867,8 @@ def run_inverter_tests(my_predbat_dummy):
     my_predbat.ha_interface = TestHAInterface()
     my_predbat.ha_interface.history_enable = False
     my_predbat.auto_config()
+    # inverter_type no longer defaults to GE, so name it for the tests that never set one
+    my_predbat.args["inverter_type"] = ["GE"]
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
     my_predbat.forecast_minutes = 24 * 60
@@ -3707,6 +6879,8 @@ def run_inverter_tests(my_predbat_dummy):
     print("**** Running Inverter tests ****")
     failed |= test_foxess_support_discharge_freeze_matches_foxcloud()
     failed |= test_support_feedin_first_is_opt_in()
+    failed |= test_has_solis_energy_control_is_opt_in()
+    failed |= test_custom_type_respects_configured_time_entity(my_predbat)
     ha = my_predbat.ha_interface
 
     time_now = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -3751,8 +6925,10 @@ def run_inverter_tests(my_predbat_dummy):
         arg_name = entity_id.split(".")[1]
         my_predbat.args[arg_name] = entity_id
 
+    failed |= test_balance_preserves_zero_rate_readback(my_predbat)
     failed |= test_inverter_time_handling(my_predbat, dummy_items)
     failed |= test_inverter_clock_skew_bands(my_predbat)
+    failed |= test_inverter_time_space_no_tz_gh2444(my_predbat, dummy_items)
 
     failed |= test_inverter_update(
         "update1",
@@ -3892,7 +7068,7 @@ def run_inverter_tests(my_predbat_dummy):
 
     failed |= test_battery_scaling_invalid_value_clamped("battery_scaling_invalid_value_clamped", my_predbat)
 
-    failed |= test_inverter_type_default_warning("inverter_type_default_warning", my_predbat)
+    failed |= test_inverter_type_required("inverter_type_required", my_predbat)
     if failed:
         return failed
 
@@ -3937,6 +7113,42 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_battery_target("adjust_target100", ha, inv, dummy_rest, 99, 100, True, False, 100, has_inv_time_button_press=True, expect_button_press=True)
     failed |= test_adjust_battery_target("adjust_target100r", ha, inv, dummy_rest, 100, 100, True, False, 100, has_inv_time_button_press=True, expect_button_press=False)  # No change, no button press
     failed |= test_adjust_battery_target("adjust_target0x", ha, inv, dummy_rest, 50, 0, False, True, 50, has_inv_time_button_press=False, expect_button_press=False)  # No button press feature
+    if failed:
+        return failed
+
+    # Solis Energy Storage Control Switch - FB00 left on "No Grid Charging" by a SolisCloud session froze the battery through a charge slot
+    charge = lambda inv: inv.adjust_charge_immediate(100)
+    idle = lambda inv: inv.adjust_charge_immediate(0)
+    freeze = lambda inv: inv.adjust_charge_immediate(50, freeze=True)
+    target = lambda inv: inv.adjust_battery_target(100, isCharging=True, isExporting=False)
+    export = lambda inv: inv.adjust_export_immediate(10)
+    export_freeze = lambda inv: inv.adjust_export_immediate(50, freeze=True)
+    export_idle = lambda inv: inv.adjust_export_immediate(100)
+    failed |= test_solis_energy_control("solis_fb00_charge_allows_grid", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", charge, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_charge_from_self_use", my_predbat, ha, "GS_fb00", "Self-Use", charge, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_idle_allows_grid", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", idle, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_already_backup_reserve", my_predbat, ha, "GS_fb00", "Backup/Reserve", charge, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_unavailable", my_predbat, ha, "GS_fb00", "unavailable", charge, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_not_configured", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", charge, "Self-Use - No Grid Charging", configured=False)
+    failed |= test_solis_energy_control_missing_warnings(my_predbat, ha)
+    failed |= test_solis_energy_control("solis_fb00_freeze_blocks_grid", my_predbat, ha, "GS_fb00", "Backup/Reserve", freeze, "Backup/Reserve - No Grid Charging")
+    failed |= test_solis_energy_control("solis_fb00_freeze_already_blocked", my_predbat, ha, "GS_fb00", "Backup/Reserve - No Grid Charging", freeze, "Backup/Reserve - No Grid Charging")
+    failed |= test_solis_energy_control("solis_fb00_freeze_export_feed_in", my_predbat, ha, "GS_fb00", "Backup/Reserve", export_freeze, "Feed-in priority - No Grid Charging")
+    failed |= test_solis_energy_control("solis_fb00_export_restores_backup_reserve", my_predbat, ha, "GS_fb00", "Feed-in priority - No Grid Charging", export, "Backup/Reserve")
+    failed |= test_solis_energy_control("solis_fb00_export_idle_leaves_switch", my_predbat, ha, "GS_fb00", "Backup/Reserve - No Grid Charging", export_idle, "Backup/Reserve - No Grid Charging")
+    failed |= test_solis_energy_control("solis_fb00_battery_target_leaves_switch", my_predbat, ha, "GS_fb00", "Self-Use - No Grid Charging", target, "Self-Use - No Grid Charging")
+    failed |= test_solis_energy_control("solis_gs_charge_timed", my_predbat, ha, "GS", "Self-Use - No Timed Charge/Discharge", target, "Self-Use")
+    failed |= test_solis_energy_control("solis_gs_already_timed", my_predbat, ha, "GS", "Self-Use", target, "Self-Use")
+    failed |= test_solis_energy_control("solis_gs_unavailable", my_predbat, ha, "GS", "unavailable", target, "Self-Use")
+    failed |= test_solis_energy_control("solis_gs_charge_immediate_leaves_switch", my_predbat, ha, "GS", "Self-Use - No Timed Charge/Discharge", charge, "Self-Use - No Timed Charge/Discharge")
+    failed |= test_solis_energy_control("solis_gs_export_immediate_leaves_switch", my_predbat, ha, "GS", "Self-Use - No Timed Charge/Discharge", export_freeze, "Self-Use - No Timed Charge/Discharge")
+    # Discharging to a Hold charging target (#5937): execute_plan clears the window (disable_charge_window writes 00:00-00:00) and, as GS has
+    # no target SoC, writes a 0% target while still charging, which reaches mimic_target_soc at the reserve. Above a reserve of more than 0% the
+    # timed charge bit goes off too. With set_reserve_min at 0 it takes the eco branch and leaves the bit on, as Demand does; the cleared window
+    # is then what keeps the battery from charging
+    discharge_to_target = lambda inv: inv.adjust_battery_target(0, isCharging=True, isExporting=False)
+    failed |= test_solis_energy_control("solis_gs_discharge_to_target", my_predbat, ha, "GS", "Self-Use", discharge_to_target, "Self-Use - No Timed Charge/Discharge")
+    failed |= test_solis_gs_current_hold(my_predbat, ha)
     if failed:
         return failed
 
@@ -4011,7 +7223,11 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_unset_export", inv, True, "unset", True)
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_enable", inv, False, None, False)
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_export", inv, True, None, False)
+    failed |= test_adjust_ge_eco_toggle_warns_once(ha, inv)
+    failed |= test_adjust_pause_mode_writes_the_window("pause_window_write", ha, inv)
+    failed |= test_adjust_pause_mode_gives_up_without_entities("pause_give_up", ha, inv)
     failed |= test_fox_no_predbat_inverter_mode_control("fox_no_predbat_inverter_mode_control", my_predbat)
+    failed |= test_reading_interval_from_poll_setting("reading_interval_from_poll_setting", my_predbat)
     if failed:
         return failed
 
@@ -4033,10 +7249,49 @@ def run_inverter_tests(my_predbat_dummy):
     if failed:
         return failed
 
+    # #5324: GivEnergy stores the rate as a whole percent of capacity, so 1300W reads back 1206W
+    failed |= test_rate_tolerances("rate_tolerances", inv)
+    failed |= test_custom_inverter_def_drops_rate_step("custom_inverter_def_drops_rate_step", my_predbat, ha)
+    failed |= test_hub_midnight_capability_from_entity("hub_midnight_capability_from_entity", my_predbat, ha)
+    failed |= test_rate_step_from_charge_rate_entity("rate_step_from_charge_rate_entity", my_predbat, ha)
+    failed |= test_grid_charge_only_disables_discharge_freeze("grid_charge_only_disables_discharge_freeze", my_predbat, ha)
+    failed |= test_rate_control_is_per_inverter("rate_control_is_per_inverter", my_predbat, ha)
+    failed |= test_rate_write_quantised("rate_write_quantised_charge", ha, inv, 2600, 1300, 1, 1206)
+    failed |= test_rate_write_quantised("rate_write_quantised_charge_settled", ha, inv, 1206, 1300, 0, 1206)
+    failed |= test_rate_write_quantised("rate_write_quantised_charge_next_step", ha, inv, 1206, 1350, 1, 1341)
+    failed |= test_rate_write_quantised("rate_write_quantised_discharge", ha, inv, 2600, 1300, 1, 1206, discharge=True)
+    failed |= test_rate_write_quantised("rate_write_quantised_discharge_settled", ha, inv, 1206, 1300, 0, 1206, discharge=True)
+    # Rounding is always down, so a rate held above the request is never quantisation - still written
+    failed |= test_rate_write_quantised("rate_write_quantised_hold_from_one_step", ha, inv, 134, 0, 1, 0, rate_max=2600)
+    failed |= test_rate_write_quantised("rate_write_quantised_step_down", ha, inv, 1341, 1210, 1, 1206)
+    failed |= test_rate_write_quantised("rate_write_quantised_discharge_hold_from_one_step", ha, inv, 134, 0, 1, 0, discharge=True, rate_max=2600)
+    if failed:
+        return failed
+
     # #4415: timed_charge_current/timed_discharge_current must be re-asserted every call, not
     # just when the rate itself changes
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
+    failed |= test_export_cap_rounds_current_down(ha, inv)
+    # #6688: 2171 W is 13.85% of 15.67 kWh; the cap is written as 13% (2037 W), never held at 14% (2193 W)
+    failed |= test_export_cap_rate_step("export_cap_step_nearest", ha, inv, 3000, 2171, 15664, "nearest", True, 1, 2036)
+    failed |= test_export_cap_rate_step("export_cap_step_floor", ha, inv, 3000, 2171, 15664, "floor", True, 1, 2036)
+    # The inverter's capacity 0.5% over Predbat's holds 13% a few watts over the written step: its own rounding, accepted
+    failed |= test_export_cap_rate_step("export_cap_step_capacity_over", ha, inv, 3000, 2171, 15750, "nearest", True, 1, 2047)
+    # Already on the step below the ceiling: no write
+    failed |= test_export_cap_rate_step("export_cap_step_already_held", ha, inv, 2036, 2171, 15664, "nearest", True, 0, 2036)
+    # A cap a fraction under a step (13% is 2037.1 W) goes to the step below it
+    failed |= test_export_cap_rate_step("export_cap_step_just_under", ha, inv, 3000, 2037, 15670, "nearest", True, 1, 1880)
+    # A cap exactly on a whole-watt step (10% of 10 kWh) stays on it; 1 W under goes to the step below
+    failed |= test_export_cap_rate_step("export_cap_step_exact", ha, inv, 3000, 1000, 10000, "nearest", True, 1, 1000, nominal_capacity=10.0)
+    failed |= test_export_cap_rate_step("export_cap_step_one_under", ha, inv, 3000, 999, 10000, "nearest", True, 1, 900, nominal_capacity=10.0)
+    # The inverter's capacity 2% over Predbat's rounds the written 13% up past a 2040 W cap (2080 W): still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_over_ceiling", ha, inv, 3000, 2040, 16000, "nearest", False, 10, 2080)
+    # Under one step: held at 0
+    failed |= test_export_cap_rate_step("export_cap_step_below_one", ha, inv, 3000, 150, 15664, "nearest", True, 1, 0)
+    # An inverter still holding the uncapped rate is still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_stuck", ha, inv, 3000, 2171, 15664, "nearest", False, 10, 3000, stuck=True)
+    failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed
 
@@ -4067,6 +7322,14 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_battery_rate_max_source("battery_rate_max_percent_only", my_predbat, ha, "GEC", None, charge_rate_max=None, battery_rate_max_arg="sensor.battery_rate_max", expect_rate_raw=9984)
     failed |= test_battery_rate_max_source("battery_rate_max_percent_only_ge", my_predbat, ha, "GE", None, charge_rate_max=None, battery_rate_max_arg="sensor.battery_rate_max", expect_rate_raw=9984)
     failed |= test_battery_rate_max_source("battery_rate_max_no_source", my_predbat, ha, "GEC", None, charge_rate_max=None, battery_rate_max_arg=None, expect_rate_raw=2600)
+    failed |= test_inverter_reserve_max_forms(my_predbat)
+    if failed:
+        return failed
+
+    # GH#4940: with the SolisCloud automatic bindings each direction is planned at its own limit, and
+    # an apps.yaml limit (the reporter's own 2500/5000) still caps it
+    failed |= test_solis_cloud_rate_limits("solis_cloud_rate_limits_auto", my_predbat, ha, {}, expect_charge=2647, expect_discharge=5559, expect_export=5559)
+    failed |= test_solis_cloud_rate_limits("solis_cloud_rate_limits_user", my_predbat, ha, {"inverter_limit_charge": 2500, "inverter_limit_discharge": 5000}, expect_charge=2500, expect_discharge=5000, expect_export=5000)
     if failed:
         return failed
 
@@ -4098,6 +7361,16 @@ def run_inverter_tests(my_predbat_dummy):
     if failed:
         return failed
 
+    # GH#5850: the dummy reserve of a type with no reserve register holds a percent, both when it is
+    # first created and when an earlier version already seeded it with the kWh reserve
+    failed |= test_reserve_dummy_percent("reserve_dummy_seeded_percent", my_predbat, ha)
+    failed |= test_reserve_dummy_percent("reserve_dummy_kwh_seed_corrected", my_predbat, ha, stale_state=5.0)
+    # GH#5995: set_reserve_min publishes the reserve floor as its min, both up and back down
+    failed |= test_reserve_min_published_floor("reserve_min_published_floor", my_predbat, ha)
+    failed |= test_battery_min_soc_is_reserve_entity("battery_min_soc_is_reserve_entity", my_predbat, ha)
+    if failed:
+        return failed
+
     # GH#5003: the same fixed value must be a warning rather than a crash wherever it reaches a read
     # or a write, not only on the reserve path that reported it
     failed |= test_state_wrapper_non_entity("state_wrapper_non_entity", my_predbat)
@@ -4105,13 +7378,20 @@ def run_inverter_tests(my_predbat_dummy):
     if failed:
         return failed
 
-    failed |= test_adjust_charge_window("adjust_charge_window1", ha, inv, dummy_rest, "00:00:00", "00:00:00", True, "00:00:00", "00:00:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=False)
+    # First scenario of the run, so nothing has been committed yet and the window is committed once -
+    # the same post-restart commit the export side has had since #4000. It used to be suppressed here
+    # only because new == old and the enable happened to read back "on", which is exactly the
+    # observed-state reasoning that never settles on hardware that does not read writes back (#2328).
+    failed |= test_adjust_charge_window("adjust_charge_window1", ha, inv, dummy_rest, "00:00:00", "00:00:00", True, "00:00:00", "00:00:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window2", ha, inv, dummy_rest, "00:00:00", "00:00:00", False, "00:00:00", "23:00:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window3", ha, inv, dummy_rest, "00:00:00", "00:00:00", True, "00:00:00", "23:00:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window4", ha, inv, dummy_rest, "00:00:00", "00:00:00", False, "01:12:00", "23:12:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window5", ha, inv, dummy_rest, "00:00:00", "00:00:00", True, "01:12:00", "23:12:00", my_predbat.minutes_now, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window6", ha, inv, dummy_rest, "00:00:00", "00:00:00", True, "01:12:00", "23:12:00", my_predbat.minutes_now, short=True, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
-    failed |= test_adjust_charge_window("adjust_charge_window7", ha, inv, dummy_rest, "00:11:00", "00:12:00", True, "00:11:00", "00:12:00", my_predbat.minutes_now, short=True, has_inverter_time_button_press=True, expect_inverter_time_button_press=False)
+    # Each scenario clears the commit memory (see the helper), so this is a first commit of that
+    # window and presses once; the guard's suppression of a genuine repeat cycle is covered by
+    # charge_window_stuck_enable_button_once and charge_window_unmapped_minute_entity_commits_once.
+    failed |= test_adjust_charge_window("adjust_charge_window7", ha, inv, dummy_rest, "00:11:00", "00:12:00", True, "00:11:00", "00:12:00", my_predbat.minutes_now, short=True, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
     failed |= test_adjust_charge_window("adjust_charge_window7", ha, inv, dummy_rest, "00:11:00", "00:12:00", False, "00:11:00", "00:12:00", my_predbat.minutes_now, short=True, has_inverter_time_button_press=True, expect_inverter_time_button_press=True)
 
     # Test midnight-spanning windows - verify charge_start_time_minutes and charge_end_time_minutes are calculated correctly
@@ -4357,6 +7637,10 @@ charge_start_service:
     if failed:
         return failed
 
+    failed |= test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items)
+    if failed:
+        return failed
+
     failed |= test_auto_restart(
         "auto_restart0",
         my_predbat,
@@ -4484,6 +7768,10 @@ charge_start_service:
     if failed:
         return failed
 
+    failed |= test_battery_power_validity("battery_power_validity", my_predbat, dummy_items)
+    if failed:
+        return failed
+
     failed |= test_charge_window_no_source_configured("charge_window_no_source_configured", my_predbat, dummy_items)
     if failed:
         return failed
@@ -4500,6 +7788,8 @@ charge_start_service:
     failed |= test_export_window_no_source_configured_raises("export_window_no_source_configured_raises", my_predbat, dummy_items)
     failed |= test_window_warning_names_components_when_type_unset("window_warning_names_components_when_type_unset", my_predbat, dummy_items)
     failed |= test_short_per_inverter_list_gets_its_dummy_entity("short_per_inverter_list_gets_its_dummy_entity", my_predbat)
+    failed |= test_create_missing_arg_does_not_fill_sibling_entries("create_missing_arg_does_not_fill_sibling_entries", my_predbat)
+    failed |= test_create_missing_arg_keeps_inverter_0_single_value("create_missing_arg_keeps_inverter_0_single_value", my_predbat)
     if failed:
         return failed
 
@@ -4545,6 +7835,21 @@ charge_start_service:
 
     # Regression test for issue #4709: a stable export window must be committed once, not every cycle
     failed |= test_force_export_stable_window_presses_button_once("force_export_stable_window_button_once", ha, inv)
+    failed |= test_charge_window_stuck_enable_presses_button_once("charge_window_stuck_enable_button_once", ha, inv, my_predbat)
+    failed |= test_charge_window_unmapped_minute_entity_commits_once("charge_window_unmapped_minute_entity_commits_once", ha, inv, my_predbat)
+    failed |= test_commit_scopes_are_independent("commit_scopes_are_independent", inv)
+    failed |= test_inverters_persist_across_cycles("inverters_persist_across_cycles", my_predbat, ha)
+    failed |= test_refresh_failure_keeps_other_inverters("refresh_failure_keeps_other_inverters", my_predbat, ha)
+    failed |= test_in_calibration_clears_when_battery_leaves_calibration("in_calibration_clears", my_predbat, ha)
+    failed |= test_set_current_from_power_before_battery_voltage_known("set_current_from_power_before_voltage_known", my_predbat)
+    failed |= test_charge_window_external_reset_recommits("charge_window_external_reset_recommits", ha, inv, my_predbat)
+    failed |= test_charge_window_literal_minute_entity_commits_once("charge_window_literal_minute_entity_commits_once", ha, inv, my_predbat)
+    failed |= test_target_soc_external_reset_recommits("target_soc_external_reset_recommits", ha, inv, my_predbat)
+    failed |= test_quick_update_skips_refresh("quick_update_skips_refresh", my_predbat)
+    failed |= test_export_commit_guard_latches_across_fetches("export_commit_guard_latches_across_fetches", my_predbat)
+    failed |= test_button_press_counts_as_register_write("button_press_counts_as_register_write", ha, inv)
+    failed |= test_button_press_and_poll_counts_as_register_write("button_press_and_poll_counts_as_register_write", ha, inv)
+    failed |= test_button_press_and_poll_clock_skew("button_press_and_poll_clock_skew", ha, inv)
     if failed:
         return failed
 

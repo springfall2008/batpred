@@ -11,13 +11,20 @@ not by the key filter alone.
 
 import io
 import os
+from datetime import datetime, timezone
 import re
 import tracemalloc
 
+import numpy as np
 import yaml
 
+from coordinator import Coordinator
+from const import REPEAT_FULL_LOG_SECONDS
 from inverter import Inverter
-from userinterface import dump_debug_yaml
+import userinterface
+from userinterface import dump_debug_yaml, DEBUG_YAML_LOADER
+from utils import RepeatLogGate
+from const import REPEAT_FULL_LOG_SECONDS
 
 
 def _plant_inverter(my_predbat):
@@ -139,9 +146,12 @@ def _dict_with_aliases():
     wrong: each dumper numbers its anchors from one, so the second key repeats "&id001".
     """
     tariff = [0.1, 0.2, 0.3]
+    # A datetime in each aliased key keeps it on the yaml.dump path: plain data is written directly by
+    # write_debug_value(), which writes a shared object out each time rather than aliasing it
+    stamp = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
     return {
-        "rate_import": {"today": tariff, "tomorrow": tariff, "windows": [tariff]},
-        "rate_export": {"today": tariff, "tomorrow": tariff},
+        "rate_import": {"today": tariff, "tomorrow": tariff, "windows": [tariff], "updated": stamp},
+        "rate_export": {"today": tariff, "tomorrow": tariff, "updated": stamp},
         "plan_ready": True,
     }
 
@@ -290,6 +300,379 @@ def test_create_debug_yaml_file_matches_the_string(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_debug_yaml_loads_after_an_intelligent_slot_log(my_predbat=None):
+    """
+    A debug yaml taken after the Intelligent slot list has been logged must load back with the replay loader.
+
+    io_slot_log_gate (#5428) keys its logged dict by (("slots", car_n), hash) tuples. yaml.dump()
+    writes tuple keys as YAML sequences, which the loader cannot hash, so every dump from an
+    Intelligent user failed "found unhashable key" before replaying anything (#5569). The gate is
+    runtime log bookkeeping that a replay never reads, so it stays out of the dump.
+
+    Mutation check: removing "io_slot_log_gate" from DEBUG_EXCLUDE_LIST fails this.
+    """
+    failed = False
+    print("**** Testing the debug yaml loads after an Intelligent slot list has been logged ****")
+
+    original_gate = my_predbat.io_slot_log_gate
+    try:
+        my_predbat.io_slot_log_gate = RepeatLogGate(REPEAT_FULL_LOG_SECONDS)
+        my_predbat.io_slot_log_gate.log(lambda line: None, ("slots", 0), "slot list", ["slot list"], None)
+
+        text = my_predbat.create_debug_yaml(write_file=False)
+        try:
+            debug = yaml.load(text, Loader=DEBUG_YAML_LOADER)
+        except yaml.YAMLError as e:
+            print("ERROR: the debug yaml does not load back: {}".format(e))
+            return 1
+
+        if "io_slot_log_gate" in debug:
+            print("ERROR: io_slot_log_gate was written into the debug yaml")
+            failed = True
+    finally:
+        my_predbat.io_slot_log_gate = original_gate
+
+    if not failed:
+        print("PASS: the debug yaml loads and leaves the slot log gate out")
+    return 1 if failed else 0
+
+
+class _DiscoveryComponentsStub:
+    """Minimal stand-in for Components: .coordinator plus the registry surface
+    Coordinator._component_status() reads on every assemble() call, as create_debug_yaml() expects."""
+
+    def __init__(self, coordinator):
+        """Hold the coordinator; every reported component is treated as known, active and alive."""
+        self.coordinator = coordinator
+
+    def get_all(self):
+        """Every component name the registry knows about - just whoever has reported, here."""
+        return sorted(self.coordinator.reports)
+
+    def is_active(self, name):
+        """Whether the named component was constructed - always, in this stub."""
+        return True
+
+    def is_alive(self, name):
+        """Whether the named component is running and fresh - always, in this stub."""
+        return True
+
+    def load_error(self, name):
+        """Why the named component failed to construct - never, in this stub."""
+        return None
+
+
+def test_debug_yaml_includes_redacted_discovery_catalogue(my_predbat=None):
+    """
+    create_debug_yaml() gains a "discovery" key sourced from the coordinator's published catalogue
+    (catalogue(), never catalogue_raw()): a seeded email address must not appear in it, while the seeded
+    MPAN does - identifiers are not secret (maintainer decision, 2 Nov 2026), only emails, passwords and
+    keys are withheld.
+
+    catalogue() re-assembles on every call (final review: a frozen assemble()-once snapshot would
+    have missed anything reported after the startup barrier - see coordinator.py's catalogue()
+    docstring), so create_debug_yaml()'s own call to it exercises _component_status()'s registry
+    reads for real; _DiscoveryComponentsStub supplies them rather than a bare .coordinator
+    attribute. my_predbat.components is restored afterwards regardless of what the shared fixture
+    was carrying beforehand - another test in this suite, test_github.py's
+    _MockComponentsWithStorage, sets my_predbat.components and never restores it, so by the time
+    tests run in full-suite order this can already be some unrelated registry stub.
+    """
+    failed = False
+    print("**** Testing create_debug_yaml() includes the redacted discovery catalogue ****")
+
+    original_components = my_predbat.components
+    try:
+        coordinator = Coordinator(my_predbat)
+        coordinator.report("octopus", {"meters": [{"device_id": "octopus:m", "direction": "import", "account_ids": {"mpan": "1234567890123", "login": "jane@example.com"}}]})
+        my_predbat.components = _DiscoveryComponentsStub(coordinator)
+
+        text = my_predbat.create_debug_yaml(write_file=False)
+        debug = yaml.unsafe_load(text)
+
+        if "discovery" not in debug:
+            print("ERROR: the debug yaml is missing the 'discovery' key")
+            failed = True
+        elif "jane@example.com" in str(debug["discovery"]):
+            print("ERROR: the seeded email address reached the debug yaml's discovery catalogue - it must come from catalogue(), not catalogue_raw()")
+            failed = True
+        elif "1234567890123" not in str(debug["discovery"]):
+            print("ERROR: the seeded MPAN is missing from the debug yaml's discovery catalogue - identifiers are published as reported")
+            failed = True
+    finally:
+        my_predbat.components = original_components
+
+    if not failed:
+        print("PASS: the debug yaml carries the published discovery catalogue: the email withheld, the MPAN readable")
+    return 1 if failed else 0
+
+
+def test_debug_yaml_with_a_populated_log_gate_loads(my_predbat=None):
+    """
+    A debug yaml written after an Intelligent slot list has been logged must still load (#5569).
+
+    io_slot_log_gate keys its history by tuples such as (("slots", car_n), hash). yaml.dump() writes
+    the gate out as a python/object whose dict keys are YAML sequences, and loading that back fails
+    with "found unhashable key" - so no dump from an Octopus Intelligent user could be replayed. The
+    gate's history is runtime bookkeeping a replay does not need, so it is kept out of the dump.
+
+    Loaded with PyYAML's own unsafe loader (C where available, for speed) rather than
+    DEBUG_YAML_LOADER: the dump must load with ordinary YAML tooling, not only with the replay
+    loader that tolerates older dumps.
+
+    Mutation check: removing "io_slot_log_gate" from DEBUG_EXCLUDE_LIST fails this.
+    """
+    failed = False
+    print("**** Testing a debug yaml with a populated io_slot_log_gate loads back ****")
+
+    original_gate = my_predbat.io_slot_log_gate
+    try:
+        my_predbat.io_slot_log_gate = RepeatLogGate(REPEAT_FULL_LOG_SECONDS)
+        my_predbat.io_slot_log_gate.log(lambda line: None, ("slots", 0), "Intelligent slot at 23:30", ["Intelligent slot at 23:30"], None)
+        if not my_predbat.io_slot_log_gate.logged:
+            print("ERROR: the gate recorded nothing, so this test is not exercising a populated gate")
+            return 1
+
+        text = my_predbat.create_debug_yaml(write_file=False)
+        try:
+            debug = yaml.load(text, Loader=getattr(yaml, "CLoader", yaml.UnsafeLoader))
+        except yaml.YAMLError as e:
+            print("ERROR: the debug yaml with a populated log gate does not load: {}".format(e))
+            return 1
+
+        if "io_slot_log_gate" in debug:
+            print("ERROR: io_slot_log_gate was written into the debug yaml")
+            failed = True
+        if "python/object:utils.RepeatLogGate" in text:
+            print("ERROR: a RepeatLogGate was written into the debug yaml")
+            failed = True
+        if "CONFIG_ITEMS" not in debug:
+            print("ERROR: the debug yaml lost CONFIG_ITEMS")
+            failed = True
+    finally:
+        my_predbat.io_slot_log_gate = original_gate
+
+    if not failed:
+        print("PASS: the debug yaml leaves out io_slot_log_gate and loads back")
+    return 1 if failed else 0
+
+
+# The io_slot_log_gate block exactly as Predbat wrote it into a debug yaml from v9.3.8 until #5569,
+# between two ordinary keys so the test also sees that its neighbours still load.
+OLD_DUMP_WITH_LOG_GATE = """io_slot_count: 1
+io_slot_log_gate: !!python/object:utils.RepeatLogGate
+  interval_seconds: 3600
+  logged:
+    ? - - slots
+        - 0
+      - 8f4d14202e49ec5efaf29fc659b4be5e605ee147
+    : - 4310095.674016051
+      - 2026-10-16 11:35:01.321928
+iog_last_action_status: success
+"""
+
+
+def test_old_dump_with_a_log_gate_loads(my_predbat=None):
+    """
+    A debug yaml that already carries an io_slot_log_gate block must still replay (#5569).
+
+    Dumps written from v9.3.8 until this fix carry the gate, and users keep attaching them to bug reports
+    after the fix ships. DEBUG_YAML_LOADER builds any dumped RepeatLogGate as a new, empty gate
+    without constructing its history, so the tuple keys that cannot be loaded are never built.
+
+    Mutation check: dropping the RepeatLogGate constructor from DebugYamlLoader fails this.
+    """
+    failed = False
+    print("**** Testing an old debug yaml carrying a log gate loads with the replay loader ****")
+
+    # First confirm the hazard is real, so a pass below means the loader did something
+    try:
+        yaml.load(OLD_DUMP_WITH_LOG_GATE, Loader=getattr(yaml, "CLoader", yaml.UnsafeLoader))
+        print("ERROR: the old log gate block loaded with PyYAML's own unsafe loader, so the hazard this guards is gone")
+        failed = True
+    except yaml.YAMLError:
+        pass
+
+    try:
+        debug = yaml.load(OLD_DUMP_WITH_LOG_GATE, Loader=DEBUG_YAML_LOADER)
+    except yaml.YAMLError as e:
+        print("ERROR: the replay loader cannot load an old dump carrying a log gate: {}".format(e))
+        return 1
+
+    gate = debug.get("io_slot_log_gate")
+    if not isinstance(gate, RepeatLogGate):
+        print("ERROR: expected the log gate to load as a RepeatLogGate, got {!r}".format(gate))
+        return 1
+    if gate.logged != {}:
+        print("ERROR: expected the loaded log gate to start with no history, got {}".format(gate.logged))
+        failed = True
+    if gate.interval_seconds != REPEAT_FULL_LOG_SECONDS:
+        print("ERROR: expected the loaded log gate to use REPEAT_FULL_LOG_SECONDS, got {}".format(gate.interval_seconds))
+        failed = True
+    if not gate.log(lambda line: None, ("slots", 0), "text", ["text"], None):
+        print("ERROR: the loaded log gate does not log a new text in full")
+        failed = True
+    if debug.get("io_slot_count") != 1 or debug.get("iog_last_action_status") != "success":
+        print("ERROR: the keys around the log gate did not load, got {}".format(debug))
+        failed = True
+
+    if not failed:
+        print("PASS: an old dump's log gate loads as an empty gate")
+    return 1 if failed else 0
+
+
+def test_numpy_values_dump_as_plain_values(my_predbat=None):
+    """
+    A numpy value in the debug dict must be written as the plain number or list it holds.
+
+    PyYAML writes a numpy scalar as a pickled object, and its dtype's state is a tuple, which DebugYamlDumper
+    writes as a list. A fresh dtype refuses that list, so every dump carrying one failed to load anywhere
+    ("SystemError: bad argument to internal function"). The Load ML forecast published numpy scalars.
+
+    Mutation check: dropping the numpy representer from DebugYamlDumper fails this.
+    """
+    failed = False
+    print("**** Testing numpy values dump as plain values ****")
+
+    debug = {
+        "results": {"2026-10-31T18:05:00+0000": np.float64(10.01), "2026-10-31T18:10:00+0000": np.float32(2.5)},
+        "count": np.int64(3),
+        "flag": np.bool_(True),
+        "array": np.array([1.5, 2.5]),
+    }
+    stream = io.StringIO()
+    dump_debug_yaml(debug, stream)
+    text = stream.getvalue()
+
+    if "numpy" in text:
+        print("ERROR: the debug yaml still names numpy:\n{}".format(text))
+        failed = True
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        print("ERROR: a debug yaml with numpy values does not load with safe_load: {}".format(e))
+        return 1
+
+    expected = {"results": {"2026-10-31T18:05:00+0000": 10.01, "2026-10-31T18:10:00+0000": 2.5}, "count": 3, "flag": True, "array": [1.5, 2.5]}
+    if loaded != expected:
+        print("ERROR: expected {}, got {}".format(expected, loaded))
+        failed = True
+
+    if not failed:
+        print("PASS: numpy values dump as plain values")
+    return 1 if failed else 0
+
+
+# Two Load ML forecast values exactly as Predbat wrote them into a debug yaml before numpy values were
+# written as plain numbers, with the dtype anchored on the first and aliased by the second.
+# cspell:disable
+OLD_DUMP_WITH_NUMPY = """results:
+  2026-10-31T18:05:00+0000: !!python/object/apply:numpy._core.multiarray.scalar
+  - &id004 !!python/object/apply:numpy.dtype
+    args:
+    - f8
+    - false
+    - true
+    state:
+    - 3
+    - <
+    - null
+    - null
+    - null
+    - -1
+    - -1
+    - 0
+  - !!binary |
+    L26jAbwFJEA=
+  2026-10-31T18:10:00+0000: !!python/object/apply:numpy._core.multiarray.scalar
+  - *id004
+  - !!binary |
+    bef7qfESJEA=
+"""
+# cspell:enable
+
+
+def test_old_dump_with_numpy_values_loads(my_predbat=None):
+    """
+    A debug yaml that already carries numpy scalars must still replay.
+
+    Those dumps hold each dtype's state as a list, which a fresh dtype refuses. Users keep attaching them
+    to bug reports after the fix ships, so DEBUG_YAML_LOADER hands the state over as the tuple it was.
+
+    Mutation check: dropping the numpy.dtype constructor from DebugYamlLoader fails this.
+    """
+    failed = False
+    print("**** Testing an old debug yaml carrying numpy values loads with the replay loader ****")
+
+    # First confirm the hazard is real, so a pass below means the loader did something
+    try:
+        yaml.load(OLD_DUMP_WITH_NUMPY, Loader=getattr(yaml, "CLoader", yaml.UnsafeLoader))
+        print("ERROR: the old numpy block loaded with PyYAML's own unsafe loader, so the hazard this guards is gone")
+        failed = True
+    except SystemError:
+        pass
+
+    try:
+        debug = yaml.load(OLD_DUMP_WITH_NUMPY, Loader=DEBUG_YAML_LOADER)
+    except (yaml.YAMLError, SystemError) as e:
+        print("ERROR: the replay loader cannot load an old dump carrying numpy values: {}".format(e))
+        return 1
+
+    values = list(debug.get("results", {}).values())
+    if len(values) != 2 or abs(values[0] - 10.0112) > 0.001 or abs(values[1] - 10.0370) > 0.001:
+        print("ERROR: expected the two forecast values 10.0112 and 10.0370, got {}".format(values))
+        failed = True
+
+    if not failed:
+        print("PASS: an old dump's numpy values load")
+    return 1 if failed else 0
+
+
+def test_fast_scalar_loading_matches_pyyaml(my_predbat=None):
+    """
+    DEBUG_YAML_LOADER short-cuts plain decimal ints and floats and plain strings; every scalar must still load exactly as PyYAML loads it.
+
+    YAML 1.1 has traps right next to the short-cut forms: 010 is octal, 09 is a string, 1e5 is a string while
+    1.0e+5 is a float, 1_000 and 1:20 are ints, .inf and .nan are floats, and a quoted number is a string.
+    Each is loaded with the debug loader and with its plain base loader and compared by value and type.
+
+    Mutation check: widening PLAIN_YAML_INT to allow a leading zero, or PLAIN_YAML_FLOAT to allow an unsigned
+    exponent, fails this.
+    """
+    print("**** Testing the debug yaml loader's scalar short-cuts against PyYAML ****")
+    scalars = [
+        "0", "-0", "+0", "7", "-12", "+12", "010", "09", "0o17", "0x1F", "0b101", "1_000", "1:20", "-1:20",
+        "1.5", "-1.5", "+1.5", "1.", "0.0", "-0.0", "007.5", "1.5e+3", "1.5E-3", "1e5", "1.0e5", "1.0e+5", ".5", "1_0.5", "1:20.5",
+        ".inf", "-.inf", ".nan", "true", "False", "yes", "off", "null", "~", "", "2024-01-01", "2024-01-01 10:00:00",
+        "12abc", "1.2.3", "1 2", "'12'", '"1.5"', "!!str 12", "!!float 3", "!!int '7'",
+    ]
+    lines = ["v{}: {}".format(index, text) for index, text in enumerate(scalars)]
+    lines += ["anchor: &shared 42", "alias: *shared", "listed: [1, -2.5, '3', 010, x]"]
+    text = "\n".join(lines) + "\n"
+
+    base = userinterface.DEBUG_YAML_LOADER_BASE
+    expected = yaml.load(text, Loader=base)
+    loaded = yaml.load(text, Loader=DEBUG_YAML_LOADER)
+
+    failed = False
+    for key in expected:
+        want, got = expected[key], loaded.get(key)
+        if isinstance(want, float) and want != want:
+            matches = isinstance(got, float) and got != got
+        else:
+            matches = type(want) is type(got) and want == got
+        if not matches:
+            print("ERROR: {} loaded as {!r} ({}), PyYAML gives {!r} ({})".format(key, got, type(got).__name__, want, type(want).__name__))
+            failed = True
+    if list(loaded) != list(expected):
+        print("ERROR: key order differs")
+        failed = True
+
+    if not failed:
+        print("PASS: {} scalars load as PyYAML loads them".format(len(expected)))
+    return 1 if failed else 0
+
+
 def run_debug_yaml_scope_tests(my_predbat):
     """Run every create_debug_yaml() scope test, returning a non-zero count on failure."""
     failed = 0
@@ -298,4 +681,11 @@ def run_debug_yaml_scope_tests(my_predbat):
     failed += test_per_key_dump_loads_as_one_document(my_predbat)
     failed += test_per_key_dump_bounds_the_node_tree(my_predbat)
     failed += test_create_debug_yaml_file_matches_the_string(my_predbat)
+    failed += test_debug_yaml_loads_after_an_intelligent_slot_log(my_predbat)
+    failed += test_debug_yaml_includes_redacted_discovery_catalogue(my_predbat)
+    failed += test_debug_yaml_with_a_populated_log_gate_loads(my_predbat)
+    failed += test_old_dump_with_a_log_gate_loads(my_predbat)
+    failed += test_numpy_values_dump_as_plain_values(my_predbat)
+    failed += test_old_dump_with_numpy_values_loads(my_predbat)
+    failed += test_fast_scalar_loading_matches_pyyaml(my_predbat)
     return failed

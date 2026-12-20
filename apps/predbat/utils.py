@@ -16,22 +16,192 @@ dictionaries, time string parsing, data filtering/pruning, rounding,
 and historical data extraction from incrementing energy counters.
 """
 
+import math
 import re
 import array
 import ctypes
 import os
+from multiprocessing import cpu_count
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone, time
+from email.utils import parsedate_to_datetime
 from io import StringIO
 from functools import lru_cache
-from const import LOW_POWER_PV_THRESHOLD, MINUTE_WATT, PREDICT_STEP, TIME_FORMAT, TIME_FORMAT_SECONDS, TIME_FORMAT_OCTOPUS, MAX_INCREMENT, TIME_FORMAT_DAILY
+from const import (
+    BALANCE_CEILING_EXPIRY_SECONDS,
+    BALANCE_CEILING_SHORTFALL_W,
+    TEMPERATURE_SCALES,
+    MINUTE_WATT,
+    PREDICT_STEP,
+    TIME_FORMAT,
+    TIME_FORMAT_SECONDS,
+    TIME_FORMAT_OCTOPUS,
+    MAX_INCREMENT,
+    TIME_FORMAT_DAILY,
+    EXPORT_LIMIT_FREEZE,
+    EXPORT_LIMIT_IDLE,
+    EXPORT_MODE_TARGET,
+    EXPORT_MODE_FREEZE,
+    EXPORT_MODE_IDLE,
+    FULL_EXPORT_POWER,
+    POWER_SERVICES,
+    OCTOPUS_API_URL,
+    OCTOPUS_LEGACY_API_HOST,
+    BATTERY_TEMPERATURE_CURVE_TEMP_MAX,
+    BATTERY_TEMPERATURE_CURVE_TEMP_FALLBACK,
+)
 import copy
+import pytz
+import hashlib
 import json
+import time as time_module
 
 DAY_OF_WEEK_MAP = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 
 # The live log and the one rotated out from under it - both read whole when serving logs.
 PREDBAT_LOG_FILE = "predbat.log"
-PREDBAT_LOG_FILE_PREV = "predbat.1.log"
+
+# Rotated logs are numbered predbat.01.log .. predbat.99.log. Two digits so a directory listing
+# sorts in rotation order; before this they were single-digit, which is still read (see
+# predbat_log_file_prev()) so an upgrade does not lose the previous log.
+PREDBAT_LOG_COUNT_DEFAULT = 10
+PREDBAT_LOG_COUNT_MIN = 2
+PREDBAT_LOG_COUNT_MAX = 100
+
+
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
+
+
+def available_cpu_count():
+    """Return how many CPUs this process may actually use.
+
+    cpu_count() reports the machine's cores, which is the wrong number inside a container. A Docker
+    --cpus or a Kubernetes CPU limit is a cgroup bandwidth quota, and the host's full core count
+    stays visible through both cpu_count() and sched_getaffinity() - so 'auto' sizes the pool to the
+    host and the CFS scheduler then throttles it. Measured on a Kubernetes pod with a 4-core limit on
+    a 12-core node: cpu_count() reports 12, cpu.max reports "400000 100000", and the pod sat pegged
+    at its quota with twelve lanes contending for four cores.
+
+    Falls back to cpu_count() on bare metal, in a container with no limit set, and on any platform
+    without cgroups, so behaviour outside a constrained container is unchanged.
+    """
+    quota = None
+
+    # cgroup v2: "$MAX $PERIOD", where $MAX is the string "max" when unlimited.
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as handle:
+            field_max, field_period = handle.read().split()
+        if field_max != "max":
+            period = int(field_period)
+            if period > 0:
+                quota = int(field_max) / period
+    except (OSError, ValueError):
+        pass
+
+    # cgroup v1: a quota of -1 means unlimited.
+    if quota is None:
+        try:
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") as handle:
+                cfs_quota = int(handle.read())
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us") as handle:
+                cfs_period = int(handle.read())
+            if cfs_quota > 0 and cfs_period > 0:
+                quota = cfs_quota / cfs_period
+        except (OSError, ValueError):
+            pass
+
+    host_count = max(cpu_count() or 1, 1)
+    if quota is None:
+        return host_count
+
+    # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
+    # above what the host actually has.
+    return max(1, min(host_count, int(quota)))
+
+
+def predbat_log_name(number):
+    """
+    Return the rotated log filename for a rotation slot, zero-padded to two digits.
+    """
+    return "predbat.{:02d}.log".format(number)
+
+
+def predbat_log_name_legacy(number):
+    """
+    Return the pre-#5076 un-padded rotated log filename for a rotation slot.
+
+    Only for finding files written by an older version; nothing writes this form any more.
+    """
+    return "predbat.{}.log".format(number)
+
+
+def predbat_log_file_prev():
+    """
+    Return the path of the most recently rotated log, or None when there is not one.
+
+    Prefers the two-digit name and falls back to the single-digit one an older Predbat wrote, so
+    the first run after an upgrade still shows the previous log rather than silently dropping it.
+    """
+    for candidate in (predbat_log_name(1), predbat_log_name_legacy(1)):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def rotate_predbat_logs(max_logs):
+    """
+    Shift rotated log slots up by one and drop anything past max_logs, against the current
+    working directory. Does not touch the live predbat.log - the caller closes/reopens that.
+
+    Walk downwards so each slot is free before anything moves into it. Both the two-digit name
+    and the single-digit one an older Predbat wrote are considered at every slot, which is what
+    migrates an existing set to the padded form: whichever name is found is renamed to the
+    two-digit name of the next slot up.
+
+    The shift runs through max_logs itself, not max_logs - 1: a legacy single-digit file sitting
+    in the oldest kept slot is a different filename from that slot's two-digit target, so it is
+    never reached by a rename landing *on* that slot from below - it has to be the *source* of a
+    rename once, onto the slot that is about to be dropped, or it is orphaned on disk under the
+    old name forever (Copilot review on #5076).
+    """
+    for num_logs in range(max_logs, 0, -1):
+        for filename in (predbat_log_name(num_logs), predbat_log_name_legacy(num_logs)):
+            if os.path.isfile(filename):
+                os.rename(filename, predbat_log_name(num_logs + 1))
+                break
+
+    # Drop anything that has aged out past the configured count - both spellings, and every slot
+    # up to the maximum rather than just the one above max_logs, so lowering the setting clears
+    # the now-surplus files instead of stranding them forever.
+    for num_logs in range(max_logs + 1, PREDBAT_LOG_COUNT_MAX + 1):
+        for filename in (predbat_log_name(num_logs), predbat_log_name_legacy(num_logs)):
+            if os.path.isfile(filename):
+                os.remove(filename)
+
+
+def predbat_log_count(args):
+    """
+    Return the configured number of log files to keep, including the live one.
+
+    Clamped to [PREDBAT_LOG_COUNT_MIN, PREDBAT_LOG_COUNT_MAX]: below 2 there is no rotation to
+    speak of, and above 100 the numbering would need a third digit. A non-numeric value falls
+    back to the default rather than stopping the log working.
+    """
+    value = (args or {}).get("log_count", PREDBAT_LOG_COUNT_DEFAULT)
+    try:
+        value = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: YAML accepts non-finite numeric scalars (.inf, -.inf), which parse as a
+        # float int() cannot convert - falling back rather than raising out of every log() call
+        # is the same "don't stop the log working" contract as the other invalid shapes here
+        # (Copilot review on #5076).
+        return PREDBAT_LOG_COUNT_DEFAULT
+    return max(PREDBAT_LOG_COUNT_MIN, min(PREDBAT_LOG_COUNT_MAX, value))
+
 
 # Key-name substrings that mark an apps.yaml value as a credential, for mask_secret_args().
 # "_key" and "password" were the original pair; "secret" and "token" were added for #4768,
@@ -45,12 +215,77 @@ SECRET_KEY_SUBSTRINGS = ("_key", "password", "secret", "token")
 # debugging "my cloud integration stopped working", so keep it readable.
 SECRET_KEY_EXEMPT_SUFFIXES = ("_expires_at", "_expires", "_expiry", "_expiration", "_birth")
 
+# Top-level apps.yaml keys not owned by any component (so not in the components.py registry) whose
+# own CONTENTS are sensitive rather than the key name matching a credential substring -
+# redact_strings/redact_strings_labelled are themselves the user's lists of values to redact
+# (GH#4770), so they must be masked wholesale in a debug dump or they would defeat their own
+# purpose - and for redact_strings_labelled, masking wholesale rather than per-value additionally
+# means the user's own chosen labels never end up in the dump either, which could themselves hint
+# at what the values are (a key named "landlord_mpan" is as informative as the MPAN itself).
+SECRET_KEY_EXPLICIT_NAMES = ("redact_strings", "redact_strings_labelled")
+
+# Credential key names that no substring catches and no component registers, because they are not
+# apps.yaml keys: "account_id" is the annual tool's own raw-schema spelling
+# (annual.load.octopus.account_id) for the credential apps.yaml calls octopus_api_account /
+# kraken_account_id. Without it the value reached the annual result and web surface in the clear
+# after being masked everywhere else (#5053 review).
+#
+# Kept separate from SECRET_KEY_EXPLICIT_NAMES because that list carries a second meaning -
+# _collect_secret_values() skips those names at the top level so the redact_strings denylists get
+# their labels from a later, more specific pass. These names have no such pass and must keep
+# collecting normally wherever they appear.
+SECRET_KEY_EXTRA_NAMES = ("account_id",)
+
 # What a redacted credential is replaced with. Named because find_redacted_secret_overwrite()
 # has to recognise it coming back in on a write, so the writer and the redactor must agree.
 SECRET_MASK = "xxx"
 
 # Use datetime.fromisoformat in str2time rather than strptime, set False to revert to strptime
 STR2TIME_USE_FROMISOFORMAT = True
+
+
+class RepeatLogGate:
+    """Decide whether a text that tends to repeat (an API response, a slot list) should be logged in full again.
+
+    A text is logged in full the first time it is seen for a key, and again once interval_seconds have passed, so
+    the full text is never only in a rotated-out log file; in between, the caller logs one short line instead.
+    Only a hash of each text is kept, per key, so several texts can alternate under one key (one request context
+    serving several devices, or tariff comparison runs) without each one forcing the others out, and entries older
+    than the interval are dropped so the memory used stays bounded. Expiry runs on a monotonic clock, so a clock
+    change cannot stretch or shorten it; the time reported is local wall-clock time, matching the log's own stamps.
+    """
+
+    def __init__(self, interval_seconds):
+        """Create an empty gate that logs each text in full again at most every interval_seconds."""
+        self.interval_seconds = interval_seconds
+        self.logged = {}
+
+    def last_full(self, key, text, always_full=False):
+        """Return when text was last logged in full for key, or None when it should be logged in full now (recorded as such).
+
+        always_full forces a full log, e.g. for an error response. text may be any value; it is compared as str().
+        """
+        now = time_module.monotonic()
+        for entry in [entry for entry, (logged_at, _wall) in self.logged.items() if now - logged_at >= self.interval_seconds]:
+            del self.logged[entry]
+        entry = (key, hashlib.sha1(str(text).encode("utf-8", "replace")).hexdigest())
+        previous = self.logged.get(entry)
+        if previous is not None and not always_full:
+            return previous[1]
+        self.logged[entry] = (now, datetime.now())
+        return None
+
+    def log(self, log, key, text, full_lines, brief_line, always_full=False):
+        """Log full_lines through log when text is new for key or due again, else the one line brief_line(time of the
+        last full log) returns, or nothing when brief_line is None. Returns True when logged in full."""
+        last = self.last_full(key, text, always_full=always_full)
+        if last is None:
+            for line in full_lines:
+                log(line)
+            return True
+        if brief_line is not None:
+            log(brief_line(last.strftime("%H:%M:%S")))
+        return False
 
 
 class MinuteArray:
@@ -102,17 +337,160 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
+class PackedRates(Mapping):
+    """
+    A read-only minute -> rate mapping held as a start minute and an array of C doubles.
+
+    A per-minute rate series held as a dict costs an int key, a float value and a hash slot for each
+    of thousands of minutes. This keeps just the 8 byte doubles. Readers get the same keys, values and
+    order through the Mapping interface (get, [], in, iteration, items, ==, dict()), and to_dict()
+    builds a fresh dict, so no reader can alter what is held. Anything that needs a real dict - a
+    caller that mutates it, a yaml or json dump - must convert it first (to_dict() or dict()).
+
+    descending=True holds a series a dict built from its last minute back to its first (the
+    forward-looking min/max rates), so iteration and to_dict() keep that order.
+    """
+
+    __slots__ = ("start", "rates", "descending")
+
+    def __init__(self, start, rates, descending=False):
+        """Hold the rate for minute `start + index` in rates[index] (an array of doubles; not called values, which is the Mapping method)."""
+        self.start = start
+        self.rates = rates
+        self.descending = descending
+
+    def _index(self, minute):
+        """
+        Return the array index holding a minute, or -1 when it is not held.
+
+        A dict finds an int key from any key equal to it (10.0, True, a numpy integer), so those are
+        looked up as the int they equal; anything else (10.5, "10", None, NaN) is not held.
+        """
+        if type(minute) is not int:
+            try:
+                as_int = int(minute)
+            except (TypeError, ValueError, OverflowError):
+                return -1
+            if as_int != minute:
+                return -1
+            minute = as_int
+        index = minute - self.start
+        return index if 0 <= index < len(self.rates) else -1
+
+    def __getitem__(self, minute):
+        """Return the rate for a minute, or raise KeyError as a dict would."""
+        index = self._index(minute)
+        if index < 0:
+            raise KeyError(minute)
+        return self.rates[index]
+
+    def get(self, minute, default=None):
+        """Return the rate for a minute, or default - the hot path, so an int minute skips _index() and Mapping.get's exception."""
+        if type(minute) is int:
+            index = minute - self.start
+            if 0 <= index < len(self.rates):
+                return self.rates[index]
+            return default
+        index = self._index(minute)
+        return self.rates[index] if index >= 0 else default
+
+    def __contains__(self, minute):
+        """True when the minute is held."""
+        if type(minute) is int:
+            return 0 <= minute - self.start < len(self.rates)
+        return self._index(minute) >= 0
+
+    def minutes(self):
+        """The minutes held, in iteration order."""
+        end = self.start + len(self.rates)
+        return range(end - 1, self.start - 1, -1) if self.descending else range(self.start, end)
+
+    def __iter__(self):
+        """Iterate the minutes, ascending unless the series is descending."""
+        return iter(self.minutes())
+
+    def __len__(self):
+        """Return the number of minutes held."""
+        return len(self.rates)
+
+    def __repr__(self):
+        """Show the series as the dict it stands for."""
+        return repr(self.to_dict())
+
+    def to_dict(self):
+        """Return a new plain minute -> rate dict holding the same data, in the same order."""
+        if self.descending:
+            return {minute: self.rates[minute - self.start] for minute in self.minutes()}
+        return dict(zip(range(self.start, self.start + len(self.rates)), self.rates))
+
+    @classmethod
+    def pack(cls, data):
+        """
+        Return PackedRates holding `data` if that is exactly representable: a dict of consecutive, ascending
+        int minutes to float rates. Anything else (gaps, other types, empty, free session lists) is returned unchanged.
+        """
+        if not isinstance(data, dict) or not data:
+            return data
+        expected = next(iter(data))
+        start = expected
+        values = array.array("d")
+        for minute, rate in data.items():
+            if type(minute) is not int or type(rate) is not float or minute != expected:
+                return data
+            values.append(rate)
+            expected += 1
+        return cls(start, values)
+
+    @classmethod
+    def from_descending(cls, last_minute, values):
+        """
+        Hold a series built from its last minute back: values[i] is the rate for minute last_minute - i.
+
+        Returns descending PackedRates, which iterate in that same order, when every value is a float, and
+        otherwise the dict {last_minute - i: values[i]} the series would have been built as.
+        """
+        if values and all(type(value) is float for value in values):
+            return cls(last_minute - len(values) + 1, array.array("d", reversed(values)), descending=True)
+        return {last_minute - index: value for index, value in enumerate(values)}
+
+    @classmethod
+    def pack_copy(cls, data):
+        """
+        Return an independent copy of the dict `data`: packed if pack() can hold it, otherwise data.copy().
+        For a snapshot of a dict that goes on being changed, without building a dict copy only to pack it.
+        """
+        packed = cls.pack(data)
+        return data.copy() if packed is data else packed
+
+    @staticmethod
+    def unpack(data):
+        """Return `data` as a plain dict if it is PackedRates, otherwise return it as it is."""
+        return data.to_dict() if isinstance(data, PackedRates) else data
+
+
 # Predbat member variables never included in a debug dump or served over MCP - live object
-# graphs, the HA interface, loaded secrets and the URL caches. Shared with is_debug_excluded_key().
+# graphs, the HA interface, loaded secrets, the URL caches, locks (which can't be serialised) and
+# log-repeat bookkeeping. Shared with is_debug_excluded_key(). io_slot_log_gate keys its history by
+# tuples, which a dump writes as YAML sequences that cannot be loaded back as dict keys, so a dump
+# carrying it cannot be replayed (#5569) - and a replay has no use for which log lines were already written.
+# The rate grid evidence (a year of samples) and the grids derived from the learned ones are rebuilt on replay
+# (rate_grids()), so only battery_rate_grid_learned is dumped - every debug_history snapshot would otherwise carry them.
+# control_ledger and control_monitor are execution-side runtime state: a replay only re-plans (calculate_plan), so it
+# never reads them, and the events they hold already reach predbat.log and the control_conflicts/control_failures
+# sensors. As Python objects they were the only !!python/object tags in a fresh dump, and a newer dump on an older
+# tree failed to load on them (GH#5719).
 DEBUG_EXCLUDE_LIST = [
     "ha_interface",
     "components",
+    "coordinator",
     "prediction",
     "logfile",
     "predheat",
@@ -129,6 +507,17 @@ DEBUG_EXCLUDE_LIST = [
     "github_url_cache",
     "octopus_url_cache",
     "secrets",
+    "status_lock",
+    "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
+    "battery_rate_grid_samples",
+    "battery_rate_grid_cache",
+    "battery_rate_grid_manual",
+    "battery_charge_rate_grid",
+    "battery_discharge_rate_grid",
+    "control_ledger",
+    "control_monitor",
 ]
 
 
@@ -189,6 +578,8 @@ def is_secret_key(key, registry=True):
     noise. Redaction is the strict default so a new caller fails safe rather than leaking.
     """
     key_lower = str(key).lower()
+    if key_lower in SECRET_KEY_EXPLICIT_NAMES or key_lower in SECRET_KEY_EXTRA_NAMES:
+        return True
     if registry and key_lower in registry_secret_key_names():
         return True
     if key_lower.endswith(SECRET_KEY_EXEMPT_SUFFIXES):
@@ -211,20 +602,25 @@ def _mask_secrets_in_place(value):
             _mask_secrets_in_place(entry)
 
 
-def load_secrets(log=None):
+def load_secrets(log=None, secrets_file=None):
     """
     Load secrets from secrets.yaml file
-    Priority: PREDBAT_SECRETS_FILE env var, ./secrets.yaml, /config/secrets.yaml
+    Priority: secrets_file argument (else PREDBAT_SECRETS_FILE env var), ./secrets.yaml, /config/secrets.yaml
+
+    A caller that passes secrets_file has already resolved it (Hass.__init__ reads
+    PREDBAT_SECRETS_FILE once per instance), so the environment is only consulted here
+    when no path is given.
     """
     import yaml
 
     log = log or (lambda message, **kwargs: print(message))
     secrets = {}
+    preferred_location = secrets_file if secrets_file is not None else os.getenv("PREDBAT_SECRETS_FILE")
     secrets_file = None
 
     # Try loading from different locations in priority order
     possible_locations = [
-        os.getenv("PREDBAT_SECRETS_FILE"),
+        preferred_location,
         "secrets.yaml",
         "/homeassistant/secrets.yaml",
         "/conf/secrets.yaml",
@@ -240,10 +636,22 @@ def load_secrets(log=None):
         log(f"Loading secrets from {secrets_file}", quiet=False)
         try:
             with open(secrets_file, "r") as stream:
-                secrets = yaml.safe_load(stream) or {}
-                # Check for debug logging option
-                if secrets.get("logger") == "debug":
-                    log(f"Info: Secrets loaded from {secrets_file}", quiet=False)
+                loaded = yaml.safe_load(stream) or {}
+                if not isinstance(loaded, dict):
+                    # Valid YAML (a bare scalar or list at the top level) but the wrong shape -
+                    # yaml.safe_load() raises nothing here, so without this check `secrets`
+                    # below would be reassigned to that scalar/list before the .get() call two
+                    # lines down throws AttributeError. The generic except then logs the crash
+                    # but the reassignment has already happened and is never undone, so
+                    # load_secrets() still returns the malformed value - and the very next
+                    # log() call reaches collect_log_secret_values()'s secrets.items(), which
+                    # raises unhandled and aborts startup entirely (#5053 review).
+                    log(f"Error: secrets.yaml at {secrets_file} must be a mapping of name: value, found {type(loaded).__name__} - ignoring it", quiet=False)
+                else:
+                    secrets = loaded
+                    # Check for debug logging option
+                    if secrets.get("logger") == "debug":
+                        log(f"Info: Secrets loaded from {secrets_file}", quiet=False)
         except yaml.YAMLError as exc:
             log(f"Error: Failed to load secrets from {secrets_file}: {exc}", quiet=False)
         except Exception as exc:
@@ -254,7 +662,7 @@ def load_secrets(log=None):
     return secrets
 
 
-def load_apps_yaml(apps_file=None, log=None):
+def load_apps_yaml(apps_file=None, log=None, secrets_file=None):
     """
     Load an apps.yaml-format file and return its pred_bat section, with !secret references resolved
 
@@ -263,28 +671,81 @@ def load_apps_yaml(apps_file=None, log=None):
     for a malformed file and KeyError when the pred_bat section is missing, leaving the caller to
     decide whether that is fatal.
 
+    apps_file and secrets_file default to $PREDBAT_APPS_FILE / $PREDBAT_SECRETS_FILE when not given.
+
     Returns (args, secrets).
     """
     import yaml
 
     log = log or (lambda message, **kwargs: print(message))
-    secrets = load_secrets(log=log)
+    secrets = load_secrets(log=log, secrets_file=secrets_file)
+
+    apps_file = apps_file or os.getenv("PREDBAT_APPS_FILE", "apps.yaml")
+    log(f"Loading {apps_file}", quiet=False)
+    with open(apps_file, "r") as stream:
+        config = yaml.load(stream, Loader=secret_yaml_loader(secrets, log))  # nosec B506 - a SafeLoader subclass
+    return config["pred_bat"], secrets
+
+
+def secret_yaml_loader(secrets, log):
+    """
+    Return a yaml.SafeLoader subclass that resolves !secret against the given secrets dict
+
+    A new class per call, so the !secret constructor is never registered on the process-wide
+    yaml.SafeLoader that every other yaml.safe_load() uses. A missing secret logs a warning and
+    resolves to None. Use as yaml.load(stream, Loader=secret_yaml_loader(secrets, log)).
+    """
+    import yaml
 
     def secret_constructor(loader, node):
-        """YAML constructor for the !secret tag, resolving against the secrets just loaded."""
+        """YAML constructor for the !secret tag, resolving against the given secrets."""
         secret_key = loader.construct_scalar(node)
         if secret_key in secrets:
             return secrets[secret_key]
         log(f"Warn: Secret '{secret_key}' not found in secrets.yaml")
         return None
 
-    yaml.add_constructor("!secret", secret_constructor, Loader=yaml.SafeLoader)
+    class SecretYamlLoader(yaml.SafeLoader):
+        pass
 
+    SecretYamlLoader.add_constructor("!secret", secret_constructor)
+    return SecretYamlLoader
+
+
+def describe_apps_yaml_error(exc, apps_file=None, secret_names=()):
+    """
+    Turn an exception raised by load_apps_yaml() into a one-line, actionable log message
+
+    The common case is a mistyped secret reference - 'api_key: !openrouter_api_key' or
+    'api_key: !secrets openrouter_api_key' - which PyYAML reports as an unknown tag, because only
+    !secret has a constructor registered. Startup cannot continue without apps.yaml, so the best
+    Predbat can do is say where the problem is and what was probably meant (GH#5530).
+
+    The tag is only repeated when it names a key in secrets.yaml (secret_names): a raw credential
+    pasted after a '!' is an unknown tag too, and redaction cannot catch it in predbat.log because
+    it was never loaded as a secret.
+    """
     apps_file = apps_file or os.getenv("PREDBAT_APPS_FILE", "apps.yaml")
-    log(f"Loading {apps_file}", quiet=False)
-    with open(apps_file, "r") as stream:
-        config = yaml.safe_load(stream)
-    return config["pred_bat"], secrets
+
+    if isinstance(exc, KeyError):
+        return "Error: Unable to load {} - it has no pred_bat section; Predbat's settings must be nested under a top-level 'pred_bat:' key".format(apps_file)
+    if isinstance(exc, OSError):
+        return "Error: Unable to load {} - {}".format(apps_file, exc)
+
+    match = re.match(r"could not determine a constructor for the tag '!([^']*)'", str(getattr(exc, "problem", "") or ""))
+    if match:
+        tag = match.group(1)
+        mark = getattr(exc, "problem_mark", None)
+        where = " at line {} column {}".format(mark.line + 1, mark.column + 1) if mark is not None else ""
+        if tag in secret_names:
+            return "Error: Unable to load {} - unknown tag '!{}'{}; only !secret is supported, did you mean '!secret {}'?".format(apps_file, tag, where, tag)
+        if tag.lower() in ("secret", "secrets"):
+            return "Error: Unable to load {} - unknown tag '!{}'{}; only !secret is supported, did you mean '!secret <name>'?".format(apps_file, tag, where)
+        return "Error: Unable to load {} - unknown tag{} (not shown in case it is a credential); only !secret is supported, did you mean '!secret <name>'?".format(apps_file, where)
+
+    # PyYAML's own text already names the file, line and column, just across several lines
+    detail = " ".join(str(exc).split())
+    return "Error: Unable to load {} - it is not valid YAML: {}".format(apps_file, detail)
 
 
 def mask_secret_args(args):
@@ -302,11 +763,310 @@ def mask_secret_args(args):
     return masked
 
 
+def _collect_secret_values(value, found, label_prefix=""):
+    """
+    Recursively gather {value: label} for the string values of credential-like keys, mirroring
+    _mask_secrets_in_place()'s traversal but collecting rather than redacting. label_prefix lets
+    a nested call (e.g. inside a forecast_solar list entry) qualify the label with the parent
+    key, since the leaf key name alone ("api_key") is rarely distinctive on its own.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            # redact_strings/redact_strings_labelled are secret-flagged here (via
+            # SECRET_KEY_EXPLICIT_NAMES in is_secret_key()) so mask_secret_args()'s debug-dump
+            # masking hides them wholesale - but collect_log_secret_values() already gathers
+            # both explicitly afterward, in a specific order (a more specific label wins over
+            # the generic "redact_strings" one for the same value). Collecting them here too,
+            # at the top level, would race that ordering: this pass runs first, so a value
+            # present in both would keep this pass's generic "redact_strings" label instead of
+            # the more specific one redact_strings_labelled would have given it (#5053 review).
+            # Only exempt the true top-level keys (label_prefix empty) - an unrelated nested key
+            # that happens to share the name is not these denylists and should still collect.
+            # str(key) first: apps.yaml keys are always strings in practice, but is_secret_key()
+            # below already tolerates a non-string key the same way, and log() runs on the very
+            # first startup line - an unguarded .lower() here would crash before validation ever
+            # gets a chance to report the malformed input (#5053 review).
+            if not label_prefix and str(key).lower() in SECRET_KEY_EXPLICIT_NAMES:
+                continue
+            if is_secret_key(key):
+                key_label = (label_prefix + "." + str(key)) if label_prefix else str(key)
+                if isinstance(item, (str, int, float)) and not isinstance(item, bool) and str(item) and str(item) not in found:
+                    found[str(item)] = key_label
+                elif isinstance(item, list):
+                    # A secret-flagged key can itself hold a list (e.g. teslemetry_site_id,
+                    # sigenergy_system_id are "string|string_list") - collect each element
+                    # individually rather than dropping the whole list, since a log line needs
+                    # each real value recognised on its own, not the list masked as one blob the
+                    # way mask_secret_args()'s debug-dump redaction is allowed to.
+                    # Coerced like the scalar branch above: an unquoted numeric element of a
+                    # secret-flagged list (sigenergy_system_id, teslemetry_site_id) loads from
+                    # YAML as an int, and log() serializes with str(msg), so a str-only check
+                    # left it outside the pattern (#5053 review).
+                    for entry in item:
+                        if isinstance(entry, (str, int, float)) and not isinstance(entry, bool) and str(entry) and str(entry) not in found:
+                            found[str(entry)] = key_label
+            else:
+                nested_prefix = label_prefix
+                if isinstance(item, (dict, list)):
+                    # str(key): a YAML mapping may legitimately have a non-string key
+                    # ({123: {password: ...}}), and this traversal runs from log() on the very
+                    # first startup line - a raw concatenation raised TypeError there, aborting
+                    # startup before config validation could report it (#5053 review).
+                    nested_prefix = (label_prefix + "." + str(key)) if label_prefix else str(key)
+                _collect_secret_values(item, found, nested_prefix)
+    elif isinstance(value, list):
+        for entry in value:
+            _collect_secret_values(entry, found, label_prefix)
+
+
+def _flatten_denylist_value(value):
+    """
+    Yield every scalar inside a redact_strings/redact_strings_labelled entry, as strings.
+
+    The denylists are the user's explicit "never log these values" list, so a shape this does not
+    understand must not be dropped on the floor - dropping one leaves the credential the user
+    asked to hide in the clear, which is worse than redacting something harmless. Both entry
+    points previously tested `isinstance(value, (str, int, float))` and silently skipped anything
+    else, so `redact_strings: [[1234567890123]]` or `redact_strings_labelled: {mpan: [123...]}`
+    never entered the pattern even though validation accepted them (#5053 review).
+
+    Recurses lists/tuples/sets and dict values, coerces scalars with str() the way log() does when
+    it serialises a message, and drops only None, bools and empty strings - None and True/False
+    have no useful log representation to match on, and an empty string would match everywhere.
+    """
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, (str, int, float)):
+        text = str(value)
+        if text:
+            yield text
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _flatten_denylist_value(item)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _flatten_denylist_value(item)
+        return
+    # Any other type (a YAML date, say): str() it rather than ignore it, for the same
+    # fail-safe reason - the user put it on the denylist deliberately.
+    text = str(value)
+    if text:
+        yield text
+
+
+def collect_log_secret_values(args, secrets, redact_strings=None, redact_strings_labelled=None):
+    """
+    Return {value: label} for every credential string value a log line must never be allowed to
+    contain, and for every value in redact_strings/redact_strings_labelled (user-maintained
+    apps.yaml denylists).
+
+    Four sources, because not every user routes credentials through secrets.yaml and Predbat
+    cannot infer every credential-shaped string a third-party integration exposes (GH#4770):
+      - the resolved values of every secrets.yaml entry, labelled by their secrets.yaml key;
+      - the resolved values of every credential-like key in args (an apps.yaml written with the
+        key inline, `!secret` already resolved by the time args is built), labelled by that key;
+      - redact_strings - values Predbat cannot recognise as a credential by key name or registry
+        entry at all (an MPAN embedded in a third-party sensor's state or attributes, say), which
+        the user lists explicitly because only they know it is sensitive. Labelled generically
+        "redact_strings" - a bare string list carries no name to attach to any one entry;
+      - redact_strings_labelled - the same idea as redact_strings, but a {label: value} mapping
+        the user writes to get their own identifying label back in the log instead, the same way
+        a built-in credential is labelled by its own apps.yaml key name - e.g.
+        "my_landlords_mpan: '1234567890123'" redacts as <my_landlords_mpan> rather than every
+        entry collapsing into the one generic <redact_strings> label.
+    A value appearing in more than one source keeps whichever label it was found under first, in
+    the order above - args/secrets/redact_strings_labelled all identify the credential, a bare
+    redact_strings entry does not, so a more specific label wins when both would otherwise apply
+    to the same value.
+
+    Short values (len < 6) are dropped from the secrets.yaml and args sources - a one- or
+    two-character secret is either a placeholder/empty default or would false-positive-redact
+    ordinary log text constantly, and is not a credential worth the noise either way. Not applied
+    to redact_strings/redact_strings_labelled: those are the user's own deliberate denylist, not
+    a key-name heuristic that could coincidentally catch an ordinary word, so a short entry is
+    still exactly what was asked to be redacted.
+
+    redact_strings/redact_strings_labelled are not trusted to be well-formed: log() calls this on
+    the very first startup log line, before APPS_SCHEMA validation has run at all, so anything
+    malformed here must degrade rather than crash the whole of Predbat's startup on a config
+    typo, before the user ever sees the validation warning. Both go through
+    _flatten_denylist_value(), which accepts any shape - a bare scalar (apps.yaml's
+    "redact_strings: !secret my_mpan" reaches validate_config() unwrapped by get_arg()), a nested
+    list, or a dict - and yields every scalar inside it as a string. Values are coerced with
+    str() because log() serialises messages the same way, so an unquoted numeric MPAN or account
+    ID (landlord_mpan: 1234567890123, an int out of YAML) still matches (#5053 review).
+    """
+    found = {}
+    if secrets:
+        for key, value in secrets.items():
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                value = str(value)
+                if len(value) >= 6 and value not in found:
+                    found[value] = key
+    if args:
+        collected = {}
+        _collect_secret_values(args, collected)
+        for value, label in collected.items():
+            if len(value) >= 6 and value not in found:
+                found[value] = label
+    # No length floor below this point: redact_strings/redact_strings_labelled are entries the
+    # user put there deliberately, not something Predbat inferred from a key-name heuristic that
+    # could coincidentally catch an ordinary short word - the false-positive risk the floor
+    # exists to avoid above is the user's own call to accept here, and a short denylisted value
+    # (a 4-digit PIN, say) is still exactly what they asked to have redacted.
+    if isinstance(redact_strings_labelled, dict):
+        for label, value in redact_strings_labelled.items():
+            for scalar in _flatten_denylist_value(value):
+                if scalar not in found:
+                    found[scalar] = str(label)
+    for scalar in _flatten_denylist_value(redact_strings):
+        if scalar not in found:
+            found[scalar] = "redact_strings"
+    return found
+
+
+def compile_log_secret_pattern(secret_values):
+    """
+    Compile the {value: label} map into a single alternation pattern plus a value->label lookup
+    for redact_log_line(), or None when there is nothing to redact.
+
+    Compiled once whenever the value set changes (log_secrets.py caches this alongside the values
+    themselves) rather than per log line: log() runs on every line, and matching one compiled
+    alternation is a single scan of the line regardless of how many secrets there are to check
+    for, where re-scanning the line once per value (the naive str.replace() loop) costs O(line
+    length x secret count) on every single line Predbat ever logs.
+
+    Returns (pattern, labels) rather than just a pattern: the label lookup is what lets
+    redact_log_line() report *which* credential a masked line held (octopus_api_key, say)
+    without ever writing out the value itself, so a log still tells you which integration to
+    check when something goes wrong, instead of every credential collapsing into one opaque
+    "xxx" indistinguishable from every other.
+    """
+    if not secret_values:
+        return None
+    # Longest-first: a shorter secret that happens to be a substring of a longer one (an API key
+    # and a derived token sharing a prefix, say) must not pre-empt the longer, more specific match.
+    ordered = sorted(secret_values, key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(value) for value in ordered))
+    return pattern, secret_values
+
+
+def redact_log_line(line, secret_pattern):
+    """
+    Replace any occurrence of a known secret value in a log line with a labelled mask, e.g.
+    "<octopus_api_key>", identifying which credential was redacted without exposing it.
+
+    Written at the point a log line is produced (hass.py log()), not at serve/download time: some
+    users copy predbat.log directly off a Samba share exposing the addon's config directory,
+    bypassing every HTTP/MCP endpoint entirely, so redacting only at those endpoints would leave
+    the on-disk file itself carrying the plaintext value (GH#4770).
+
+    Takes the already-compiled (pattern, labels) pair from compile_log_secret_pattern(), not the
+    raw value map, so log() never pays compilation cost on the hot path.
+
+    Two secrets can overlap as substrings starting at different offsets (e.g. "sec1" and "c123x"
+    both present in "sec123x") - pattern.sub() alone only ever finds the first alternative that
+    matches at the earliest position ("sec1"), then resumes scanning after it, so it never
+    considers "c123x" starting one character in and leaves "23x" exposed. Extend each match to
+    the longest secret that starts anywhere inside it before emitting the mask, so a longer
+    secret overlapping a shorter one is always fully covered. Every secret that contributed to an
+    extended span keeps its own label in the mask (joined with "+"), rather than falling back to
+    the generic mask just because the merged span itself is not a single known value (#5053
+    review) - the point of a labelled mask is telling an operator which credential to check.
+    """
+    if secret_pattern is None or not line:
+        return line
+    pattern, labels = secret_pattern
+    out = []
+    pos = 0
+    for match in pattern.finditer(line):
+        start, end = match.span()
+        if start < pos:
+            # Already covered by the extended span of a previous match.
+            continue
+        # Collect the label of every secret found to contribute to the (possibly extended) span,
+        # in the order encountered, rather than looking up labels[line[start:end]] once at the
+        # end - a merged span covering more than one overlapping secret is not itself a key in
+        # labels, so that lookup would silently fall back to the generic mask and the line would
+        # read no differently from an unrecognised value, losing the "which credential" guarantee
+        # this feature exists to provide (#5053 review).
+        span_labels = [labels.get(match.group(0), SECRET_MASK)]
+        # Look for a longer secret starting at each position within this match's span and extend
+        # to cover it - finditer() itself won't report an overlapping match once it has already
+        # consumed the earlier one, so each candidate start position must be probed directly with
+        # match(). Repeat in case the extension is itself overlapped by a still-longer secret.
+        extended = True
+        while extended:
+            extended = False
+            for probe in range(start + 1, end):
+                rescan = pattern.match(line, probe)
+                if rescan and rescan.end() > end:
+                    end = rescan.end()
+                    rescan_label = labels.get(rescan.group(0), SECRET_MASK)
+                    if rescan_label not in span_labels:
+                        span_labels.append(rescan_label)
+                    extended = True
+        out.append(line[pos:start])
+        out.append("<{}>".format("+".join(span_labels)))
+        pos = end
+    out.append(line[pos:])
+    return "".join(out)
+
+
+class SecretReference(str):
+    """The name in a '!secret name' reference, as secret_reference_yaml_loader() loads it: the reference, not the secret."""
+
+
+def secret_reference_yaml_loader():
+    """
+    Return a yaml.SafeLoader subclass that loads '!secret name' as a SecretReference('name')
+
+    The same parser and tags load_apps_yaml() reads apps.yaml with, but the reference is kept rather than
+    resolved, so find_unmasked_secret_paths() can tell a '!secret' value from one written inline. A new class
+    per call, so the constructor never lands on the process-wide yaml.SafeLoader.
+
+    Unlike yaml.SafeLoader it refuses a key written twice in one mapping, raising a ConstructorError that names
+    the key and both lines, as the ruamel loader this check used before refused it. Keys are compared as
+    Predbat's own load reads them (YAML 1.1, so 'yes' and 'true' are the same key). A key that only repeats
+    one merged in by '<<' is an override, and is allowed.
+    """
+    import yaml
+
+    def reference_constructor(loader, node):
+        """YAML constructor for the !secret tag, keeping the secret's name."""
+        return SecretReference(loader.construct_scalar(node))
+
+    class SecretReferenceYamlLoader(yaml.SafeLoader):
+        """SafeLoader with '!secret' kept as a SecretReference and duplicate keys refused."""
+
+        def construct_mapping(self, node, deep=False):
+            """Refuse a key written twice in this mapping, then construct it as SafeLoader does."""
+            if isinstance(node, yaml.MappingNode):
+                first_seen = {}
+                for key_node, _ in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        continue
+                    key = self.construct_object(key_node, deep=True)
+                    try:
+                        first = first_seen.setdefault(key, key_node)
+                    except TypeError:
+                        # An unhashable key: SafeLoader reports it as it always has
+                        continue
+                    if first is not key_node:
+                        raise yaml.constructor.ConstructorError("while constructing a mapping", node.start_mark, 'found duplicate key "{}", first written on line {}'.format(key, first.start_mark.line + 1), key_node.start_mark)
+            return super().construct_mapping(node, deep=deep)
+
+    SecretReferenceYamlLoader.add_constructor("!secret", reference_constructor)
+    return SecretReferenceYamlLoader
+
+
 def find_unmasked_secret_paths(node, path=""):
     """
-    Recursively walk a ruamel round-trip-loaded apps.yaml section and yield the dotted path
-    of every credential-like key (per is_secret_key()) whose value is a plain scalar rather
-    than a '!secret' reference into secrets.yaml (loaded as a ruamel TaggedScalar).
+    Recursively walk an apps.yaml section loaded with secret_reference_yaml_loader() and yield
+    the dotted path of every credential-like key (per is_secret_key()) whose value is a plain
+    scalar rather than a '!secret' reference into secrets.yaml (loaded as a SecretReference).
 
     Deliberately asks is_secret_key(registry=False): this drives the "stored in plain text,
     consider !secret" advice, which is about values that grant access. The registry additionally
@@ -314,23 +1074,32 @@ def find_unmasked_secret_paths(node, path=""):
     anything shared, but an inline octopus_api_account is the documented normal setup and
     warning every user about it would be noise rather than advice.
 
-    Only usable against a document loaded with ruamel's round-trip loader - a plain
-    yaml.safe_load() has already resolved '!secret' tags to their real value and lost the
-    distinction this depends on.
+    Only usable against a document that kept its '!secret' references - load_apps_yaml() has
+    already resolved them to their real value and lost the distinction this depends on.
     """
-    from ruamel.yaml.comments import TaggedScalar
-
     if isinstance(node, dict):
         for key, value in node.items():
             key_path = "{}.{}".format(path, key) if path else str(key)
             if is_secret_key(key, registry=False):
-                if value not in (None, "") and not isinstance(value, TaggedScalar):
-                    yield key_path
+                yield from _find_inline_secret_values(value, key_path)
             else:
                 yield from find_unmasked_secret_paths(value, key_path)
     elif isinstance(node, list):
         for index, item in enumerate(node):
             yield from find_unmasked_secret_paths(item, "{}[{}]".format(path, index))
+
+
+def _find_inline_secret_values(value, path):
+    """
+    Yield the path of every plain-text value held by a credential-like key. A list is judged entry
+    by entry, so a list of '!secret' references (solcast_api_key with one key per site) is not
+    flagged, while a mixed list flags only its inline entries.
+    """
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _find_inline_secret_values(item, "{}[{}]".format(path, index))
+    elif value not in (None, "") and not isinstance(value, SecretReference):
+        yield path
 
 
 def _mask_secrets_in_yaml_node(node):
@@ -380,10 +1149,15 @@ def mask_secret_yaml_text(text):
     return buf.getvalue()
 
 
-def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=PREDBAT_LOG_FILE_PREV):
+def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=None):
     """
     Return the contents of predbat.log, prefixed with the rotated previous log when one exists.
+
+    logfile_prev defaults to whichever previous log is actually present - the two-digit name, or
+    the single-digit one an older Predbat wrote. Pass it explicitly only to read a specific file.
     """
+    if logfile_prev is None:
+        logfile_prev = predbat_log_file_prev()
     # Decoded explicitly rather than with the platform default: a single non-UTF-8 byte anywhere
     # in the log - an inverter API error message carrying one, say - would otherwise raise
     # UnicodeDecodeError and take out both /api/log and the get_log MCP tool.
@@ -391,7 +1165,7 @@ def read_predbat_log(logfile=PREDBAT_LOG_FILE, logfile_prev=PREDBAT_LOG_FILE_PRE
     if os.path.exists(logfile):
         with open(logfile, "r", encoding="utf-8", errors="replace") as f:
             logdata = f.read()
-    if os.path.exists(logfile_prev):
+    if logfile_prev and os.path.exists(logfile_prev):
         with open(logfile_prev, "r", encoding="utf-8", errors="replace") as f:
             logdata = f.read() + "\n" + logdata
     return logdata
@@ -443,14 +1217,6 @@ def parse_log_timestamp(line):
     return None
 
 
-# Helper to make dict hashable for caching
-def charge_curve_to_tuple(d):
-    """Convert dict to tuple for use as cache key"""
-    if not d:
-        return ()
-    return tuple(sorted(d.items()))
-
-
 def get_now_from_cumulative(data, minutes_now, backwards):
     """
     Get current value from cumulative data
@@ -472,6 +1238,10 @@ def get_now_from_cumulative(data, minutes_now, backwards):
 def prune_today(data, now_utc, midnight_utc, prune=True, group=15, prune_future=False, prune_future_days=0, prune_past_days=0, intermediate=False, offset_minutes=0):
     """
     Remove data from before today
+
+    offset_minutes shifts each point forward (a prediction recorded at 10:00 about 11:00 is plotted at
+    11:00), and pruning judges a point by that shifted time, so a prediction made yesterday that lands
+    today is kept.
     """
     results = {}
     last_time = None
@@ -487,14 +1257,54 @@ def prune_today(data, now_utc, midnight_utc, prune=True, group=15, prune_future=
             for i in range(1, seconds_gap // int(group * 60)):
                 new_time = last_time + timedelta(seconds=i * group * 60) + timedelta(minutes=offset_minutes)
                 results[new_time.isoformat()] = prev_value
-        if not prune or (timekey > (midnight_utc - timedelta(days=prune_past_days))):
+        new_time = timekey + timedelta(minutes=offset_minutes)
+        if not prune or (new_time > (midnight_utc - timedelta(days=prune_past_days))):
             if prune_future and (timekey > (now_utc + timedelta(days=prune_future_days))):
                 continue
-            new_time = timekey + timedelta(minutes=offset_minutes)
             results[new_time.isoformat()] = data[key]
             last_time = timekey
             prev_value = data[key]
     return results
+
+
+def services_send_power(args, direction=None, index=None):
+    """
+    Whether any start or freeze service (POWER_SERVICES) in apps.yaml sends the charge/discharge rate as {power}.
+
+    With a direction ("charge" or "discharge") only that direction's services count, as a rate sent
+    to a charge hook says nothing about what the discharge side was given.
+
+    A service given by name alone is passed every default option, power included. A template entry
+    passes only the keys it lists, so it sends the rate only where one of its values references {power}.
+    Only a string value is formatted, or each string in a per-inverter list; a nested mapping is passed
+    as it is, so a {power} inside one is never filled in and does not count. With an inverter index only
+    that inverter's entry of a per-inverter list counts, as it is the one that inverter is sent; without
+    one, any inverter's does.
+    """
+
+    def formats_power(value):
+        """Whether call_service_template() fills in {power} for this template value."""
+        # {power}, or with a format spec or conversion such as {power:.0f}, as str.format() takes it
+        if not isinstance(value, list):
+            items = [value]
+        elif index is None:
+            items = value
+        else:
+            items = value[index : index + 1]
+        return any(isinstance(item, str) and re.search(r"\{power[}:!]", item) for item in items)
+
+    for service in POWER_SERVICES:
+        if direction and not service.startswith(direction + "_"):
+            continue
+        templates = args.get(service)
+        if not templates:
+            continue
+        for template in templates if isinstance(templates, list) else [templates]:
+            if isinstance(template, str):
+                return True
+            if isinstance(template, dict) and any(formats_power(value) for key, value in template.items() if key != "service"):
+                return True
+    return False
 
 
 def is_entity_id(value):
@@ -513,6 +1323,37 @@ def is_entity_id(value):
     Predbat cannot read or write rather than a crash.
     """
     return isinstance(value, str) and "." in value
+
+
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
+    return entities, bad
+
+
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
 
 
 def is_data_numerical(history, attribute=None):
@@ -696,9 +1537,14 @@ def update_nested_yaml_value(data, path, value):
             raise KeyError(f"Final key '{key}' not found in path '{path}'")
 
 
-def history_attribute(history, state_key="state", last_updated_key="last_updated", scale=1.0, attributes=False, daily=False, offset_days=0, first=True, pounds=False, is_numerical=True):
+def history_attribute(history, state_key="state", last_updated_key="last_updated", scale=1.0, attributes=False, daily=False, offset_days=0, first=True, pounds=False, is_numerical=True, fallback_to_state=False):
     """
     Get historical data for an attribute
+
+    fallback_to_state: when attributes=True and a point's attributes don't carry state_key
+    (e.g. history recorded before the attribute existed), fall back to that point's own
+    "state" field instead of dropping the point. Keeps a window that mixes pre/post-upgrade
+    points from being silently truncated to only the post-upgrade tail.
     """
     results = {}
     last_updated_time = None
@@ -720,8 +1566,11 @@ def history_attribute(history, state_key="state", last_updated_key="last_updated
 
         if attributes:
             if state_key not in item.get("attributes", {}):
-                continue
-            state = item["attributes"][state_key]
+                if not fallback_to_state or "state" not in item or item["state"] in ("unavailable", "unknown"):
+                    continue
+                state = item["state"]
+            else:
+                state = item["attributes"][state_key]
         else:
             # Ignore data without correct keys
             if state_key not in item:
@@ -836,9 +1685,13 @@ def get_override_time_from_string(now_utc, time_str, plan_interval_minutes):
     return override_time
 
 
-def minute_data_state(history, days, now, state_key, last_updated_key, prev_last_updated_time=None):
+def minute_data_state(history, days, now, state_key, last_updated_key, prev_last_updated_time=None, pad=True):
     """
     Get historical data for state (e.g. predbat status)
+
+    Every minute from the oldest record to now is filled with the state in force then. With pad (the default) the minutes
+    of the window older than the oldest record are filled too, with the newest state; pad=False leaves them out, so the
+    result only covers the history that exists.
     """
     mdata = {}
     last_state = "unknown"
@@ -889,17 +1742,23 @@ def minute_data_state(history, days, now, state_key, last_updated_key, prev_last
             newest_state = state
 
     state = newest_state
-    for minute in range(0, 60 * 24 * days):
-        rindex = 60 * 24 * days - minute - 1
+    oldest = 60 * 24 * days - 1
+    if not pad:
+        oldest = min(max(mdata), oldest) if mdata else -1
+    for rindex in range(oldest, -1, -1):
         state = mdata.get(rindex, state)
         mdata[rindex] = state
 
     return mdata
 
 
-def history_attribute_to_minute_data(now_utc, data, backwards=True):
+def history_attribute_to_minute_data(now_utc, data, backwards=True, whole_span=False):
     """
     Get historical data for an attribute with history attribute filtering first
+
+    The minute data covers the whole days the history spans, rounded down, so a history 2 days 22 hours long gives 2 days.
+    whole_span=True covers all of it instead, back to the first record and no further (minute_data would otherwise copy the
+    first record back over the minutes before it).
     """
     history = []
     oldest_date = now_utc
@@ -914,8 +1773,81 @@ def history_attribute_to_minute_data(now_utc, data, backwards=True):
         history.append({"last_updated": key, "state": value})
     max_age = now_utc - oldest_date
     max_days = max(max_age.days, 1)
+    if whole_span:
+        max_days = max(math.ceil(max_age.total_seconds() / (24 * 60 * 60)), 1)
     mdata, _ = minute_data(history, max_days, now_utc, "state", "last_updated", backwards=backwards, smoothing=False, scale=1.0, clean_increment=False, required_unit=None)
+    if whole_span:
+        first_minute = int(max_age.total_seconds() / 60)
+        mdata = {minute: value for minute, value in mdata.items() if minute <= first_minute}
     return [mdata, max_days]
+
+
+OCTOPUS_LEGACY_API_RE = re.compile(r"^https?://" + re.escape(OCTOPUS_LEGACY_API_HOST) + r"(?=[/?#:]|$)", re.IGNORECASE)
+
+
+def migrate_octopus_url(url):
+    """Return url with the retired Octopus API host (api.octopus.energy) replaced by its successor (GH#5786).
+
+    Anything else - another host, a non-string, None - is returned unchanged."""
+    if not isinstance(url, str):
+        return url
+    return OCTOPUS_LEGACY_API_RE.sub(OCTOPUS_API_URL, url, count=1)
+
+
+def filter_payment_method(rates, preferred="DIRECT_DEBIT"):
+    """
+    Keep one payment method variant when an Octopus or Kraken REST endpoint returns overlapping rows for the same window.
+
+    The REST tariff endpoints return a DIRECT_DEBIT row and a NON_DIRECT_DEBIT row covering the
+    same validity window. minute_data() writes each row over its range, so whichever row comes last
+    in the response wins, and that order is not stable across periods. Rows with no payment_method
+    (Agile, day/night) are left untouched, and so is a response that never mentions the preferred
+    method, which keeps single-variant tariffs behaving exactly as before.
+
+    The Kraken component (EDF, E.ON) also relies on this when it picks its standing charge: the
+    DIRECT_DEBIT and NON_DIRECT_DEBIT rows of a period tie on valid_from, the first one listed wins
+    a tie, and EDF lists the NON_DIRECT_DEBIT row first (GH#5502).
+    """
+    if not rates:
+        return rates
+    methods = {rate.get("payment_method") for rate in rates if isinstance(rate, dict)}
+    if preferred not in methods:
+        return rates
+    return [rate for rate in rates if not isinstance(rate, dict) or rate.get("payment_method") in (preferred, None)]
+
+
+def temperature_scale(unit):
+    """
+    Return which temperature scale a unit names ("C", "F" or "K"), or None if it isn't a temperature unit.
+
+    Hand-written template sensors spell these many ways (c, °c, ºC, degC, Celsius), so marks and case are ignored.
+    """
+    if not unit:
+        return None
+    name = str(unit).strip().lower().replace("℃", "c").replace("℉", "f")
+    for mark in ("degrees", "degree", "deg", "°", "º", "˚", " "):
+        name = name.replace(mark, "")
+    return TEMPERATURE_SCALES.get(name)
+
+
+def convert_temperature(value, unit, required_unit):
+    """Return a temperature converted between °C, °F and K, or None when either unit isn't a temperature unit."""
+    scale_from = temperature_scale(unit)
+    scale_to = temperature_scale(required_unit)
+    if not scale_from or not scale_to:
+        return None
+    if scale_from == scale_to:
+        return value
+    celsius = value
+    if scale_from == "F":
+        celsius = (value - 32) * 5 / 9
+    elif scale_from == "K":
+        celsius = value - 273.15
+    if scale_to == "F":
+        return celsius * 9 / 5 + 32
+    if scale_to == "K":
+        return celsius + 273.15
+    return celsius
 
 
 def minute_data(
@@ -941,10 +1873,21 @@ def minute_data(
     interpolate=False,
     debug=False,
     can_modify_history=False,
+    pad=True,
+    spread_held=True,
 ):
     """
     Turns data from HA into a hash of data indexed by minute with the data being the value
     Can be backwards in time for history (N minutes ago) or forward in time (N minutes in the future)
+
+    Backwards history is filled minute by minute between records. With pad (the default) the minutes of the window older
+    than the oldest record are filled too, with that record's value; pad=False leaves them out, so the result only covers
+    the history that exists.
+
+    For an incrementing counter (clean_increment, backwards) a rise after a run of repeated readings is spread back to
+    when the value last changed, as a counter that only steps in whole units collects the energy over the whole run.
+    spread_held=False keeps a repeated reading as a measurement that nothing was added, for history whose records
+    themselves say what was measured.
     """
     if accumulate is None:
         accumulate = []
@@ -953,6 +1896,8 @@ def minute_data(
     io_adjusted = {}
     newest_state = 0
     newest_age = 999999
+    # Start of the current run of equal readings, so a held counter's rise is measured from its last change
+    run_start_time = None
 
     # Bounds on the data we store
     minute_min = -days * 24 * 60
@@ -1025,7 +1970,8 @@ def minute_data(
 
         # Get the numerical key and the timestamp and ignore if in error
         try:
-            state = float(state) * scale
+            raw_state = float(state)
+            state = raw_state * scale
             last_updated_time = str2time(item[last_updated_key])
             # Truncate sub-minute precision: a timestamp of 23:30:04 should land on the 23:30 minute boundary,
             # not be floored to 23:31 due to int() truncation of the elapsed seconds.
@@ -1053,8 +1999,12 @@ def minute_data(
                     elif required_unit in ["kW", "kWh"] and unit in ["MW", "MWh"]:
                         state = state * 1000.0
                     else:
-                        # Ignore data in wrong units if we can't converter
-                        continue
+                        converted = convert_temperature(raw_state, unit, required_unit)
+                        if converted is None:
+                            # Ignore data in wrong units if we can't converter
+                            continue
+                        # Scaled after converting: a temperature's unit has an offset, so the order matters
+                        state = converted * scale
 
         # Divide down the state if required
         if divide_by:
@@ -1103,7 +2053,10 @@ def minute_data(
             minutes_to = int(timed_to.total_seconds() / 60)
             minutes_delta = (timed_to.total_seconds() - timed.total_seconds()) / 60.0
 
-        if minutes < newest_age:
+        # Backwards history is oldest first, so on a tie (several changes in the same minute) the later item is the
+        # newest and wins. Forward data is left alone: with smoothing the first two items always share a minute
+        # (each item's start is the previous item's time), and a tie there must not change the tail fill.
+        if minutes < newest_age or (backwards and minutes == newest_age):
             newest_age = minutes
             newest_state = state
 
@@ -1119,7 +2072,11 @@ def minute_data(
                     mdata[minute] = state
             else:
                 if smoothing:
-                    near_midnight = (last_updated_time.time() < time(0, 6)) or (last_updated_time.time() > time(23, 58))
+                    near_midnight = False
+                    if clean_increment and state < last_state and last_state - state < 1:
+                        # A daily counter resets at local midnight (now's time zone), though some reset on UTC midnight,
+                        # and Home Assistant stamps the record in UTC: near midnight on either clock counts
+                        near_midnight = any(clock.time() < time(0, 6) or clock.time() > time(23, 58) for clock in (last_updated_time, last_updated_time.astimezone(now.tzinfo)))
                     if clean_increment and state < last_state and (near_midnight or (last_state - state >= 1)):
                         # If there is a large drop in the data or we are near midnight where the sensor resets to zero,
                         # then smooth out the drop.
@@ -1133,6 +2090,16 @@ def minute_data(
                         # Otherwise linearly interpolate between the two points, ignoring small dips in the data
                         if clean_increment and state < last_state:
                             state = last_state
+
+                        # A counter only steps when its reading crosses a unit, and a source that republishes the held
+                        # value (or a cache refresh that keeps a boundary sample) repeats it until then. The energy in a
+                        # step came in over the whole time the value was held, so spread the rise back to the last change,
+                        # as for a recorder that keeps changes only.
+                        sample_minutes_to = minutes_to
+                        if spread_held and clean_increment and backwards and state > last_state and run_start_time and run_start_time < prev_last_updated_time:
+                            minutes_delta = (last_updated_time - run_start_time).total_seconds() / 60.0
+                            minutes_to = int((now - run_start_time).total_seconds() / 60)
+
                         diff = (state - last_state) / minutes_delta
 
                         if debug:
@@ -1143,6 +2110,8 @@ def minute_data(
                             if debug:
                                 print(f"    Increment larger than max {max_increment}, setting diff to 0.")
                             diff = 0
+                            # Leave the rejected step at the sample it came in, not at the start of the held run
+                            minutes_to = sample_minutes_to
 
                         index = 0
                         while minute < minutes_to:
@@ -1183,7 +2152,9 @@ def minute_data(
                 if minutes >= minute_min and minutes <= minute_max:
                     mdata[minutes] = state
 
-        # Store previous time & state
+        # Store previous time & state, and when the value last changed
+        if run_start_time is None or state != last_state:
+            run_start_time = last_updated_time
         if to_time and not backwards:
             prev_last_updated_time = to_time
         else:
@@ -1229,6 +2200,7 @@ def minute_data(
 
         # Find the first value
         state = 0
+        first_index = None
         for minute in range(60 * 24 * days):
             if backwards:
                 rindex = 60 * 24 * days - minute - 1
@@ -1236,12 +2208,16 @@ def minute_data(
                 rindex = minute
             if rindex in mdata:
                 state = mdata[rindex]
+                first_index = rindex
                 break
 
         # Fill gaps in the middle
         for minute in range(60 * 24 * days):
             if backwards:
                 rindex = 60 * 24 * days - minute - 1
+                if not pad and (first_index is None or rindex > first_index):
+                    # Older than the oldest record: not padded, the history does not reach that far
+                    continue
             else:
                 rindex = minute
             state = mdata.get(rindex, state)
@@ -1357,8 +2333,8 @@ CAR_PLAN_YEAR_MARGIN = timedelta(days=180)
 def parse_car_plan_windows(planned, now, local_tz):
     """Turn one car's published charging plan into a list of localised (start, end) pairs.
 
-    Shared by the components that drive a charger from the plan (myenergi, GivEnergy EVC)
-    so the awkward parts stay in one place: the plan carries no year, so each window is
+    Shared by the components that drive a charger from the plan (myenergi, GivEnergy EVC,
+    Ohme, Wallbox, the gateway EVC) so the awkward parts stay in one place: the plan carries no year, so each window is
     rebuilt around now - without that, a plan read either side of New Year lands eleven
     months out - and a malformed entry is skipped rather than costing the rest of the plan.
 
@@ -1377,20 +2353,23 @@ def parse_car_plan_windows(planned, now, local_tz):
     parsed = []
     for window in planned or []:
         try:
-            start = local_tz.localize(datetime.strptime(window["start"], CAR_PLAN_TIME_FORMAT).replace(year=now.year))
-            end = local_tz.localize(datetime.strptime(window["end"], CAR_PLAN_TIME_FORMAT).replace(year=now.year))
+            # Parsed with now's year in the string, not stamped on afterwards: strptime without a
+            # year assumes 1900, which has no 29 February, so a leap-day window was dropped
+            start = local_tz.localize(datetime.strptime("{}-{}".format(now.year, window["start"]), "%Y-" + CAR_PLAN_TIME_FORMAT))
+            end = local_tz.localize(datetime.strptime("{}-{}".format(now.year, window["end"]), "%Y-" + CAR_PLAN_TIME_FORMAT))
+            # Shift both ends together so their spacing survives, then close a window whose
+            # end is in January while its start is still in December. Inside the try, as a stale
+            # 29 February entry has no counterpart in the neighbouring year.
+            if start > now + CAR_PLAN_YEAR_MARGIN:
+                start = start.replace(year=start.year - 1)
+                end = end.replace(year=end.year - 1)
+            elif start < now - CAR_PLAN_YEAR_MARGIN:
+                start = start.replace(year=start.year + 1)
+                end = end.replace(year=end.year + 1)
+            if end < start:
+                end = end.replace(year=end.year + 1)
         except (KeyError, TypeError, ValueError):
             continue
-        # Shift both ends together so their spacing survives, then close a window whose
-        # end is in January while its start is still in December
-        if start > now + CAR_PLAN_YEAR_MARGIN:
-            start = start.replace(year=start.year - 1)
-            end = end.replace(year=end.year - 1)
-        elif start < now - CAR_PLAN_YEAR_MARGIN:
-            start = start.replace(year=start.year + 1)
-            end = end.replace(year=end.year + 1)
-        if end < start:
-            end = end.replace(year=end.year + 1)
         parsed.append((start, end))
     return parsed
 
@@ -1419,6 +2398,38 @@ def in_iboost_slot(minute, iboost_plan):
                 load_amount = abs(kwh / slot_hours)
                 break
     return load_amount
+
+
+def round_out_to_period(start_minutes, end_minutes, period=30):
+    """
+    Round a span of minutes out to whole periods: the start down and the end up, so any overlap with a
+    period takes the whole of it. Octopus prices and bills a dispatch by whole half hours.
+    """
+    return (start_minutes // period) * period, ((end_minutes + period - 1) // period) * period
+
+
+def merge_car_slots(slots):
+    """
+    Merge time-sorted car slots that run back to back at the same rate and price into one slot.
+
+    With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
+    """
+    merged = []
+    for slot in slots:
+        if merged:
+            last = merged[-1]
+            last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
+            rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
+                last["end"] = slot["end"]
+                last["kwh"] = dp3(last["kwh"] + slot["kwh"])
+                last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))
+                continue
+        merged.append(dict(slot))
+    return merged
 
 
 def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_period=None):
@@ -1515,12 +2526,87 @@ def window2minutes(start, end, minutes_now):
     return compute_window_minutes(start, end, minutes_now)
 
 
+def start_of_local_day(day, local_tz):
+    """
+    The first instant of local date day in local_tz, as an aware datetime
+
+    Usually 00:00. Where the clocks go back across midnight, so 00:00 happens twice, it is the first 00:00; where they go
+    forward at midnight, so 00:00 never happens, it is the instant the day really starts (pytz's standard-time reading of
+    00:00 is that instant). zoneinfo's default fold=0 gives the same answers.
+    """
+    naive = datetime(day.year, day.month, day.day)
+    if not hasattr(local_tz, "localize"):
+        return naive.replace(tzinfo=local_tz)
+    try:
+        return local_tz.localize(naive, is_dst=None)
+    except pytz.exceptions.AmbiguousTimeError:
+        return local_tz.localize(naive, is_dst=True)
+    except pytz.exceptions.NonExistentTimeError:
+        return local_tz.localize(naive, is_dst=False)
+
+
+def clock_change_minutes(now, local_tz):
+    """
+    How far the clocks have moved since the start of today in local_tz: 60 after a spring change, -60 after an autumn one,
+    otherwise 0
+
+    Predbat's midnight_utc is now with the clock set to 00:00, so it carries now's UTC offset; on a clock-change day that
+    instant is this many minutes away from the real start of the day, and minutes_now (minutes since midnight_utc) is this
+    many minutes more than the real time elapsed since the day began. History from minute_data(backwards=True) is keyed by
+    real minutes back from now, so "since local midnight" reads of it use minutes_now - clock_change_minutes(...) (GH#5760).
+    """
+    now_local = now.astimezone(local_tz)
+    day_start = start_of_local_day(now_local.date(), local_tz)
+    return int((now_local.utcoffset() - day_start.utcoffset()).total_seconds() // 60)
+
+
+def local_day_end_minute(now, local_tz):
+    """
+    Where the end of today in local_tz falls, in minutes from Predbat's midnight_utc (now with the clock set to 00:00)
+
+    1440 on most days. On a clock-change day it is the real length of the day measured from midnight_utc: before an
+    autumn change (midnight_utc still on summer time) the day has an extra hour to run, so 1500; before a spring change,
+    1380; once the change has happened midnight_utc moves with it and it is 1440 again (GH#5760).
+    """
+    now_local = now.astimezone(local_tz)
+    midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = start_of_local_day(now_local.date() + timedelta(days=1), local_tz)
+    return int((day_end - midnight).total_seconds() // 60)
+
+
+def minutes_since_midnight(now, midnight):
+    """
+    Compute minutes from midnight to now, floored to a PREDICT_STEP boundary
+
+    Both arguments come from the same clock - predbat's now_utc and the midnight derived from it -
+    so they carry the same tzinfo and this stays a wall-clock difference across a DST change.
+    """
+    return int((now - midnight).total_seconds() / 60 / PREDICT_STEP) * PREDICT_STEP
+
+
+def next_aligned_run(run_every, now=None):
+    """
+    The first moment after now on a run_every-second boundary of the host's local wall clock, timezone-aware
+
+    Aware, so the scheduler can keep it in UTC: a naive "02:00" worked out at 01:55 BST on the night the clocks
+    go back would mean 02:00 GMT, an hour and five minutes later (#5770). now defaults to the host clock.
+    """
+    if now is None:
+        now = datetime.now().astimezone()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    seconds_now = (now - midnight).seconds
+    return midnight + timedelta(seconds=seconds_now + run_every - seconds_now % run_every)
+
+
 def minutes_since_yesterday(now):
     """
     Calculate the number of minutes since 23:59 yesterday
     """
     yesterday = now - timedelta(days=1)
-    yesterday_at_2359 = datetime.combine(yesterday, datetime.max.time())
+    # replace() rather than datetime.combine(): combine drops the tzinfo, and now is timezone
+    # aware. Keeping the same tzinfo also keeps this a wall-clock difference, as it was when
+    # both sides were naive.
+    yesterday_at_2359 = yesterday.replace(hour=23, minute=59, second=59, microsecond=999999)
     difference = now - yesterday_at_2359
     difference_minutes = int((difference.seconds + 59) / 60)
     return difference_minutes
@@ -1570,16 +2656,31 @@ def minutes_to_time(updated, now):
     return minutes
 
 
+def strptime_aware(time_str, time_format):
+    """
+    Parse a time string with a format that ends in a UTC offset (%z), raising ValueError when the
+    string has no offset.
+
+    Up to Python 3.14 strptime raises for a missing %z offset; from 3.15 it returns a naive
+    datetime instead, which then fails later when compared with an aware one. Checking the result
+    keeps the same behaviour on every version.
+    """
+    tdata = datetime.strptime(time_str, time_format)
+    if tdata.tzinfo is None:
+        raise ValueError("time data {!r} has no UTC offset for format {!r}".format(time_str, time_format))
+    return tdata
+
+
 def str2time_strptime(time_str):
     """
     Parse a timezone-aware time string into a datetime using strptime (legacy implementation)
     """
     if "." in time_str:
-        tdata = datetime.strptime(time_str, TIME_FORMAT_SECONDS)
+        tdata = strptime_aware(time_str, TIME_FORMAT_SECONDS)
     elif "T" in time_str:
-        tdata = datetime.strptime(time_str, TIME_FORMAT)
+        tdata = strptime_aware(time_str, TIME_FORMAT)
     else:
-        tdata = datetime.strptime(time_str, TIME_FORMAT_OCTOPUS)
+        tdata = strptime_aware(time_str, TIME_FORMAT_OCTOPUS)
     return tdata
 
 
@@ -1619,6 +2720,257 @@ def calc_percent_limit(charge_limit, soc_max):
             return min(int((float(charge_limit) / soc_max * 100.0) + 0.5), 100)
 
 
+# ---------------------------------------------------------------------------
+# Export limit encoding
+#
+# An export window's instruction is a 3-tuple: (mode, target SoC percentage, export power). A
+# plain tuple rather than a class because a plan builds, hashes and compares millions of them -
+# a tuple is built at C speed, indexes as fast as an attribute reads, and hashes without a
+# Python-level call. The fields are named by the accessors below and by these indices, so the
+# layout is written down once.
+#
+# Three orthogonal signals as three fields, rather than the single double they used to be packed
+# into. That encoding put the target in the integer part, the power in the fraction and the mode
+# in two reserved whole values (EXPORT_LIMIT_FREEZE 99.0, EXPORT_LIMIT_IDLE 100.0), so one value
+# answered three questions and no consumer could ask a clean one of it. It was also lossy: the
+# power was recovered by subtracting the integer part, so 0.7 came back as 0.69999999999999929
+# or 0.70000000000000284 depending on which target it was packed against, and two windows both at
+# 70% did not compare equal.
+#
+# Every accessor also takes a bare number: plans and debug dumps written before the split arrive
+# indefinitely (a bug report carries whatever version the user was running), so decoding the old
+# packed value is a permanent compatibility path, not a migration.
+# ---------------------------------------------------------------------------
+
+EXPORT_FIELD_MODE = 0
+EXPORT_FIELD_TARGET = 1
+EXPORT_FIELD_POWER = 2
+
+
+def export_mode_of(export_limit):
+    """Which of the three export modes an export limit represents.
+
+    Returns EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE or EXPORT_MODE_IDLE.
+
+    For a bare number (the legacy packed value) the freeze sentinel is matched exactly, not by
+    range: most sites tested `== EXPORT_LIMIT_FREEZE`, so a value in (99.0, 100.0) - which the
+    packed encoding could not itself produce - reads as a normal export.
+    """
+    if isinstance(export_limit, tuple):
+        return export_limit[EXPORT_FIELD_MODE]
+    if export_limit >= EXPORT_LIMIT_IDLE:
+        return EXPORT_MODE_IDLE
+    if export_limit == EXPORT_LIMIT_FREEZE:
+        return EXPORT_MODE_FREEZE
+    return EXPORT_MODE_TARGET
+
+
+def export_target_of(export_limit):
+    """The target SoC percentage an export limit exports down to.
+
+    Only meaningful for EXPORT_MODE_TARGET; the other modes carry no target and return None so a
+    caller cannot silently use 99 or 100 as if it were one.
+    """
+    if isinstance(export_limit, tuple):
+        return export_limit[EXPORT_FIELD_TARGET]
+    if export_mode_of(export_limit) != EXPORT_MODE_TARGET:
+        return None
+    return int(export_limit)
+
+
+def export_power_of(export_limit):
+    """The export power fraction of an export limit, 1.0 being full rate.
+
+    For a bare number this mirrors the decode in Prediction.run_prediction and
+    prediction_kernel.cpp: the stored fraction counts down from full power, so 47.3 means 70%
+    rate. The other modes carry no power level and return full rate.
+    """
+    if isinstance(export_limit, tuple):
+        return export_limit[EXPORT_FIELD_POWER]
+    if export_mode_of(export_limit) != EXPORT_MODE_TARGET:
+        return FULL_EXPORT_POWER
+    return 1 - (export_limit - int(export_limit))
+
+
+def export_limit_exports_no_battery(export_limit):
+    """Whether this export limit discharges no battery - it is idle, or a freeze.
+
+    Wraps what plan.py's trim pass expressed as `limit >= EXPORT_LIMIT_FREEZE`, which worked only
+    because both reserved values sorted above every real target. As a mode field that is a
+    membership test; the bare-number path keeps the >= behaviour for legacy values, including a
+    value in the unreachable [99.0, 100.0) interval where it and export_mode_of disagree.
+    """
+    if isinstance(export_limit, tuple):
+        return export_limit[EXPORT_FIELD_MODE] in (EXPORT_MODE_IDLE, EXPORT_MODE_FREEZE)
+    return export_limit >= EXPORT_LIMIT_FREEZE
+
+
+def export_limit_is_full_discharge(export_limit):
+    """Whether this instruction exports the battery all the way down, at full power.
+
+    Wraps what the planner's passes express as `limit == 0`, which only worked while a limit was a
+    bare number whose zero value meant "target 0% at full rate".
+    """
+    return export_mode_of(export_limit) == EXPORT_MODE_TARGET and export_target_of(export_limit) == 0 and export_power_of(export_limit) == FULL_EXPORT_POWER
+
+
+def export_limit_sort_key(export_limit):
+    """The packed value an export limit represents, for ordering and for the display paths.
+
+    The planner's passes compare limits to decide whether one is a shallower discharge than
+    another (see the trim pass in optimise_plan_pass), and the modes must sort above every real
+    target as the reserved values did. Tuples order lexicographically, which is not that order, so
+    anything comparing two limits by depth - or formatting one as a number for a chart - goes
+    through this rather than the raw value.
+
+    Deliberately lossy at the top of the range: a 99% target at full power and a freeze both come
+    back as 99.0, and a 100% target and an idle window both as 100.0, because this has to stay the
+    number the display paths already print (window["target"], the plan_debug limit, the export limit
+    chart series) and those are the numbers they print. The tie is benign - the two sides of it are
+    a discharge that moves almost nothing and one that moves nothing - and nothing decides *what* a
+    window does from this value: every mode test goes through export_mode_of, which reads the field
+    and never confuses the two. Use this to order or to display; never to identify.
+    """
+    if not isinstance(export_limit, tuple):
+        return export_limit
+    mode = export_limit[EXPORT_FIELD_MODE]
+    if mode == EXPORT_MODE_IDLE:
+        return EXPORT_LIMIT_IDLE
+    if mode == EXPORT_MODE_FREEZE:
+        return EXPORT_LIMIT_FREEZE
+    return export_limit[EXPORT_FIELD_TARGET] + (FULL_EXPORT_POWER - export_limit[EXPORT_FIELD_POWER])
+
+
+def pack_export_limit(mode, target=None, power=FULL_EXPORT_POWER):
+    """Build an export limit from the three signals it carries.
+
+    The inverse of export_mode_of / export_target_of / export_power_of, kept beside them so the
+    layout is written down in exactly one place instead of being re-derived at each call site
+    (see plan.py's ladder, which builds the same values by hand).
+
+    The two modes carry neither a target nor a power, so they normalise to None and full rate - a
+    caller cannot then read 99 or 100 back out as if it were a target.
+    """
+    if mode != EXPORT_MODE_TARGET:
+        return (mode, None, FULL_EXPORT_POWER)
+    return (mode, int(target or 0), power)
+
+
+def unpack_export_limit(packed):
+    """Rebuild an export limit tuple from the packed float the encoding used to be.
+
+    The reserved whole values are the two modes; anything else is a target in the integer part
+    with the export power in the fraction. Used for plans and debug dumps written before the
+    fields were split, which arrive indefinitely, so this is a permanent compatibility path.
+    """
+    if isinstance(packed, tuple):
+        return packed
+    if packed >= EXPORT_LIMIT_IDLE:
+        return pack_export_limit(EXPORT_MODE_IDLE)
+    if packed == EXPORT_LIMIT_FREEZE:
+        return pack_export_limit(EXPORT_MODE_FREEZE)
+    target = int(packed)
+    # The packed fraction is 1 - power, and the subtraction is inexact in binary floating point:
+    # 99.3 - 99 gives 0.30000000000000284, so the power comes back as 0.7000000000000028 rather
+    # than 0.7. The encoding only ever carried one decimal place of power, so round to that - both
+    # to recover the value that was packed and because an inexact power would otherwise be handed
+    # to the C kernel.
+    return pack_export_limit(EXPORT_MODE_TARGET, target, round(FULL_EXPORT_POWER - (packed - target), 1))
+
+
+EXPORT_MODE_NAMES = {EXPORT_MODE_TARGET: "target", EXPORT_MODE_FREEZE: "freeze", EXPORT_MODE_IDLE: "idle"}
+EXPORT_MODE_BY_NAME = {name: mode for mode, name in EXPORT_MODE_NAMES.items()}
+
+
+def export_limit_to_stored(export_limit):
+    """Serialise one export limit as a self-describing mapping.
+
+    The packed float is an internal encoding, not a format worth persisting: 99.0 does not say
+    "freeze" to anything that has not read const.py, and the fraction silently carries the export
+    power. A plain mapping says what it means, survives yaml.safe_dump, and leaves room for fields
+    the packed double has nowhere to put.
+
+    Only the fields that apply to the mode are written, so a freeze does not claim a meaningless
+    target or power.
+    """
+    mode = export_mode_of(export_limit)
+    if mode != EXPORT_MODE_TARGET:
+        return {"mode": EXPORT_MODE_NAMES[mode]}
+    # Round the power so the stored file reads cleanly - the packed float form carried binary noise
+    # (0.7 as 0.7000000000000028); the tuple is exact but a legacy value decoded here may not be.
+    return {"mode": EXPORT_MODE_NAMES[mode], "target": export_target_of(export_limit), "power": round(export_power_of(export_limit), 6)}
+
+
+def _export_limit_from_fields(mode, target, power):
+    """Validate and build a target-mode export limit from raw mode/target/power fields.
+
+    Shared by both branches of export_limit_from_stored() that carry real field values (the mapping
+    form and the 3-element sequence form) so a malformed value is rejected the same way regardless
+    of which shape it arrived in. GitHub Copilot review on PR #5047 found the sequence branch
+    skipped this entirely - export_limit_from_stored(stored) returned tuple(stored) unvalidated, so
+    a malformed 3-element sequence such as [EXPORT_MODE_TARGET, None, 0.7] reached the kernel
+    marshaller's struct.pack and crashed there instead of falling back to idle as the docstring
+    promises. A non-target mode (freeze/idle) carries no target or power to validate, so those go
+    straight to pack_export_limit without calling this.
+    """
+    if mode not in (EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE):
+        return pack_export_limit(EXPORT_MODE_IDLE)
+    if mode != EXPORT_MODE_TARGET:
+        return pack_export_limit(mode)
+    try:
+        target = int(target)
+        power = float(power)
+    except (TypeError, ValueError, OverflowError):
+        return pack_export_limit(EXPORT_MODE_IDLE)
+    # A target is any whole SoC percentage, 0 to 100 inclusive. The bound used to be the freeze
+    # sentinel, which is where the packed encoding ran out of room - but the fields have no reserved
+    # range, and the planner genuinely produces the top of it: clip_export_slots narrows a target
+    # towards the SoC the simulation says is reachable, so a near-full battery with a derated
+    # discharge rate clips to 99 or 100. Rejecting those made the write side and the read side
+    # disagree - export_limit_to_stored wrote the target out faithfully and this read it back as an
+    # idle window, silently dropping the export from a restored plan or a replayed debug dump.
+    if target < 0 or target > 100 or power < 0 or power > FULL_EXPORT_POWER:
+        return pack_export_limit(EXPORT_MODE_IDLE)
+    return pack_export_limit(mode, target, power)
+
+
+def export_limit_from_stored(stored):
+    """Read one export limit from the mapping form, a bare packed float, or a 3-element sequence.
+
+    The float branch is the translation layer for plans and debug dumps written before the mapping
+    existed. Those arrive indefinitely - a bug report carries whatever version the user was running
+    - so it is a permanent compatibility path, not a migration. A YAML or JSON round trip turns a
+    tuple into a list, so a three-element sequence is an already-split limit that lost its type.
+
+    Anything unrecognised becomes an idle window rather than raising: a debug dump is a diagnostic
+    artefact and a malformed limit must not stop a replay.
+    """
+    if isinstance(stored, (list, tuple)) and len(stored) == 3 and not isinstance(stored[0], str):
+        mode, target, power = stored
+        return _export_limit_from_fields(mode, target, power)
+    if isinstance(stored, dict):
+        mode = EXPORT_MODE_BY_NAME.get(stored.get("mode"))
+        if mode is None:
+            return pack_export_limit(EXPORT_MODE_IDLE)
+        if mode != EXPORT_MODE_TARGET:
+            return pack_export_limit(mode)
+        return _export_limit_from_fields(mode, stored.get("target", 0), stored.get("power", FULL_EXPORT_POWER))
+    try:
+        return unpack_export_limit(float(stored))
+    except (TypeError, ValueError):
+        return pack_export_limit(EXPORT_MODE_IDLE)
+
+
+def export_limits_to_stored(export_limits):
+    """Serialise a list of export limits for the persisted plan or a debug dump."""
+    return [export_limit_to_stored(limit) for limit in export_limits or []]
+
+
+def export_limits_from_stored(stored):
+    """Read a list of export limits written in any of the accepted forms."""
+    return [export_limit_from_stored(limit) for limit in stored or []]
+
+
 def clone_windows(windows):
     """Shallow-copy a list of window dicts (start/end/average/... primitive fields only).
 
@@ -1651,7 +3003,7 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     the result against a naive reference implementation over randomised window layouts.
     """
     # Enabled export windows only - the sole candidates for clipping anything
-    export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_limit_best[n] < 100.0)
+    export_active = sorted((export_window_best[n]["start"], export_window_best[n]["end"]) for n in range(len(export_limit_best)) if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE)
     if not export_active:
         # Rebuild the windows rather than passing the caller's dicts back, so the returned windows
         # carry exactly the same keys (and are as freshly owned) as on the clipping path below
@@ -1703,54 +3055,77 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
     return new_limit_best, new_window_best
 
 
-@lru_cache(maxsize=8192)
-def get_charge_rate_curve_cached(soc, charge_rate_setting, soc_max, battery_rate_max_charge, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_curve_tuple):
+def rate_curve_ceiling(soc, soc_max, rate_max, rate_curve):
     """
-    Cached computation of true charging rate from SoC and charge rate setting
+    The highest rate at this SoC on a path whose own maximum is rate_max.
+
+    rate_curve is battery_rate_grid.rate_grid_curve(): the battery's ceiling by SoC percent in kW per minute (101
+    entries), then the rated rate it was scaled from, then the absolute temperature cap. On a path at or below the rated
+    rate (AC charge, export) the ceiling is absolute - a cold battery's limit is the same kW whichever path asks. History
+    only measures the battery up to its rated rate, so on a path above it (a hybrid's DC charge from PV) the curve scales
+    with the path instead, under the absolute temperature cap (a manual cold curve stays in kW).
     """
-    battery_charge_power_curve = dict(battery_charge_power_curve_tuple) if battery_charge_power_curve_tuple else {}
-    battery_temperature_curve = dict(battery_temperature_curve_tuple) if battery_temperature_curve_tuple else {}
-
-    soc_percent = calc_percent_limit(soc, soc_max)
-    max_charge_rate = battery_rate_max_charge * get_curve_value(battery_charge_power_curve, soc_percent, 1.0)
-
-    # Temperature cap
-    max_rate_cap = find_battery_temperature_cap(battery_temperature, battery_temperature_curve, soc_max, battery_rate_max_charge)
-    max_charge_rate = min(max_charge_rate, max_rate_cap)
-
-    return max(min(charge_rate_setting, max_charge_rate), battery_rate_min)
+    if not rate_curve:
+        return rate_max
+    soc_percent = max(min(calc_percent_limit(soc, soc_max), 100), 0)
+    rated = rate_curve[101]
+    if rate_max <= rated or rated <= 0:
+        return min(rate_max, rate_curve[soc_percent])
+    return min(rate_curve[soc_percent] * (rate_max / rated), rate_curve[102])
 
 
-def get_charge_rate_curve(soc, charge_rate_setting, soc_max, battery_rate_max_charge, battery_charge_power_curve, battery_rate_min, battery_temperature, battery_temperature_curve):
+@lru_cache(maxsize=64)
+def rate_curve_function(rate_curve):
+    """
+    A cached rate lookup bound to one battery ceiling curve: lookup(soc, rate_setting, soc_max, rate_max, rate_min).
+
+    The plan's hot path makes millions of these lookups; keying one shared cache on the 101-entry curve would hash it on
+    every call, so each distinct curve gets its own small-keyed cache instead and is hashed once, here. Both caches are
+    bounded (64 curves of 2048 lookups): a new curve appears for each forecast degree each time a grid is refitted. Gives the same
+    answer as get_charge_rate_curve_cached() (charge) and get_discharge_rate_curve_cached() (discharge).
+    """
+
+    @lru_cache(maxsize=2048)
+    def lookup(soc, rate_setting, soc_max, rate_max, rate_min):
+        """The true rate for this SoC and setting under the bound curve."""
+        return max(min(rate_setting, rate_curve_ceiling(soc, soc_max, rate_max, rate_curve)), rate_min)
+
+    return lookup
+
+
+def get_charge_rate_curve_cached(soc, charge_rate_setting, soc_max, battery_rate_max_charge, charge_rate_curve, battery_rate_min):
+    """
+    True charging rate from SoC and charge rate setting
+
+    No longer behind an lru_cache: the work is a percent and two comparisons, cheaper than hashing a 101-entry curve
+    for the cache key on every call (the name is kept for its many callers).
+
+    charge_rate_curve is the battery's charge ceiling by SoC percent in kW per minute for the current temperature
+    (battery_rate_grid.rate_grid_curve(grid, temperature, rated=...)), a tuple so it can key the cache; the path's own
+    maximum (battery_rate_max_charge) is a separate limit, and a setting below both is used as it is.
+    """
+    return max(min(charge_rate_setting, rate_curve_ceiling(soc, soc_max, battery_rate_max_charge, charge_rate_curve)), battery_rate_min)
+
+
+def get_charge_rate_curve(soc, charge_rate_setting, soc_max, battery_rate_max_charge, charge_rate_curve, battery_rate_min):
     """
     Compute true charging rate from SoC and charge rate setting
     """
-    return get_charge_rate_curve_cached(round(soc, 1), charge_rate_setting, soc_max, battery_rate_max_charge, charge_curve_to_tuple(battery_charge_power_curve), battery_rate_min, battery_temperature, charge_curve_to_tuple(battery_temperature_curve))
+    return get_charge_rate_curve_cached(round(soc, 1), charge_rate_setting, soc_max, battery_rate_max_charge, tuple(charge_rate_curve) if charge_rate_curve else (), battery_rate_min)
 
 
-@lru_cache(maxsize=8192)
-def get_discharge_rate_curve_cached(soc, discharge_rate_setting, soc_max, battery_rate_max_discharge, battery_discharge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_curve_tuple):
+def get_discharge_rate_curve_cached(soc, discharge_rate_setting, soc_max, battery_rate_max_discharge, discharge_rate_curve, battery_rate_min):
     """
-    Cached computation of true discharging rate from SoC and charge rate setting
+    True discharging rate from SoC and discharge rate setting, as get_charge_rate_curve_cached()
     """
-    battery_discharge_power_curve = dict(battery_discharge_power_curve_tuple) if battery_discharge_power_curve_tuple else {}
-    battery_temperature_curve = dict(battery_temperature_curve_tuple) if battery_temperature_curve_tuple else {}
-
-    soc_percent = calc_percent_limit(soc, soc_max)
-    max_discharge_rate = battery_rate_max_discharge * get_curve_value(battery_discharge_power_curve, soc_percent, 1.0)
-    max_rate_cap = find_battery_temperature_cap(battery_temperature, battery_temperature_curve, soc_max, battery_rate_max_discharge)
-    max_discharge_rate = min(max_discharge_rate, max_rate_cap)
-
-    return max(min(discharge_rate_setting, max_discharge_rate), battery_rate_min)
+    return max(min(discharge_rate_setting, rate_curve_ceiling(soc, soc_max, battery_rate_max_discharge, discharge_rate_curve)), battery_rate_min)
 
 
-def get_discharge_rate_curve(soc, discharge_rate_setting, soc_max, battery_rate_max_discharge, battery_discharge_power_curve, battery_rate_min, battery_temperature, battery_temperature_curve):
+def get_discharge_rate_curve(soc, discharge_rate_setting, soc_max, battery_rate_max_discharge, discharge_rate_curve, battery_rate_min):
     """
-    Compute true discharging rate from SoC and charge rate setting
+    Compute true discharging rate from SoC and discharge rate setting
     """
-    return get_discharge_rate_curve_cached(
-        round(soc, 1), discharge_rate_setting, soc_max, battery_rate_max_discharge, charge_curve_to_tuple(battery_discharge_power_curve), battery_rate_min, battery_temperature, charge_curve_to_tuple(battery_temperature_curve)
-    )
+    return get_discharge_rate_curve_cached(round(soc, 1), discharge_rate_setting, soc_max, battery_rate_max_discharge, tuple(discharge_rate_curve) if discharge_rate_curve else (), battery_rate_min)
 
 
 """
@@ -1762,21 +3137,89 @@ def get_curve_value(curve, index, default=1.0):
     return curve.get(index, default)
 
 
+def battery_temperature_entities(value):
+    """
+    The entity ids battery_temperature_history names: one sensor, or a list of them (one per inverter). Literals and
+    blanks are left out, as minute_data_import_export() leaves them out.
+    """
+    if not isinstance(value, list):
+        value = [value]
+    return [entity_id for entity_id in value if is_entity_id(entity_id)]
+
+
+def average_temperature_minutes(series_list):
+    """
+    The per-minute average of several battery temperature series, one per sensor, for the one combined battery the
+    plan models (summing them, as an energy total would be, reads two 15 degree batteries as 30 degrees).
+
+    A reading of exactly 0 is how several integrations report a missing one, so it is left out of a minute's average
+    when another sensor has a real reading there. A minute every sensor reads 0 stays 0, so the stuck-sensor check
+    still sees a dead sensor. A single series is returned as it is.
+
+    Args:
+        series_list: {minute: temperature} dicts
+
+    Returns:
+        {minute: average temperature} over every minute any series has
+    """
+    series_list = [series for series in series_list if series]
+    if len(series_list) <= 1:
+        return series_list[0] if series_list else {}
+    average = {}
+    for minute in sorted(set().union(*series_list)):
+        readings = [series[minute] for series in series_list if minute in series and series[minute] != 0]
+        average[minute] = sum(readings) / len(readings) if readings else 0
+    return average
+
+
+def battery_temperature_index(battery_temperature, temp_max=BATTERY_TEMPERATURE_CURVE_TEMP_MAX):
+    """
+    The whole degree a battery temperature reading is looked up (and learned) at.
+
+    The reading is clamped to -20..temp_max (BATTERY_TEMPERATURE_CURVE_TEMP_MAX unless given) and truncated, except that a
+    reading between -1 and 1 that is not exactly 0 goes to 1 (or -1): an exact 0 is how several integrations report a
+    missing reading, so only it keeps the 0 entry, and a real reading just either side of freezing is capped like its neighbours.
+    """
+    temperature = max(min(battery_temperature, temp_max), -20)
+    index = int(temperature)
+    if index == 0 and temperature != 0:
+        index = 1 if temperature > 0 else -1
+    return index
+
+
 def find_battery_temperature_cap(battery_temperature, battery_temperature_curve, soc_max, max_rate):
     """
     Find the battery temperature cap
+
+    The reading is looked up by whole degree (battery_temperature_index()) between -20 and
+    BATTERY_TEMPERATURE_CURVE_TEMP_MAX (30); a warmer reading uses the warmest degree. A positive degree the curve does
+    not set falls back to the 20 entry (then to uncapped), as it did when 20 was the warmest degree looked up, so a curve
+    that sets 20 still caps every warmer reading it does not set and a curve without one leaves them uncapped.
+
+    A reading of exactly 0 (often a missing reading) uses the 0 entry, else is uncapped. Any other reading below 1 degree
+    whose degree the curve does not set uses the 0 entry, else the coldest degree the curve sets: a battery below
+    freezing is never expected to charge faster than the coldest rate given, and was planned uncapped when the curve had
+    no 0 entry.
     """
-    battery_temperature_idx = min(battery_temperature, 20)
-    battery_temperature_idx = max(battery_temperature_idx, -20)
-    battery_temperature_idx = int(battery_temperature_idx)  # Convert to int for proper key matching
-    # Try to get the temperature adjustment from the curve (handles both int and string keys)
+    battery_temperature_idx = battery_temperature_index(battery_temperature)
     battery_temperature_adjust = get_curve_value(battery_temperature_curve, battery_temperature_idx, None)
     if battery_temperature_adjust is None:
         # If not found, try fallback values
-        if battery_temperature_idx > 0:
-            battery_temperature_adjust = get_curve_value(battery_temperature_curve, 20, 1.0)
-        else:
+        if battery_temperature_idx == 0:
             battery_temperature_adjust = get_curve_value(battery_temperature_curve, 0, 1.0)
+        elif battery_temperature >= 1:
+            battery_temperature_adjust = get_curve_value(battery_temperature_curve, BATTERY_TEMPERATURE_CURVE_TEMP_FALLBACK, 1.0)
+        else:
+            battery_temperature_adjust = get_curve_value(battery_temperature_curve, 0, None)
+            if battery_temperature_adjust is None:
+                coldest = None
+                for key, value in (battery_temperature_curve or {}).items():
+                    try:
+                        if coldest is None or int(key) < coldest[0]:
+                            coldest = (int(key), value)
+                    except (TypeError, ValueError):
+                        continue
+                battery_temperature_adjust = coldest[1] if coldest else 1.0
     battery_temperature_rate_cap = soc_max * battery_temperature_adjust / 60.0
 
     return min(battery_temperature_rate_cap, max_rate)
@@ -1789,27 +3232,39 @@ def find_charge_rate(
     target_soc,
     max_rate,
     soc_max,
-    battery_charge_power_curve,
+    charge_rate_curve,
     set_charge_low_power,
     charge_low_power_margin,
     battery_rate_min,
     battery_rate_max_scaling,
     battery_loss,
     log_to,
-    battery_temperature=20,
-    battery_temperature_curve=None,
     current_charge_rate=None,
     pv_window_kwh=0.0,
+    low_power_pv_threshold_w=0.0,
+    solar_full_rate=True,
 ):
     """
     Find the lowest charge rate that fits the charge slow
 
-    pv_window_kwh is the PV forecast in kWh over the remainder of the charge window, when the window
-    overlaps PV production low power charging is abandoned as the throttled rate applies for the whole
-    window and would push the PV out of the battery, raising the cost above the planned full rate charge
+    pv_window_kwh is the PV forecast in kWh over the remainder of the charge window, when the window's
+    own average power over that remainder exceeds low_power_pv_threshold_w, low power charging is
+    abandoned - the throttled rate applies for the whole window and would push that PV out of the
+    battery, raising the cost above the planned full rate charge. Comparing an average rather than
+    pv_window_kwh directly against a fixed energy figure keeps the decision independent of how long the
+    remaining window happens to be - a long window at a low constant trickle should not accumulate its
+    way past a threshold sized for "is this bright enough to matter" (#4699 follow-up).
+
+    solar_full_rate turns that abandon off (#4975). Whether spilling PV to hold a throttled rate is
+    worth it depends on what import costs in this particular window, which is not something the PV
+    forecast can answer - a user charging in a free or very cheap daytime window loses nothing by
+    throttling, while on a normal tariff the exported surplus has to be bought back later. Defaults to
+    True, the behaviour of #4373.
+
+    charge_rate_curve is the battery's charge ceiling by SoC percent for the window's temperature
+    (battery_rate_grid.rate_grid_curve), as get_charge_rate_curve_cached() takes it.
     """
-    if battery_temperature_curve is None:
-        battery_temperature_curve = {}
+    charge_rate_curve = tuple(charge_rate_curve) if charge_rate_curve else ()
     margin = charge_low_power_margin
     target_soc = round(target_soc, 2)
 
@@ -1817,23 +3272,24 @@ def find_charge_rate(
     if current_charge_rate is None:
         current_charge_rate = max_rate
 
-    battery_temperature_curve_tuple = charge_curve_to_tuple(battery_temperature_curve)
-    battery_charge_power_curve_tuple = charge_curve_to_tuple(battery_charge_power_curve)
-
     # Real achieved max rate
-    max_rate_real = get_charge_rate_curve_cached(round(soc, 1), max_rate, soc_max, max_rate, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_curve_tuple) * battery_rate_max_scaling
+    max_rate_real = get_charge_rate_curve_cached(round(soc, 1), max_rate, soc_max, max_rate, charge_rate_curve, battery_rate_min) * battery_rate_max_scaling
 
     min_battery_rate = max(400, int(round(battery_rate_min * MINUTE_WATT)))
     if set_charge_low_power:
-        # If the charge window overlaps with PV production then charge at max rate, a throttled rate would
-        # cap the PV going into the battery, exporting the surplus and importing to make the target up later
-        if pv_window_kwh > LOW_POWER_PV_THRESHOLD:
-            if log_to:
-                log_to("Low power mode: PV forecast in window {}kWh > {}kWh, default to max rate".format(dp2(pv_window_kwh), LOW_POWER_PV_THRESHOLD))
-            return max_rate, max_rate_real
-
         minutes_left = window["end"] - minutes_now - margin
         abs_minutes_left = window["end"] - minutes_now
+
+        # If the charge window's own average PV power over its remainder is above the threshold, charge
+        # at max rate instead - a throttled rate would cap the PV going into the battery, exporting the
+        # surplus and importing to make the target up later. Turned off by
+        # set_charge_low_power_solar_full_rate for a window where that trade does not apply, e.g. a
+        # free import period, where the throttled rate is wanted even though PV will spill (#4975)
+        low_power_pv_threshold_kwh = (low_power_pv_threshold_w / MINUTE_WATT) * max(abs_minutes_left, 0)
+        if solar_full_rate and pv_window_kwh > 0 and pv_window_kwh >= low_power_pv_threshold_kwh:
+            if log_to:
+                log_to("Low power mode: PV forecast in window {}kWh > {}kWh ({}W over {} minutes), default to max rate".format(dp2(pv_window_kwh), dp2(low_power_pv_threshold_kwh), low_power_pv_threshold_w, abs_minutes_left))
+            return max_rate, max_rate_real
 
         # If we don't have enough minutes left go to max
         if abs_minutes_left < 0:
@@ -1884,7 +3340,7 @@ def find_charge_rate(
                 rate_scale_max = 0
                 # Compute over the time period, include the completion time
                 for _minute in range(0, minutes_left, PREDICT_STEP):
-                    rate_scale = get_charge_rate_curve_cached(round(charge_now, 1), rate, soc_max, max_rate, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_curve_tuple)
+                    rate_scale = get_charge_rate_curve_cached(round(charge_now, 1), rate, soc_max, max_rate, charge_rate_curve, battery_rate_min)
                     highest_achievable_rate = max(highest_achievable_rate, rate_scale)
                     rate_scale *= battery_rate_max_scaling
                     rate_scale_max = max(rate_scale_max, rate_scale)
@@ -1911,11 +3367,11 @@ def find_charge_rate(
                     )
                 )
 
-        best_rate_real = get_charge_rate_curve_cached(round(soc, 1), best_rate, soc_max, max_rate, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_curve_tuple) * battery_rate_max_scaling
+        best_rate_real = get_charge_rate_curve_cached(round(soc, 1), best_rate, soc_max, max_rate, charge_rate_curve, battery_rate_min) * battery_rate_max_scaling
         if log_to:
             log_to(
-                "Low Power mode: minutes left: {}, absolute: {}, SoC: {}kW, Target SoC: {}kW, Charge left: {}kW, Max rate: {}W, Min rate: {}W, Best rate: {}W, Best rate real: {}W, Battery temp {}°C".format(
-                    minutes_left, abs_minutes_left, soc, target_soc, charge_left, dp0(max_rate * MINUTE_WATT), dp0(min_rate * MINUTE_WATT), dp0(best_rate * MINUTE_WATT), dp0(best_rate_real * MINUTE_WATT), battery_temperature
+                "Low Power mode: minutes left: {}, absolute: {}, SoC: {}kW, Target SoC: {}kW, Charge left: {}kW, Max rate: {}W, Min rate: {}W, Best rate: {}W, Best rate real: {}W".format(
+                    minutes_left, abs_minutes_left, soc, target_soc, charge_left, dp0(max_rate * MINUTE_WATT), dp0(min_rate * MINUTE_WATT), dp0(best_rate * MINUTE_WATT), dp0(best_rate_real * MINUTE_WATT)
                 )
             )
         return best_rate, best_rate_real
@@ -1933,29 +3389,162 @@ HTML_DOCUMENT_PREFIXES = ("<!doctype", "<html")
 # still picked up within the hour.
 TOKEN_MINT_BACKOFF_BASE_SECONDS = 300
 TOKEN_MINT_BACKOFF_MAX_SECONDS = 3600
-# Bound the exponent so a long block cannot grow 2 ** block_count without limit; the delay
+# A mint refused with KT-CT-1199 ("Too many requests") is a per-key limit on obtainKrakenToken,
+# and an hourly retry has been seen to keep it tripped for days (4 Nov 2026 onwards). Keep
+# doubling past the hour for that refusal, up to this cap, so the key gets a real rest.
+TOKEN_MINT_RATE_LIMIT_BACKOFF_MAX_SECONDS = 4 * 3600
+# After a rate limit (KT-CT-1199, HTTP 429 or an edge/WAF block) the Kraken-based components pause
+# their GraphQL queries rather than sending the rest of the poll into the same limit. The pause
+# doubles per consecutive rate limit, capped so a limit that lifts is picked up within the half
+# hour. The base matches the two minute dispatch poll, so the first rate limit skips one poll.
+GRAPHQL_RATE_LIMIT_BACKOFF_BASE_SECONDS = 120
+GRAPHQL_RATE_LIMIT_BACKOFF_MAX_SECONDS = 1800
+# Bound the exponent so a long run of refusals cannot grow 2 ** count without limit; the delay
 # is capped well before this, so the clamp only stops the arithmetic running away.
-TOKEN_MINT_BACKOFF_MAX_DOUBLINGS = 16
-# While suppressed the mint makes no request and so logs nothing, which leaves a reader of a
-# short log window unable to tell a deliberate cooldown from a bad API key. Repeat the reason
-# at most this often.
-TOKEN_MINT_BACKOFF_LOG_INTERVAL_SECONDS = 600
+BACKOFF_MAX_DOUBLINGS = 16
+# While backing off nothing is sent and so nothing is logged, which leaves a reader of a short
+# log window unable to tell a deliberate cooldown from a bad API key. Repeat the reason at most
+# this often.
+BACKOFF_LOG_INTERVAL_SECONDS = 600
+# Kraken's GraphQL error code for "Too many requests"
+KRAKEN_RATE_LIMIT_ERROR_CODE = "KT-CT-1199"
 
 
-def token_mint_backoff_seconds(block_count):
-    """Backoff delay in seconds after this many consecutive CDN blocks on a token mint.
+def exponential_backoff_seconds(count, base_seconds, max_seconds):
+    """Backoff delay in seconds after this many consecutive failures.
 
-    Doubles per consecutive block from TOKEN_MINT_BACKOFF_BASE_SECONDS, capped at
-    TOKEN_MINT_BACKOFF_MAX_SECONDS so a block that lifts is still picked up within the hour.
+    Doubles per consecutive failure from base_seconds, capped at max_seconds.
 
     Args:
-        block_count: Number of consecutive blocks so far, 1 for the first.
+        count: Number of consecutive failures so far, 1 for the first.
+        base_seconds: Delay after the first failure.
+        max_seconds: Longest delay returned.
 
     Returns:
         int: Delay in seconds.
     """
-    exponent = min(max(block_count - 1, 0), TOKEN_MINT_BACKOFF_MAX_DOUBLINGS)
-    return min(TOKEN_MINT_BACKOFF_BASE_SECONDS * (2**exponent), TOKEN_MINT_BACKOFF_MAX_SECONDS)
+    exponent = min(max(count - 1, 0), BACKOFF_MAX_DOUBLINGS)
+    return min(base_seconds * (2**exponent), max_seconds)
+
+
+class Backoff:
+    """Exponential backoff after consecutive refusals - a rate limit or a CDN/WAF block.
+
+    Shared by every Kraken-based token mint and GraphQL cooldown so the schedule, the cap and
+    the clock live in one place. Each consecutive refusal doubles the wait from base_seconds,
+    capped at max_seconds; a Retry-After from the server lengthens it within the same cap.
+    Times are aware UTC, so a clock change cannot stretch or shorten a wait. Logging is left to
+    the caller, whose wording and prefix differ: start() returns the delay, due_reminder() says
+    when to repeat the reason, and clear() returns how many refusals it cleared.
+
+    Attributes:
+        count: Consecutive refusals so far, 0 when not backing off.
+        until: Aware UTC time the backoff ends, or None.
+        reason: How the last request was refused, for the log.
+        started_at: Aware UTC time of the first refusal in this run, or None.
+    """
+
+    def __init__(self, base_seconds, max_seconds):
+        """Create an inactive backoff with the given schedule."""
+        self.base_seconds = base_seconds
+        self.max_seconds = max_seconds
+        self.count = 0
+        self.until = None
+        self.logged_at = None
+        self.reason = None
+        self.started_at = None
+
+    def start(self, reason, retry_after=None, max_seconds=None):
+        """Record another refusal and start (or extend) the backoff.
+
+        Args:
+            reason: How the request was refused, e.g. "rate limited" or "edge/WAF blocked".
+            retry_after: Seconds the server asked us to wait, or None.
+            max_seconds: A cap for this refusal in place of the schedule's own, or None.
+
+        Returns:
+            int: The delay in seconds.
+        """
+        cap = max_seconds if max_seconds is not None else self.max_seconds
+        self.count += 1
+        delay = exponential_backoff_seconds(self.count, self.base_seconds, cap)
+        if retry_after:
+            delay = min(max(delay, retry_after), cap)
+        now = datetime.now(timezone.utc)
+        if self.started_at is None:
+            self.started_at = now
+        self.until = now + timedelta(seconds=delay)
+        self.logged_at = now
+        self.reason = reason
+        return delay
+
+    def active(self):
+        """Return True while the backoff is running."""
+        return self.until is not None and datetime.now(timezone.utc) < self.until
+
+    def due_reminder(self):
+        """Return True, at most every BACKOFF_LOG_INTERVAL_SECONDS, when the caller should repeat why it is backing off."""
+        now = datetime.now(timezone.utc)
+        if self.logged_at and (now - self.logged_at).total_seconds() < BACKOFF_LOG_INTERVAL_SECONDS:
+            return False
+        self.logged_at = now
+        return True
+
+    def clear(self):
+        """End the backoff after a success.
+
+        Returns:
+            int: How many consecutive refusals were cleared, 0 if it was not backing off.
+        """
+        count = self.count
+        self.count = 0
+        self.until = None
+        self.logged_at = None
+        self.reason = None
+        self.started_at = None
+        return count
+
+
+def is_kraken_rate_limit_error(errors):
+    """Return True if a GraphQL errors list carries Kraken's rate limit code (KT-CT-1199).
+
+    Args:
+        errors: The "errors" list from a GraphQL response body, or anything else.
+
+    Returns:
+        bool: True if any error is a rate limit.
+    """
+    if not isinstance(errors, list):
+        return False
+    return any(isinstance(error, dict) and isinstance(error.get("extensions"), dict) and error["extensions"].get("errorCode") == KRAKEN_RATE_LIMIT_ERROR_CODE for error in errors)
+
+
+def parse_retry_after(value, now=None):
+    """Parse an HTTP Retry-After header into seconds to wait.
+
+    The header is either a whole number of seconds or an HTTP date. Anything else - a missing
+    header, a negative number, garbage - returns None so the caller falls back to its own schedule.
+
+    Args:
+        value: The header value, or None when the header is absent.
+        now: The current time as an aware datetime, defaulting to now in UTC. Only used for the date form.
+
+    Returns:
+        int or None: Seconds to wait, 0 for a date already passed, None if the header is unusable.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None or when.tzinfo is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    return max(int((when - now).total_seconds()), 0)
 
 
 def is_edge_block_body(text):
@@ -2051,3 +3640,460 @@ def limit_malloc_arenas(max_arenas=MALLOC_ARENA_LIMIT):
     if mallopt is None:
         return False
     return bool(mallopt(M_ARENA_MAX, max_arenas))
+
+
+# Spare PV below this (W) is noise rather than a surplus worth keeping the fleet charging for.
+# Matches the +-50W floor already used to decide whether an inverter is doing anything at all.
+PV_SURPLUS_THRESHOLD = 50.0
+
+# A discharge hold latched while the fleet soaks up PV surplus is kept only while that surplus is at least this
+# large (W). Under broken cloud a smaller surplus turns into a deficit long before the next pass, and a battery
+# still held from discharging then leaves it to the grid: in the CT simulator, latching on any surplus added
+# about 0.1 kWh/h of import with PV close to the house load, more than the cross-charging it saved.
+BALANCE_LATCH_SURPLUS_W = 1000.0
+
+
+def balance_inverters(intent, snapshot, balance_charge, balance_discharge, balance_crosscharge, threshold_charge, threshold_discharge, log_to=None):
+    """
+    Mutate the executor's per-inverter rate intent to correct fleet imbalance.
+
+    Ported from the old Execute.balance_inverters() timer loop, with the actuator changed: instead
+    of writing rate 0 and later resetting to max, this adjusts the intent that execute_plan built,
+    which is then applied once. Convergence therefore returns to the executor's value rather than
+    the register ceiling, so a deliberate hold can no longer be overwritten (F5 / GH#829).
+
+    Partner selection no longer uses the original's fixed (this_inverter + 1) % num_inverters ring,
+    which judged each inverter against its index neighbour and so gave different answers for the
+    same fleet depending on configuration order (F7 in GH#4856). The energy guards now ask whether
+    ANY other inverter qualifies, and the rate guards consult no partner at all - SoC is never used
+    as a proxy for rate capability, because a fleet's fullest battery may be its weakest inverter.
+
+    SoC holds are only ever taken in the fleet's own direction, and applied cumulatively: the inverters
+    share an AC bus, so each guard has to account for the holds already taken this pass. The one hold
+    taken against that direction is the cross-charge correction, which only ever stops an inverter
+    working AGAINST the fleet - removing draw while the fleet discharges, or supply while it charges -
+    so it can only make the SoC guards' job easier, and the two are applied together.
+
+    A cross-charge hold is latched: an inverter held from charging while the fleet should discharge
+    reads back a charge rate of 0, and keeps that hold for as long as the fleet is still visibly
+    discharging. Without the latch the hold went with the next pass - the held battery reads 0W, so it no
+    longer looks like a cross-charger - and inverters whose loops disagree about the shared CT wound
+    straight back into charging from their neighbours until caught again, a write every minute or two.
+    The mirror, a discharge hold while the fleet soaks up PV, is latched only while the surplus is at
+    least BALANCE_LATCH_SURPLUS_W, because a passing cloud turns a small surplus into a deficit that a
+    battery held from discharging cannot help cover until the next pass.
+
+    Args:
+        intent (dict): inverter id -> rate intent, mutated in place
+        snapshot (list): per-inverter plain readings, indexed by inverter id
+        balance_charge (bool): balance SoC while the fleet is charging
+        balance_discharge (bool): balance SoC while the fleet is discharging
+        balance_crosscharge (bool): stop one inverter charging from another
+        threshold_charge (float): minimum SoC% divergence to act on during charge
+        threshold_discharge (float): minimum SoC% divergence to act on during discharge
+        log_to (callable): optional logger, called with a single string
+
+    Returns:
+    - dict: what this pass decided, for the balance sensor. "status" is "single" or "calibrating" when nothing was
+      considered, else "considered"; "direction" is "discharge" or "charge" (the way the fleet should be going);
+      "spare_pv_w" and "spread_percent" are what that was judged on; "holds" maps each inverter id to
+      {"charge": reason, "discharge": reason}, a reason being None (not held by balancing), "soc",
+      "cross_charge" (caught working against the fleet this pass) or "cross_charge_latched" (kept from before).
+    """
+    num_inverters = len(snapshot)
+    decisions = {"status": "considered", "direction": None, "spare_pv_w": None, "spread_percent": None, "holds": {id: {"charge": None, "discharge": None} for id in range(num_inverters)}}
+    if num_inverters < 2:
+        decisions["status"] = "single"
+        return decisions
+    for entry in snapshot:
+        if entry["in_calibration"]:
+            if log_to:
+                log_to("BALANCE: an inverter is in calibration, not balancing")
+            decisions["status"] = "calibrating"
+            return decisions
+
+    socs = [entry["soc_percent"] for entry in snapshot]
+    reserves = [entry["reserve_percent"] for entry in snapshot]
+    battery_powers = [entry["battery_power"] for entry in snapshot]
+    grid_powers = [entry.get("grid_power", 0.0) for entry in snapshot]
+    charge_rates = [entry["charge_rate_now"] for entry in snapshot]
+    discharge_rates = [entry["discharge_rate_now"] for entry in snapshot]
+
+    # The rates that will actually be in force after this pass. Balancing runs BEFORE the apply
+    # pass, so the measured rates above can overstate what the fleet is about to be able to do -
+    # an export allocation stepping down, for instance. The capacity guards below reason about
+    # these; the measured rates are kept for spotting an inverter that is already held at zero.
+    effective_charge_rates = []
+    effective_discharge_rates = []
+    for id in range(num_inverters):
+        if id in intent:
+            claimed_charge = intent[id].get("charge_rate", None)
+            claimed_discharge = intent[id].get("discharge_rate", None)
+            # A claimed rate is what will be written, but the inverter can still deliver no more than the
+            # snapshot's ceiling - which carries any rate learn_rate_ceilings() has seen it really manage. A charge
+            # or export window claims every inverter's rate, so without the min() a derated peer would be counted
+            # on for its claim and the guard would let a hold leave the house short.
+            effective_charge_rates.append(snapshot[id]["battery_rate_max_charge"] if claimed_charge is None else min(claimed_charge, snapshot[id]["battery_rate_max_charge"]))
+            effective_discharge_rates.append(snapshot[id]["battery_rate_max_discharge"] if claimed_discharge is None else min(claimed_discharge, snapshot[id]["battery_rate_max_discharge"]))
+        else:
+            # Not being written this pass (read-only, or skipped for calibration), so whatever it
+            # reads now is what it will keep
+            effective_charge_rates.append(charge_rates[id])
+            effective_discharge_rates.append(discharge_rates[id])
+    total_effective_charge_rates = sum(effective_charge_rates)
+    total_effective_discharge_rates = sum(effective_discharge_rates)
+
+    total_battery_power = sum(battery_powers)
+    total_grid_power = sum(grid_powers)
+    total_charge_rates = sum(charge_rates)
+    total_discharge_rates = sum(discharge_rates)
+
+    out_of_balance = any(soc != socs[0] for soc in socs)
+    during_discharge = total_battery_power >= 0.0
+    during_charge = total_battery_power < 0.0
+    soc_min = min(socs)
+    soc_max = max(socs)
+
+    soc_low = [(soc < soc_max) and (abs(soc - soc_max) >= threshold_discharge) for soc in socs]
+    soc_high = [(soc > soc_min) and (abs(soc - soc_min) >= threshold_charge) for soc in socs]
+
+    above_reserve = [(socs[id] - reserves[id]) >= 4.0 for id in range(num_inverters)]
+    # Not an existence test - that form was unreachable, since soc_high[id] already implies some
+    # peer is below full. This is a per-peer filter on who can actually absorb charge.
+    below_full = [socs[id] < 100.0 for id in range(num_inverters)]
+    power_enough_discharge = [battery_powers[id] >= 50.0 for id in range(num_inverters)]
+    power_enough_charge = [battery_powers[id] <= -50.0 for id in range(num_inverters)]
+
+    if log_to:
+        log_to(
+            "BALANCE: socs {}% reserves {}% battery_powers {}W total {}W charge_rates {}W discharge_rates {}W out_of_balance {} soc_low {} soc_high {}".format(
+                socs, reserves, battery_powers, total_battery_power, charge_rates, discharge_rates, out_of_balance, soc_low, soc_high
+            )
+        )
+
+    # An inverter working against the fleet direction is the wasteful case: energy makes a round
+    # trip through two batteries for no benefit. Correct that first and EXCLUSIVELY - a pass must
+    # never pause in both directions, because the inverters share an AC bus and the remaining units
+    # simply absorb or supply whatever the paused pair stopped doing. Stopping an against-direction
+    # inverter needs no rate guard: it only removes load (fleet discharging) or removes draw (fleet
+    # charging), so it can never leave the house short.
+    # Which direction the fleet SHOULD be going is a question about the whole site's energy
+    # balance, not about the sign of the battery power. Per-inverter readings cannot answer it:
+    # one inverter discharging looks like less load to another, the PV wiring is not declared, and
+    # an AC-coupled unit has no PV of its own. The fleet totals can, and they are trustworthy.
+    #
+    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml-inverter.md, grid_power_invert), and
+    # battery_power is +ve discharging, so conservation at the house gives:
+    #
+    #     PV + battery = load + grid  =>  load  = total_pv + total_battery_power - total_grid
+    #                                     spare = total_pv - load = total_grid - total_battery_power
+    #
+    # Spare PV therefore falls out of grid and battery alone, with no PV attribution needed. That
+    # grid sign is load-bearing - inverting it inverts every decision below - which is why it is
+    # spelled out here and pinned by the random-fleet property test.
+    #
+    # With spare PV the fleet should be soaking it up, so an inverter DISCHARGING into the surplus
+    # is the anomaly; blaming the chargers there drops PV absorption to zero during an export
+    # window. Only when the batteries are net discharging with no surplus is a charging inverter
+    # being fed by import or by another battery - the cross-charge worth stopping.
+    spare_pv = total_grid_power - total_battery_power
+
+    # Where the executor has claimed rates it already knows what the fleet is meant to be doing,
+    # and that beats anything inferred from the meters. Without this a planned export on a sunny
+    # day reads as "the fleet should be charging" - grid export exceeds what the batteries supply,
+    # so spare_pv is positive - and every inverter carrying out that export looks like an anomaly
+    # and gets held, cancelling it until the next plan run. The energy balance is the fallback for
+    # demand and idle, where nothing has been claimed and the meters are all there is to go on.
+    claimed = {intent[id].get("owner", "demand") for id in intent}
+    if "export" in claimed:
+        fleet_should_discharge = True
+    elif "charge" in claimed:
+        fleet_should_discharge = False
+    else:
+        fleet_should_discharge = during_discharge and spare_pv <= PV_SURPLUS_THRESHOLD
+
+    # Inverters already held against the fleet direction read that rate back as 0 (the snapshot keeps a
+    # true zero through the prediction rate floor). Such a hold is kept while the fleet's direction is
+    # unchanged - a held battery reads 0W, so on power alone it would be released every other pass and
+    # wind straight back into cross-charging. It ends when the direction flips, as the rate the latch
+    # reads is then the other one, or when the fleet stops visibly moving power that way. A latched
+    # discharge hold also needs a comfortable PV surplus - see BALANCE_LATCH_SURPLUS_W.
+    if fleet_should_discharge:
+        # The charge latch also needs the fleet to be visibly discharging. A fleet sitting idle - every battery
+        # at 0W, nothing on the meter because grid_power is not configured or the site curtails PV to zero export
+        # - would otherwise keep a charge rate of 0 (left by a freeze-export slot, say) all day and take no PV.
+        fleet_discharging = total_battery_power >= 50.0
+        against_fleet = [id for id in range(num_inverters) if id in intent and (power_enough_charge[id] or (charge_rates[id] == 0 and fleet_discharging))]
+    else:
+        against_fleet = [id for id in range(num_inverters) if id in intent and (power_enough_discharge[id] or (discharge_rates[id] == 0 and spare_pv >= BALANCE_LATCH_SURPLUS_W))]
+
+    decisions["direction"] = "discharge" if fleet_should_discharge else "charge"
+    decisions["spare_pv_w"] = spare_pv
+    decisions["spread_percent"] = soc_max - soc_min
+
+    if balance_crosscharge:
+        for id in against_fleet:
+            caught = power_enough_charge[id] if fleet_should_discharge else power_enough_discharge[id]
+            if log_to and caught:
+                log_to("BALANCE: Inverter {} is working against the fleet, holding it".format(id))
+            if fleet_should_discharge:
+                intent[id]["charge_rate"] = 0
+            else:
+                intent[id]["discharge_rate"] = 0
+            decisions["holds"][id]["charge" if fleet_should_discharge else "discharge"] = "cross_charge" if caught else "cross_charge_latched"
+        # SoC balancing still runs. An inverter held here can no longer help in the direction it was held in,
+        # so the SoC guard below that needs that direction leaves it out of the capacity it counts on: one held
+        # from discharging into a surplus cannot take over the house, and one held from charging while the fleet
+        # discharges cannot soak up surplus.
+
+    cross_held_discharge = set(against_fleet) if (balance_crosscharge and not fleet_should_discharge) else set()
+    cross_held_charge = set(against_fleet) if (balance_crosscharge and fleet_should_discharge) else set()
+
+    if not out_of_balance:
+        return decisions
+
+    # SoC balancing, in the fleet's own direction only. Holds are applied cumulatively - the rate
+    # guard asks "if I stop this one, can the rest cover?", so each hold has to account for the
+    # ones already taken this pass or two holds each pass a check computed for one.
+    if during_discharge and balance_discharge and total_discharge_rates > 0:
+        held = set()
+        # Charging the cross-charge holds above have just stopped was being supplied by the rest of the
+        # fleet, so it no longer nets off against the house: the batteries left discharging must now cover
+        # the measured net power plus that charging. Counting only the net would let a hold pass a check
+        # that the very next second fails.
+        stopped_charging = sum(-battery_powers[other] for other in against_fleet if battery_powers[other] < 0) if (balance_crosscharge and fleet_should_discharge) else 0.0
+        for id in sorted((id for id in range(num_inverters) if id in intent), key=lambda id: socs[id]):
+            if not soc_low[id]:
+                continue
+            if not (power_enough_discharge[id] or discharge_rates[id] == 0):
+                continue
+            # Somebody else has to have the energy to take over - any of them, not an arbitrary
+            # index neighbour, which is what the (i + 1) % n ring used to ask (F7).
+            # Count only the peers that could actually take over: above their reserve, and not
+            # already held this pass. Asking "somebody is above reserve" and "the fleet has rate
+            # headroom" separately lets two different inverters answer them - a peer with energy
+            # but no rate, and a peer with rate but sitting on its reserve - and holding this one
+            # then leaves only unusable capacity behind, with the shortfall coming off the grid.
+            usable = sum(effective_discharge_rates[other] for other in range(num_inverters) if other != id and above_reserve[other] and other not in held and other not in cross_held_discharge)
+            if (usable - 200) < total_battery_power + stopped_charging:
+                continue
+            if log_to:
+                log_to("BALANCE: Inverter {} is low at {}% against {}%, holding its discharge".format(id, socs[id], soc_max))
+            intent[id]["discharge_rate"] = 0
+            decisions["holds"][id]["discharge"] = "soc"
+            held.add(id)
+    elif during_charge and balance_charge and total_charge_rates > 0:
+        held = set()
+        for id in sorted((id for id in range(num_inverters) if id in intent), key=lambda id: -socs[id]):
+            if not soc_high[id]:
+                continue
+            if not (power_enough_charge[id] or charge_rates[id] == 0):
+                continue
+            # No "somebody else has room" check is needed here, unlike above_reserve on the
+            # discharge side: soc_high[id] already requires socs[id] > soc_min, so the inverter
+            # holding the minimum is strictly below this one and therefore below 100%. The
+            # original's below_full[other_inverter] asked this of one arbitrary neighbour; asked
+            # of the fleet it is implied, so it is not restated.
+            # Same on the charge side: a battery already at 100% absorbs nothing, so its rate must
+            # not be counted towards what is left to soak up the surplus.
+            usable = sum(effective_charge_rates[other] for other in range(num_inverters) if other != id and below_full[other] and other not in held and other not in cross_held_charge)
+            if spare_pv > usable:
+                continue
+            if log_to:
+                log_to("BALANCE: Inverter {} is high at {}% against {}%, holding its charge".format(id, socs[id], soc_min))
+            intent[id]["charge_rate"] = 0
+            decisions["holds"][id]["charge"] = "soc"
+            held.add(id)
+    return decisions
+
+
+def learn_rate_ceilings(snapshot, now):
+    """
+    Learn the rate each inverter can really deliver from the grid meter, and cap its rate in the snapshot at it.
+
+    balance_inverters() decides whether the rest of the fleet can carry a held inverter's share from the peers'
+    CONFIGURED rates. A peer that delivers less - a cold battery, a BMS derate, an AC limit lower than Predbat
+    was told, none of which Predbat necessarily knows about - passes that check, and the house sits on the grid
+    for as long as the hold lasts. With a badly derated peer that is until SoC converges, which can be hours.
+
+    The grid meter shows it. If the site is short in a direction - importing while the batteries discharge,
+    exporting surplus while they charge - by more than BALANCE_CEILING_SHORTFALL_W while an inverter reads a
+    rate of 0 that way, every peer still moving power that way is already giving all it can, or the shortfall
+    would not be there. Each such peer's measured power becomes its learned ceiling, recorded only where it is
+    clearly below the configured rate, and caps that rate in the snapshot. The capacity guard then sees the
+    shortfall itself and lets the hold go, and does not take it again while the peer cannot cover it.
+
+    A ceiling is forgotten as soon as the peer delivers more than it, or after BALANCE_CEILING_EXPIRY_SECONDS, so
+    a battery that has warmed up is trusted with its full rate again. Learning from a moment when a peer was
+    still ramping up only records a ceiling that is too low, which makes balancing hold less, never puts more
+    on the grid, and is corrected the next time that peer is seen delivering more.
+
+    Each snapshot entry carries learned_charge_ceiling and learned_discharge_ceiling, None or [watts, seen_at],
+    as stored after the previous pass. They are updated in place, along with battery_rate_max_charge and
+    battery_rate_max_discharge.
+
+    Args:
+        snapshot (list): per-inverter readings from Execute.build_inverter_snapshot()
+        now (float): the current time in seconds, on the same clock as the stored seen_at
+    """
+    total_grid = sum(entry.get("grid_power", 0.0) for entry in snapshot)
+    # Predbat's grid convention is +ve export and battery_power is +ve discharging, so the shortfall while
+    # discharging is import (-grid) and while charging it is export (+grid); sign turns battery power into
+    # power moved in that direction.
+    for kind, sign, shortfall in (("discharge", 1.0, -total_grid), ("charge", -1.0, total_grid)):
+        rate_key = kind + "_rate_now"
+        max_key = "battery_rate_max_" + kind
+        learned_key = "learned_" + kind + "_ceiling"
+        held = {index for index, entry in enumerate(snapshot) if entry[rate_key] == 0}
+        short = bool(held) and shortfall > BALANCE_CEILING_SHORTFALL_W
+        for index, entry in enumerate(snapshot):
+            power = sign * entry["battery_power"]
+            learned = entry.get(learned_key)
+            if learned is not None and (power > learned[0] + BALANCE_CEILING_SHORTFALL_W or now - learned[1] > BALANCE_CEILING_EXPIRY_SECONDS):
+                learned = None
+            if short and index not in held and 0.0 < power < entry[max_key] * 0.95:
+                learned = [power, now]
+            entry[learned_key] = learned
+            if learned is not None:
+                entry[max_key] = min(entry[max_key], learned[0])
+
+
+def allocate_export_rates(needs, max_rates, p_fleet):
+    """
+    Split the planned fleet export power across inverters by how much each still has to shed.
+
+    The planner costs a specific fleet export power (the low power ladder in plan.py), so the sum
+    of the allocation is pinned to it and only the split varies. An inverter already at its target
+    takes none of the budget and its share spills to inverters that can still deliver, which is
+    what stops fleet export power sagging below plan as inverters finish one by one.
+
+    At full rate p_fleet equals the sum of the ceilings, so every inverter clamps at its own
+    maximum and this reduces to exactly today's uniform scaling.
+
+    Args:
+        needs (list): kWh each inverter still has to shed before reaching its own target
+        max_rates (list): per-inverter export ceiling in W
+        p_fleet (float): planned fleet export power in W
+
+    Returns:
+    - list: export rate in W per inverter, summing to min(p_fleet, sum(max_rates))
+    """
+    count = len(max_rates)
+    if count == 0:
+        return []
+
+    remaining = min(p_fleet, sum(max_rates))
+    if remaining <= 0:
+        return [0.0] * count
+
+    # At or above full fleet power there is nothing to ration, so every inverter takes its own
+    # maximum - the documented no-op outside low power mode. Handled before zero-need entries are
+    # filtered out below, or their share would have nowhere to go and the sum would come up short
+    # of the power the planner costed. An inverter already at its export target is stopped by that
+    # target, not by having its rate held down.
+    if p_fleet >= sum(max_rates):
+        return list(max_rates)
+
+    shares = [need if need > 0 else 0.0 for need in needs]
+    if sum(shares) <= 0:
+        # Nothing to shed anywhere - fall back to the uniform split rather than dividing by zero
+        shares = [1.0] * count
+
+    alloc = [0.0] * count
+    open_set = [id for id in range(count) if shares[id] > 0]
+
+    # Water-fill: hand out the budget in proportion to need, clamp anyone who hits their ceiling,
+    # then redistribute what they could not take among those still open. Terminates because each
+    # pass either closes at least one inverter or places the whole remainder.
+    while remaining > 0.01 and open_set:
+        share_total = sum(shares[id] for id in open_set)
+        if share_total <= 0:
+            break
+        clamped_any = False
+        budget = remaining
+        for id in list(open_set):
+            want = alloc[id] + budget * (shares[id] / share_total)
+            if want >= max_rates[id]:
+                remaining -= max_rates[id] - alloc[id]
+                alloc[id] = max_rates[id]
+                open_set.remove(id)
+                clamped_any = True
+        if not clamped_any:
+            for id in open_set:
+                alloc[id] += remaining * (shares[id] / share_total)
+            remaining = 0.0
+
+    return alloc
+
+
+# What the Octopus Energy integration's device_type attribute names a charger and a car as (BottlecapDave #1917)
+INTELLIGENT_DEVICE_TYPE_CHARGER = "ELECTRIC_VEHICLE_CHARGERS"
+INTELLIGENT_DEVICE_TYPE_CAR = "ELECTRIC_VEHICLES"
+
+
+def intelligent_device_is_charger(dispatch_attribute, target_attribute=None):
+    """Is a car's Octopus Intelligent device its charger (True), the car itself (False), or can that not be told (None)?
+
+    dispatch_attribute(name) reads an attribute of the car's dispatch sensor, target_attribute(name) one of its
+    Intelligent charge target entity, when there is one. Checked in order:
+
+    - is_charger on the dispatch sensor, published by Predbat's own Octopus and Kraken components.
+    - device_type, which the Octopus Energy integration puts on the charge target entity (and is read from the
+      dispatch sensor too).
+    - Failing both, which size the integration's dispatch sensor fills in: only the charge point's power for a
+      charger, only the battery size for a car.
+    """
+    is_charger = dispatch_attribute("is_charger")
+    if isinstance(is_charger, (bool, int, float)):
+        return bool(is_charger)
+    if isinstance(is_charger, str) and is_charger.strip().lower() not in ("", "unknown", "unavailable", "none"):
+        # The strings get_arg() and the charger control read as true
+        return is_charger.strip().lower() in ("on", "true", "yes", "enabled", "enable", "connected")
+    for read in (target_attribute, dispatch_attribute):
+        if read is None:
+            continue
+        device_type = read("device_type")
+        if device_type == INTELLIGENT_DEVICE_TYPE_CHARGER:
+            return True
+        if device_type == INTELLIGENT_DEVICE_TYPE_CAR:
+            return False
+    size = dispatch_attribute("vehicle_battery_size_in_kwh")
+    rate = dispatch_attribute("charge_point_power_in_kw")
+    if rate is not None and size is None:
+        return True
+    if size is not None and rate is None:
+        return False
+    return None
+
+
+def givenergy_model_is_hybrid(model):
+    """
+    Whether a GivEnergy inverter model name is a hybrid (PV on its own DC inputs): None when it cannot tell.
+
+    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid"; it is checked
+    first, so the firmware's reserved "AIO Hybrid" class counts as hybrid). Otherwise False when it contains "ac" or "aio", or any spelling of
+    all-in-one ("All-in-One", "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores
+    removed), and True when it has an "HY" model token as GE Cloud and GivEnergy's part numbers write it
+    ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"). One rule for every component that reads a GivEnergy model name
+    (GE Cloud's device model, GivTCP's Invertor_Type, the Gateway's inv.model), so they cannot disagree about the
+    same box.
+
+    Unknown (None) for an empty or non-string model, for a coordinator's own model - one containing "gateway", or
+    "ems" as a whole word ("Plant EMS", not "Systems") - since a Gateway or EMS says nothing about whether the
+    inverters it fronts are hybrid, and for any other model that names neither, such as a PV-only unit, a Polar
+    (not supported), "Unknown", or a Gateway hub reporting its network-scan name ("GivEnergy WJ2330G027"). Unknown
+    leaves the inverter_hybrid switch as the user set it, rather than guessing hybrid.
+    """
+    if not isinstance(model, str) or not model:
+        return None
+    model = model.lower()
+    if "gateway" in model or re.search(r"\bems\b", model):
+        return None
+    if "hybrid" in model:
+        return True
+    compact = model.replace(" ", "").replace("-", "").replace("_", "")
+    if ("ac" in model) or ("aio" in model) or ("allinone" in compact):
+        return False
+    if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
+        return True
+    return None

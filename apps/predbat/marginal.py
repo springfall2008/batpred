@@ -23,7 +23,38 @@ from utils import dp2
 
 MARGINAL_EXTRA_KWH_LEVELS = [1, 2, 4, 8]
 MARGINAL_EXTRA_KWH_LEVEL_NAMES = ["low", "med", "high", "ev"]  # Example labels for the extra load levels
-MARGINAL_TIME_OFFSETS = [0, 2 * 60, 4 * 60, 6 * 60, 8 * 60, 10 * 60, 12 * 60]
+MARGINAL_TIME_STEP = 2 * 60  # Minutes between the start of one what-if window and the next
+MARGINAL_WINDOW_MINUTES = 60  # Length of each what-if window the extra load is injected into
+MARGINAL_FORECAST_HOURS_DEFAULT = 12
+# A window 24 hours ahead would share its HH:MM matrix key with the "now" window and overwrite it, so the horizon stops at 23 hours
+MARGINAL_FORECAST_HOURS_MAX = 23
+
+
+def marginal_time_offsets(forecast_hours):
+    """Return the what-if window offsets in minutes from now: every MARGINAL_TIME_STEP up to and including forecast_hours."""
+    return list(range(0, forecast_hours * 60 + 1, MARGINAL_TIME_STEP))
+
+
+MARGINAL_TIME_OFFSETS = marginal_time_offsets(MARGINAL_FORECAST_HOURS_DEFAULT)
+MARGINAL_CHEAP_RANGE_FRACTION = 0.05  # With a 0p or negative minimum, "cheap" is within this fraction of the rate range above it (#5826)
+
+
+def marginal_thresholds(rate_min, rate_max):
+    """
+    The (cheap, moderate) marginal cost thresholds for base import rates running from rate_min to rate_max.
+
+    With a positive minimum, cheap is rate_min x 1.2, within 20% of the cheapest rate. Multiplying doesn't widen a 0p
+    or negative minimum, though: at a 0p minimum it put the threshold at 0, so only a marginal cost of 0p or less read
+    cheap, and at a -5p minimum it put it at -6p, below the cheapest rate, so not even a cost at the minimum did (#5826). There, cheap is instead 5% of the
+    range above the minimum, and never below 0p, so a marginal cost of 0p or less always reads cheap.
+    """
+    if rate_min > 0:
+        cheap_threshold = rate_min * 1.2
+    else:
+        cheap_threshold = max(rate_min + (rate_max - rate_min) * MARGINAL_CHEAP_RANGE_FRACTION, 0.0)
+    # "Moderate" if above cheap but below half of max
+    moderate_threshold = max(rate_max * 0.5, rate_min * 1.5)
+    return cheap_threshold, moderate_threshold
 
 
 class Marginal:
@@ -35,12 +66,33 @@ class Marginal:
     to a Home Assistant sensor.
     """
 
+    def get_marginal_forecast_hours(self):
+        """Return marginal_forecast_hours from apps.yaml, clamped to 0..MARGINAL_FORECAST_HOURS_MAX."""
+        hours = self.get_arg("marginal_forecast_hours", MARGINAL_FORECAST_HOURS_DEFAULT)
+        clamped = min(max(hours, 0), MARGINAL_FORECAST_HOURS_MAX)
+        if clamped != hours:
+            self.log("Warn: marginal_forecast_hours {} is outside 0-{} - using {}".format(hours, MARGINAL_FORECAST_HOURS_MAX, clamped))
+        return clamped
+
+    def marginal_offsets_in_plan(self, offsets):
+        """Return the window offsets whose hour of extra load ends inside the recorded plan (end_record).
+
+        run_prediction stops adding up cost at end_record, so load injected after it costs nothing and a
+        window straddling it is only part counted - either would publish a falsely cheap cell. The "now"
+        window is always kept, as the binary sensors read it.
+        """
+        kept = [offset for offset in offsets if offset == 0 or offset + MARGINAL_WINDOW_MINUTES <= self.end_record]
+        if len(kept) < len(offsets):
+            self.log("Marginal costs: plan covers {} minutes (forecast_plan_hours), so only windows up to +{} hours are calculated, not +{} hours".format(self.end_record, kept[-1] // 60, offsets[-1] // 60))
+        return kept
+
     def calculate_marginal_costs(self):
         """Calculate the marginal energy cost matrix.
 
         Runs an internal baseline prediction (save=None, so standing charges are
         excluded) against the current best plan, then runs N what-if simulations
-        with the same save=None conditions.
+        with the same save=None conditions. Each side's cost is net of the value of
+        the energy left in the battery at the end of the plan, as in compute_metric.
         Taking the delta against the internal baseline ensures both sides are
         computed consistently without the standing-charge offset that is only
         added when save='best'/'base'.
@@ -53,25 +105,34 @@ class Marginal:
         """
         # Run a baseline prediction with the original (unmodified) load and save=None
         # so standing charges are NOT included — matching the what-if simulations exactly.
-        (baseline_metric, *_) = self.prediction.run_prediction(
-            self.charge_limit_best,
-            self.charge_window_best,
-            self.export_window_best,
-            self.export_limits_best,
-            False,
-            self.end_record,
+        # Energy left in the battery at the end of the plan is valued as the planner values it
+        # (compute_metric's battery_value term). Without it, extra load the battery covers from
+        # energy it would otherwise still hold at end_record costs nothing, and reads as cheap (#5107).
+        value_rate = self.battery_value_rate(self.minutes_now + self.end_record)
+        baseline_metric = self.marginal_plan_cost(
+            self.prediction.run_prediction(
+                self.charge_limit_best,
+                self.charge_window_best,
+                self.export_window_best,
+                self.export_limits_best,
+                False,
+                self.end_record,
+            ),
+            value_rate,
         )
         self.marginal_baseline_metric = baseline_metric
         self.log("Marginal costs baseline metric (no standing charge): {}".format(baseline_metric))
-        # Compute actual wall-clock HH:MM labels for each time offset
-        time_labels = [(self.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in MARGINAL_TIME_OFFSETS]
+        # Window offsets from marginal_forecast_hours, cut to the recorded plan, and the actual wall-clock HH:MM label for each
+        time_offsets = self.marginal_offsets_in_plan(marginal_time_offsets(self.get_marginal_forecast_hours()))
+        time_labels = [(self.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in time_offsets]
+        self.marginal_time_offsets = time_offsets
         self.marginal_time_labels = time_labels
         matrix = {}
         all_costs = []
 
         # Every cell below builds a Prediction that differs from the others only in its load, so the
         # kernel context's load-independent arrays - rates, PV, temperature caps, carbon, car slots
-        # over the whole horizon - are built once here and reused instead of 28 times.
+        # over the whole horizon - are built once here and reused instead of once per cell.
         kernel_static_cache = {}
 
         for extra_kwh in MARGINAL_EXTRA_KWH_LEVELS:
@@ -79,7 +140,7 @@ class Marginal:
             # Convert kWh/hour extra load to kWh per 5-minute step
             extra_per_step = extra_kwh * PREDICT_STEP / 60.0
 
-            for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
+            for idx, offset in enumerate(time_offsets):
                 time_label = time_labels[idx]
 
                 # Copy the load forecast to avoid mutating shared data - it is a flat minute -> kWh
@@ -87,22 +148,36 @@ class Marginal:
                 modified_load = dict(self.load_minutes_step)
 
                 # Inject extra load into the 1-hour window starting at `offset` minutes from now
-                for minute in range(offset, offset + 60, PREDICT_STEP):
+                for minute in range(offset, offset + MARGINAL_WINDOW_MINUTES, PREDICT_STEP):
                     if minute in modified_load:
                         modified_load[minute] += extra_per_step
 
                 # Create a fresh Prediction with the modified load.
                 # No need to include 10% extra load as we only run normal simulations.
-                pred = Prediction(self, self.pv_forecast_minute_step, self.pv_forecast_minute_step, modified_load, modified_load, kernel_static_cache=kernel_static_cache)
+                # With the baseline's car slot cancel table, so a slot the plan cancels for an export stays cancelled in
+                # both and the difference is the extra load alone (None, so nothing, with the switch off)
+                pred = Prediction(
+                    self,
+                    self.pv_forecast_minute_step,
+                    self.pv_forecast_minute_step,
+                    modified_load,
+                    modified_load,
+                    kernel_static_cache=kernel_static_cache,
+                    car_charging_slots=self.car_charging_slots_model(),
+                    car_cancel=self.prediction.car_cancel,
+                )
 
                 # Run prediction against the current best charge/discharge plan, no save to HA
-                (new_metric, *_) = pred.run_prediction(
-                    self.charge_limit_best,
-                    self.charge_window_best,
-                    self.export_window_best,
-                    self.export_limits_best,
-                    False,
-                    self.end_record,
+                new_metric = self.marginal_plan_cost(
+                    pred.run_prediction(
+                        self.charge_limit_best,
+                        self.charge_window_best,
+                        self.export_window_best,
+                        self.export_limits_best,
+                        False,
+                        self.end_record,
+                    ),
+                    value_rate,
                 )
 
                 # Marginal cost in currency units per kWh = delta metric / extra kWh
@@ -118,13 +193,24 @@ class Marginal:
         # Record actual grid import/export rate at each time window
         grid_import = {}
         grid_export = {}
-        for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
+        for idx, offset in enumerate(time_offsets):
             minute = self.minutes_now + offset
             grid_import[time_labels[idx]] = dp2(self.rate_import.get(minute, 0))
             grid_export[time_labels[idx]] = dp2(self.rate_export.get(minute, 0))
         self.marginal_grid_import = grid_import
         self.marginal_grid_export = grid_export
         self.publish_marginal_costs()
+
+    def marginal_plan_cost(self, result, value_rate):
+        """Return a run_prediction result's cost less the value of what the plan leaves stored.
+
+        Mirrors the battery_value term of compute_metric (plan.py) - keep the two in step: the
+        battery's end SoC and any iBoost energy, each scaled as the planner scales them, valued at
+        value_rate. Only that term is applied; metric_keep, battery cycle and carbon are planner
+        steering penalties rather than money, so a marginal cost leaves them out.
+        """
+        cost, soc, final_iboost = result[0], result[5], result[9]
+        return cost - (soc * self.metric_battery_value_scaling + final_iboost * self.iboost_value_scaling) * value_rate
 
     def publish_marginal_costs(self):
         """Publish the marginal energy cost matrix as a Home Assistant sensor.
@@ -157,11 +243,11 @@ class Marginal:
             "timestamp": self.now_utc.isoformat(),
         }
 
-        min_import_cost = self.rate_min
-        max_import_cost = self.rate_max
+        # Base tariff, not rate_min/rate_max: a free session zeroes rate_min, so nothing could ever read as cheap (#5382)
+        min_import_cost = self.rate_min_base
+        max_import_cost = self.rate_max_base
 
-        cheap_threshold = min_import_cost * 1.2  # Example threshold for "cheap" energy
-        moderate_threshold = max(max_import_cost * 0.5, min_import_cost * 1.5)  # "Moderate" if above cheap but below half of max
+        cheap_threshold, moderate_threshold = marginal_thresholds(min_import_cost, max_import_cost)
 
         for state_name in MARGINAL_EXTRA_KWH_LEVEL_NAMES:
             state_value = self.marginal_costs_matrix.get(MARGINAL_EXTRA_KWH_LEVELS[MARGINAL_EXTRA_KWH_LEVEL_NAMES.index(state_name)], {}).get(first_time_label, 0)

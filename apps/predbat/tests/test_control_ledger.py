@@ -26,6 +26,7 @@ from control_ledger import (
     EXTERNAL,
     UNAVAILABLE,
     PENDING,
+    MIN_DIVERGENCE_S,
 )
 from const import INVERTER_MAX_RETRY
 
@@ -499,6 +500,8 @@ class _ScriptedBase:
         # Control name -> entity id, for helpers that resolve a control by name.
         self.arg_entities = {}
         self.logs = []
+        # The entity prefix, which decides what counts as a Predbat dummy (Inverter._ledger_for).
+        self.prefix = "predbat"
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
         if raw:
@@ -545,6 +548,7 @@ def _stub_inverter(state_sequence, ledger=None, generation=1000.0):
     stub.log = stub.base.log
     stub.id = 0
     stub.count_register_writes = 0
+    stub.registers_moved = 0
     stub.created_attributes = {}
     stub.inv_write_and_poll_sleep = 0
     stub.sleep = lambda seconds: None
@@ -1764,6 +1768,136 @@ def test_ownership_re_arms_when_no_write_is_needed():
     assert not failed, "test_ownership_re_arms_when_no_write_is_needed"
 
 
+def test_dummy_entities_are_kept_out_of_the_ledger():
+    """A Predbat dummy must never be reported as changed outside Predbat.
+
+    Predbat creates its own sensor entities for controls an inverter lacks (idle_start_time,
+    scheduled_discharge_enable, the reserve and so on), and nothing else writes them - the
+    inverter's real setting lives elsewhere. Two of Predbat's own writes used to be reported as
+    somebody else's change:
+
+    - Home Assistant does not keep states set through its API across its own restart, so after one
+      refresh_config() finds the dummy missing and create_entity() re-seeds the default.
+    - refresh_config() puts the reserve dummy back to reserve_percent with a direct write.
+
+    Both reach the dummy with a newer last_changed while the ledger still owned the value Predbat
+    had confirmed. The write helpers now keep every create_entity() dummy out of the ledger.
+    """
+    failed = False
+    dummy = "sensor.predbat_SK_0_idle_start_time"
+    real = "select.inverter_idle_start_time"
+
+    def write(stub, ledger, entity_id, reads, generation):
+        """One plan cycle: begin_cycle, then the real write helper writes 05:30:00."""
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
+        stub.log = stub.base.log
+        stub.write_and_poll_value("idle_start_time", entity_id, "05:30:00")
+
+    # The dummy exists from Inverter set-up onwards, exactly as create_entity() leaves it.
+    ledger = ControlLedger()
+    stub = _stub_inverter([None, "00:00:00"], ledger=ledger)
+    stub.inverter_type = "SK"
+    if stub.create_entity("idle_start_time", "00:00:00") != dummy:
+        print("ERROR: create_entity() resolved a different entity id than the test assumes")
+        failed = True
+
+    # Predbat writes and confirms 05:30:00 on the dummy - the ledger must not take ownership.
+    write(stub, ledger, dummy, ["00:00:00", "05:30:00"], 1000.0)
+    if ledger.owns(dummy):
+        print("ERROR: the ledger took ownership of a Predbat dummy")
+        failed = True
+
+    # Home Assistant restarts and the dummy is re-seeded with its default; Predbat reads the default
+    # on a newer generation and writes 05:30:00 back. A direct reset (the reserve case) looks the same.
+    write(stub, ledger, dummy, ["00:00:00", "05:30:00"], 2000.0)
+    if ledger.events:
+        print(f"ERROR: a dummy reset by Predbat was reported as external: {ledger.events}")
+        failed = True
+
+    # Control: the same reads on a real inverter entity ARE reported, so the case above is not
+    # passing because the ledger has gone blind.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, real, ["00:00:00", "05:30:00"], 1000.0)
+    if not ledger.owns(real):
+        print("ERROR: the confirming write did not confer ownership of a real entity")
+        failed = True
+    write(stub, ledger, real, ["00:00:00", "05:30:00"], 2000.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real entity changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # A dummy an apps.yaml names directly (an older config, say) never passes through
+    # create_entity() on this run, and is Predbat's own state all the same.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, "sensor.predbat_GE_0_idle_start_time", ["00:00:00", "05:30:00"], 1000.0)
+    write(stub, ledger, "sensor.predbat_GE_0_idle_start_time", ["00:00:00", "05:30:00"], 2000.0)
+    if ledger.records or ledger.events:
+        print(f"ERROR: a configured Predbat dummy reached the ledger: records {list(ledger.records)}, events {ledger.events}")
+        failed = True
+
+    # An integration sensor a template points a control at (solaredge charge_limit) reports a real
+    # device setting, so it stays in the ledger.
+    ledger = ControlLedger()
+    stub = _stub_inverter([50.0], ledger=ledger)
+    for reads, generation in (([50.0, 90.0], 1000.0), ([20.0, 90.0], 2000.0)):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
+        stub.log = stub.base.log
+        stub.write_and_poll_value("charge_limit", "sensor.solaredge_i1_ac_charge_limit", 90.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: an integration sensor changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # A sensor that only shares Predbat's prefix (not <prefix>_<type>_<id>_<name>) is not a dummy and
+    # stays in the ledger.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 1000.0)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 2000.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a prefix-sharing non-dummy sensor produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # The switch helper takes the same route - this is the "Predbat set off, now on" report.
+    ledger = ControlLedger()
+    stub = _stub_inverter([None], ledger=ledger)
+    stub.inverter_type = "SK"
+    switch_dummy = stub.create_entity("scheduled_discharge_enable", "on")
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["on", "off"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_switch("scheduled_discharge_enable", switch_dummy, False)
+    if ledger.records or ledger.events:
+        print(f"ERROR: switch writes to a dummy reached the ledger: records {list(ledger.records)}, events {ledger.events}")
+        failed = True
+
+    # Control: a real switch changed outside Predbat is still reported through the switch helper.
+    ledger = ControlLedger()
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["on", "off"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_switch("scheduled_discharge_enable", "switch.inverter_discharge_enable", False)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real switch changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    # The option helper only ever writes select/time entities itself (a sensor is handed to
+    # write_and_poll_value), and those are real device settings that must still be judged.
+    ledger = ControlLedger()
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["Eco", "Timed Export"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_option("inverter_mode", "select.inverter_mode", "Timed Export")
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real select changed outside Predbat produced {len(ledger.events)} events, expected 1")
+        failed = True
+
+    assert not failed, "test_dummy_entities_are_kept_out_of_the_ledger"
+
+
 def test_divergence_without_timing_metadata_must_repeat():
     """The freshness gate FAILS OPEN, so without it a divergence has to prove itself by repeating.
 
@@ -1793,9 +1927,11 @@ def test_divergence_without_timing_metadata_must_repeat():
         if ledger.observe("number.reserve", "reserve", 50.0, now=210.0, generation=read_generation) != PENDING:
             print(f"ERROR: a repeat within one cycle ({label}) was treated as persistence")
             failed = True
-        # A distinct cycle does.
+        # A distinct cycle does - once MIN_DIVERGENCE_S has also elapsed. The timestamp here
+        # clears that floor; cycle count alone is deliberately no longer sufficient, because
+        # cycle rate depends on how often Predbat's entry points run.
         ledger.begin_cycle()
-        if ledger.observe("number.reserve", "reserve", 50.0, now=300.0, generation=read_generation) != EXTERNAL:
+        if ledger.observe("number.reserve", "reserve", 50.0, now=100.0 + MIN_DIVERGENCE_S, generation=read_generation) != EXTERNAL:
             print(f"ERROR: a divergence persisting across cycles ({label}) was not reported")
             failed = True
         if len(ledger.events) != 1:
@@ -1848,7 +1984,7 @@ def test_every_entry_point_opens_its_own_cycle():
     # The template-mode guard reads config before anything else; answer with the default (off)
     stub.get_arg = lambda arg, default=None, **kwargs: default
     stub.inverters = []
-    stub.fetch_inverter_data = lambda create=True: False
+    stub.fetch_inverter_data = lambda quick=False: False
     before = ledger.cycle
     stub.quick_inverter_data_update()
     if ledger.cycle != before + 1:
@@ -1882,6 +2018,69 @@ def test_every_entry_point_opens_its_own_cycle():
         print(f"ERROR: quick_inverter_data_update raised with no ledger configured: {e}")
         failed = True
     assert not failed, "test_every_entry_point_opens_its_own_cycle"
+
+
+def test_divergence_needs_elapsed_time_not_just_cycles():
+    """A cached read must not be reported EXTERNAL just because cycles ticked fast.
+
+    The fail-open path (no generation on either side) falls back to "the divergence repeated in
+    a later cycle". Cycles are advanced by every entry point that observes - the plan run AND the
+    inverter poll - so the wall-clock tolerance for a vendor serving a stale cached read is set by
+    however often those happen to run. Halving the poll interval halved it, which would make
+    Predbat accuse the customer's inverter of external interference twice as readily.
+
+    The rule therefore needs a floor in seconds as well: two distinct cycles AND real time passing.
+    """
+    failed = False
+
+    # Cycles tick quickly (60s apart) - not enough time since our write to convict.
+    ledger = ControlLedger()
+    ledger.begin_cycle()
+    ledger.record_write("number.reserve", "reserve", 4.0, now=0.0, generation=None)
+    ledger.begin_cycle()
+    if ledger.observe("number.reserve", "reserve", 50.0, now=60.0, generation=None) != PENDING:
+        print("ERROR: a first divergence was not held pending")
+        failed = True
+    ledger.begin_cycle()
+    if ledger.observe("number.reserve", "reserve", 50.0, now=120.0, generation=None) != PENDING:
+        print("ERROR: a divergence only 60s old was convicted on cycle count alone")
+        failed = True
+    if ledger.events:
+        print("ERROR: a divergence inside the time floor was reported: {}".format(ledger.events))
+        failed = True
+
+    # Once enough real time has passed, it still convicts - the rule is a floor, not a mute.
+    ledger.begin_cycle()
+    if ledger.observe("number.reserve", "reserve", 50.0, now=MIN_DIVERGENCE_S, generation=None) != EXTERNAL:
+        print("ERROR: a divergence past the time floor was not reported")
+        failed = True
+
+    return failed
+
+
+def test_divergence_floor_matches_the_previous_cadence_behaviour():
+    """The floor must not quietly extend how long a real external change goes unreported.
+
+    The previous cycle-only rule, at the 120s poll cadence in use before this change, held the
+    first divergent read at t=120 pending and reported at t=240. Measuring MIN_DIVERGENCE_S from
+    the confirming write reproduces that exactly, so 240 really is a no-op at that cadence.
+    Measuring it from the first divergent read instead would have pushed this out to t=360.
+    """
+    failed = False
+    ledger = ControlLedger()
+    ledger.begin_cycle()
+    ledger.record_write("number.reserve", "reserve", 4.0, now=0.0, generation=None)
+
+    ledger.begin_cycle()
+    if ledger.observe("number.reserve", "reserve", 50.0, now=120.0, generation=None) != PENDING:
+        print("ERROR: the first divergent read at t=120 should still be pending")
+        failed = True
+
+    ledger.begin_cycle()
+    if ledger.observe("number.reserve", "reserve", 50.0, now=240.0, generation=None) != EXTERNAL:
+        print("ERROR: a divergence persisting to t=240 must be reported, as it was before the floor")
+        failed = True
+    return failed
 
 
 def run_control_ledger_tests(my_predbat):
@@ -1927,6 +2126,8 @@ def run_control_ledger_tests(my_predbat):
         ("sustained_controls", test_sustained_lists_repeat_offenders),
         ("newest_events_contract", test_newest_events_honours_its_contract),
         ("cycle_per_entry_point", test_every_entry_point_opens_its_own_cycle),
+        ("divergence_time_floor", test_divergence_needs_elapsed_time_not_just_cycles),
+        ("divergence_floor_cadence_parity", test_divergence_floor_matches_the_previous_cadence_behaviour),
         ("re_arms_no_write_needed", test_ownership_re_arms_when_no_write_is_needed),
         ("divergence_must_repeat", test_divergence_without_timing_metadata_must_repeat),
         ("restore_string_at_safe", test_restored_event_with_string_at_does_not_raise),
@@ -1941,6 +2142,7 @@ def run_control_ledger_tests(my_predbat):
         ("plausibility_both_directions", test_plausibility_is_owned_aware_in_both_directions),
         ("publish_cap_keeps_detected", test_publish_cap_never_drops_an_event_we_just_detected),
         ("begin_cycle_ordering", test_begin_cycle_precedes_every_inverter_read),
+        ("dummies_kept_out_of_ledger", test_dummy_entities_are_kept_out_of_the_ledger),
     ]:
         try:
             if fn():

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 import pytz
 
 from annual_http import fetch_json
-from utils import minute_data
+from utils import filter_payment_method, migrate_octopus_url, minute_data
 
 MINUTES_PER_DAY = 24 * 60
 
@@ -108,11 +108,13 @@ class AnnualTariff:
         self.unpaid_export_months = set()
 
     def _resolve_url(self, url, name, dno_region=None):
-        """Substitute templated arguments such as {dno_region} into a tariff URL, without mutating predbat.args."""
+        """Substitute templated arguments such as {dno_region} into a tariff URL, without mutating predbat.args.
+
+        A URL naming the old Octopus API address is moved to the new one (GH#5786)."""
         if not url:
             return None
         extra_args = {"dno_region": dno_region} if dno_region else None
-        return self.predbat.resolve_arg(name, url, indirect=False, extra_args=extra_args)
+        return migrate_octopus_url(self.predbat.resolve_arg(name, url, indirect=False, extra_args=extra_args))
 
     @staticmethod
     def _url_cache_id(url):
@@ -157,7 +159,7 @@ class AnnualTariff:
         if self.storage:
             cached = await self.storage.load("annual", cache_key)
             if isinstance(cached, list) and cached:
-                return cached, False
+                return filter_payment_method(cached), False
 
         rows = []
         pages = 0
@@ -171,7 +173,8 @@ class AnnualTariff:
                 truncated = True
                 break
             rows += data["results"]
-            url = data.get("next", None)
+            # The new host still links further pages on the old one (GH#5786)
+            url = migrate_octopus_url(data.get("next", None))
             pages += 1
 
         # A run only reaches its natural end when `url` runs out on its own. If a page
@@ -184,7 +187,11 @@ class AnnualTariff:
             return [], True
         if rows and self.storage:
             await self.storage.save("annual", cache_key, rows, format="json", expiry=expiry)
-        return rows, False
+        # A Flexible tariff returns a DIRECT_DEBIT and a NON_DIRECT_DEBIT row for each window, which
+        # both ``_rows_to_stamped_rates`` and ``_rows_to_local_pattern`` would otherwise resolve by
+        # response order. The cache keeps the API's own rows, so a later change of preferred payment
+        # method takes effect without re-downloading a year of history.
+        return filter_payment_method(rows), False
 
     @staticmethod
     def _rows_to_stamped_rates(rows, start_utc, days):
@@ -455,7 +462,7 @@ class AnnualTariff:
         so recomputing it on every ``rates_for`` call (roughly 365 times a year)
         would repeat that work for an identical table. Entries keyed by
         ``day_of_week``/``date`` are stripped before calling it: ``basic_rates``
-        anchors those to ``predbat.midnight`` (the day the tool is run), and
+        anchors those to ``predbat.midnight_utc`` (the day the tool is run), and
         ``rates_for`` then collapses everything to a single repeating day via
         ``minute % MINUTES_PER_DAY`` - so honouring them would make a historical
         replay depend on today's weekday rather than the sampled historical date.

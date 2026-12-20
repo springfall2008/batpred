@@ -20,11 +20,28 @@ import hashlib
 import math
 import random
 import aiohttp
-import pytz
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from const import TIME_FORMAT, TIME_FORMAT_SOLCAST
-from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today
+from const import (
+    TIME_FORMAT,
+    TIME_FORMAT_SOLCAST,
+    PV_CALIBRATION_HISTORY_DAYS,
+    PV_CALIBRATION_SCAN_DAYS,
+    PV_CALIBRATION_HALF_LIFE_DAYS,
+    PV_CALIBRATION_SHRINK,
+    PV_CALIBRATION_SHRINK_SLOT,
+    PV_CALIBRATION_MIN_DAYS,
+    PV_CALIBRATION_BAND_DAYS,
+    PV_CALIBRATION_STORE_KEY,
+    PV_CALIBRATION_STORE_EXPIRY_DAYS,
+    PV_CALIBRATION_SCAN_MINUTES,
+    PV_CALIBRATION_RETRY_MINUTES,
+    PV_CALIBRATION_RESAVE_MINUTES,
+    PV_CALIBRATION_LOAD_ATTEMPTS,
+    PV_CALIBRATION_LOAD_WAIT_MINUTES,
+)
+from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
+from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
 from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
@@ -33,8 +50,27 @@ from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_
 Solcast class deals with fetching solar predictions, processing the data and publishing the results.
 """
 
-PV_CALIBRATION_LOWEST = 0.20
-PV_CALIBRATION_HIGHEST = 4.0
+from const import PV_CALIBRATION_LOWEST, PV_CALIBRATION_HIGHEST  # noqa: E402,F401 - defined in const.py so pv_calibration.py shares them; re-exported for the tests
+
+# A history sample at this fraction of the clipping ceiling or above is treated as clipped by calibration
+PV_CALIBRATION_CLIP_MARGIN = 0.95
+# Ceiling on the Open-Meteo ensemble's P90:median ratio. Near dawn and dusk the median is a few
+# W/m2 and the ratio is unbounded; this is the same limit best_day_scaling is held to.
+OPEN_METEO_P90_RATIO_MAX = 2.0
+
+# apps.yaml args pointing at solar forecast entities an EXTERNAL integration publishes (typically
+# the HACS "Solcast PV Forecast" integration, when fetch_pv_forecast() falls back to reading HA
+# sensors directly rather than calling any cloud API itself - see that method's final "else"
+# branch, configured_source "ha_sensors") - not entities this component publishes, unlike every
+# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities().
+FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecast_d3", "pv_forecast_d4")
+
+# Solcast's forecasts endpoint is always called with "hours": 168 (see download_solcast_data()) -
+# a fixed, genuinely-requested horizon, unlike forecast.solar/Open-Meteo below whose horizon is
+# bounded by however many days this component retains (self.forecast_days) rather than by a fixed
+# request parameter. Solcast's own API returns pv_estimate/pv_estimate10/pv_estimate90 for every
+# period by default, hence the fixed variant list.
+SOLCAST_DISCOVERY_COVERAGE = {"horizon_hours": 168, "resolution_minutes": 30, "variants": ["pv10", "pv50", "pv90"]}
 
 
 class SolarAPI(ComponentBase):
@@ -78,8 +114,27 @@ class SolarAPI(ComponentBase):
         self.pv_forecast_d3 = pv_forecast_d3
         self.pv_forecast_d4 = pv_forecast_d4
         self.pv_scaling = pv_scaling
+        # PV calibration evidence store (pv_calibration_update_evidence); None until the first update has run
+        self.pv_calibration_evidence = None
+        self.pv_calibration_loaded = False
+        self.pv_calibration_load_failures = []
+        self.pv_calibration_pending_save = False
+        self.pv_calibration_last_save = None
+        self.pv_calibration_last_scan = None
+        self.pv_calibration_last_success = None
+        self.pv_calibration_next_scan = None
+        self.pv_calibration_scan_status = "not run"
+        self.pv_calibration_model = None
+        self.pv_calibration_settings_used = None
+        # Until calibration first runs: no calibration, and the default band
+        self.pv_calibration_worst_scaling = 0.7
+        self.pv_calibration_best_scaling = 1.3
+        self.pv_calibration_average_scaling = 1.0
+        self.pv_calibration_total_adjustment = 1.0
         self.open_meteo_forecast = open_meteo_forecast
         self.open_meteo_forecast_max_age = open_meteo_forecast_max_age
+        # Set by download_open_meteo_data(): True when the last download carried a real ensemble spread
+        self.open_meteo_ensemble_band = False
         self.solcast_requests_total = 0
         self.solcast_failures_total = 0
         self.forecast_solar_requests_total = 0
@@ -89,9 +144,34 @@ class SolarAPI(ComponentBase):
         self.solcast_last_success_timestamp = None
         self.forecast_solar_last_success_timestamp = None
         self.open_meteo_last_success_timestamp = None
+        # Forecast sources whose download failed during the current fetch_pv_forecast() call, so
+        # cache_get_url() served an expired cached copy instead (#6551), mapped to when the oldest such
+        # copy was downloaded (UTC, None if unknown). Reset at the start of each fetch; while non-empty
+        # the fetch does not count as a success and health_message() names them.
+        self.stale_forecast_sources = {}
+        # Forecast sources whose download failed this fetch with no cached copy left to serve (it passed
+        # its 7-day expiry, or was never saved), in first-seen order, so health_message() still names them.
+        self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
         self.last_fetched_timestamp = None
         self.forecast_days = 4
+        # Solcast resource ids seen across every site-fetch cycle so far, in the order first
+        # encountered - append-only (see download_solcast_data()'s site loop) so build_discovery()
+        # can report one forecasts record per site without re-walking the API response, and so an
+        # id already reported keeps its position even if a later cycle's site list comes back
+        # shorter (a transient API hiccup must not make a previously-discovered site vanish).
+        self.discovered_sites = []
+        # Which provider genuinely served the most recent SUCCESSFUL fetch_pv_forecast() call -
+        # one of "solcast"/"forecast_solar"/"open_meteo"/"ha_sensors", or None before the first
+        # successful fetch. Set in fetch_pv_forecast() itself, beside its own log_source_change()
+        # call, only once pv_forecast_data is non-empty - see build_discovery()'s own docstring for
+        # why this is what answers "which one actually fed the plan". Deliberately NOT the same as
+        # that method's own configured_source local in its two primary/fallback branches
+        # (forecast_solar_open_meteo_first, forecast_solar_open_meteo_backup): configured_source
+        # keeps naming the primary even once a fallback has served the data, so this is tracked via
+        # a second local, active_source, that fetch_pv_forecast() corrects inside each fallback arm
+        # - see that method's own comments.
+        self.active_forecast_source = None
 
     async def run(self, seconds, first):
         """
@@ -107,13 +187,71 @@ class SolarAPI(ComponentBase):
             await self.fetch_pv_forecast()
         elif not same_day or (fetch_age > 60):  # If data is older than 60 minutes or it's a new day, fetch new data
             await self.fetch_pv_forecast()
+
+        # Unconditional and outside both fetch conditions above, exactly like Ohme's and Octopus's
+        # own run()-level call: a report must not be lost for the life of the process just because a
+        # later cycle happens not to call fetch_pv_forecast() again - the common steady-state case
+        # once the cached forecast is still fresh (see fetch_age/same_day above). self.discovered_sites
+        # and the forecast.solar/Open-Meteo/HA-sensor config are already whatever the most recent
+        # successful fetch left them as, so this reflects the current state correctly whether or not
+        # THIS cycle actually re-fetched anything - see ComponentBase.refresh_discovery().
+        self.refresh_discovery()
         return True
+
+    @staticmethod
+    def solar_cache_key(url, params):
+        """Return the storage key for a URL and its params: a short hash, so a long URL cannot exceed the filesystem's filename limit (#6161)."""
+        return hashlib.sha256("{}_{}".format(url, params).encode()).hexdigest()[:16]
+
+    @staticmethod
+    def stale_forecast_source(url, is_solcast_api, is_forecast_solar_api, is_open_meteo_api):
+        """Name the forecast a URL downloads, from cache_get_url()'s own provider classification, or None when it is not a forecast (the postcode lookup, the Solcast site list) (#6551)."""
+        if is_solcast_api:
+            # The site list shares the forecast's host but is not itself a forecast
+            return None if url.lower().rstrip("/").endswith("/rooftop_sites") else "Solcast"
+        if is_forecast_solar_api:
+            return "Forecast.Solar"
+        if is_open_meteo_api:
+            return "Open-Meteo ensemble" if "ensemble-api." in url.lower() else "Open-Meteo"
+        return None
+
+    def note_stale_forecast(self, source, cached_at):
+        """Record that a forecast download failed and an expired cached copy, downloaded at cached_at, was served in its place, so the fetch is not counted as a success (#6551)."""
+        if source is None:
+            return
+        known = self.stale_forecast_sources.get(source)
+        if source not in self.stale_forecast_sources or (cached_at is not None and (known is None or cached_at < known)):
+            # Keep the oldest copy: with several sites or arrays per source, that is the age the plan is running on
+            self.stale_forecast_sources[source] = cached_at
+
+    def note_failed_forecast(self, source, stale_data, cached_at):
+        """Record a failed forecast download: as stale when an expired cached copy is being served in its place, otherwise as having no cached copy at all (#6551)."""
+        if stale_data:
+            self.note_stale_forecast(source, cached_at)
+        elif source is not None and source not in self.uncached_forecast_sources:
+            self.uncached_forecast_sources.append(source)
+
+    def health_message(self):
+        """Say which forecast source is failing and when the cached copy in use was downloaded, or that none is left, so the run status explains why the Solar API component is unhealthy."""
+        messages = []
+        if self.stale_forecast_sources:
+            parts = []
+            for source, cached_at in self.stale_forecast_sources.items():
+                since = ""
+                if cached_at is not None:
+                    since = " since {}".format(cached_at.astimezone(self.local_tz).strftime("%a %H:%M"))
+                parts.append("{} forecast not refreshed{}".format(source, since))
+            messages.append("{}, using cached data".format(" and ".join(parts)))
+        if self.uncached_forecast_sources:
+            messages.append("{} forecast download failing with no cached copy to use".format(" and ".join(self.uncached_forecast_sources)))
+        return "; ".join(messages) if messages else None
 
     async def cache_get_url(self, url, params, max_age=8 * 60):
         # Check if this is a Solcast API call for metrics tracking
         is_solcast_api = "solcast.com" in url.lower() or "api.solcast" in url.lower()
         is_forecast_solar_api = "forecast.solar" in url.lower()
         is_open_meteo_api = "open-meteo.com" in url.lower()
+        forecast_source = self.stale_forecast_source(url, is_solcast_api, is_forecast_solar_api, is_open_meteo_api)
 
         # Increment request counter for Solcast API calls
         if is_solcast_api:
@@ -129,14 +267,10 @@ class SolarAPI(ComponentBase):
 
         # Get data from cache
         data = None
-        hash_key = url + "_" + hashlib.md5(str(params).encode()).hexdigest()
-        hash_key = hash_key.replace("/", "_")
-        hash_key = hash_key.replace(":", "_")
-        hash_key = hash_key.replace("?", "a")
-        hash_key = hash_key.replace("&", "b")
-        hash_key = hash_key.replace("*", "c")
+        hash_key = self.solar_cache_key(url, params)
 
         stale_data = None
+        stale_cached_at = None
         if self.storage:
             data = await self.storage.load("solar", hash_key)
             if data is not None:
@@ -144,15 +278,17 @@ class SolarAPI(ComponentBase):
                 if age_minutes is not None and age_minutes < max_age:
                     self.log("SolarAPI: Return cached data for {}".format(url))
                     return data
-                # Data exists but is older than max_age - keep as stale fallback
+                # Data exists but is older than max_age - keep as stale fallback, with when it was downloaded
                 stale_data = data
+                if age_minutes is not None:
+                    stale_cached_at = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
         data = None
 
         # Perform fetch
         self.log("SolarAPI: Fetching {}".format(url))
         try:
             timeout = aiohttp.ClientTimeout(total=60)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with self.http_session(timeout=timeout) as session:
                 async with session.get(url, params=params) as response:
                     status_code = response.status
 
@@ -173,6 +309,7 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "server_error")
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         return stale_data
 
                     try:
@@ -197,6 +334,7 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "decode_error")
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         if stale_data:
                             self.log("Warn: SolarAPI: Error downloading data from URL {}, using stale cached data".format(url))
                             return stale_data
@@ -215,6 +353,7 @@ class SolarAPI(ComponentBase):
             if is_open_meteo_api:
                 self.open_meteo_failures_total += 1
                 record_api_call("open_meteo", False, "connection_error")
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
             return stale_data
 
         # Store data in cache with 7-day expiry
@@ -227,10 +366,17 @@ class SolarAPI(ComponentBase):
     URL_PERSONAL = "https://api.forecast.solar/{api_key}/estimate/{lat}/{lon}/{dec}/{az}/{kwp}?time=utc"
     URL_PERSONAL_DUAL = "https://api.forecast.solar/{api_key}/estimate/{lat}/{lon}/{dec1}/{az1}/{kwp1}/{dec2}/{az2}/{kwp2}?time=utc"
 
-    async def download_open_meteo_ensemble_data(self, lat, lon, tilt, az, kwp, system_loss):
+    async def download_open_meteo_ensemble_data(self, lat, lon, tilt, az):
         """
-        Download Open-Meteo ensemble data for P10 solar estimate.
-        Returns a dict mapping ISO timestamp strings to P10 kW values.
+        Download Open-Meteo ensemble data for the spread of the solar estimate.
+        Returns a dict mapping ISO timestamp strings to (p10_ratio, p90_ratio): the ensemble's 10th
+        and 90th percentile irradiance for that hour relative to its own median.
+
+        The ratios are applied to the deterministic P50 rather than the ensemble's absolute values
+        being used. The two are different model runs and can disagree on the level of a whole day,
+        so an absolute ensemble P10 can land above the deterministic P50 (leaving no downside at
+        all once clamped) or far below it; the ensemble's spread about its own centre is the part
+        that carries over. Hours where the ensemble median is zero have no ratio and are left out.
         """
         url = "https://ensemble-api.open-meteo.com/v1/ensemble?models=icon_seamless&latitude={lat}&longitude={lon}&hourly=global_tilted_irradiance&tilt={tilt}&azimuth={az}&forecast_days=4&timezone=UTC".format(lat=lat, lon=lon, tilt=tilt, az=az)
         data = await self.cache_get_url(url, params={}, max_age=self.open_meteo_forecast_max_age * 60)
@@ -251,23 +397,32 @@ class SolarAPI(ComponentBase):
                 if val is not None:
                     values.append(val)
             if not values:
-                result[ts] = 0.0
                 continue
             values.sort()
-            p10_idx = max(0, math.ceil(len(values) * 0.10) - 1)
-            gti_p10 = values[p10_idx]
-            result[ts] = dp4((gti_p10 / 1000.0) * kwp * (1.0 - system_loss))
+            gti_p10 = values[max(0, math.ceil(len(values) * 0.10) - 1)]
+            # A true median: with an even number of usable members there is no middle one, so
+            # take the mean of the two either side rather than the lower of them
+            middle = len(values) // 2
+            gti_p50 = values[middle] if len(values) % 2 else 0.5 * (values[middle - 1] + values[middle])
+            gti_p90 = values[max(0, math.ceil(len(values) * 0.90) - 1)]
+            if gti_p50 <= 0:
+                continue
+            result[ts] = (dp4(max(gti_p10, 0) / gti_p50), dp4(min(gti_p90 / gti_p50, OPEN_METEO_P90_RATIO_MAX)))
         return result
 
     async def download_open_meteo_data(self, configs=None):
         """
         Download Open-Meteo forecast data and convert to PV power estimates.
         Uses GTI (global tilted irradiance) with simple temperature derating for P50,
-        and ensemble members for P10. Returns (sorted_data, max_kwh).
+        and the spread of the ensemble members for P10 and P90. Returns (sorted_data, max_kwh).
         If configs is provided it is used directly; otherwise self.open_meteo_forecast is used.
         """
         period_data = {}
         max_kwh = 0
+        # Whether every array that returned a forecast also got a real ensemble spread. Without one
+        # gti_hourly_to_period_kwh() fills pv_estimate10/90 with fixed fractions of P50, which
+        # fetch_pv_forecast() must not mistake for provider figures worth keeping.
+        ensemble_band_ok = True
 
         if configs is None:
             configs = self.open_meteo_forecast
@@ -322,7 +477,10 @@ class SolarAPI(ComponentBase):
                 self.log("Warn: SolarAPI: Open-Meteo data for lat {} lon {} has no hourly data".format(lat, lon))
                 continue
 
-            ensemble_p10 = await self.download_open_meteo_ensemble_data(lat, lon, tilt, az, kwp, system_loss)
+            ensemble_band = await self.download_open_meteo_ensemble_data(lat, lon, tilt, az)
+            if not ensemble_band:
+                self.log("Warn: SolarAPI: Open-Meteo ensemble data for lat {} lon {} could not be downloaded, the 10% and 90% scenarios will be created from history instead".format(lat, lon))
+                ensemble_band_ok = False
 
             array_periods = gti_hourly_to_period_kwh(
                 times,
@@ -332,22 +490,25 @@ class SolarAPI(ComponentBase):
                 kwp=kwp,
                 system_loss=system_loss,
                 shading_factors=shading_factors,
-                p10_instant=ensemble_p10,
+                band_ratio=ensemble_band,
             )
             for stamp, values in array_periods.items():
                 pv50 = values["pv_estimate"]
                 pv10 = values["pv_estimate10"]
+                pv90 = values["pv_estimate90"]
                 if stamp in period_data:
                     period_data[stamp]["pv_estimate"] = dp4(period_data[stamp]["pv_estimate"] + pv50)
                     period_data[stamp]["pv_estimate10"] = dp4(period_data[stamp]["pv_estimate10"] + pv10)
+                    period_data[stamp]["pv_estimate90"] = dp4(period_data[stamp]["pv_estimate90"] + pv90)
                 else:
-                    period_data[stamp] = {"period_start": stamp.strftime(TIME_FORMAT), "pv_estimate": pv50, "pv_estimate10": pv10}
+                    period_data[stamp] = {"period_start": stamp.strftime(TIME_FORMAT), "pv_estimate": pv50, "pv_estimate10": pv10, "pv_estimate90": pv90}
 
         sorted_data = []
         if period_data:
             for key in sorted(period_data.keys()):
                 sorted_data.append(period_data[key])
 
+        self.open_meteo_ensemble_band = ensemble_band_ok and bool(sorted_data)
         self.log("SolarAPI: Open-Meteo returned {} data points".format(len(sorted_data)))
         return sorted_data, max_kwh
 
@@ -468,7 +629,7 @@ class SolarAPI(ComponentBase):
             period_start_stamp = None
             forecast_watt_data = {}
             for period_end in watts:
-                period_end_stamp = datetime.strptime(period_end, TIME_FORMAT)
+                period_end_stamp = strptime_aware(period_end, TIME_FORMAT)
                 pv50 = watts[period_end]  # efficiency already baked into kwp in the URL
                 if period_start_stamp:
                     if period_end_stamp - period_start_stamp > timedelta(minutes=60):
@@ -502,7 +663,7 @@ class SolarAPI(ComponentBase):
 
         # Prune old data from the cache
         for key_txt in self.forecast_solar_data:
-            key = datetime.strptime(key_txt, TIME_FORMAT)
+            key = strptime_aware(key_txt, TIME_FORMAT)
             if key >= self.midnight_utc:
                 new_data[key_txt] = self.forecast_solar_data[key_txt]
         self.forecast_solar_data = new_data
@@ -514,7 +675,7 @@ class SolarAPI(ComponentBase):
         # Fetch the final cached data as timestamps
         period_data = {}
         for key_txt in self.forecast_solar_data:
-            key = datetime.strptime(key_txt, TIME_FORMAT)
+            key = strptime_aware(key_txt, TIME_FORMAT)
             period_data[key] = self.forecast_solar_data[key_txt]
 
         # Sort data and return
@@ -575,6 +736,15 @@ class SolarAPI(ComponentBase):
                 if resource_id:
                     self.log("SolarAPI: Fetch data for resource id {}".format(resource_id))
 
+                    # Record every resource id this site loop walks, for the discovery catalogue's
+                    # forecasts section (see build_discovery()) - append-only and de-duplicated so
+                    # a resource id already known keeps its position across cycles, and a site
+                    # returned again is never reported twice. Deliberately NOT the site's own
+                    # "name" field: that is user-authored free text (see build_discovery()'s
+                    # docstring) and the catalogue must never carry it.
+                    if resource_id not in self.discovered_sites:
+                        self.discovered_sites.append(resource_id)
+
                     params = {"format": "json", "api_key": api_key.strip(), "hours": 168}
                     url = f"{host}/rooftop_sites/{resource_id}/forecasts"
                     data = await self.cache_get_url(url, params, max_age=max_age)
@@ -586,8 +756,7 @@ class SolarAPI(ComponentBase):
                     for forecast in forecasts:
                         period_end = forecast.get("period_end", None)
                         if period_end:
-                            period_end_stamp = datetime.strptime(period_end, TIME_FORMAT_SOLCAST)
-                            period_end_stamp.replace(tzinfo=pytz.utc)
+                            period_end_stamp = strptime_aware(period_end, TIME_FORMAT_SOLCAST)
                             period_period = forecast.get("period", "PT30M")
                             period_minutes = int(period_period[2:-1])
                             period_start_stamp = period_end_stamp - timedelta(minutes=period_minutes)
@@ -610,7 +779,7 @@ class SolarAPI(ComponentBase):
 
         # Prune old data from the cache
         for key_txt in self.solcast_data:
-            key = datetime.strptime(key_txt, TIME_FORMAT)
+            key = strptime_aware(key_txt, TIME_FORMAT)
             if key >= self.midnight_utc:
                 new_data[key_txt] = self.solcast_data[key_txt]
         self.solcast_data = new_data
@@ -622,7 +791,7 @@ class SolarAPI(ComponentBase):
         # Fetch the final cached data as timestamps
         period_data = {}
         for key_txt in self.solcast_data:
-            key = datetime.strptime(key_txt, TIME_FORMAT)
+            key = strptime_aware(key_txt, TIME_FORMAT)
             period_data[key] = self.solcast_data[key_txt]
 
         # Sort data and return
@@ -635,6 +804,173 @@ class SolarAPI(ComponentBase):
 
         self.log("SolarAPI: Solcast returned {} data points".format(len(sorted_data)))
         return sorted_data
+
+    def _discovery_forecast_entities(self):
+        """
+        Entity descriptors for the configured pv_forecast_* args that actually exist in the state store.
+
+        Unlike every other discovery reporter's own entity specs, these entity ids are not
+        published by this component at all - they are user-configured apps.yaml values naming an
+        entity an EXTERNAL integration publishes (see FORECAST_ENTITY_ARGS). "Exists" is still
+        checked the same way every other reporter checks it though - discovery_entities() against
+        the actual state store - since a configured-but-never-seen entity_id (a stale or mistyped
+        apps.yaml value, or an external integration that has not started yet) must not be claimed
+        as discovered just because a value is set in apps.yaml. The domain is read back off the
+        entity id itself, since - unlike a fixed entity spec - there is no way to know it in advance
+        for an arbitrary externally-configured entity.
+        """
+        descriptors = {}
+        for name in FORECAST_ENTITY_ARGS:
+            entity_id = getattr(self, name, None)
+            if not entity_id:
+                continue
+            descriptors[name] = {"entity_id": entity_id, "access": "r"}
+            if "." in entity_id:
+                descriptors[name]["domain"] = entity_id.split(".", 1)[0]
+        return self.discovery_entities(descriptors)
+
+    def _discovery_capacity_kw(self, configs):
+        """
+        Sum the configured kwp across every plane of a forecast.solar/Open-Meteo config, or None if nothing is genuinely known.
+
+        Mirrors the exact per-plane default (3.0) download_forecast_solar_data() and
+        download_open_meteo_data() themselves fall back to for a plane with no kwp given, and the
+        same "a single dict or a list of dicts" flexibility those two methods already normalise -
+        so the reported capacity always matches what a fetch this cycle would actually use. Unlike
+        Solcast (whose site payload carries no plane capacity this component ever reads), kwp is a
+        real, already-configured fact here - see the design spec's own placement of capacity_kw in
+        this section's ratings container.
+        """
+        if not configs:
+            return None
+        if not isinstance(configs, list):
+            configs = [configs]
+        total = sum(config.get("kwp", 3.0) for config in configs if isinstance(config, dict))
+        return dp2(total) if total > 0 else None
+
+    def build_discovery(self):
+        """
+        Describe the solar forecast providers actually used for the discovery catalogue's forecasts section.
+
+        Up to four records, one per provider, each reported independently of the others being
+        configured ("when enabled", not "when it wins fetch_pv_forecast()'s own fallback chain" -
+        forecast.solar and Open-Meteo can each be configured as the other's fallback source, so
+        reporting only the branch that happened to win this particular cycle would make the
+        catalogue flicker between what is genuinely a stable, fully-known configuration):
+
+        - One `solar` record per Solcast resource id seen so far (self.discovered_sites, populated
+          by download_solcast_data()'s site loop - see that method). device_id "solcast:{resource
+          id}"; the resource id goes in account_ids, the container for an id that names the user's
+          account or site rather than hardware (published readable, like every identifier); info.vendor
+          "Solcast"; coverage describing the
+          service itself (the "hours": 168 this component actually requests from Solcast's
+          forecasts endpoint, its 30-minute native resolution, and the pv10/pv50/pv90 variants the
+          endpoint returns by default - see SOLCAST_DISCOVERY_COVERAGE). Deliberately never the
+          site's own "name" field: Solcast site names are user-chosen free text, which the spec
+          excludes from the catalogue outright (it can contain anything, a person's name or address
+          included) - see the design doc's "Never included" class. No `ratings.capacity_kw` either:
+          unlike forecast.solar/Open-Meteo below, nothing this component reads from Solcast's site
+          or forecast payloads ever carries a plane's declared capacity, so there is no genuine
+          figure to report - see _discovery_capacity_kw()'s own docstring for the contrast.
+        - One record each for forecast.solar (device_id "forecast_solar") and Open-Meteo (device_id
+          "open_meteo") when their apps.yaml config is set, each with its own coverage: Predbat
+          retains/publishes self.forecast_days days of forecast from every source uniformly (see
+          fetch_pv_forecast()'s own minute_data() calls), so horizon_hours is that figure for both;
+          resolution_minutes is plan_interval_minutes for forecast.solar and a fixed 60 for
+          Open-Meteo - both documented, not guessed, by fetch_pv_forecast()'s own comment on why
+          divide_by is recalculated per source ("Forecast.Solar uses plan_interval_minutes,
+          Open-Meteo is hourly"). ratings.capacity_kw is the sum of each configured plane's own kwp
+          (_discovery_capacity_kw()) - a real, already-configured fact (annual.py and web_annual.py
+          read the very same field), not a guess.
+        - One record (device_id "ha_sensors", matching fetch_pv_forecast()'s own configured_source
+          value for this path) carrying whichever of pv_forecast_today/tomorrow/d3/d4 are both
+          configured and actually exist in the state store (_discovery_forecast_entities()) - the
+          user's own external HA integration, reported independently of whether it is this cycle's
+          winning fallback for the same reason as forecast.solar/Open-Meteo above. No vendor is
+          claimed for it: unlike the other three providers, Predbat has no way to know what
+          published these entities.
+
+        coverage.active: True marks whichever record(s) match self.active_forecast_source - the
+        provider that genuinely served the most recent SUCCESSFUL fetch_pv_forecast() call (set
+        there, beside its own log_source_change() call, only once pv_forecast_data is non-empty, so
+        a failed attempt never overwrites the last known-good answer). Every Solcast record is
+        marked together when active_forecast_source is "solcast", since a Solcast fetch aggregates
+        every discovered site in one cycle - there is no finer-grained "which site" answer to give.
+        This is deliberately independent of "when enabled" above: a record can exist (the provider
+        is configured) without being active (it is not the one currently feeding the plan) - e.g.
+        leftover pv_forecast_today config alongside a live Solcast setup produces an "ha_sensors"
+        record with no coverage.active at all, rather than either vanishing (requirement 2 forbids
+        suppressing a real record) or being wrongly marked live. This is exactly the fact the design
+        spec calls out this section as needing: "it is invisible which one actually fed the plan
+        when several are configured." Carried in coverage, not ratings: ratings is specced for
+        physical quantities (capacity, efficiency, ...) and coverage's own container type already
+        accepts a boolean fact (see coordinator.py's _clean_measure_or_tokens), so a status flag
+        like this belongs there rather than in a container reserved for measurements.
+
+        Reporting is unconditional rather than gated on any automatic-style flag: this component
+        has none (solar forecast sourcing is a plain apps.yaml choice between Solcast/forecast.solar
+        /Open-Meteo/HA sensors, never something Predbat auto-wires the way Ohme's ohme_automatic or
+        GE Cloud's provisioning do), so the report's own "automatic" key is omitted entirely -
+        Coordinator.validate_report() only ever carries it through when a component actually
+        provides one, rather than defaulting a component with no such concept to `automatic: true`.
+        """
+        active_source = self.active_forecast_source
+        forecasts = []
+
+        for resource_id in self.discovered_sites:
+            # dict(...) alone would only shallow-copy SOLCAST_DISCOVERY_COVERAGE, leaving every
+            # record's "variants" list pointing at the very same shared list object - harmless
+            # today (nothing mutates it), but a deep copy removes the footgun for good.
+            coverage = dict(SOLCAST_DISCOVERY_COVERAGE, variants=list(SOLCAST_DISCOVERY_COVERAGE["variants"]))
+            if active_source == "solcast":
+                coverage["active"] = True
+            record = {"device_id": "solcast:{}".format(resource_id), "kind": "solar", "account_ids": {"site_id": resource_id}, "info": {"vendor": "Solcast"}, "coverage": coverage}
+            forecasts.append(record)
+
+        if self.forecast_solar:
+            ratings = {}
+            capacity_kw = self._discovery_capacity_kw(self.forecast_solar)
+            if capacity_kw is not None:
+                ratings["capacity_kw"] = capacity_kw
+            coverage = {"horizon_hours": self.forecast_days * 24, "resolution_minutes": self.plan_interval_minutes}
+            if active_source == "forecast_solar":
+                coverage["active"] = True
+            record = {
+                "device_id": "forecast_solar",
+                "kind": "solar",
+                "info": {"vendor": "Forecast.Solar"},
+                "coverage": coverage,
+            }
+            if ratings:
+                record["ratings"] = ratings
+            forecasts.append(record)
+
+        if self.open_meteo_forecast:
+            ratings = {}
+            capacity_kw = self._discovery_capacity_kw(self.open_meteo_forecast)
+            if capacity_kw is not None:
+                ratings["capacity_kw"] = capacity_kw
+            coverage = {"horizon_hours": self.forecast_days * 24, "resolution_minutes": 60}
+            if active_source == "open_meteo":
+                coverage["active"] = True
+            record = {
+                "device_id": "open_meteo",
+                "kind": "solar",
+                "info": {"vendor": "Open-Meteo"},
+                "coverage": coverage,
+            }
+            if ratings:
+                record["ratings"] = ratings
+            forecasts.append(record)
+
+        ha_entities = self._discovery_forecast_entities()
+        if ha_entities:
+            record = {"device_id": "ha_sensors", "kind": "solar", "entities": ha_entities}
+            if active_source == "ha_sensors":
+                record["coverage"] = {"active": True}
+            forecasts.append(record)
+
+        return {"forecasts": forecasts}
 
     def fetch_pv_datapoints(self, argname, entity_id):
         """
@@ -707,7 +1043,7 @@ class SolarAPI(ComponentBase):
             if "period_start" not in entry:
                 continue
             try:
-                this_point = datetime.strptime(entry["period_start"], TIME_FORMAT)
+                this_point = strptime_aware(entry["period_start"], TIME_FORMAT)
             except (ValueError, TypeError):
                 continue
 
@@ -824,6 +1160,24 @@ class SolarAPI(ComponentBase):
                     },
                     app="solar",
                 )
+                # The provider's forecast for now, before calibration, as a state of its own. It is
+                # the same value as h0's "now" attribute, but calibration reads it back as history and
+                # Home Assistant's history API only returns the rows where an entity's *state* changed
+                # (significant_changes_only), so an attribute moving under a flat calibrated state is
+                # lost. It is published whether or not calibration is on, so the history is there when
+                # calibration is switched on, and it is not scaled by pv_scaling - see pv_forecast_history.
+                self.dashboard_item(
+                    "sensor." + self.prefix + "_pv_forecast_h0_uncalibrated",
+                    state=dp2(power_now),
+                    attributes={
+                        "friendly_name": "PV Forecast Now Uncalibrated",
+                        "state_class": "measurement",
+                        "unit_of_measurement": "kW",
+                        "icon": "mdi:solar-power",
+                        "device_class": "power",
+                    },
+                    app="solar",
+                )
             else:
                 day_name = "tomorrow" if day == 1 else "d{}".format(day)
                 day_name_long = day_name if day == 1 else "day {}".format(day)
@@ -847,11 +1201,427 @@ class SolarAPI(ComponentBase):
                     app="solar",
                 )
 
-    def pv_calibration(self, pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, divide_by, max_kwh, forecast_days, period=None):
+    def pv_forecast_history(self, days, tracked=True):
+        """
+        Return the past uncalibrated PV forecast in kW, keyed by timestamp and oldest first, on the same
+        pv_scaling basis as pv_forecast_minute.
+
+        Read from the uncalibrated forecast sensor, whose state is the provider's figure. Calibration must
+        not measure against the h0 sensor's state: while calibration is on that is the calibrated forecast,
+        so calibration would learn from its own output while its factors are applied to the uncalibrated
+        series, settling at sqrt(actual / forecast) rather than the true ratio (GH#5116).
+
+        Wherever that sensor's history does not reach back to the start of the window - the first week
+        after upgrading to the version that added it, a fresh install, or a purged recorder - the older
+        points come from the h0 sensor instead: its "now" attribute (the same raw value) and, for a point
+        without one, its state. That has to be done on read, because Home Assistant's recorder cannot be
+        back-dated. "now" was added in the same change that made the state calibrated (c448c9ff), so a
+        point without it recorded the raw forecast as its state. The h0 history is fetched only when it is
+        needed, so once the uncalibrated sensor covers the window this costs nothing.
+
+        The history is scaled by the current pv_scaling rather than stored scaled, so a pv_scaling change
+        takes effect over the whole window at once instead of settling in over the following week.
+        """
+        # tracked=False (a long one-off read) only when asked for, so mocks without it are unchanged
+        tracked_kwargs = {} if tracked else {"tracked": False}
+        history = history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0_uncalibrated", days, required=False, **tracked_kwargs), scale=self.pv_scaling)
+
+        oldest = None
+        for key in history:
+            try:
+                oldest = str2time(key)
+            except (ValueError, TypeError):
+                continue
+            break
+
+        window_start = self.now_utc_exact - timedelta(days=days)
+        if oldest is None or oldest - window_start > timedelta(hours=1):
+            legacy = history_attribute(
+                self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", days, required=False, **tracked_kwargs),
+                state_key="now",
+                attributes=True,
+                scale=self.pv_scaling,
+                fallback_to_state=True,
+            )
+            # Only the points before the uncalibrated history starts, so it is never double counted
+            # and the result stays oldest first for prune_today.
+            merged = {}
+            for key, value in legacy.items():
+                try:
+                    if oldest is not None and str2time(key) >= oldest:
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                merged[key] = value
+            if merged:
+                self.log("SolarAPI: PV Calibration: using {} older forecast history points from sensor.{}_pv_forecast_h0 where sensor.{}_pv_forecast_h0_uncalibrated has no history yet".format(len(merged), self.prefix, self.prefix))
+            merged.update(history)
+            history = merged
+
+        if not history:
+            # Neither sensor had any usable history - e.g. both are excluded from the recorder, or the DB
+            # mirror's stored attributes JSON failed to decode for the whole window (db_engine.py).
+            self.log("Warn: SolarAPI: PV Calibration: could not read any forecast history from sensor.{}_pv_forecast_h0_uncalibrated or sensor.{}_pv_forecast_h0 - calibration will be disabled until history builds up".format(self.prefix, self.prefix))
+        return history
+
+    def pv_calibration_settings(self):
+        """
+        The pv_calibration_* apps.yaml settings: each the user's value when it is a positive number, otherwise the default
+        (with a warning for an invalid value). overridden lists the keys the user set. scan_days is held to history_days.
+        """
+        specs = (
+            ("history_days", "pv_calibration_history_days", PV_CALIBRATION_HISTORY_DAYS, int),
+            ("scan_days", "pv_calibration_scan_days", PV_CALIBRATION_SCAN_DAYS, int),
+            ("half_life", "pv_calibration_half_life", PV_CALIBRATION_HALF_LIFE_DAYS, float),
+            ("shrink", "pv_calibration_shrink", PV_CALIBRATION_SHRINK, float),
+            ("shrink_slot", "pv_calibration_shrink_slot", PV_CALIBRATION_SHRINK_SLOT, float),
+        )
+        settings = {"overridden": set()}
+        # This runs twice every forecast refresh, so each problem is warned about once per value rather than every time
+        warned = self.__dict__.setdefault("pv_calibration_warned", set())
+
+        def warn_once(arg, value, message):
+            """Log message the first time arg has this value."""
+            if (arg, str(value)) not in warned:
+                warned.add((arg, str(value)))
+                self.log(message)
+
+        for key, arg, default, kind in specs:
+            value = self.get_arg(arg, None)
+            if value is None:
+                settings[key] = default
+                continue
+            try:
+                number = kind(float(value))
+            except (TypeError, ValueError):
+                number = None
+            if number is None or number <= 0:
+                warn_once(arg, value, "Warn: SolarAPI: PV Calibration: {} is {} - it must be a positive number, using the default {}".format(arg, value, default))
+                settings[key] = default
+                continue
+            settings[key] = number
+            settings["overridden"].add(key)
+        settings["scan_days"] = min(settings["scan_days"], settings["history_days"])
+        if settings["history_days"] < PV_CALIBRATION_MIN_DAYS:
+            warn_once(
+                "pv_calibration_history_days",
+                settings["history_days"],
+                "Warn: SolarAPI: PV Calibration: pv_calibration_history_days is {} - calibration needs at least {} days of evidence, so it will stay off".format(settings["history_days"], PV_CALIBRATION_MIN_DAYS),
+            )
+        return settings
+
+    def pv_calibration_scan(self, days, tracked=True):
+        """
+        The last `days` complete days of history as calibration evidence, {local date: {"slots": {minute of day: [forecast kWh,
+        actual kWh]}, "peak_kw", "clipped_minutes"}}, or None when the forecast history or the pv_today history could not be read
+        (the forecast is read first, so a site whose forecast sensor is not recorded never pays for the long pv_today read).
+
+        The forecast is the uncalibrated one with pv_scaling taken back out, so a later pv_scaling change applies to the whole
+        store at once. The actual is as measured; a slot with minutes at the inverter's clipping ceiling also carries those
+        minutes' forecast and measured energy, so the fit imputes them (pv_calibration.slot_actual) at the pv_scaling then
+        current. peak_kw is the measured peak. A day is kept only when the pv_today history reaches its start and the
+        forecast history spans it, so a partly recorded day cannot read as forecast error.
+        """
+        if self.pv_scaling <= 0:
+            self.log("SolarAPI: PV Calibration: pv_scaling is {} - there is no forecast to calibrate against, so no evidence was scanned".format(self.pv_scaling))
+            return {}
+        reader_kwargs = {} if tracked else {"tracked": False}
+        # The uncalibrated forecast, never the calibrated h0 state (GH#5116), by minutes ago. Read a day further back than the
+        # days scanned: the minute data is cut to the whole days its history spans, so days + 1 from mid-day misses part of the oldest day
+        pv_forecast, pv_forecast_days = history_attribute_to_minute_data(self.now_utc_exact, prune_today(self.pv_forecast_history(days + 2, tracked=tracked), self.now_utc_exact, self.midnight_utc, prune=False, intermediate=True), whole_span=True)
+        if not pv_forecast:
+            # A failed read, not an empty one: returning None keeps the first scan's full-length read for the retry. Read first,
+            # so a site whose forecast sensor is not recorded does not repeat the long generation read every retry
+            self.log("Warn: SolarAPI: PV Calibration: no forecast history could be read, so no evidence was scanned")
+            return None
+        pv_today_hist = self.base.minute_data_import_export(days + 1, self.now_utc, "pv_today", required_unit="kWh", pad=False, **reader_kwargs)
+        if not pv_today_hist:
+            self.log("Warn: SolarAPI: PV Calibration: no pv_today history could be read, so no evidence was scanned")
+            return None
+        oldest_minute = max(pv_today_hist.keys())
+
+        # pv_today (cumulative kWh by minutes ago) into kW for each minute. The 7-day calibration put each 5-minute increment on the
+        # 5 minutes before the ones it was measured over; here it is on its own minutes, so generation and forecast line up
+        current_value = None
+        pv_power_hist = {}
+        for minute in range(oldest_minute - 5, -5, -5):
+            current_value = pv_today_hist.get(minute, current_value)
+            next_value = pv_today_hist.get(minute - 5, current_value)
+            if current_value is None or next_value is None:
+                continue
+            power_amount = max(0, next_value - current_value) * 60.0 / 5.0
+            # The increment from `minute` to `minute - 5` minutes ago was generated in the minutes keyed minute .. minute - 4
+            for sub_minute in range(0, 5):
+                pv_power_hist[minute - sub_minute] = power_amount
+
+        pv_power_hist_calibrate = self.impute_clipped_pv_history(pv_power_hist, pv_forecast)
+        oldest_forecast_minute = max(pv_forecast.keys()) if pv_forecast else -1
+
+        slot_minutes = self.plan_interval_minutes
+        per_day = {}
+        # minutes_now is local wall-clock time and the history is keyed by real minutes, so a minute's local time is shifted by
+        # however much the UTC offset then differs from now's: zero except across a clock change (GH#5760)
+        offset_now = self.now_utc.astimezone(self.local_tz).utcoffset() if self.local_tz else None
+        offset_cache = {}
+
+        def clock_shift(minutes_ago):
+            """Minutes to add to minutes_now - minutes_ago to get the local wall-clock time of that minute."""
+            if offset_now is None:
+                return 0
+            hour = minutes_ago // 60
+            if hour not in offset_cache:
+                offset_then = (self.now_utc - timedelta(minutes=hour * 60)).astimezone(self.local_tz).utcoffset()
+                offset_cache[hour] = int((offset_then - offset_now).total_seconds() // 60)
+            return offset_cache[hour]
+
+        def local_midnight_minutes_ago(days_prev):
+            """
+            Minutes ago of the local midnight that started the day days_prev days ago, on the same minutes_now basis as the
+            slots above, with the UTC offset taken at that midnight itself - not at a point an hour either side of it, which
+            on a clock-change day can fall on the wrong side of the change.
+            """
+            minutes_ago = self.minutes_now + days_prev * 24 * 60
+            if offset_now is None:
+                return minutes_ago
+            local_date = self.now_utc.astimezone(self.local_tz).date() - timedelta(days=days_prev)
+            naive = datetime.combine(local_date, datetime.min.time())
+            midnight = self.local_tz.localize(naive) if hasattr(self.local_tz, "localize") else naive.replace(tzinfo=self.local_tz)
+            return minutes_ago + int((midnight.utcoffset() - offset_now).total_seconds() // 60)
+
+        for source, field in ((pv_forecast, "forecast"), (pv_power_hist_calibrate, "actual")):
+            for minute, value in source.items():
+                minute_absolute = self.minutes_now - minute + clock_shift(minute)
+                if minute_absolute >= 0:
+                    continue
+                days_prev = (-minute_absolute + 24 * 60 - 1) // (24 * 60)  # 00:00 yesterday is day 1, 23:59 two days ago is day 2
+                if days_prev > days:
+                    continue
+                slot = (minute_absolute % (24 * 60)) // slot_minutes * slot_minutes
+                record = per_day.setdefault(days_prev, {"forecast": {}, "actual": {}, "clip_forecast": {}, "clip_measured": {}, "peak": 0.0, "clipped": 0})
+                if field == "forecast":
+                    record["forecast"][slot] = record["forecast"].get(slot, 0.0) + value / 60.0
+                    continue
+                # The measured actual is stored, and a clipped minute's imputed value (the forecast) separately, so the fit can
+                # impute again at whatever pv_scaling is current then
+                measured = pv_power_hist.get(minute, 0.0)
+                record["actual"][slot] = record["actual"].get(slot, 0.0) + measured / 60.0
+                if measured > 0:
+                    record["first_generation"] = max(record.get("first_generation", -1), minute)
+                record["peak"] = max(record["peak"], measured)
+                if value != measured:
+                    record["clipped"] += 1
+                    record["clip_forecast"][slot] = record["clip_forecast"].get(slot, 0.0) + value / 60.0
+                    record["clip_measured"][slot] = record["clip_measured"].get(slot, 0.0) + measured / 60.0
+
+        evidence = {}
+        for days_prev, record in per_day.items():
+            day_start_minutes_ago = local_midnight_minutes_ago(days_prev)
+            # The pv_today history must reach the start of the day (a partly recorded day would read as forecast error), and the
+            # forecast history must span it; the forecast itself may leave out zero periods, so its slots are not counted
+            if oldest_minute < day_start_minutes_ago or days_prev > pv_forecast_days:
+                continue
+            # Nor a day whose forecast history starts after its generation does (Predbat installed part-way through a day on a
+            # system whose generation history is older): only the later slots could be compared, and their ratio is not the day's
+            if record.get("first_generation", -1) > oldest_forecast_minute:
+                continue
+            # Only the slots from the start of the forecast history on, so a day whose forecast history starts part-way through
+            # compares its forecast and its generation over the same slots; after that start a slot with no forecast is a zero
+            # the sensor did not record
+            slots = {}
+            for slot in range(0, 24 * 60, slot_minutes):
+                if day_start_minutes_ago - slot > oldest_forecast_minute:
+                    continue
+                pair = [dp4(record["forecast"].get(slot, 0.0) / self.pv_scaling), dp4(record["actual"].get(slot, 0.0))]
+                if slot in record["clip_forecast"]:
+                    pair += [dp4(record["clip_forecast"][slot] / self.pv_scaling), dp4(record["clip_measured"][slot])]
+                slots[slot] = pair
+            if not slots:
+                continue
+            day = pv_day(self.now_utc, self.minutes_now + (days_prev - 1) * 24 * 60 + 12 * 60, self.local_tz)  # the noon of that day, so DST cannot move it
+            evidence[day] = {"slots": slots, "peak_kw": dp4(record["peak"]), "clipped_minutes": record["clipped"]}
+        return evidence
+
+    async def pv_calibration_update_evidence(self):
+        """
+        Keep the calibration evidence (pv_calibration_evidence) up to date: read the store, scan the history when due and
+        merge it in, and save. Until a scan has succeeded it reads pv_calibration_history_days; after that it reads the days
+        since the last success (at least pv_calibration_scan_days). The last success is saved with the evidence, so a
+        restart carries on from it rather than reading the whole history again (unless the store was discarded).
+
+        A scan is due a day after the last success; an hour after a failed read (PV_CALIBRATION_RETRY_MINUTES); just after
+        local midnight when yesterday is not stored yet; and at once when the next scan is more than a day ahead, which
+        only a host clock moving backwards can cause (daylight saving changes neither now_utc nor the schedule).
+
+        An empty store and a failed read both come back as None, so a store that has never read back is only treated as
+        empty once its reads have failed PV_CALIBRATION_LOAD_ATTEMPTS times over PV_CALIBRATION_LOAD_WAIT_MINUTES: until
+        then a save waits, so a storage outage cannot replace the evidence with one scan. It is saved at least daily even
+        when unchanged, so its expiry keeps moving.
+        """
+        settings = self.pv_calibration_settings()
+        history_days = settings["history_days"]
+        today = pv_day(self.now_utc, 0, self.local_tz)
+        slot_minutes = self.plan_interval_minutes
+        storage = self.storage
+        save = self.pv_calibration_pending_save
+        merged_on_load = False
+
+        async def load_store():
+            """Read the stored evidence into pv_calibration_evidence; True when a read returned data."""
+            nonlocal merged_on_load
+            if not storage:
+                self.pv_calibration_loaded = True
+                return False
+            data = None
+            try:
+                data = await storage.load("solcast", PV_CALIBRATION_STORE_KEY)
+            except Exception as e:
+                self.log("Warn: SolarAPI: PV Calibration: failed to load the stored evidence: {}".format(e))
+            if not isinstance(data, dict):
+                return False
+            self.pv_calibration_loaded = True
+            discarded = data.get("slot_minutes") != slot_minutes
+            if discarded:
+                self.log("SolarAPI: PV Calibration: the stored evidence was recorded in {} minute slots, not {}, so it is discarded and rebuilt from history".format(data.get("slot_minutes"), slot_minutes))
+                stored = {}
+                merged_on_load = True
+            else:
+                stored = clean_pv_calibration_evidence(data.get("days"))
+            if self.pv_calibration_evidence:
+                # Days scanned while the store could not be read are kept, the stored days merged under them, and saved
+                stored = merge_pv_calibration_evidence(stored, self.pv_calibration_evidence, today, history_days)
+                merged_on_load = True
+            self.pv_calibration_evidence = merge_pv_calibration_evidence(stored, {}, today, history_days)
+            # The last successful scan, so the first scan after a restart reads only the days since then
+            # (not for a discarded store: its last success describes evidence that is gone, and the rebuild must read it all)
+            if not discarded and self.pv_calibration_last_success is None and isinstance(data.get("last_success"), str):
+                try:
+                    self.pv_calibration_last_success = strptime_aware(data["last_success"], TIME_FORMAT)
+                except ValueError:
+                    pass
+            return True
+
+        if not self.pv_calibration_loaded:
+            await load_store()
+        if self.pv_calibration_evidence is None:
+            self.pv_calibration_evidence = {}
+
+        # Due a day after the last success (an hour after a failure), and also once the local date has moved on and yesterday
+        # is not stored yet, so a completed day is calibrated from that morning rather than whenever the daily scan falls
+        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        new_day = self.pv_calibration_last_success is not None and pv_day(self.pv_calibration_last_success, 0, self.local_tz) < today and yesterday not in self.pv_calibration_evidence
+        # A next scan more than a day ahead means the host clock moved back since it was set (NTP on a container with no RTC,
+        # a VM restore - not daylight saving, which moves neither now_utc nor the schedule): don't wait for it
+        clock_moved_back = self.pv_calibration_next_scan is not None and self.pv_calibration_next_scan - self.now_utc > timedelta(minutes=PV_CALIBRATION_SCAN_MINUTES)
+        if self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back:
+            self.pv_calibration_last_scan = self.now_utc
+            days = pv_calibration_scan_length(self.pv_calibration_last_success, self.now_utc, history_days, settings["scan_days"])
+            try:
+                scanned = self.pv_calibration_scan(days, tracked=False)
+            except Exception as e:
+                self.log("Warn: SolarAPI: PV Calibration: the history scan failed: {}".format(e))
+                scanned = None
+            if scanned is None:
+                # The stored evidence is left alone
+                self.pv_calibration_next_scan = self.now_utc + timedelta(minutes=PV_CALIBRATION_RETRY_MINUTES)
+                self.pv_calibration_scan_status = "history unavailable, retry at {}".format(self.pv_calibration_next_scan.astimezone(self.local_tz).strftime("%H:%M") if self.local_tz else self.pv_calibration_next_scan.strftime("%H:%M"))
+            else:
+                self.pv_calibration_last_success = self.now_utc
+                self.pv_calibration_next_scan = self.now_utc + timedelta(minutes=PV_CALIBRATION_SCAN_MINUTES)
+                merged = merge_pv_calibration_evidence(self.pv_calibration_evidence, scanned, today, history_days)
+                save = save or merged != self.pv_calibration_evidence
+                self.pv_calibration_evidence = merged
+                self.pv_calibration_scan_status = "ok: {} days scanned, {} stored".format(len(scanned), len(merged))
+                self.log("SolarAPI: PV Calibration: scanned {} days of history ({} usable), {} days of evidence stored".format(days, len(scanned), len(merged)))
+        else:
+            # Age out days past the retention even between scans
+            self.pv_calibration_evidence = merge_pv_calibration_evidence(self.pv_calibration_evidence, {}, today, history_days)
+        save = save or merged_on_load
+
+        failures = self.pv_calibration_load_failures
+        if self.pv_calibration_loaded:
+            failures.clear()
+        else:
+            failures.append(self.now_utc)
+        last_save = self.pv_calibration_last_save
+        if self.pv_calibration_loaded and self.pv_calibration_evidence and (last_save is None or (self.now_utc - last_save) >= timedelta(minutes=PV_CALIBRATION_RESAVE_MINUTES)):
+            save = True
+        store_ready = self.pv_calibration_loaded or (len(failures) >= PV_CALIBRATION_LOAD_ATTEMPTS and (self.now_utc - failures[0]) >= timedelta(minutes=PV_CALIBRATION_LOAD_WAIT_MINUTES))
+        self.pv_calibration_pending_save = bool(save and storage and not store_ready)
+        if save and storage and store_ready:
+            if not self.pv_calibration_loaded:
+                self.log("Info: SolarAPI: PV Calibration: the stored evidence has not read back for {} cycles, treating the store as empty".format(len(failures)))
+                self.pv_calibration_loaded = True
+                failures.clear()
+            document = {
+                "slot_minutes": slot_minutes,
+                "days": {day: {"slots": {str(minute): pair for minute, pair in record["slots"].items()}, "peak_kw": record.get("peak_kw", 0), "clipped_minutes": record.get("clipped_minutes", 0)} for day, record in self.pv_calibration_evidence.items()},
+                "updated": self.now_utc.strftime(TIME_FORMAT),
+                "last_scan": self.pv_calibration_last_scan.strftime(TIME_FORMAT) if self.pv_calibration_last_scan else None,
+                "last_success": self.pv_calibration_last_success.strftime(TIME_FORMAT) if self.pv_calibration_last_success else None,
+            }
+            try:
+                if await storage.save("solcast", PV_CALIBRATION_STORE_KEY, document, format="json", expiry=self.now_utc + timedelta(days=PV_CALIBRATION_STORE_EXPIRY_DAYS)):
+                    self.pv_calibration_last_save = self.now_utc
+                else:
+                    self.log("Warn: SolarAPI: PV Calibration: failed to save the evidence")
+            except Exception as e:
+                self.log("Warn: SolarAPI: PV Calibration: failed to save the evidence: {}".format(e))
+
+    def pv_clipping_ceiling_kw(self):
+        """
+        Return the power in kW above which this system's PV generation is clipped, or 0 if it is not known.
+
+        A hybrid inverter caps PV at its AC limit (inverter_limit, summed across inverters); it can pass
+        more while charging the battery from DC, but generation at the limit is where clipping starts. An
+        AC-coupled array has its own PV inverter, so the battery inverter's limit says nothing about it and
+        only a configured pv_ac_limit applies.
+
+        Only a configured limit counts. Inverter falls back to a standing default when inverter_limit is not
+        set, which is fine for the plan but would be a guess here: a larger unconfigured system would have its
+        real generation above the guess taken as clipped. So with no inverter_limit the ceiling is unknown.
+        """
+        if self.get_arg("inverter_hybrid", True):
+            limit_w = self.get_arg("inverter_limit", 0.0, combine=True, required_unit="W") or 0
+        else:
+            limit_w = self.get_arg("pv_ac_limit", 0.0) or 0
+        return max(limit_w / 1000.0, 0)
+
+    def impute_clipped_pv_history(self, pv_power_hist, pv_forecast):
+        """
+        Return a copy of pv_power_hist (kW by minutes ago) in which samples the inverter clipped take the forecast.
+
+        Clipped energy is never generated, so no sensor records it: a sample at the clipping ceiling says only
+        that the array made at least that much. Taken as exact, a sunny week on an array that out-produces its
+        inverter reads as over-forecast, and calibration scales the next sunny day down - hiding the clipping
+        the planner should be making room for in the battery. So a sample at the ceiling (within
+        PV_CALIBRATION_CLIP_MARGIN) under a forecast above it is treated as if the forecast had been right.
+        Taking the actual as the forecast, rather than the forecast as the actual, keeps the slot and day
+        ratios - which are ratios of sums - the same as they would have been without the inverter limit.
+        Samples below the ceiling, and those that beat the forecast, are left alone.
+        """
+        ceiling_kw = self.pv_clipping_ceiling_kw()
+        if ceiling_kw <= 0:
+            return pv_power_hist
+        threshold_kw = ceiling_kw * PV_CALIBRATION_CLIP_MARGIN
+        imputed = dict(pv_power_hist)
+        clipped_minutes = 0
+        for minute, actual_kw in pv_power_hist.items():
+            forecast_kw = pv_forecast.get(minute)
+            if forecast_kw is not None and actual_kw >= threshold_kw and forecast_kw > actual_kw:
+                imputed[minute] = forecast_kw
+                clipped_minutes += 1
+        if clipped_minutes:
+            self.log("SolarAPI: PV Calibration: {} minutes of history at the {}kW clipping ceiling taken as the forecast rather than as forecast error".format(clipped_minutes, dp2(ceiling_kw)))
+        return imputed
+
+    def pv_calibration(self, pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, divide_by, max_kwh, forecast_days, period=None, calibrate_band=False):
         """
         Perform PV calibration based on historical data and forecast data.
         This will adjust the forecast data based on historical PV production and forecast data.
         It will also create pv_estimate10 and pv_estimate90 data if create_pv10 is True.
+        calibrate_band is for a provider that supplies its own pv_estimate10/pv_estimate90 (so
+        create_pv10 is False): they are kept, and moved with P50 by whatever calibration and array
+        ceiling were applied to it, so they keep the provider's ratio to the P50 that is returned.
         """
         # If no period is given, default to the plan interval (backward-compatible for unit tests).
         if period is None:
@@ -864,211 +1634,60 @@ class SolarAPI(ComponentBase):
             self.log("Warn: SolarAPI: PV calibration forecast period {} does not divide evenly into plan interval {} - using ceiling slot coverage".format(period, self.plan_interval_minutes))
         slots_per_period = max(1, int(math.ceil(period / self.plan_interval_minutes)))
 
-        self.log("SolarAPI: PV Calibration: Fetching PV data for calibration")
-
-        days = 7
-        pv_today_hist = self.base.minute_data_import_export(days + 1, self.now_utc, "pv_today", required_unit="kWh", pad=False)
-        pv_today_hist_max_minute = max(pv_today_hist.keys()) if pv_today_hist else 0
-        pv_today_hist_days = int(pv_today_hist_max_minute / (24 * 60)) if pv_today_hist else 0
-        # turn pv_today_hist into pv_power_hist by working out the increment for each minute, starting
-        current_value = None
-        pv_power_hist = {}
-        for minute in range(pv_today_hist_max_minute - 5, -5, -5):
-            current_value = pv_today_hist.get(minute, current_value)
-            next_value = pv_today_hist.get(minute - 5, current_value)
-            if current_value is None or next_value is None:
-                # No PV history yet at this point (e.g. brand new sensor) - nothing to calibrate against
-                continue
-            power_amount = max(0, next_value - current_value) * 60.0 / 5.0
-            for sub_minute in range(1, 6):
-                pv_power_hist[minute + 5 - sub_minute] = power_amount
-
-        # Past days actual data
-        past_day_actual = {}
-        for minute in pv_power_hist:
-            minute_absolute = self.minutes_now - minute
-            if minute_absolute < 0:
-                days_prev = int(abs(minute_absolute) / (24 * 60)) + 1
-                past_day_actual[days_prev] = past_day_actual.get(days_prev, 0) + pv_power_hist[minute]
-
-        # Find the forecast history
-        pv_forecast, pv_forecast_hist_days = history_attribute_to_minute_data(
-            self.now_utc_exact, prune_today(history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", days + 1, required=False)), self.now_utc_exact, self.midnight_utc, prune=False, intermediate=True)
-        )
-
-        hist_days = min(pv_today_hist_days, pv_forecast_hist_days, days)
-        enabled_calibration = True
-        if hist_days < 3:
-            enabled_calibration = False
-            self.log("SolarAPI: PV Calibration: Not enough historical data for calibration, only {} days of history".format(hist_days))
-        # Note: enabled_calibration may be further disabled after down_days are computed below
-
-        # Past days forecast data
-        past_day_forecast = {}
-        for minute in pv_forecast:
-            minute_absolute = self.minutes_now - minute
-            if minute_absolute < 0:
-                days_prev = int(abs(minute_absolute) / (24 * 60)) + 1
-                if days_prev <= hist_days:
-                    past_day_forecast[days_prev] = past_day_forecast.get(days_prev, 0) + pv_forecast[minute]
-
-        # Convert to kWh
-        for day in past_day_forecast:
-            past_day_forecast[day] = dp4(past_day_forecast[day] / 60.0)  # Convert to kWh
-            past_day_actual[day] = dp4(past_day_actual.get(day, 0) / 60.0)  # Convert to kWh
-
-        # Work out which days are missing either a forecast or had insufficient actual production (system was likely down)
-        down_days = set()
-        for day in range(1, hist_days + 1):
-            if day not in past_day_forecast or past_day_forecast[day] < 0.1:
-                down_days.add(day)
-            elif past_day_actual.get(day, 0) < 0.1 * past_day_forecast[day]:
-                self.log("SolarAPI: PV Calibration: Past day {} skipped - actual {} kWh is less than 10% of forecast {} kWh (system may have been down)".format(day, dp2(past_day_actual.get(day, 0)), dp2(past_day_forecast[day])))
-                down_days.add(day)
-
-        valid_days = hist_days - len(down_days)
-        if valid_days < 3:
-            enabled_calibration = False
-            self.log("SolarAPI: PV Calibration: Not enough valid (non-down) days for calibration, only {} valid days after excluding {} down days".format(valid_days, len(down_days)))
-
-        pv_power_hist_by_slot = {}
-        pv_power_hist_by_slot_weight = {}
-        pv_forecast_by_slot = {}
-        pv_forecast_by_slot_weight = {}
-        max_pv_power_hist = 0
-
-        # Work out the history for each slot in the day, and the history for each day, and the max power in the history for scaling purposes.
-        # Weight more recent days higher (same recency weight as the worst/best/average day scaling above) so that the
-        # calibrated forecast tracks a recent change in system performance rather than being diluted by a flat multi-day average.
-        for minute in pv_power_hist:
-            minute_absolute = self.minutes_now - minute
-            if minute_absolute < 0:
-                days_prev = int(abs(minute_absolute) / (24 * 60)) + 1
-                if days_prev > hist_days or days_prev in down_days:
-                    continue
-                weight = max(1.0 - 0.1 * (days_prev - 1), 0.3)
-                slot_abs = minute_absolute % (24 * 60)
-                slot = int(slot_abs / self.plan_interval_minutes) * self.plan_interval_minutes
-                pv_power_hist_by_slot[slot] = pv_power_hist_by_slot.get(slot, 0) + pv_power_hist[minute] * weight
-                pv_power_hist_by_slot_weight[slot] = pv_power_hist_by_slot_weight.get(slot, 0) + weight
-                max_pv_power_hist = max(max_pv_power_hist, pv_power_hist[minute])
-
-        # Average the history for each slot in the day
-        for slot in pv_power_hist_by_slot:
-            if pv_power_hist_by_slot_weight[slot] > 0:
-                pv_power_hist_by_slot[slot] = dp4(pv_power_hist_by_slot[slot] / pv_power_hist_by_slot_weight[slot])
-
-        # Work out the forecast for each slot in the day, and the forecast for each day, and the max power in the forecast for scaling purposes.
-        # Same recency weighting as above so the history and forecast slot averages stay on a like-for-like basis.
-        max_pv_power_forecast = 0
-        for minute in pv_forecast:
-            minute_absolute = self.minutes_now - minute
-            if minute_absolute < 0:
-                days_prev = int(abs(minute_absolute) / (24 * 60)) + 1
-                if days_prev > hist_days or days_prev in down_days:
-                    continue
-                weight = max(1.0 - 0.1 * (days_prev - 1), 0.3)
-                slot_abs = minute_absolute % (24 * 60)
-                slot = int(slot_abs / self.plan_interval_minutes) * self.plan_interval_minutes
-                pv_forecast_by_slot[slot] = pv_forecast_by_slot.get(slot, 0) + pv_forecast[minute] * weight
-                pv_forecast_by_slot_weight[slot] = pv_forecast_by_slot_weight.get(slot, 0) + weight
-                max_pv_power_forecast = max(max_pv_power_forecast, pv_forecast[minute])
-
-        # Average the forecast for each slot in the day
-        for slot in pv_forecast_by_slot:
-            if pv_forecast_by_slot_weight[slot] > 0:
-                pv_forecast_by_slot[slot] = dp4(pv_forecast_by_slot[slot] / pv_forecast_by_slot_weight[slot])
-
-        # Work out the scaling factor for the forecast based on the history, looking at each day and each slot, and find the best and worst case day to use as a guide for scaling the forecast.
-        # More recent days are weighted higher: weight = max(1.0 - 0.1 * (day - 1), 0.3)
-        # so day1=1.0, day2=0.9, day3=0.8 ... day7=0.4, day8+=0.3
-        # Seed worst/best from the first observed day's ratio (not a fixed 1.0) so that a run of
-        # days that are all above (or all below) forecast is reflected honestly - otherwise a
-        # hardcoded 1.0 seed can never be displaced by real ratios that are all on the same side of it.
-        worst_day_scaling = None
-        best_day_scaling = None
-        weighted_actual_sum = 0.0
-        weighted_forecast_sum = 0.0
-        for day in past_day_forecast:
-            if day in down_days:
-                continue
-            scaling_factor = dp4(past_day_actual[day] / past_day_forecast[day] if past_day_forecast[day] > 0 else 1.0)
-            worst_day_scaling = scaling_factor if worst_day_scaling is None else min(worst_day_scaling, scaling_factor)
-            best_day_scaling = scaling_factor if best_day_scaling is None else max(best_day_scaling, scaling_factor)
-            weight = max(1.0 - 0.1 * (day - 1), 0.3)
-            # Weight and sum the actual/forecast energy directly (ratio-of-sums) rather than averaging
-            # the per-day ratios (average-of-ratios). This avoids over-weighting low-forecast days whose
-            # ratio is noisier and less representative of the actual energy involved.
-            weighted_actual_sum += past_day_actual[day] * weight
-            weighted_forecast_sum += past_day_forecast[day] * weight
-            self.log("SolarAPI: PV Calibration: Past day {} had {} kWh of forecast PV, and actual {} kWh PV generation (weight {})".format(day, dp2(past_day_forecast[day]), dp2(past_day_actual[day]), dp2(weight)))
-        average_day_scaling = dp4(weighted_actual_sum / weighted_forecast_sum) if weighted_forecast_sum > 0 else 1.0
-        average_day_scaling = min(max(average_day_scaling, 0.1), 2.0)
-        worst_day_scaling = 1.0 if worst_day_scaling is None else worst_day_scaling
-        best_day_scaling = 1.0 if best_day_scaling is None else best_day_scaling
-
-        # Now adjust worst and best day scaling through by average scaling so they are just a factor on the average day, and clamp to sensible values to prevent extreme outliers from causing crazy forecasts.
-        worst_day_scaling = dp4(worst_day_scaling / average_day_scaling)
-        best_day_scaling = dp4(best_day_scaling / average_day_scaling)
-
-        # Clamp best and worst day scaling factors to sensible values. worst_day_scaling is a
-        # "worst day relative to average" multiplier, so it is semantically incoherent above
-        # 1.0 - and capping it there also guarantees pv_forecast_minute10 (which is derived
-        # from the already-capped P50 series by multiplying by this factor, see create_pv10
-        # below) can never exceed P50 or the per-slot cap. average_day_scaling is hard-clamped
-        # to 2.0 above, so when every day's actual/forecast ratio exceeds 2.0 the division below
-        # would otherwise leave worst_day_scaling > 1.0.
-        worst_day_scaling = min(max(worst_day_scaling, 0.3), 1.0)
-        best_day_scaling = min(best_day_scaling, 2.0)
+        # The factors come from the stored evidence (pv_calibration_update_evidence keeps it up to date). With no store yet,
+        # or an empty one, the history is read directly, as calibration always did, so a fresh install still calibrates.
+        settings = self.pv_calibration_settings()
+        self.pv_calibration_settings_used = settings
+        evidence = self.pv_calibration_evidence
+        if evidence is None:
+            # Only a direct call (no evidence update has run): fetch_pv_forecast always updates the store first, which scans
+            # untracked and leaves at least an empty dict, so a forecast refresh never repeats the long read here
+            self.log("SolarAPI: PV Calibration: no evidence update has run, reading {} days of history".format(settings["history_days"]))
+            try:
+                evidence = self.pv_calibration_scan(settings["history_days"]) or {}
+            except Exception as e:
+                self.log("Warn: SolarAPI: PV Calibration: the history scan failed: {}".format(e))
+                evidence = {}
+        today = pv_day(self.now_utc, 0, self.local_tz)
+        model = fit_pv_calibration(evidence, today, self.pv_scaling, settings["half_life"], settings["shrink"], settings["shrink_slot"], self.plan_interval_minutes)
+        self.pv_calibration_model = model
+        enabled_calibration = model is not None
         if not enabled_calibration:
+            self.log("SolarAPI: PV Calibration: Not enough valid days of evidence for calibration ({} days stored, at least {} valid days needed)".format(len(evidence), PV_CALIBRATION_MIN_DAYS))
+
+        # The P10/P90 band and the observed peak come from the last PV_CALIBRATION_BAND_DAYS days, as they did before the store
+        worst_day_scaling, best_day_scaling, average_day_scaling = band_scaling(evidence, today, self.pv_scaling, PV_CALIBRATION_BAND_DAYS, PV_CALIBRATION_MIN_DAYS)
+        if worst_day_scaling is None or not enabled_calibration:
+            # Fewer than PV_CALIBRATION_MIN_DAYS valid days in the band window (a mostly down week after older good days), or no
+            # calibration: the default band, as the 7-day calibration used when it had too few days
             worst_day_scaling = 0.7
             best_day_scaling = 1.3
+        max_pv_power_hist = evidence_peak_kw(evidence, today, PV_CALIBRATION_BAND_DAYS, self.pv_scaling)
         self.log(
-            "SolarAPI: PV Calibration: Worst day scaling factor {}, best day scaling factor {} average day scaling factor {} max historical power {} max future predicted power {}".format(
-                dp2(worst_day_scaling), dp2(best_day_scaling), dp2(average_day_scaling), dp2(max_pv_power_hist), dp2(max_pv_power_forecast)
-            )
+            "SolarAPI: PV Calibration: Worst day scaling factor {}, best day scaling factor {} average day scaling factor {} max historical power {}".format(dp2(worst_day_scaling), dp2(best_day_scaling), dp2(average_day_scaling), dp2(max_pv_power_hist))
         )
         self.pv_calibration_worst_scaling = worst_day_scaling
         self.pv_calibration_best_scaling = best_day_scaling
         self.pv_calibration_average_scaling = average_day_scaling
 
-        # Work out total production across the slot averages.
-        total_production = 0
-        for slot in range(0, 24 * 60, self.plan_interval_minutes):
-            total_production += pv_power_hist_by_slot.get(slot, 0)
-
-        # Work out total forecast across the slot averages.
-        total_forecast = 0
-        for slot in range(0, 24 * 60, self.plan_interval_minutes):
-            total_forecast += pv_forecast_by_slot.get(slot, 0)
-
         slot_adjustment = {}
         for slot in range(0, 24 * 60, self.plan_interval_minutes):
-            # Work out the per-slot scale factor
-            slot_adjustment[slot] = dp4(pv_power_hist_by_slot.get(slot, 0) / pv_forecast_by_slot.get(slot, 0) if pv_forecast_by_slot.get(slot, 0) > 0.01 else 1.0)
-            slot_adjustment[slot] = max(min(slot_adjustment[slot], PV_CALIBRATION_HIGHEST), PV_CALIBRATION_LOWEST)  # Clamp adjustment factor to sensible values
-
-            # Override if we don't have enough data
-            if not enabled_calibration:
-                slot_adjustment[slot] = 1.0
-
-        total_adjustment = dp4(total_production / total_forecast if total_forecast > 0 else 1.0)
-        total_adjustment = max(min(total_adjustment, PV_CALIBRATION_HIGHEST), PV_CALIBRATION_LOWEST)
-        if not enabled_calibration:
-            total_adjustment = 1.0
+            slot_adjustment[slot] = dp4(model["adj"].get(slot, model["total"])) if enabled_calibration else 1.0
+        total_adjustment = dp4(model["total"]) if enabled_calibration else 1.0
         self.pv_calibration_total_adjustment = total_adjustment
         m = metrics()
         m.pv_scaling_worst.set(worst_day_scaling)
         m.pv_scaling_best.set(best_day_scaling)
         m.pv_scaling_total.set(total_adjustment)
-
-        self.log(
-            "SolarAPI: PV Calibration: PV production: {} kWh, Total forecast: {} kWh, adjustment {}x max_hist {}kW max_forecast {}kW slot adjustments {}, max_kwh {}, divide_by {}".format(
-                dp2(total_production), dp2(total_forecast), total_adjustment, dp2(max_pv_power_hist), dp2(max_pv_power_forecast), slot_adjustment, max_kwh, divide_by
+        if enabled_calibration:
+            self.log(
+                "SolarAPI: PV Calibration: day factor {} (unshrunk {}, se {}) from {} days ({} down), half-life {} days, shrink {}/{}, slot adjustments {}, max_kwh {}, divide_by {}".format(
+                    dp4(model["total"]), dp4(model["raw_total"]), dp4(model["se_day"]), len(model["days_used"]), len(model["down_days"]), settings["half_life"], settings["shrink"], settings["shrink_slot"], slot_adjustment, max_kwh, divide_by
+                )
             )
-        )
 
         # Work out the total forecast for each future day going forward.
+        # Sum unrounded: a dull-day minute is well under 0.01 kWh, so rounding each addition would just count minutes (GH#5690)
         days_forecast_total = {}
         days_forecast_total_scaled_slot = {}
         for minute in range(0, max(pv_forecast_minute.keys()) + 1):
@@ -1076,8 +1695,8 @@ class SolarAPI(ComponentBase):
             if day < forecast_days:
                 slot = (int(minute / self.plan_interval_minutes) * self.plan_interval_minutes) % (24 * 60)
                 pv_value = pv_forecast_minute.get(minute, 0)
-                days_forecast_total[day] = dp2(days_forecast_total.get(day, 0) + pv_value)
-                days_forecast_total_scaled_slot[day] = dp2(days_forecast_total_scaled_slot.get(day, 0) + pv_value * slot_adjustment.get(slot, 1.0))
+                days_forecast_total[day] = days_forecast_total.get(day, 0) + pv_value
+                days_forecast_total_scaled_slot[day] = days_forecast_total_scaled_slot.get(day, 0) + pv_value * slot_adjustment.get(slot, 1.0)
 
         # Decide on the per day scaling factor
         days_use_scaling = {}
@@ -1087,7 +1706,11 @@ class SolarAPI(ComponentBase):
             scaling_applied = dp4(total_day_scaled_slot / total_day if total_day > 0.01 else 1.0)
             days_use_scaling[day] = dp4(total_adjustment / scaling_applied if scaling_applied > 0.01 else 1.0)
 
-        self.log("SolarAPI: PV Calibration: Days forecast total {}, days forecast total scaled by slot adjustments {}, days use scaling {}".format(days_forecast_total, days_forecast_total_scaled_slot, days_use_scaling))
+        self.log(
+            "SolarAPI: PV Calibration: Days forecast total {}, days forecast total scaled by slot adjustments {}, days use scaling {}".format(
+                {day: dp2(total) for day, total in days_forecast_total.items()}, {day: dp2(total) for day, total in days_forecast_total_scaled_slot.items()}, days_use_scaling
+            )
+        )
 
         pv_forecast_minute_adjusted = {}
         for minute in range(0, max(pv_forecast_minute.keys()) + 1):
@@ -1114,9 +1737,10 @@ class SolarAPI(ComponentBase):
         # sunny day. Because the ceiling and the inner max are both >= observed_slot, the cap
         # can never fall below observed generation.
         #
-        # max_pv_power_forecast is deliberately NOT used here: it is read back from the
-        # published pv_forecast_h0 sensor, whose state is this same capped output, so including
-        # it made the cap depend on its own previous result.
+        # max_pv_power_forecast is deliberately NOT used here: it is a past forecast read back from
+        # sensor history (pv_forecast_history), not measured generation, so it is no evidence of what the
+        # array can actually produce. Until GH#5116 it was worse than that - it was read from h0's state,
+        # which is the calibrated forecast, so including it made the cap depend on its own previous result.
         observed_slot = max_pv_power_hist / 60 * self.plan_interval_minutes
         ceiling_slot = max(1.2 * max_kwh, max_pv_power_hist) / 60 * self.plan_interval_minutes
         capped_slots = 0
@@ -1125,6 +1749,12 @@ class SolarAPI(ComponentBase):
         # Per-slot best_day_scaling for the planner's p90 series, held back so the create_pv10 block
         # below can apply the same ceiling this loop applies to the published pv_estimate90.
         slot_best_scaling = {}
+        # The user's switch, as opposed to enabled_calibration above which is "enough history to
+        # calibrate from". It picks the series returned as P50, and so the one the band is built on.
+        calibration_on = self.get_arg("metric_pv_calibration_enable", default=True)
+        # The raw forecast as the planner gets it with calibration off: unscaled, but still held to
+        # the array ceiling in the loop below. A copy, so the caller's series is left alone.
+        pv_forecast_minute_raw = dict(pv_forecast_minute)
         for minute in range(0, max(pv_forecast_minute.keys()) + 1, self.plan_interval_minutes):
             pv_value = 0
             raw_value = 0
@@ -1153,17 +1783,27 @@ class SolarAPI(ComponentBase):
             # for. Only the array limit may cap the upside case.
             capped_p50 = min(pv_value, capped_data)
             pv_estimateCL[minute] = dp4(capped_p50)
-            pv_estimate10[minute] = dp4(capped_p50 * worst_day_scaling)
-            pv_estimate90[minute] = dp4(min(capped_p50 * best_day_scaling, ceiling_slot))
 
-            # The planner's p90 series (built in the create_pv10 block below from the capped
+            # The 10%/90% band is a scaling of whichever series is handed to the planner as P50:
+            # the capped calibrated one, or the raw forecast when the user has switched calibration
+            # off. Scaling the calibrated series regardless left the band and its centre line on two
+            # different curves, so P10 could sit above P50 and P90 below it (GH#5345).
+            #
+            # Switching calibration off turns off the scaling, not the array ceiling: a raw forecast
+            # above what the array can produce is clipped to ceiling_slot either way (the warning
+            # below says as much), so P50 never sits above the ceiling P90 is clamped to.
+            band_p50 = capped_p50 if calibration_on else min(raw_value, ceiling_slot)
+            pv_estimate10[minute] = dp4(band_p50 * worst_day_scaling)
+            pv_estimate90[minute] = dp4(min(band_p50 * best_day_scaling, ceiling_slot))
+
+            # The planner's p90 series (built in the create_pv10 block below from the same
             # per-minute data) must land on the same ceiling as pv_estimate90 above, or the two
             # disagree exactly where the comment above says they must agree. ceiling_slot is kWh per
             # plan interval, so the clamp cannot be applied per minute; record the scaling that
-            # holds this slot's p90 total at min(capped_p50 * best_day_scaling, ceiling_slot) instead
+            # holds this slot's p90 total at min(band_p50 * best_day_scaling, ceiling_slot) instead
             # and let the block below scale every minute of the slot by it. An empty slot has no
             # ratio to take, and needs no clamp either - scaling zero by anything stays zero.
-            slot_best_scaling[minute] = min(best_day_scaling, ceiling_slot / capped_p50) if capped_p50 > 0 else best_day_scaling
+            slot_best_scaling[minute] = min(best_day_scaling, ceiling_slot / band_p50) if band_p50 > 0 else best_day_scaling
 
             # Apply the same cap to the per-minute data the planner consumes. Scale rather than
             # clamp per minute: capped_data is kWh per plan interval, not per minute.
@@ -1173,6 +1813,13 @@ class SolarAPI(ComponentBase):
                     if (minute + offset) in pv_forecast_minute_adjusted:
                         pv_forecast_minute_adjusted[minute + offset] = dp4(pv_forecast_minute_adjusted[minute + offset] * scale_down)
                 capped_slots += 1
+
+            # And the ceiling alone to the raw series used when calibration is switched off.
+            if raw_value > ceiling_slot:
+                scale_down = ceiling_slot / raw_value
+                for offset in range(0, self.plan_interval_minutes, 1):
+                    if (minute + offset) in pv_forecast_minute_raw:
+                        pv_forecast_minute_raw[minute + offset] = dp4(pv_forecast_minute_raw[minute + offset] * scale_down)
 
         if capped_slots:
             ceiling_kw = ceiling_slot * 60 / self.plan_interval_minutes
@@ -1193,10 +1840,37 @@ class SolarAPI(ComponentBase):
                 )
             )
 
+        # Do we use calibrated or raw data? The band below is built from whichever is returned.
+        pv_forecast_minute_used = pv_forecast_minute_adjusted if calibration_on else pv_forecast_minute_raw
+
+        # A provider's own band (Open-Meteo's ensemble spread) says how far either side of P50 that
+        # particular hour could land, which the flat worst/best day scaling cannot. Keep it, but
+        # move it with the P50 it is paired with: calibration says the array produces some multiple
+        # of the forecast in this slot, and that holds for the pessimistic and optimistic scenarios
+        # as much as the central one. Scaling each minute by used / raw preserves the provider's
+        # ratios to P50 and picks up the array cap applied above (the only thing that moves the raw
+        # series when calibration is off). P10 is held at or below P50; P90 at or above it and, as
+        # for a created P90, no higher than the array ceiling unless P50 itself is.
+        if calibrate_band and not create_pv10:
+            pv_estimate10 = {}
+            pv_estimate90 = {}
+            ceiling_minute = ceiling_slot / self.plan_interval_minutes
+            for minute in range(0, max(pv_forecast_minute.keys()) + 1):
+                raw_minute = pv_forecast_minute.get(minute, 0)
+                used_minute = pv_forecast_minute_used.get(minute, 0)
+                scale = used_minute / raw_minute if raw_minute > 0 else 1.0
+                pv10_minute = dp4(min(pv_forecast_minute10.get(minute, 0) * scale, used_minute))
+                pv90_minute = dp4(max(min(pv_forecast_minute90.get(minute, 0) * scale, ceiling_minute), used_minute))
+                pv_forecast_minute10[minute] = pv10_minute
+                pv_forecast_minute90[minute] = pv90_minute
+                slot_start = int(minute / self.plan_interval_minutes) * self.plan_interval_minutes
+                pv_estimate10[slot_start] = pv_estimate10.get(slot_start, 0) + pv10_minute
+                pv_estimate90[slot_start] = pv_estimate90.get(slot_start, 0) + pv90_minute
+
         for entry in pv_forecast_data:
             period_start = entry.get("period_start", "")
             if period_start:
-                minutes_since_midnight = (datetime.strptime(period_start, TIME_FORMAT) - self.midnight_utc).total_seconds() / 60
+                minutes_since_midnight = (strptime_aware(period_start, TIME_FORMAT) - self.midnight_utc).total_seconds() / 60
                 slot = int(minutes_since_midnight / self.plan_interval_minutes) * self.plan_interval_minutes
 
                 # Sum all plan-interval slots that fall within this forecast entry's period.
@@ -1227,16 +1901,16 @@ class SolarAPI(ComponentBase):
                 # When we store the data we have to reverse the divide_by factor
                 if has_calibrated:
                     entry["pv_estimateCL"] = calibrated * divide_by
-                if create_pv10 and has_calibrated10:
+                if (create_pv10 or calibrate_band) and has_calibrated10:
                     entry["pv_estimate10"] = calibrated10 * divide_by
-                if create_pv10 and has_calibrated90:
+                if (create_pv10 or calibrate_band) and has_calibrated90:
                     entry["pv_estimate90"] = calibrated90 * divide_by
 
         # Creation of PV10 data using worst day scaling factor
         if create_pv10:
             capped_best_slots = 0
-            for minute in range(0, max(pv_forecast_minute_adjusted.keys()) + 1):
-                pv_value = pv_forecast_minute_adjusted.get(minute, 0)
+            for minute in range(0, max(pv_forecast_minute_used.keys()) + 1):
+                pv_value = pv_forecast_minute_used.get(minute, 0)
                 # Use the worst day scaling factor to create pv_estimate10. No ceiling clamp is
                 # needed: worst_day_scaling is capped at 1.0 above, so this can only scale down.
                 pv_forecast_minute10[minute] = dp4(pv_value * worst_day_scaling)
@@ -1256,12 +1930,9 @@ class SolarAPI(ComponentBase):
                 )
             )
 
-        # Do we use calibrated or raw data?
-        if self.get_arg("metric_pv_calibration_enable", default=True):
+        if calibration_on:
             self.log("SolarAPI: PV Calibration: Using calibrated PV data")
-            return pv_forecast_minute_adjusted, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data
-        else:
-            return pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data
+        return pv_forecast_minute_used, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data
 
     def pack_and_store_forecast(self, pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90):
         """
@@ -1336,8 +2007,19 @@ class SolarAPI(ComponentBase):
         pv_forecast_total_sensor = 0
         create_pv10 = False
         configured_source = None
+        # Which provider genuinely returned pv_forecast_data this call - see the comment where this
+        # feeds self.active_forecast_source below. Equal to configured_source in every branch
+        # except the two with an internal primary/fallback pair immediately below, where a fallback
+        # that actually serves the data must override the primary named by configured_source.
+        # configured_source itself is deliberately left untouched by this - it still names the
+        # primary for log_source_change()'s settling-period message, a separate, pre-existing
+        # concern this task does not change.
+        active_source = None
         max_kwh = 9999
         using_ha_data = False
+        # Filled by cache_get_url() for every download this call that fell back to an expired cache
+        self.stale_forecast_sources = {}
+        self.uncached_forecast_sources = []
 
         if self.forecast_solar and self.forecast_solar_open_meteo_first:
             self.log("SolarAPI: Obtaining solar forecast from Open-Meteo API (primary, Forecast Solar fallback)")
@@ -1346,34 +2028,45 @@ class SolarAPI(ComponentBase):
             divide_by = 30.0
             create_pv10 = True
             configured_source = "open_meteo"
+            active_source = "open_meteo"
             if not pv_forecast_data:
                 self.log("Warn: SolarAPI: Open-Meteo returned no data, falling back to Forecast Solar")
                 pv_forecast_data, max_kwh = await self.download_forecast_solar_data()
+                if pv_forecast_data:
+                    # The fallback is what actually served this fetch, not the primary named above.
+                    active_source = "forecast_solar"
         elif self.forecast_solar:
             self.log("SolarAPI: Obtaining solar forecast from Forecast Solar API")
             pv_forecast_data, max_kwh = await self.download_forecast_solar_data()
             divide_by = 30.0
             create_pv10 = True
             configured_source = "forecast_solar"
+            active_source = "forecast_solar"
             if not pv_forecast_data and self.forecast_solar_open_meteo_backup:
                 self.log("SolarAPI: Forecast Solar returned no data, falling back to Open-Meteo backup")
                 backup_configs = self.open_meteo_forecast if self.open_meteo_forecast else self.forecast_solar
                 pv_forecast_data, max_kwh = await self.download_open_meteo_data(configs=backup_configs)
+                if pv_forecast_data:
+                    # The backup is what actually served this fetch, not the primary named above.
+                    active_source = "open_meteo"
         elif self.open_meteo_forecast:
             self.log("SolarAPI: Obtaining solar forecast from Open-Meteo API")
             pv_forecast_data, max_kwh = await self.download_open_meteo_data()
             divide_by = 30.0
             create_pv10 = True
             configured_source = "open_meteo"
+            active_source = "open_meteo"
         elif self.solcast_host and self.solcast_api_key:
             self.log("SolarAPI: Obtaining solar forecast from Solcast API")
             pv_forecast_data = await self.download_solcast_data()
             divide_by = 30.0
             configured_source = "solcast"
+            active_source = "solcast"
         else:
             self.log("SolarAPI: Using Solcast integration from inside HA for solar forecast")
             using_ha_data = True
             configured_source = "ha_sensors"
+            active_source = "ha_sensors"
 
             # Fetch data from each sensor
             for argname in ["pv_forecast_today", "pv_forecast_tomorrow", "pv_forecast_d3", "pv_forecast_d4"]:
@@ -1411,6 +2104,13 @@ class SolarAPI(ComponentBase):
                 self.log("SolarAPI: PV Forecast today adds up to {} and total sensors add up to {} kWh - detected forecast data is in {} (factor {})".format(pv_forecast_total_data, pv_forecast_total_sensor, units, factor))
 
         if pv_forecast_data:
+            # Recorded only on a successful fetch (this branch), never on the empty-data branch
+            # below - a transient failure must not overwrite the last known-good answer to "which
+            # provider is actually feeding the plan" - see build_discovery()'s own docstring and
+            # this attribute's own comment in initialize(). active_source, not configured_source:
+            # in the two primary/fallback branches above, a fallback that actually served the data
+            # has already overridden it away from the primary configured_source still names.
+            self.active_forecast_source = active_source
             await self.log_source_change(configured_source)
 
             # Detect the actual period of the forecast data (e.g. 15 or 30 minutes)
@@ -1419,8 +2119,8 @@ class SolarAPI(ComponentBase):
             period = 30  # Default period in minutes
             if len(pv_forecast_data) >= 2:
                 try:
-                    t0 = datetime.strptime(pv_forecast_data[0]["period_start"], TIME_FORMAT)
-                    t1 = datetime.strptime(pv_forecast_data[1]["period_start"], TIME_FORMAT)
+                    t0 = strptime_aware(pv_forecast_data[0]["period_start"], TIME_FORMAT)
+                    t1 = strptime_aware(pv_forecast_data[1]["period_start"], TIME_FORMAT)
                     detected_period = int(abs((t1 - t0).total_seconds() / 60))
                     # Sanity-check: only accept periods in the plausible range for forecast data.
                     # Values outside 5–60 minutes (e.g. 1440 if the first two entries span a day
@@ -1488,13 +2188,38 @@ class SolarAPI(ComponentBase):
             # of double-counting a site configured against two providers.
             self.base.resolve_pv_array_kwp(max_kwh)
 
-            # Run calibration on the data
+            # Open-Meteo's ensemble supplies a real spread, so keep the P10 and P90 built from it
+            # (calibrated alongside P50) rather than replacing them with ones created from history.
+            # active_source, not configured_source: a Forecast.Solar fallback or primary that
+            # actually served the data has no band of its own.
+            if active_source == "open_meteo" and self.open_meteo_ensemble_band:
+                create_pv10 = False
+            # Any band the provider supplied (Open-Meteo's ensemble, or Solcast's own P10/P90 from the
+            # API or the HA integration) moves with the P50 it was paired with. Left on the raw curve,
+            # calibration shifted only P50, so a forecast calibrated down left P90 too high and P10
+            # above P50 itself (#5969). A forecast with no band of its own has nothing to move.
+            has_band = any("pv_estimate10" in entry or "pv_estimate90" in entry for entry in pv_forecast_data)
+            calibrate_band = not create_pv10 and has_band
+
+            # Calibration writes pv_estimateCL and the scaled pv_estimate10/pv_estimate90 back into each
+            # entry, so give it copies. The Solcast integration's entries are the HA state cache's own
+            # dicts, and left shared every later fetch of the same unchanged forecast started from the
+            # band it had already scaled and scaled it again - P90 doubled per fetch (#6049).
+            pv_forecast_data = [dict(entry) for entry in pv_forecast_data]
+
+            # Bring the stored calibration evidence up to date (a history scan at most daily), then run calibration on the data
+            await self.pv_calibration_update_evidence()
             pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data = self.pv_calibration(
-                pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, divide_by / period, max_kwh, self.forecast_days, period
+                pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, divide_by / period, max_kwh, self.forecast_days, period, calibrate_band=calibrate_band
             )
             self.publish_pv_stats(pv_forecast_data, divide_by / period, period)
             self.pack_and_store_forecast(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90)
-            self.update_success_timestamp()
+            if self.stale_forecast_sources:
+                # The plan still gets the cached forecast, but a failed refresh is not a success: leaving the
+                # stamp alone lets the component's 60-minute liveness bound report it unhealthy if it persists (#6551).
+                self.log("Warn: SolarAPI: {}".format(self.health_message()))
+            else:
+                self.update_success_timestamp()
             self.last_fetched_timestamp = self.now_utc_exact
         else:
             if using_ha_data:

@@ -12,7 +12,10 @@ import predbat  # noqa: F401  (import first - avoids circular import: config.py 
 from unittest.mock import patch
 from config import INVERTER_DEF, APPS_SCHEMA
 from components import COMPONENT_LIST
+from coordinator import validate_report
 from sunsynk_const import SUNSYNK_TTL_STATIC
+from sunsynk import SunsynkAPI, load_apps_yaml_credentials, apply_oauth_refresh_settings, _tou_test_window
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_sunsynk_api import MockSunsynk
 from tests.test_sunsynk_publish import PublishingSunsynk
 from tests.test_infra import run_async as run_async_local
@@ -207,17 +210,22 @@ def test_automatic_config_maps_control_entities():
         s.device_energy[sn] = {"pv_today": 1.0, "import_today": 1.0, "export_today": 1.0, "load_today": 1.0, "battery_charge_today": 1.0, "battery_discharge_today": 1.0}
         s.device_rated_power[sn] = 8000.0
         s.device_settings[sn] = {"batteryLowCap": "10"}
-    run_async_local(s.automatic_config())
+    _apply_legacy(s)
     if s.args_set.get("inverter_type") != ["SunsynkCloud", "SunsynkCloud"]:
         print(f"ERROR: inverter_type {s.args_set.get('inverter_type')}")
         failed = True
     if s.args_set.get("num_inverters") != 2:
         print(f"ERROR: num_inverters {s.args_set.get('num_inverters')}")
         failed = True
-    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max", "battery_rate_max", "inverter_limit", "battery_min_soc"):
+    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max_fallback", "battery_rate_max", "inverter_limit", "battery_min_soc"):
         if arg not in s.args_set:
             print(f"ERROR: sensor arg {arg} not mapped")
             failed = True
+    # The installer-entered Batt Capacity is only a fallback: binding soc_max would override an
+    # apps.yaml soc_max and stop find_battery_size() from correcting a wrong setting.
+    if "soc_max" in s.args_set:
+        print(f"ERROR: soc_max must never be bound, got {s.args_set['soc_max']}")
+        failed = True
     for arg in (
         "reserve",
         "charge_start_time",
@@ -242,6 +250,38 @@ def test_automatic_config_maps_control_entities():
     assert not failed, "test_automatic_config_maps_control_entities"
 
 
+def test_automatic_config_binds_bms_power_for_size_estimate():
+    """battery_size_power is bound to the BMS power sensor when every inverter has a BMS link, else left unset."""
+    failed = False
+    s = ConfigSunsynk()
+    s.device_list = ["INV1"]
+    s.device_values["INV1"] = {"soc": 50, "capacity": 150, "chargeVolt": 53.2, "bmsCurrent": 52.0, "bmsVolt": 50.1, "bmsSoc": 50.0}
+    _apply_legacy(s, log=True)
+    if s.args_set.get("battery_size_power") != [s._sensor_name("INV1", "battery_power_bms")]:
+        print(f"ERROR: battery_size_power should bind the BMS power sensor, got {s.args_set.get('battery_size_power')}")
+        failed = True
+    if s.args_set.get("battery_power") != [s._sensor_name("INV1", "battery_power")]:
+        print(f"ERROR: battery_power must stay bound to the inverter's own power, got {s.args_set.get('battery_power')}")
+        failed = True
+
+    no_link = ConfigSunsynk()
+    no_link.device_list = ["INV1"]
+    no_link.device_values["INV1"] = {"soc": 50, "capacity": 150, "chargeVolt": 53.2, "bmsCurrent": 0.0, "bmsVolt": 0.0, "bmsSoc": 0.0}
+    _apply_legacy(no_link, log=True)
+    if "battery_size_power" in no_link.args_set:
+        print(f"ERROR: without a BMS link battery_size_power must be left to fall back to battery_power, got {no_link.args_set['battery_size_power']}")
+        failed = True
+    # The configuration is decided once a session, so a skipped binding must say so rather than leave the
+    # estimator silently on the biased battery_power
+    if not any("BMS current" in str(m) for m in no_link.log_messages):
+        print(f"ERROR: skipping battery_size_power must log a warning, got {no_link.log_messages}")
+        failed = True
+    if any("BMS current" in str(m) for m in s.log_messages):
+        print("ERROR: no BMS warning expected when battery_size_power is bound")
+        failed = True
+    assert not failed, "test_automatic_config_binds_bms_power_for_size_estimate"
+
+
 def test_automatic_config_skips_partial_capabilities():
     """An arg is only mapped when every inverter reports the underlying value."""
     failed = False
@@ -252,8 +292,8 @@ def test_automatic_config_skips_partial_capabilities():
     s.device_values["INV2"] = {"soc": 50, "capacity": 280, "maxChargeCurrentLimit": 100}
     s.device_energy = {"INV1": {"pv_today": 1.0}, "INV2": {}}
     s.device_rated_power = {"INV1": 8000.0}
-    run_async_local(s.automatic_config())
-    for arg in ("soc_max", "battery_rate_max", "inverter_limit", "pv_today"):
+    _apply_legacy(s, log=True)
+    for arg in ("soc_max_fallback", "battery_rate_max", "inverter_limit", "pv_today"):
         if arg in s.args_set:
             print(f"ERROR: {arg} was mapped although not every inverter reports it")
             failed = True
@@ -272,7 +312,7 @@ def test_automatic_config_respects_ignore_pv():
     s.device_values["INV1"] = {"soc": 50, "capacity": 280, "chargeVolt": 56.8, "maxChargeCurrentLimit": 100}
     s.device_energy["INV1"] = {"pv_today": 1.0}
     s.device_rated_power["INV1"] = 8000.0
-    run_async_local(s.automatic_config())
+    _apply_legacy(s)
     for arg in ("pv_power", "pv_today"):
         if arg in s.args_set:
             print(f"ERROR: {arg} mapped despite automatic_ignore_pv")
@@ -346,6 +386,392 @@ def test_run_first_cycle_polls_and_publishes():
         print(f"ERROR: run() should return True on a completed first cycle, got {result!r}")
         failed = True
     assert not failed, "test_run_first_cycle_polls_and_publishes"
+
+
+SUNSYNK_LIVE_SERIAL = "2405116013"
+
+# The seven behaviour keys as the SunsynkCloud INVERTER_DEF row states them (config.py). Spelled out, not
+# read from the row, so a change to either side shows up here.
+SUNSYNK_ROW_CAPABILITIES = {
+    "support_charge_freeze": True,
+    "support_discharge_freeze": True,
+    "support_feedin_first": True,
+    "can_span_midnight": False,
+    "charge_discharge_with_rate": False,
+    "charge_control_immediate": False,
+    "target_soc_used_for_discharge": True,
+}
+
+
+def _sunsynk_fleet():
+    """A MockSunsynk holding one inverter built from sunsynk_const.py's CONFIRMED-live values only.
+
+    No captured inverter_detail or settings response exists in the repository (sunsynk_const.py
+    records that nobody on the project has a live account), so this is assembled from the values it
+    does mark confirmed live: ratePower 8000 with pvMaxLimit 7000; chargeVolt 58.4 with a 200 Ah pack
+    (10.24 kWh); and the serial the live telemetry sample was taken from.
+    """
+    s = MockSunsynk()
+    sn = SUNSYNK_LIVE_SERIAL
+    s.device_list = [sn]
+    s.device_rated_power = {sn: 8000.0}
+    s.device_values = {sn: {"capacity": 200, "chargeVolt": 58.4}}
+    s.device_settings = {sn: {"pvMaxLimit": 7000}}
+    return s
+
+
+def test_sunsynk_catalogue_describes_each_inverter():
+    """Each inverter is a SunsynkCloud record with the confirmed-live ratings under Predbat's setting names."""
+    failed = False
+    s = _sunsynk_fleet()
+    record = s.build_discovery()["inverters"][0]
+    checks = [
+        (record["device_id"], "sunsynk:" + SUNSYNK_LIVE_SERIAL),
+        (record["inverter_type"], "SunsynkCloud"),
+        (record["composition"], "direct"),
+        (record["functions"], ["solar", "battery"]),
+        (record["hardware_ids"], {"serial": SUNSYNK_LIVE_SERIAL}),
+        (record["capabilities"], SUNSYNK_ROW_CAPABILITIES),
+        (record["ratings"]["inverter_limit"], 8000.0),
+        (record["ratings"]["export_limit"], 7000.0),
+        (record["ratings"]["battery_capacity_ah"], 200.0),
+        (record["entities"]["soc_max_fallback"]["entity_id"], s._sensor_name(SUNSYNK_LIVE_SERIAL, "battery_capacity")),
+    ]
+    for actual, expected in checks:
+        if actual != expected:
+            print("ERROR: expected {!r}, got {!r}".format(expected, actual))
+            failed = True
+    # Spec D14: the kWh is Predbat's derivation (Ah x an inferred or user-set pack voltage), so it is
+    # bound as the battery_capacity sensor above but is not a rating
+    for old in ("inverter_w", "battery_kwh", "max_charge_w", "soc_max", "soc_max_fallback"):
+        if old in record["ratings"]:
+            print("ERROR: rating {} must be absent (renamed, or a Predbat derivation): {}".format(old, record["ratings"]))
+            failed = True
+    for absent in ("info", "account_ids"):
+        if absent in record:
+            print("ERROR: Sunsynk holds no model, firmware or station ID, so {} must be absent: {}".format(absent, record[absent]))
+            failed = True
+    if "hybrid" in record:
+        print("ERROR: Sunsynk holds nothing that tells a hybrid from an AC-coupled inverter, so hybrid must be absent: {}".format(record["hybrid"]))
+        failed = True
+    return failed
+
+
+def test_sunsynk_catalogue_export_limit_only_on_evidence():
+    """The export_limit rating is the raw pvMaxLimit only; the entity follows automatic_config()'s export_limit() test.
+
+    export_limit() falls back to the inverter rating when pvMaxLimit is absent, so automatic_config()
+    still binds the export_limit sensor, and so does the record - but the rating is the configured
+    cap (spec D1), which this install has not stated, so there is no rating.
+    """
+    failed = False
+    s = _sunsynk_fleet()
+    s.device_settings = {}
+    record = s.build_discovery()["inverters"][0]
+    if "export_limit" in record.get("ratings", {}):
+        print("ERROR: with no pvMaxLimit there is no configured export cap to report: {}".format(record["ratings"]))
+        failed = True
+    if record.get("entities", {}).get("export_limit", {}).get("entity_id") != s._sensor_name(SUNSYNK_LIVE_SERIAL, "export_limit"):
+        print("ERROR: export_limit() falls back to the rating, so the export_limit sensor is bound: {}".format(record.get("entities", {}).get("export_limit")))
+        failed = True
+    nothing = _sunsynk_fleet()
+    nothing.device_rated_power = {}
+    nothing.device_settings = {}
+    record = nothing.build_discovery()["inverters"][0]
+    if "export_limit" in record.get("ratings", {}) or "export_limit" in record.get("entities", {}):
+        print("ERROR: with no rating and no pvMaxLimit, export_limit() is 0 - no rating and no entity: {}".format(record))
+        failed = True
+    return failed
+
+
+def test_sunsynk_catalogue_keeps_battery_ratings_through_a_partial_poll():
+    """A poll that omits the battery fields keeps the last battery Ah rating, as the published sensors keep their state.
+
+    fetch_device_data() rebuilds device_values from every poll and leaves out a field the battery
+    endpoint did not return. publish_data() then skips the battery sensors, so Home Assistant - and
+    Predbat's soc_max - keep the last value. The catalogue keeps its last Ah too, rather than filing a
+    thinner report and then the full one again when the fields return. The kWh is never a rating
+    (spec D14), so there is no Ah/kWh pair left to keep consistent.
+    """
+    failed = False
+    s = _sunsynk_fleet()
+    sn = SUNSYNK_LIVE_SERIAL
+    full = s.build_discovery()
+    for name, partial in (("no capacity", {"chargeVolt": 58.4}), ("no battery fields", {})):
+        s.device_values = {sn: dict(partial)}
+        if s.build_discovery() != full:
+            print("ERROR: {}: the report changed on a partial poll: {}".format(name, s.build_discovery()))
+            failed = True
+
+    # A poll that carries a new Ah replaces the kept one, with or without a chargeVolt
+    s.device_values = {sn: {"capacity": 280}}
+    ratings = s.build_discovery()["inverters"][0]["ratings"]
+    if ratings.get("battery_capacity_ah") != 280.0 or "soc_max" in ratings:
+        print("ERROR: a fresh Ah must replace the kept one, and soc_max is never a rating: {}".format(ratings))
+        failed = True
+
+    # Nothing is invented for an inverter whose battery fields have never been seen
+    s.device_list = [sn, "UNSEEN1"]
+    unseen = {record["device_id"]: record for record in s.build_discovery()["inverters"]}["sunsynk:UNSEEN1"]
+    if {"soc_max", "battery_capacity_ah"} & set(unseen.get("ratings", {})) or "soc_max_fallback" in unseen.get("entities", {}):
+        print("ERROR: an inverter never polled must carry no battery rating or capacity binding: {}".format(unseen))
+        failed = True
+    return failed
+
+
+def test_sunsynk_catalogue_none_before_discovery():
+    """With no inverters there is nothing to describe."""
+    if MockSunsynk().build_discovery() is not None:
+        print("ERROR: an empty device_list must report None")
+        return True
+    return False
+
+
+def test_sunsynk_catalogue_round_trips_through_validate_report():
+    """validate_report() hands every Sunsynk record back unchanged."""
+    report = _sunsynk_fleet().build_discovery()
+    warnings = []
+    cleaned = validate_report(report, "sunsynk", warnings.append)
+    if warnings or cleaned.get("inverters") != report["inverters"]:
+        print("ERROR: validation changed or warned on the report: {} {}".format(warnings, cleaned.get("inverters")))
+        return True
+    return False
+
+
+def _sunsynk_driven_fleet(serials=(SUNSYNK_LIVE_SERIAL,)):
+    """A MockSunsynk whose inverters report everything automatic_config() binds.
+
+    The confirmed-live figures of _sunsynk_fleet() (ratePower 8000, pvMaxLimit 7000, 200 Ah at
+    chargeVolt 58.4) plus the confirmed-live importPower 10350, a batteryLowCap floor, a charge
+    current limit and every daily energy counter, so every conditional binding in
+    automatic_config() is taken.
+    """
+    s = MockSunsynk()
+    s.device_list = list(serials)
+    for sn in serials:
+        s.device_rated_power[sn] = 8000.0
+        s.device_values[sn] = {"soc": 50, "capacity": 200, "chargeVolt": 58.4, "chargeCurrentLimit": 100}
+        s.device_energy[sn] = {"pv_today": 1.0, "import_today": 1.0, "export_today": 1.0, "load_today": 1.0, "battery_charge_today": 1.0, "battery_discharge_today": 1.0}
+        s.device_settings[sn] = {"batteryLowCap": "20", "pvMaxLimit": "7000", "importPower": "10350"}
+    return s
+
+
+def test_sunsynk_record_rebuilds_its_inverter_def_row():
+    """Completeness: the record alone, with no INVERTER_DEF row as a base, rebuilds the SunsynkCloud row."""
+    s = _sunsynk_driven_fleet()
+    for record in validated_inverters(s.build_discovery()):
+        assert_definition_complete(record, SunsynkAPI.WRITE_AND_POLL_SLEEP)
+    return False
+
+
+def test_sunsynk_record_agrees_with_automatic_config():
+    """Agreement both ways: every setting the previous automatic configuration bound (_legacy_bindings()) is in the record, and the record binds nothing more."""
+    s = _sunsynk_driven_fleet()
+    records = validated_inverters(s.build_discovery())
+    captured = s._legacy_bindings()
+    assert_record_agrees(records[0], captured, index=0)
+    assert_record_binds_nothing_extra(records[0], captured, index=0)
+    return False
+
+
+def test_sunsynk_two_inverters_give_two_records_with_their_own_entities():
+    """Review Focus 1: two inverters give two records, each binding its own serial's entities and agreeing at its own index."""
+    failed = False
+    s = _sunsynk_driven_fleet(("2405116013", "2211093089"))
+    records = validated_inverters(s.build_discovery())
+    if [record["device_id"] for record in records] != ["sunsynk:2405116013", "sunsynk:2211093089"]:
+        print("ERROR: expected one record per serial, got {}".format([record["device_id"] for record in records]))
+        return True
+    captured = s._legacy_bindings()
+    for index, record in enumerate(records):
+        assert_record_agrees(record, captured, index=index)
+        assert_record_binds_nothing_extra(record, captured, index=index)
+    first, second = (record["entities"] for record in records)
+    if set(first) != set(second):
+        print("ERROR: both inverters report the same data, so they bind the same settings: {} vs {}".format(sorted(first), sorted(second)))
+        failed = True
+    for setting in sorted(set(first) & set(second)):
+        if first[setting]["entity_id"] == second[setting]["entity_id"]:
+            print("ERROR: {} is bound to the same entity {} for both inverters".format(setting, first[setting]["entity_id"]))
+            failed = True
+    return failed
+
+
+def test_sunsynk_record_ratings_are_the_configured_figures():
+    """Spec D1: export_limit is the raw pvMaxLimit and import_limit the raw importPower, never capped by the rating.
+
+    A cap set above the inverter's rating is reported as set. export_limit() - the state of the
+    export_limit sensor automatic_config() binds - is the lower of the two, 8000; the rating is
+    the configured 9000.
+    """
+    failed = False
+    s = _sunsynk_driven_fleet()
+    s.device_settings[SUNSYNK_LIVE_SERIAL]["pvMaxLimit"] = "9000"
+    record = s.build_discovery()["inverters"][0]
+    expected = {"inverter_limit": 8000.0, "export_limit": 9000.0, "import_limit": 10350.0, "battery_min_soc": 20, "battery_capacity_ah": 200.0}
+    if record["ratings"] != expected:
+        print("ERROR: ratings {}, expected {}".format(record["ratings"], expected))
+        failed = True
+    if s.export_limit(SUNSYNK_LIVE_SERIAL) != 8000.0:
+        print("ERROR: export_limit() should still be the lower of cap and rating, got {}".format(s.export_limit(SUNSYNK_LIVE_SERIAL)))
+        failed = True
+    if record["entities"]["export_limit"] != {"entity_id": s._sensor_name(SUNSYNK_LIVE_SERIAL, "export_limit"), "access": "r", "unit": "W"}:
+        print("ERROR: the export_limit binding must be automatic_config()'s sensor: {}".format(record["entities"]["export_limit"]))
+        failed = True
+    return failed
+
+
+def test_sunsynk_record_keeps_pv_despite_automatic_ignore_pv():
+    """Spec D11: automatic_ignore_pv stops automatic_config() binding PV, but the record still describes the device's PV."""
+    failed = False
+    s = _sunsynk_driven_fleet()
+    s.automatic_ignore_pv = True
+    record = validated_inverters(s.build_discovery())[0]
+    for setting, leaf in (("pv_power", "pv_power"), ("pv_today", "pv_today")):
+        if record["entities"].get(setting, {}).get("entity_id") != s._sensor_name(SUNSYNK_LIVE_SERIAL, leaf):
+            print("ERROR: {} must stay in the record despite automatic_ignore_pv: {}".format(setting, record["entities"].get(setting)))
+            failed = True
+    captured = s._legacy_bindings()
+    for setting in ("pv_power", "pv_today"):
+        if setting in captured:
+            print("ERROR: automatic_config() should still skip {} under automatic_ignore_pv".format(setting))
+            failed = True
+    assert_record_agrees(record, captured)
+    assert_record_binds_nothing_extra(record, captured, allowed_extra=("pv_power", "pv_today"))
+    return failed
+
+
+def test_sunsynk_mixed_fleet_records_describe_each_device():
+    """Spec D10: each record lists the ratings its own device has, not what the previous all-inverters gate allowed.
+
+    The second inverter reports no chargeVolt, charge current or PV counter, so the previous configuration
+    bound soc_max_fallback, battery_rate_max and pv_today for neither. The first inverter's record still
+    carries both ratings; the second's carries neither. pv_today is an energy total, which the records
+    bind only when every inverter reports it (batch B, maintainer 7 Dec 2026), so it is in neither record.
+    """
+    failed = False
+    per_device = ("soc_max_fallback", "battery_rate_max")
+    s = _sunsynk_driven_fleet(("2405116013", "2211093089"))
+    s.device_values["2211093089"] = {"soc": 50, "capacity": 200}
+    del s.device_energy["2211093089"]["pv_today"]
+    first, second = validated_inverters(s.build_discovery())
+    captured = s._legacy_bindings()
+    if "pv_today" in first["entities"] or "pv_today" in second["entities"]:
+        print("ERROR: pv_today is not reported by every inverter, so neither record may bind it")
+        failed = True
+    for setting in per_device + ("pv_today",):
+        if setting in per_device and setting not in first["entities"]:
+            print("ERROR: the first inverter reports {}, so its record must bind it".format(setting))
+            failed = True
+        if setting in captured:
+            print("ERROR: the fleet gate should have withheld {} from the previous configuration: {}".format(setting, captured[setting]))
+            failed = True
+        if setting in second["entities"]:
+            print("ERROR: the second inverter does not report {}, so its record must not bind it: {}".format(setting, second["entities"][setting]))
+            failed = True
+    assert_record_agrees(first, captured, index=0)
+    assert_record_agrees(second, captured, index=1)
+    assert_record_binds_nothing_extra(first, captured, index=0, allowed_extra=per_device)
+    assert_record_binds_nothing_extra(second, captured, index=1)
+    return failed
+
+
+def test_sunsynk_record_keeps_sensor_bindings_through_a_partial_poll():
+    """A poll that omits a rating's inputs or an energy counter keeps the binding, as Home Assistant keeps the sensor.
+
+    publish_data() skips a sensor whose value this poll did not bring, so the entity keeps its last
+    state and automatic_config()'s binding stays good. The record keeps the binding too, rather than
+    filing a thinner report and then the full one again.
+    """
+    failed = False
+    s = _sunsynk_driven_fleet()
+    full = s.build_discovery()
+    s.device_values = {SUNSYNK_LIVE_SERIAL: {"soc": 50}}
+    s.device_energy = {SUNSYNK_LIVE_SERIAL: {}}
+    if s.build_discovery() != full:
+        print("ERROR: a partial poll changed the report: {}".format(s.build_discovery()))
+        failed = True
+    fresh = _sunsynk_driven_fleet()
+    fresh.device_values = {SUNSYNK_LIVE_SERIAL: {"soc": 50}}
+    fresh.device_energy = {SUNSYNK_LIVE_SERIAL: {"load_today": 1.0}}
+    entities = fresh.build_discovery()["inverters"][0]["entities"]
+    for setting in ("soc_max_fallback", "battery_rate_max", "pv_today", "import_today"):
+        if setting in entities:
+            print("ERROR: {} was never reported, so no sensor exists to bind: {}".format(setting, entities[setting]))
+            failed = True
+    if "load_today" not in entities:
+        print("ERROR: load_today is reported, so its sensor must be bound")
+        failed = True
+    return failed
+
+
+def test_sunsynk_catalogue_filed_when_first_cycle_defers():
+    """run() files the report even on a first cycle that defers startup because the live poll failed.
+
+    `if first and not live_ok: return False` - and automatic_config() after it - would otherwise
+    swallow the report on exactly the installs whose dump most needs to say what hardware was found.
+    Built on test_run_first_cycle_polls_and_publishes(); fetch_device_data() fails and
+    automatic_config() is observed.
+    """
+    failed = False
+    s = ConfigSunsynk()
+    s.automatic = True
+    reports = []
+    s.report_discovery = reports.append
+    configured = []
+
+    async def fake_restore():
+        """Restore nothing."""
+
+    async def fake_token():
+        """Log in successfully."""
+        return True
+
+    async def fake_device_list():
+        """Discover one inverter."""
+        s.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_detail(sn):
+        """Return the confirmed-live rating."""
+        return {"ratePower": 8000}
+
+    async def fake_device_data(sn):
+        """Fail the live poll: refresh_live() treats a falsy result as no data."""
+        return {}
+
+    async def fake_settings(sn):
+        """Return a minimal settings read."""
+        return {"batteryLowCap": "10"}
+
+    async def fake_publish():
+        """Publish nothing."""
+
+    async def fake_auto():
+        """Record that automatic_config() ran."""
+        configured.append(True)
+
+    with (
+        patch.object(s, "restore_state", side_effect=fake_restore),
+        patch.object(s, "fetch_token", side_effect=fake_token),
+        patch.object(s, "get_device_list", side_effect=fake_device_list),
+        patch.object(s, "fetch_device_detail", side_effect=fake_detail),
+        patch.object(s, "fetch_device_data", side_effect=fake_device_data),
+        patch.object(s, "fetch_settings", side_effect=fake_settings),
+        patch.object(s, "publish_data", side_effect=fake_publish),
+        patch.object(s, "automatic_config", side_effect=fake_auto),
+    ):
+        result = run_async_local(s.run(0, True))
+    if result is not False:
+        print("ERROR: run() should defer startup (return False) when the first live poll fails, got {!r}".format(result))
+        failed = True
+    if configured:
+        print("ERROR: automatic_config() must not run on a deferred first cycle")
+        failed = True
+    if len(reports) != 1 or reports[0]["inverters"][0]["device_id"] != "sunsynk:INV1":
+        print("ERROR: the report must be filed before the deferring return, got {}".format(reports))
+        failed = True
+    return failed
 
 
 def test_run_returns_false_on_login_failure():
@@ -764,7 +1190,7 @@ def test_export_limit_is_auto_mapped_from_the_export_cap():
     s.device_energy["INV1"] = {leaf: 1.0 for leaf in ("pv_today", "import_today", "export_today", "load_today", "battery_charge_today", "battery_discharge_today")}
     s.device_rated_power["INV1"] = 8000.0
     s.device_settings["INV1"] = {"batteryLowCap": "20", "pvMaxLimit": "7000"}
-    run_async_local(s.automatic_config())
+    _apply_legacy(s)
     for arg in ("inverter_limit", "export_limit"):
         if arg not in s.args_set:
             print(f"ERROR: {arg} was not mapped")
@@ -795,7 +1221,7 @@ def test_sign_flags_are_claimed_not_inherited():
     s.device_list = ["INV1", "INV2"]
     s.device_rated_power = {"INV1": 8000.0, "INV2": 8000.0}
     with patch.object(s, "battery_capacity", return_value=10.0), patch.object(s, "battery_rate_max", return_value=3000.0), patch.object(s, "export_limit", return_value=7000.0):
-        run_async_local(s.automatic_config())
+        _apply_legacy(s)
     for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
         if flag not in s.args_set:
             print(f"ERROR: {flag} was never set, so it is inherited from whatever else configured the install")
@@ -806,19 +1232,563 @@ def test_sign_flags_are_claimed_not_inherited():
     assert not failed, "test_sign_flags_are_claimed_not_inherited"
 
 
+def test_apps_yaml_credentials_loader():
+    """The standalone CLI's --apps-yaml loader builds a usable account or refuses precisely.
+
+    This is what lets the CLI drive a real oauth account for the live TOU round trip, where
+    there is a bearer token and no password at all. A bug here either half-builds a client
+    that fails at login with a confusing message, or silently drops the serial.
+    """
+    failed = False
+    import os
+    import tempfile
+
+    import yaml as yaml_module
+
+    def write(folder, name, payload):
+        """Write a YAML fixture and return its path."""
+        path = os.path.join(folder, name)
+        with open(path, "w") as handle:
+            yaml_module.safe_dump(payload, handle)
+        return path
+
+    with tempfile.TemporaryDirectory() as folder:
+        oauth = write(folder, "oauth.yaml", {"pred_bat": {"sunsynk_auth_method": "oauth", "sunsynk_key": "token-abc", "sunsynk_token_hash": "hash-abc", "sunsynk_inverter_sn": ["2211093089"], "sunsynk_token_expires_at": "2026-09-19T22:11:54.287+00:00"}})
+        credentials = load_apps_yaml_credentials(oauth)
+        expected = {"auth_method": "oauth", "key": "token-abc", "token_hash": "hash-abc", "inverter_sn": ["2211093089"], "token_expires_at": "2026-09-19T22:11:54.287+00:00"}
+        if credentials != expected:
+            print(f"ERROR: oauth config loaded as {credentials}, expected {expected}")
+            failed = True
+
+        # The oauth refresh settings ride along, so the CLI can refresh an expired token: without
+        # them OAuthMixin skips the refresh ("SUPABASE_URL or SUPABASE_KEY not set") and every call 401s.
+        refreshing = write(
+            folder, "refresh.yaml", {"pred_bat": {"sunsynk_auth_method": "oauth", "sunsynk_key": "token-abc", "sunsynk_inverter_sn": ["2211093089"], "supabase_url": "https://example.supabase.co", "supabase_key": "anon-key", "user_id": "instance-1"}}
+        )
+        refresh = load_apps_yaml_credentials(refreshing).get("oauth_refresh")
+        if refresh != {"supabase_url": "https://example.supabase.co", "supabase_key": "anon-key", "user_id": "instance-1"}:
+            print(f"ERROR: oauth refresh settings not loaded, got {refresh}")
+            failed = True
+        from mock_base import MockBase
+
+        base = MockBase()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SUPABASE_URL", None)
+            os.environ.pop("SUPABASE_KEY", None)
+            apply_oauth_refresh_settings(base, refresh)
+            if os.environ.get("SUPABASE_URL") != "https://example.supabase.co" or os.environ.get("SUPABASE_KEY") != "anon-key":
+                print("ERROR: the Supabase settings must be exported where OAuthMixin reads them")
+                failed = True
+        if base.args.get("user_id") != "instance-1":
+            print(f"ERROR: user_id must be set on base.args, got {base.args.get('user_id')}")
+            failed = True
+
+        # A YAML-parsed timestamp must come back as the string _parse_expiry wants, not a
+        # datetime - safe_load turns an unquoted ISO date into one.
+        from datetime import datetime as real_datetime
+
+        typed = write(folder, "typed.yaml", {"pred_bat": {"sunsynk_auth_method": "oauth", "sunsynk_key": "token-abc", "sunsynk_inverter_sn": ["2211093089"], "sunsynk_token_expires_at": real_datetime(2026, 9, 19, 22, 11, 54)}})
+        if not isinstance(load_apps_yaml_credentials(typed).get("token_expires_at"), str):
+            print("ERROR: a YAML-typed expiry must be handed on as a string")
+            failed = True
+
+        # A bare mapping (a hand-trimmed file with no pred_bat wrapper) is accepted too.
+        bare = write(folder, "bare.yaml", {"sunsynk_auth_method": "oauth", "sunsynk_key": "token-abc", "sunsynk_inverter_sn": "2211093089"})
+        if load_apps_yaml_credentials(bare).get("inverter_sn") != ["2211093089"]:
+            print("ERROR: a bare mapping with a scalar serial should load as a one-element list")
+            failed = True
+
+        # Each way of being unusable must refuse with its own reason, never half-build.
+        refusals = {
+            "no_serial.yaml": {"pred_bat": {"sunsynk_auth_method": "oauth", "sunsynk_key": "token-abc"}},
+            "oauth_no_token.yaml": {"pred_bat": {"sunsynk_auth_method": "oauth", "sunsynk_inverter_sn": ["2211093089"]}},
+            "password_incomplete.yaml": {"pred_bat": {"sunsynk_username": "someone@example.com", "sunsynk_inverter_sn": ["2211093089"]}},
+        }
+        for name, payload in refusals.items():
+            try:
+                load_apps_yaml_credentials(write(folder, name, payload))
+                print(f"ERROR: {name} should have been refused")
+                failed = True
+            except ValueError:
+                pass
+        for name, path in (("missing", os.path.join(folder, "missing.yaml")), ("not a mapping", write(folder, "list.yaml", ["a", "b"]))):
+            try:
+                load_apps_yaml_credentials(path)
+                print(f"ERROR: {name} should have been refused")
+                failed = True
+            except ValueError:
+                pass
+
+        # A password account is complete without any token.
+        password = write(folder, "password.yaml", {"pred_bat": {"sunsynk_username": "someone@example.com", "sunsynk_password": "hunter2", "sunsynk_inverter_sn": ["2211093089"]}})
+        if load_apps_yaml_credentials(password).get("username") != "someone@example.com":
+            print("ERROR: a username/password account should load without a token")
+            failed = True
+    assert not failed, "test_apps_yaml_credentials_loader"
+
+
+def test_tou_test_window_avoids_now():
+    """The CLI's live TOU window never contains the current time.
+
+    The programme --tou-test writes is meant to be stored, read back and removed without
+    the inverter ever acting on it. A window covering the current minute would put the
+    battery into a real grid-charge for the seconds before the restore.
+    """
+    failed = False
+    for now_minutes in range(0, 24 * 60, 7):
+        start, end = _tou_test_window(now_minutes)
+        start_minutes = int(start[:2]) * 60 + int(start[3:])
+        end_minutes = int(end[:2]) * 60 + int(end[3:])
+        if start_minutes < end_minutes:
+            inside = start_minutes <= now_minutes < end_minutes
+        else:
+            inside = now_minutes >= start_minutes or now_minutes < end_minutes
+        if inside:
+            print(f"ERROR: window {start}-{end} contains the current time {now_minutes // 60:02d}:{now_minutes % 60:02d}")
+            failed = True
+        if start == end:
+            print(f"ERROR: window {start}-{end} is zero length and would be dropped")
+            failed = True
+    assert not failed, "test_tou_test_window_avoids_now"
+
+
+# Automatic configuration through the discovery coordinator (batch B)
+
+SK_A, SK_B = "2405116013", "2211093089"
+
+
+def _sk_opt_in_only(s, answer=True):
+    """Replace s's coordinator calls (not its setters) with recorders: (opt-in keyword dicts, refresh count list)."""
+    opt_ins, refreshes = [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    s.allow_automatic_config = allow
+    s.refresh_discovery = lambda: refreshes.append(1)
+    return opt_ins, refreshes
+
+
+def _apply_legacy(s, log=False):
+    """Write s._legacy_bindings() as the previous automatic_config() did (set_arg_auto, overwrite=False for soc_max_fallback and battery_size_power); return the bindings.
+
+    With log, the lines the previous automatic_config() logged for what it skipped are logged too.
+    """
+    bindings = s._legacy_bindings(log=s.log if log else None)
+    for setting, value in bindings.items():
+        s.set_arg_auto(setting, value, overwrite=setting not in ("soc_max_fallback", "battery_size_power"))
+    return bindings
+
+
+def _attach_coordinator(s, apps_yaml=None):
+    """Move s onto a MockBase with a real Coordinator (CoordinatorHarness); apps_yaml is the snapshot and the starting args. Returns (base, harness)."""
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    s.base = base
+    s.component_name = "sunsynk"
+    harness.register("sunsynk", s)
+    return base, harness
+
+
+def _sunsynk_site(serials=(SK_A, SK_B), apps_yaml=None, ignore_pv=False, setup=None, automatic=True):
+    """_sunsynk_driven_fleet(serials) with a real Coordinator, opted in as run() would: (base, s, harness). setup(s) runs before opting in."""
+    s = _sunsynk_driven_fleet(serials)
+    s.automatic = automatic
+    s.automatic_ignore_pv = ignore_pv
+    if setup:
+        setup(s)
+    base, harness = _attach_coordinator(s, apps_yaml)
+    if automatic:
+        assert run_async_local(s.automatic_config()) is True
+    return base, s, harness
+
+
+def _sk_lines(s, harness):
+    """Every line the site logged: the coordinator's and the component's."""
+    return list(harness.log_lines) + list(s.log_messages)
+
+
+def _sk_warnings(lines):
+    """The checker's Warn lines."""
+    return [line for line in lines if line.startswith("Warn: Sunsynk: discovery")]
+
+
+def _assert_sk_matches_legacy(base, s, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, Sunsynk's slots from offset (after the slots configured by hand)."""
+    from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = s._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    count = legacy["num_inverters"]
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        elif setting in INVERT_SETTINGS:
+            assert [str(entry).lower() == "true" for entry in value] == [str(slot_value(live, offset + index)).lower() == "true" for index in range(count)], (setting, live, value)
+        else:
+            assert [slot_value(live, offset + index) for index in range(count)] == value, (setting, live, value)
+
+
+def _sk_run_patches(s, devices=("INV1",), telemetry=True):
+    """A context manager patching the network calls run() makes: login, discovery of devices, detail, telemetry (or none) and settings."""
+    import contextlib
+
+    async def fake_restore():
+        """Restore nothing."""
+
+    async def fake_token():
+        """Log in successfully."""
+        return True
+
+    async def fake_device_list():
+        """Discover the devices."""
+        s.device_list = list(devices)
+        return list(devices)
+
+    async def fake_detail(sn):
+        """A rated inverter."""
+        return {"ratePower": 8000}
+
+    async def fake_device_data(sn):
+        """Telemetry, or none when it is down."""
+        if not telemetry:
+            return {}
+        s.device_values[sn] = {"soc": 50}
+        return {"soc": 50}
+
+    async def fake_settings(sn):
+        """A minimal settings read."""
+        return {"batteryLowCap": "10"}
+
+    async def fake_publish():
+        """Publish nothing."""
+
+    stack = contextlib.ExitStack()
+    for name, fake in (
+        ("restore_state", fake_restore),
+        ("fetch_token", fake_token),
+        ("get_device_list", fake_device_list),
+        ("fetch_device_detail", fake_detail),
+        ("fetch_device_data", fake_device_data),
+        ("fetch_settings", fake_settings),
+        ("publish_data", fake_publish),
+    ):
+        stack.enter_context(patch.object(s, name, side_effect=fake))
+    return stack
+
+
+def test_sunsynk_record_energy_all_or_none():
+    """An energy counter is bound in every record or in none: only when every driven inverter has reported it."""
+    s = _sunsynk_driven_fleet((SK_A, SK_B))
+    del s.device_energy[SK_B]["load_today"]
+    first, second = validated_inverters(s.build_discovery())
+    assert "load_today" not in first["entities"] and "load_today" not in second["entities"], (first["entities"].get("load_today"), second["entities"].get("load_today"))
+    assert "import_today" in first["entities"] and "import_today" in second["entities"]
+    s.device_energy[SK_B]["load_today"] = 1.0
+    first, second = validated_inverters(s.build_discovery())
+    assert first["entities"]["load_today"]["entity_id"] == s._sensor_name(SK_A, "load_today"), first["entities"].get("load_today")
+    assert second["entities"]["load_today"]["entity_id"] == s._sensor_name(SK_B, "load_today"), second["entities"].get("load_today")
+    return False
+
+
+def test_sunsynk_record_ratings_per_device():
+    """A rating stays per device in the record: B reports no charge-current limit, so A's record binds battery_rate_max and B's does not."""
+    s = _sunsynk_driven_fleet((SK_A, SK_B))
+    s.device_values[SK_B] = {"soc": 50, "capacity": 200}
+    first, second = validated_inverters(s.build_discovery())
+    assert "battery_rate_max" in first["entities"], first["entities"]
+    assert "battery_rate_max" not in second["entities"], second["entities"].get("battery_rate_max")
+    return False
+
+
+def test_sunsynk_legacy_bindings_write_no_none():
+    """Drift guard: the previous configuration never wrote None, so Sunsynk needs no reset_settings."""
+    for serials in ((SK_A,), (SK_A, SK_B)):
+        legacy = _sunsynk_driven_fleet(serials)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+    assert MockSunsynk()._legacy_bindings() == {}, "nothing with no inverter"
+    return False
+
+
+def test_sunsynk_automatic_config_opts_in():
+    """automatic_config() opts in with _automatic_options(), files the report and writes nothing itself."""
+    s = ConfigSunsynk()
+    s.automatic = True
+    driven = _sunsynk_driven_fleet((SK_A, SK_B))
+    s.device_list, s.device_values, s.device_energy, s.device_rated_power, s.device_settings = driven.device_list, driven.device_values, driven.device_energy, driven.device_rated_power, driven.device_settings
+    opt_ins, refreshes = _sk_opt_in_only(s)
+    assert run_async_local(s.automatic_config()) is True
+    assert opt_ins == [s._automatic_options()] == [{"skip_settings": (), "keep_user_settings": ("battery_size_power",)}], opt_ins
+    assert refreshes == [1], refreshes
+    assert s.args_set == {}, s.args_set
+    return False
+
+
+def test_sunsynk_options_skip_incomplete_counters():
+    """A counter not every inverter reports is skipped, so the user's own total is left alone; under ignore-PV so are pv_today and pv_power."""
+    s = _sunsynk_driven_fleet((SK_A, SK_B))
+    del s.device_energy[SK_B]["load_today"]
+    assert s._automatic_options() == {"skip_settings": ("load_today",), "keep_user_settings": ("battery_size_power",)}, s._automatic_options()
+    s.automatic_ignore_pv = True
+    assert s._automatic_options()["skip_settings"] == ("pv_today", "pv_power", "load_today"), s._automatic_options()
+    return False
+
+
+def test_sunsynk_no_inverter_is_an_error():
+    """With automatic on and no inverter Predbat can drive, run() files the report, warns once and returns False every cycle."""
+    s = RunSunsynk(control_enable=False)
+    s.automatic = True
+    s.inverter_sn_filter = ["OTHER"]
+    reports = []
+    s.report_discovery = reports.append
+    stamps = []
+    s.update_success_timestamp = lambda: stamps.append(1)
+    with _sk_run_patches(s):
+        assert run_async_local(s.run(0, True)) is False
+        assert run_async_local(s.run(60, True)) is False
+    warned = [line for line in s.log_messages if line == "Warn: Sunsynk: automatic configuration found no inverter Predbat can drive"]
+    assert len(warned) == 1, s.log_messages
+    assert reports, "the report is filed"
+    assert stamps == [], "no success timestamp"
+    return False
+
+
+def test_sunsynk_run_asks_until_opted_in():
+    """run() asks every cycle until automatic_config() answers True, and never after."""
+    s = RunSunsynk(control_enable=False)
+    s.automatic = True
+    answers = [False, True]
+    calls = []
+
+    async def fake_automatic_config():
+        """Record the call and answer False, then True."""
+        calls.append(1)
+        return answers.pop(0) if answers else True
+
+    s.automatic_config = fake_automatic_config
+    with _sk_run_patches(s):
+        assert run_async_local(s.run(0, True)) is True
+        for seconds in (60, 120):
+            assert run_async_local(s.run(seconds, False)) is True
+    assert len(calls) == 2, calls
+    assert s.automatic_config_done is True
+    return False
+
+
+def test_sunsynk_run_does_not_opt_in_before_live_poll():
+    """A first cycle whose live poll fails defers without opting in; the next good first cycle opts in."""
+    s = RunSunsynk(control_enable=False)
+    s.automatic = True
+    opt_ins, _ = _sk_opt_in_only(s)
+    with _sk_run_patches(s, telemetry=False):
+        assert run_async_local(s.run(0, True)) is False
+    assert opt_ins == [], opt_ins
+    s._tier_refreshed.pop("live", None)
+    with _sk_run_patches(s):
+        assert run_async_local(s.run(60, True)) is True
+    assert len(opt_ins) == 1, opt_ins
+    return False
+
+
+def test_sunsynk_automatic_off_writes_nothing():
+    """With automatic off nothing opts in and nothing is written, but the report is still filed."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, s, harness = _sunsynk_site(apps_yaml=apps_yaml, automatic=False)
+    assert run_async_local(s.automatic_config()) is False
+    s.refresh_discovery()
+    assert base.args["inverter_type"] == ["GE"] and base.args["num_inverters"] == 1, base.args
+    assert "soc_percent" not in base.args, base.args
+    assert SK_A in str(harness.coordinator.catalogue()), "the report is filed"
+    return False
+
+
+def test_accept_sunsynk_two_inverters():
+    """Through the real Coordinator: args equal the previous configuration for two inverters and the checker is quiet."""
+    base, s, harness = _sunsynk_site()
+    lines = _sk_lines(s, harness)
+    _assert_sk_matches_legacy(base, s)
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    assert "Sunsynk: discovery configuration matches the previous automatic configuration" in lines, lines
+    return False
+
+
+def test_accept_sunsynk_apps_yaml_holds_old_config():
+    """An apps.yaml holding the previous configuration names each serial, so discovery takes both slots over: nothing counted twice, checker quiet."""
+    old = _sunsynk_driven_fleet((SK_A, SK_B))._legacy_bindings()
+    base, s, harness = _sunsynk_site(apps_yaml=old)
+    lines = _sk_lines(s, harness)
+    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["SunsynkCloud", "SunsynkCloud"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    _assert_sk_matches_legacy(base, s)
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
+def test_accept_sunsynk_rating_falls_back_per_slot():
+    """B reports no rating: A's inverter_limit is bound, B keeps the user's apps.yaml value at its slot, and the checker is quiet."""
+
+    def no_rating_for_b(s):
+        """B reports no ratePower."""
+        del s.device_rated_power[SK_B]
+
+    base, s, harness = _sunsynk_site(apps_yaml={"inverter_limit": [5000, 3600]}, setup=no_rating_for_b)
+    lines = _sk_lines(s, harness)
+    assert base.args["inverter_limit"] == [s._sensor_name(SK_A, "inverter_limit"), 3600], base.args.get("inverter_limit")
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    return False
+
+
+def test_accept_sunsynk_user_size_power_wins():
+    """A battery_size_power in apps.yaml is kept, with one Info line and no Warn."""
+
+    def bms_linked(s):
+        """Every inverter reports BMS current and voltage, so battery_size_power is bound."""
+        for sn in s.device_list:
+            s.device_values[sn].update({"bmsCurrent": 20.0, "bmsVolt": 52.0, "bmsSoc": 50.0})
+
+    base, s, harness = _sunsynk_site(apps_yaml={"battery_size_power": ["sensor.my_bms_power", "sensor.my_bms_power_2"]}, setup=bms_linked)
+    lines = _sk_lines(s, harness)
+    assert base.args["battery_size_power"] == ["sensor.my_bms_power", "sensor.my_bms_power_2"], base.args.get("battery_size_power")
+    assert len([line for line in lines if line.startswith("Info: Sunsynk: battery_size_power[0] keeps your apps.yaml value")]) == 1, lines
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    return False
+
+
+def test_accept_sunsynk_counter_arrives_later():
+    """B's load_today arrives a cycle late: the user's total survives every step in between, then both inverters' totals are summed."""
+
+    def no_load_for_b(s):
+        """B does not report load_today yet."""
+        del s.device_energy[SK_B]["load_today"]
+
+    base, s, harness = _sunsynk_site(apps_yaml={"load_today": ["sensor.user_load"]}, setup=no_load_for_b)
+    assert base.args["load_today"] == ["sensor.user_load"], base.args.get("load_today")
+    s.device_energy[SK_B]["load_today"] = 1.0
+    s._refresh_automatic_options(before_report=True)
+    assert base.args["load_today"] == ["sensor.user_load"], base.args.get("load_today")
+    s.refresh_discovery()
+    assert base.args["load_today"] == ["sensor.user_load"], ("cleared between the report and the options", base.args.get("load_today"))
+    s._refresh_automatic_options()
+    assert sorted(base.args["load_today"]) == sorted([s._sensor_name(SK_A, "load_today"), s._sensor_name(SK_B, "load_today")]), base.args.get("load_today")
+    return False
+
+
+def test_accept_sunsynk_ignore_pv():
+    """Under sunsynk_automatic_ignore_pv the user's pv_today and pv_power are kept and the checker is quiet."""
+    apps_yaml = {"pv_today": ["sensor.user_pv_today"], "pv_power": ["sensor.user_pv_power"]}
+    base, s, harness = _sunsynk_site(apps_yaml=apps_yaml, ignore_pv=True)
+    lines = _sk_lines(s, harness)
+    assert base.args["pv_today"] == ["sensor.user_pv_today"] and base.args["pv_power"] == ["sensor.user_pv_power"], (base.args.get("pv_today"), base.args.get("pv_power"))
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    return False
+
+
+def test_accept_sunsynk_scalar_tuning_is_slot_zero_only():
+    """A single apps.yaml soc_max_fallback is inverter 0's only (the coordinator's rule for reported tuning): the checker warns for inverter 1 rather than claiming it was kept."""
+
+    base, s, harness = _sunsynk_site(apps_yaml={"soc_max_fallback": 10})
+    lines = _sk_lines(s, harness)
+    assert base.args["soc_max_fallback"] == [10, s._sensor_name(SK_B, "battery_capacity")], base.args.get("soc_max_fallback")
+    assert not [line for line in lines if line.startswith("Info: Sunsynk: soc_max_fallback[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: Sunsynk: discovery set soc_max_fallback[1]")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Info: Sunsynk: soc_max_fallback[0] keeps your apps.yaml value 10")]) == 1, lines
+    return False
+
+
+def test_accept_sunsynk_manual_slot_kept():
+    """A hand-written GivTCP slot stays slot 0 and the two Sunsynk inverters take slots 1 and 2, matching the previous configuration there with no Warn."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, s, harness = _sunsynk_site(apps_yaml=apps_yaml)
+    lines = _sk_lines(s, harness)
+    assert base.args["inverter_type"] == ["GE", "SunsynkCloud", "SunsynkCloud"] and base.args["num_inverters"] == 3, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_sk_matches_legacy(base, s, offset=1)
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
+def test_accept_sunsynk_leftover_sk_slot_warns():
+    """A slot left over from the Sunsynk HA template (inverter_type SK) is kept, with one Warn naming it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["SK"], "charge_rate": ["number.sunsynk_charge_rate"]}
+    base, s, harness = _sunsynk_site(serials=(SK_A,), apps_yaml=apps_yaml)
+    lines = _sk_lines(s, harness)
+    assert base.args["inverter_type"] == ["SK", "SunsynkCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Sunsynk: inverter slot 0 is configured by hand as SK")]) == 1, lines
+    return False
+
+
+def test_sunsynk_checker_warns_on_difference():
+    """A setting changed after configuring is one Warn naming it at the slot."""
+    base, s, harness = _sunsynk_site(serials=(SK_A,))
+    base.args["reserve"][0] = "number.someone_else"
+    warnings = s.check_automatic_config([])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0], warnings
+    assert len(_sk_warnings(s.log_messages)) == 1, s.log_messages
+    return False
+
+
+def test_sunsynk_checker_never_raises():
+    """A checker failure is one Info line and no warnings."""
+    base, s, harness = _sunsynk_site(serials=(SK_A,))
+
+    def broken(log=None):
+        """Fail as a bug in the legacy bindings would."""
+        raise ValueError("boom")
+
+    s._legacy_bindings = broken
+    assert s.check_automatic_config([]) == []
+    assert s.check_automatic_config([]) == []
+    assert len([line for line in s.log_messages if line.startswith("Info: Sunsynk: could not compare")]) == 1, s.log_messages
+    return False
+
+
 def run_sunsynk_config_tests(my_predbat):
     """Run all Sunsynk configuration tests."""
     failed = False
     for name, fn in [
         ("inverter_def", test_inverter_def_registered),
+        ("apps_yaml_credentials", test_apps_yaml_credentials_loader),
+        ("tou_test_window", test_tou_test_window_avoids_now),
         ("component_registered", test_component_registered),
         ("apps_schema", test_apps_schema_keys),
         ("automatic_config", test_automatic_config_maps_control_entities),
         ("sign_flags_claimed", test_sign_flags_are_claimed_not_inherited),
         ("export_limit_mapped", test_export_limit_is_auto_mapped_from_the_export_cap),
+        ("bms_power_for_size_estimate", test_automatic_config_binds_bms_power_for_size_estimate),
         ("partial_capabilities", test_automatic_config_skips_partial_capabilities),
         ("ignore_pv", test_automatic_config_respects_ignore_pv),
         ("run_first_cycle", test_run_first_cycle_polls_and_publishes),
+        ("catalogue_describes_each_inverter", test_sunsynk_catalogue_describes_each_inverter),
+        ("catalogue_export_limit_only_on_evidence", test_sunsynk_catalogue_export_limit_only_on_evidence),
+        ("catalogue_keeps_battery_ratings_through_a_partial_poll", test_sunsynk_catalogue_keeps_battery_ratings_through_a_partial_poll),
+        ("catalogue_none_before_discovery", test_sunsynk_catalogue_none_before_discovery),
+        ("catalogue_round_trips", test_sunsynk_catalogue_round_trips_through_validate_report),
+        ("catalogue_filed_when_first_cycle_defers", test_sunsynk_catalogue_filed_when_first_cycle_defers),
+        ("record_rebuilds_inverter_def_row", test_sunsynk_record_rebuilds_its_inverter_def_row),
+        ("record_agrees_with_automatic_config", test_sunsynk_record_agrees_with_automatic_config),
+        ("record_two_inverters", test_sunsynk_two_inverters_give_two_records_with_their_own_entities),
+        ("record_ratings_are_configured_figures", test_sunsynk_record_ratings_are_the_configured_figures),
+        ("record_keeps_pv_despite_ignore_pv", test_sunsynk_record_keeps_pv_despite_automatic_ignore_pv),
+        ("record_mixed_fleet", test_sunsynk_mixed_fleet_records_describe_each_device),
+        ("record_keeps_bindings_through_partial_poll", test_sunsynk_record_keeps_sensor_bindings_through_a_partial_poll),
         ("run_login_failure", test_run_returns_false_on_login_failure),
         ("run_no_inverters", test_run_returns_false_with_no_inverters),
         ("run_publishes_every_tick", test_run_publishes_schedule_every_tick_not_only_first),
@@ -831,6 +1801,26 @@ def run_sunsynk_config_tests(my_predbat):
         ("refresh_config_logs_external_changes", test_refresh_config_logs_external_changes),
         ("refresh_config_skips_save_on_total_failure", test_refresh_config_skips_save_when_every_read_fails),
         ("refresh_config_saves_on_partial_success", test_refresh_config_saves_when_any_read_succeeds),
+        ("record_energy_all_or_none", test_sunsynk_record_energy_all_or_none),
+        ("record_ratings_per_device", test_sunsynk_record_ratings_per_device),
+        ("legacy_bindings_write_no_none", test_sunsynk_legacy_bindings_write_no_none),
+        ("automatic_config_opts_in", test_sunsynk_automatic_config_opts_in),
+        ("options_skip_incomplete_counters", test_sunsynk_options_skip_incomplete_counters),
+        ("no_inverter_is_an_error", test_sunsynk_no_inverter_is_an_error),
+        ("run_asks_until_opted_in", test_sunsynk_run_asks_until_opted_in),
+        ("run_does_not_opt_in_before_live_poll", test_sunsynk_run_does_not_opt_in_before_live_poll),
+        ("automatic_off_writes_nothing", test_sunsynk_automatic_off_writes_nothing),
+        ("accept_two_inverters", test_accept_sunsynk_two_inverters),
+        ("accept_apps_yaml_holds_old_config", test_accept_sunsynk_apps_yaml_holds_old_config),
+        ("accept_rating_falls_back_per_slot", test_accept_sunsynk_rating_falls_back_per_slot),
+        ("accept_user_size_power_wins", test_accept_sunsynk_user_size_power_wins),
+        ("accept_counter_arrives_later", test_accept_sunsynk_counter_arrives_later),
+        ("accept_ignore_pv", test_accept_sunsynk_ignore_pv),
+        ("accept_manual_slot_kept", test_accept_sunsynk_manual_slot_kept),
+        ("accept_leftover_sk_slot_warns", test_accept_sunsynk_leftover_sk_slot_warns),
+        ("accept_scalar_tuning_is_slot_zero_only", test_accept_sunsynk_scalar_tuning_is_slot_zero_only),
+        ("checker_warns_on_difference", test_sunsynk_checker_warns_on_difference),
+        ("checker_never_raises", test_sunsynk_checker_never_raises),
     ]:
         try:
             if fn():

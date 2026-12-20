@@ -16,8 +16,8 @@ import signal
 import aiohttp
 import pytz
 from contextlib import redirect_stdout
-from datetime import datetime
-from unittest.mock import MagicMock, AsyncMock, patch
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, AsyncMock, PropertyMock, patch
 from sunsynk import SunsynkAPI, test_sunsynk_api as run_sunsynk_cli_once
 from sunsynk_const import SUNSYNK_REGIONS, SUNSYNK_ENDPOINTS, SUNSYNK_RETRIES, SUNSYNK_MAX_DISCOVERY_PAGES
 from tests.test_infra import run_async as run_async_local, create_aiohttp_mock_response, create_aiohttp_mock_session, _make_mock_context
@@ -38,19 +38,32 @@ class MockSunsynk(SunsynkAPI):
         self.control_enable = control_enable
         self.inverter_sn_filter = inverter_sn or []
         self.device_list = []
+        self.device_roles = {}
         self.device_detail = {}
         self.device_values = {}
         self.device_settings = {}
         self.device_energy = {}
+        # Mirrors SunsynkAPI.__init__: {sn: "ct" | "pac"} - which field sourced grid_power
+        self.grid_power_source = {}
+        self.grid_power_ct = {}
         self.device_rated_power = {}
+        self.bms_charge_limit_max = {}
         self.battery_nominal_voltage = 0.0
         self.local_schedule = {}
         self.applied_payload = {}
         self.settle_count = {}
+        self.battery_energy = {}
+        self.grid_energy = {}
+        self.grid_ct_missing = {}
+        self._parallel_warned = set()
+        self._slave_startup_waits = 0
         self.control_active = set()
         self._tier_refreshed = {}
         self._cache_restored = False
         self._soc_floor_warned = set()
+        self._stack_size_warned = set()
+        self._discovery_battery_ratings = {}
+        self._discovery_sensors = {}
         # Most recent body-level API failure message (the `msg` field only, never a
         # credential) and whether the last discovery attempt actually reached the API -
         # mirrors the two attributes initialize() sets on the real component.
@@ -60,11 +73,31 @@ class MockSunsynk(SunsynkAPI):
         self.local_tz = pytz.timezone("Europe/London")
         self.base = MagicMock()
         self.base.args = {"user_id": "test-sunsynk-1"}
-        self.base.midnight_utc = datetime.now(pytz.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        self.base.minutes_now = 0  # local minutes-since-midnight; tests set this for time-aware control
+        # A real (empty) apps.yaml: a MagicMock here answers .get() for every key, so
+        # set_arg_auto(overwrite=False) would read every setting as user-configured and bind nothing.
+        self.base.args_from_apps_yaml = {}
+        # No discovery coordinator, as on a bare base: a MagicMock here would accept every opt-in and configure nothing
+        self.base.components = None
+        # A real clock on the mock base, not a MagicMock attribute: ComponentBase.minutes_now
+        # derives from base.now_utc (GH#4804), and MagicMock would answer that arithmetic with a
+        # value of its own rather than failing. Tests wanting a particular time of day call
+        # set_mock_clock(); writing base.minutes_now alone does nothing.
+        self.base.now_utc = datetime.now(pytz.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        self.base.midnight_utc = self.base.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        self.base.minutes_now = 0
         # Straight through, like the component: _init_oauth owns self.auth_method, so
         # collapsing the modes here would hide password_legacy from fetch_token.
         self._init_oauth(auth_method, "test-token", None, "sunsynk")
+
+    def set_mock_clock(self, minutes_now):
+        """Move the mock base's clock to minutes_now past midnight.
+
+        ComponentBase.minutes_now is derived from base.now_utc, so a test that wants a particular
+        time of day moves the clock rather than writing base.minutes_now (GH#4804). Both are set
+        so a direct base.minutes_now read stays honest too.
+        """
+        self.base.now_utc = self.base.midnight_utc + timedelta(minutes=minutes_now)
+        self.base.minutes_now = minutes_now
 
     def log(self, message):
         """Capture logs."""
@@ -371,9 +404,9 @@ def test_request_real_oauth_auth_error_refreshes_through_the_edge_function():
 
     refreshes = []
 
-    async def fake_do_refresh():
+    async def fake_do_refresh(reason=None):
         """Stand in for the oauth-refresh edge function, installing a fresh token."""
-        refreshes.append(1)
+        refreshes.append(reason)
         s.access_token = "refreshed-token"
         return True
 
@@ -603,7 +636,7 @@ def test_grid_power_sign_matches_the_live_export_sample():
     that can distinguish the two signs: pac -1939 W while PV 2708 W served a 117 W load and
     charged the battery at 544 W - a 2047 W surplus whose magnitude matches - with the day's
     counters reading 0.0 kWh imported against 2.8 kWh exported. Sunsynk reports export as
-    NEGATIVE, Predbat wants it positive (docs/apps-yaml.md), so this must publish +1939.
+    NEGATIVE, Predbat wants it positive (docs/apps-yaml-inverter.md), so this must publish +1939.
 
     Deliberately a high-power sample. Readings taken near the balance point say nothing:
     the same inverter read pac +19 W and +20 W against a computed surplus of ~0 W earlier
@@ -642,6 +675,352 @@ def test_grid_power_sign_matches_the_live_export_sample():
         print(f"ERROR: the pinned sample no longer reads as a clear export: surplus {surplus} W vs grid {values.get('grid_power')} W")
         failed = True
     assert not failed, "test_grid_power_sign_matches_the_live_export_sample"
+
+
+def test_grid_power_uses_ct_limiter_on_export():
+    """GH#6068: on export grid_power must come from the external CT, not pac.
+
+    Pinned to the raw grid/realtime line from issue #6068 (single-inverter site
+    exporting at night, no PV): pac -3389 W is the inverter's own grid-port
+    reading (the same value as vip[0].power) and counts 1584 W of house load
+    wired on the grid side of the inverter as export. limiterTotalPower -1805 W
+    is the external CT reading, the true site flow. Predbat's convention wants
+    export positive, so this must publish +1805, not +3389.
+    """
+    failed = False
+    s = MockSunsynk()
+
+    async def fake_get(endpoint_key, sn=None, params=None):
+        """Return the #6068 export line for each realtime endpoint."""
+        if endpoint_key == "battery":
+            return {"soc": "71.0", "power": 3938, "temp": "22.0", "voltage": "53.9"}
+        if endpoint_key == "grid":
+            return {"vip": [{"volt": "249.3", "current": "13.2", "power": -3389}], "pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.4", "limiterPowerArr": [-1805, 0], "limiterTotalPower": -1805}
+        if endpoint_key == "load":
+            return {"totalPower": 1788, "dailyUsed": 20.1}
+        if endpoint_key == "input":
+            return {"pac": 0, "etoday": 0.0}
+        return {}
+
+    with patch.object(s, "_get", side_effect=fake_get):
+        run_async_local(s.fetch_device_data("INV1"))
+    values = s.device_values.get("INV1", {})
+    if values.get("grid_power") != 1805.0:
+        print(f"ERROR: exporting site published grid_power {values.get('grid_power')}, expected +1805.0 (the CT reading)")
+        failed = True
+    assert not failed, "test_grid_power_uses_ct_limiter_on_export"
+
+
+def test_grid_power_import_matches_ct_when_pac_agrees():
+    """GH#6068 control: on import pac equals the CT reading, so the value is unchanged.
+
+    Pinned to an import row from #6068: pac 5411 W and limiterTotalPower 5411 W.
+    Predbat's convention wants import negative, so this must publish -5411.
+    """
+    failed = False
+    s = MockSunsynk()
+
+    async def fake_get(endpoint_key, sn=None, params=None):
+        """Return the #6068 import row for each realtime endpoint."""
+        if endpoint_key == "battery":
+            return {"soc": "71.0", "power": -3623, "temp": "22.0", "voltage": "53.9"}
+        if endpoint_key == "grid":
+            return {"pac": 5411, "etodayFrom": "22.8", "etodayTo": "1.4", "limiterTotalPower": 5411}
+        if endpoint_key == "load":
+            return {"totalPower": 1788, "dailyUsed": 20.1}
+        if endpoint_key == "input":
+            return {"pac": 0, "etoday": 0.0}
+        return {}
+
+    with patch.object(s, "_get", side_effect=fake_get):
+        run_async_local(s.fetch_device_data("INV1"))
+    values = s.device_values.get("INV1", {})
+    if values.get("grid_power") != -5411.0:
+        print(f"ERROR: importing site published grid_power {values.get('grid_power')}, expected -5411.0")
+        failed = True
+    assert not failed, "test_grid_power_import_matches_ct_when_pac_agrees"
+
+
+def test_grid_power_falls_back_to_pac_when_ct_missing():
+    """GH#6068: a payload with no limiterTotalPower keeps reading pac.
+
+    Older payloads (and the ones the earlier pac tests were pinned to) omit the
+    CT field entirely; grid_power must still publish instead of going absent.
+    """
+    failed = False
+    s = MockSunsynk()
+
+    async def fake_get(endpoint_key, sn=None, params=None):
+        """Return a grid payload with no CT field."""
+        if endpoint_key == "battery":
+            return {"soc": 62, "power": -1500, "voltage": 51.2, "temp": 21.5}
+        if endpoint_key == "grid":
+            return {"pac": -430, "etodayFrom": 3.2, "etodayTo": 1.1}
+        if endpoint_key == "load":
+            return {"totalPower": 900, "dailyUsed": 12.6}
+        if endpoint_key == "input":
+            return {"pac": 2830, "etoday": 9.8}
+        return {}
+
+    with patch.object(s, "_get", side_effect=fake_get):
+        run_async_local(s.fetch_device_data("INV1"))
+    values = s.device_values.get("INV1", {})
+    if values.get("grid_power") != 430.0:
+        print(f"ERROR: site without a CT field published grid_power {values.get('grid_power')}, expected +430.0 (pac)")
+        failed = True
+    assert not failed, "test_grid_power_falls_back_to_pac_when_ct_missing"
+
+
+def test_grid_power_falls_back_to_pac_when_ct_reads_zero():
+    """GH#6068: a CT reading of 0 while pac is live means no CT/limiter is fitted.
+
+    Such a site must keep reading pac; publishing 0 would hide real import and
+    export. A second poll with both fields at 0 publishes 0 either way.
+    """
+    failed = False
+
+    async def fake_get_live(endpoint_key, sn=None, params=None):
+        """Return a grid payload whose CT reads 0 while pac exports."""
+        if endpoint_key == "battery":
+            return {"soc": "71.0", "power": -652, "temp": "22.0", "voltage": "53.9"}
+        if endpoint_key == "grid":
+            return {"pac": -1939, "etodayFrom": "0.0", "etodayTo": "2.8", "limiterTotalPower": 0}
+        if endpoint_key == "load":
+            return {"totalPower": 117, "dailyUsed": 1.9}
+        if endpoint_key == "input":
+            return {"pac": 2708, "etoday": 6.4}
+        return {}
+
+    s = MockSunsynk()
+    with patch.object(s, "_get", side_effect=fake_get_live):
+        run_async_local(s.fetch_device_data("INV1"))
+        run_async_local(s.fetch_device_data("INV1"))
+    values = s.device_values.get("INV1", {})
+    if values.get("grid_power") != 1939.0:
+        print(f"ERROR: site with a zero CT reading published grid_power {values.get('grid_power')}, expected +1939.0 (pac)")
+        failed = True
+    # The zero-fallback is ambiguous (no CT fitted, or the net flow is zero at this
+    # poll), so it warns once rather than silently reintroducing the over-read.
+    ct_warnings = [message for message in s.log_messages if "limiterTotalPower reads 0" in message]
+    if len(ct_warnings) != 1:
+        print(f"ERROR: expected one warning about the zero CT fallback, got {ct_warnings}")
+        failed = True
+
+    async def fake_get_idle(endpoint_key, sn=None, params=None):
+        """Return a grid payload with both the CT and pac at 0."""
+        if endpoint_key == "battery":
+            return {"soc": "71.0", "power": 0, "temp": "22.0", "voltage": "53.9"}
+        if endpoint_key == "grid":
+            return {"pac": 0, "etodayFrom": "0.0", "etodayTo": "2.8", "limiterTotalPower": 0}
+        if endpoint_key == "load":
+            return {"totalPower": 0, "dailyUsed": 1.9}
+        if endpoint_key == "input":
+            return {"pac": 0, "etoday": 6.4}
+        return {}
+
+    s = MockSunsynk()
+    with patch.object(s, "_get", side_effect=fake_get_idle):
+        run_async_local(s.fetch_device_data("INV1"))
+    values = s.device_values.get("INV1", {})
+    if values.get("grid_power") != 0.0:
+        print(f"ERROR: idle site published grid_power {values.get('grid_power')}, expected 0.0")
+        failed = True
+    if any("limiterTotalPower reads 0" in message for message in s.log_messages):
+        print(f"ERROR: an idle site with both fields at 0 must not warn about the zero CT fallback, got {s.log_messages}")
+        failed = True
+    assert not failed, "test_grid_power_falls_back_to_pac_when_ct_reads_zero"
+
+
+def _grid_poll_get(grid_payloads):
+    """Return a fake _get serving the next grid payload on each poll, with fixed other endpoints."""
+
+    async def fake_get(endpoint_key, sn=None, params=None):
+        """Serve one realtime endpoint; the grid endpoint advances through grid_payloads."""
+        if endpoint_key == "battery":
+            return {"soc": "71.0", "power": 3938, "temp": "22.0", "voltage": "53.9"}
+        if endpoint_key == "grid":
+            return grid_payloads.pop(0)
+        if endpoint_key == "load":
+            return {"totalPower": 1788, "dailyUsed": 20.1}
+        if endpoint_key == "input":
+            return {"pac": 0, "etoday": 0.0}
+        return {}
+
+    return fake_get
+
+
+def _poll_live(s, grid_payloads, times):
+    """Run refresh_live once per time in times, serving grid_payloads in order; return the caches saved."""
+    saved = {}
+
+    async def fake_save(name, data):
+        """Capture what would be written to storage."""
+        saved[name] = data
+
+    for when in times:
+        with patch.object(s, "_get", side_effect=_grid_poll_get(grid_payloads)), patch.object(s, "save_cache", side_effect=fake_save), patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=when):
+            run_async_local(s.refresh_live())
+    return saved
+
+
+def test_export_today_integrates_the_ct_not_the_port_counter():
+    """GH#6542: a site with a CT publishes export_today integrated from the CT, not the inverter's etodayTo.
+
+    The grid payload is the #6068 export line (pac -3389 W, CT -1805 W: 1584 W of house load wired on
+    the grid side of the inverter). etodayTo counts at the pac rate, so it overstates the export;
+    the published total must follow the CT. The third poll's CT reads 0 while pac is live, so
+    grid_power falls back to pac for that poll - the export total still integrates the CT's 0.
+    """
+    failed = False
+    s = MockSunsynk()
+    s.device_list = ["INV1"]
+    london = pytz.timezone("Europe/London")
+    start = london.localize(datetime(2026, 12, 4, 18, 0))
+    times = [start + timedelta(minutes=5 * poll) for poll in range(4)]
+    grid = [
+        {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.4", "limiterTotalPower": -1805},
+        {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.7", "limiterTotalPower": -1805},
+        {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "2.0", "limiterTotalPower": 0},
+        {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "2.3", "limiterTotalPower": -1805},
+    ]
+    saved = _poll_live(s, grid, times)
+    with patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=times[-1]):
+        energy = s.group_energy("INV1")
+    # 1805 W for 5 minutes, then two ramps to and from 0: 0.150 + 0.075 + 0.075 kWh.
+    if energy.get("export_today") != 0.301:
+        print(f"ERROR: export_today {energy.get('export_today')}, expected 0.301 kWh integrated from the CT (etodayTo read 2.3)")
+        failed = True
+    if s.device_values["INV1"].get("grid_power") != 1805.0:
+        print(f"ERROR: the last poll's grid_power should still be the CT's +1805, got {s.device_values['INV1'].get('grid_power')}")
+        failed = True
+    # import_today stays on etodayFrom, which matches the supplier's meter.
+    if energy.get("import_today") != 22.8:
+        print(f"ERROR: import_today should stay on etodayFrom (22.8), got {energy.get('import_today')}")
+        failed = True
+    # The raw counter is kept for the slave diagnostics; only the published total changes.
+    if s.device_energy["INV1"].get("export_today") != 2.3:
+        print(f"ERROR: device_energy should keep the raw etodayTo 2.3, got {s.device_energy['INV1'].get('export_today')}")
+        failed = True
+    if round(saved.get("grid_energy", {}).get("grid_energy", {}).get("INV1", {}).get("export", 0.0), 3) != 0.301:
+        print(f"ERROR: the integrated total should be saved each poll, got {saved.get('grid_energy')}")
+        failed = True
+    assert not failed, "test_export_today_integrates_the_ct_not_the_port_counter"
+
+
+def test_export_today_stays_on_the_port_counter_without_a_ct():
+    """GH#6542: a site with no CT (the field missing, or reading 0 while pac is live) keeps etodayTo.
+
+    There the live grid_power is pac too, so the counter is no worse than the live reading.
+    """
+    failed = False
+    london = pytz.timezone("Europe/London")
+    start = london.localize(datetime(2026, 12, 4, 18, 0))
+    times = [start, start + timedelta(minutes=5)]
+    for label, ct in (("missing", None), ("zero", 0)):
+        s = MockSunsynk()
+        s.device_list = ["INV1"]
+        grid = []
+        for counter in ("1.4", "1.7"):
+            payload = {"pac": -3389, "etodayFrom": "22.8", "etodayTo": counter}
+            if ct is not None:
+                payload["limiterTotalPower"] = ct
+            grid.append(payload)
+        saved = _poll_live(s, grid, times)
+        with patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=times[-1]):
+            energy = s.group_energy("INV1")
+        if energy.get("export_today") != 1.7:
+            print(f"ERROR: CT {label}: export_today {energy.get('export_today')}, expected etodayTo 1.7")
+            failed = True
+        if s.grid_energy or "grid_energy" in saved:
+            print(f"ERROR: CT {label}: no CT integration should start, got {s.grid_energy} / {saved.get('grid_energy')}")
+            failed = True
+    assert not failed, "test_export_today_stays_on_the_port_counter_without_a_ct"
+
+
+def test_export_today_ct_total_across_midnight_and_restart():
+    """GH#6542: the CT total restarts at local midnight, reads 0 on a stale day, and survives a restart.
+
+    A restart must not flip the published counter back to etodayTo for the rest of the day,
+    so the integrator's state is restored from storage like the parallel battery energy.
+    """
+    failed = False
+    london = pytz.timezone("Europe/London")
+    s = MockSunsynk()
+    s.device_list = ["INV1"]
+    late = london.localize(datetime(2026, 12, 4, 23, 58))
+    grid = [{"pac": -3389, "etodayFrom": "22.8", "etodayTo": "9.9", "limiterTotalPower": -1800} for _ in range(2)]
+    saved = _poll_live(s, grid, [late, late + timedelta(minutes=5)])
+    state = s.grid_energy["INV1"]
+    # Only the 3 minutes after local midnight count towards the new day: 1.8 kW x 3 min = 0.09 kWh.
+    if state.get("date") != "2026-12-05" or round(state.get("export"), 3) != 0.09:
+        print(f"ERROR: expected a fresh day with 0.09 kWh, got {state}")
+        failed = True
+
+    # A day with no polls publishes 0 rather than yesterday's total, not etodayTo.
+    with patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=london.localize(datetime(2026, 12, 6, 0, 1))):
+        stale = s.group_energy("INV1").get("export_today")
+    if stale != 0.0:
+        print(f"ERROR: a stale day must publish 0, got {stale}")
+        failed = True
+
+    async def fake_load(name):
+        """Serve back what was saved."""
+        return saved.get(name, {})
+
+    async def fake_age(name):
+        """Report every cache as one minute old."""
+        return 1.0 if name in saved else None
+
+    restored = MockSunsynk()
+    restored.device_energy["INV1"] = {"export_today": 9.9}
+    with patch.object(restored, "load_cache", side_effect=fake_load), patch.object(restored, "age_cache", side_effect=fake_age):
+        run_async_local(restored.restore_state())
+    with patch.object(type(restored), "now_utc_exact", new_callable=PropertyMock, return_value=late + timedelta(minutes=6)):
+        after = restored.group_energy("INV1").get("export_today")
+    if after != 0.09:
+        print(f"ERROR: after a restart export_today should be the restored CT total 0.09, got {after}")
+        failed = True
+    assert not failed, "test_export_today_ct_total_across_midnight_and_restart"
+
+
+def test_export_today_ct_field_gone_after_start_warns_once():
+    """GH#6542: a started CT total whose field stops arriving holds, warns once per outage, and resumes.
+
+    Falling back to etodayTo would bring back the over-read, so the total holds; the stall must
+    not be silent, though, since from midnight it reads 0 until the CT reports again.
+    """
+    failed = False
+    london = pytz.timezone("Europe/London")
+    s = MockSunsynk()
+    s.device_list = ["INV1"]
+    start = london.localize(datetime(2026, 12, 4, 18, 0))
+    with_ct = {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.4", "limiterTotalPower": -1800}
+    without_ct = {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.7"}
+    # Two CT polls start the total (0.15 kWh), then the field vanishes for five polls.
+    grid = [dict(with_ct), dict(with_ct)] + [dict(without_ct) for _ in range(5)]
+    times = [start + timedelta(minutes=5 * poll) for poll in range(len(grid))]
+    _poll_live(s, grid, times)
+
+    def gone_warnings():
+        """Return the stalled-CT warnings logged so far."""
+        return [message for message in s.log_messages if "has not reported its grid CT" in message]
+
+    if len(gone_warnings()) != 1:
+        print(f"ERROR: expected exactly one stalled-CT warning after five missing polls, got {gone_warnings()}")
+        failed = True
+    with patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=times[-1]):
+        held = s.group_energy("INV1").get("export_today")
+    if held != 0.15:
+        print(f"ERROR: export_today should hold at the CT total 0.15, not fall back to etodayTo, got {held}")
+        failed = True
+    # The CT returns: the count resets, so a second outage warns again.
+    later = times[-1] + timedelta(minutes=5)
+    grid = [dict(with_ct)] + [dict(without_ct) for _ in range(3)]
+    _poll_live(s, grid, [later + timedelta(minutes=5 * poll) for poll in range(len(grid))])
+    if len(gone_warnings()) != 2:
+        print(f"ERROR: a second outage after the CT returned should warn again, got {gone_warnings()}")
+        failed = True
+    assert not failed, "test_export_today_ct_field_gone_after_start_warns_once"
 
 
 def test_fetch_device_data_absent_fields_are_not_invented():
@@ -688,6 +1067,41 @@ def test_nominal_pack_voltage_variants():
         print("ERROR: sunsynk_battery_nominal_voltage override was ignored")
         failed = True
     assert not failed, "test_nominal_pack_voltage_variants"
+
+
+def test_nominal_pack_voltage_warns_once_per_unmatched_charge_volt():
+    """A chargeVolt that fits no LiFePO4 stack is warned about once per value, not on every call.
+
+    battery_capacity() and battery_rate_max() both reach nominal_pack_voltage() every cycle, and the
+    discovery reporter reads battery_capacity() too, so an unchanging chargeVolt would otherwise log
+    the same Warn several times a cycle.
+    """
+    failed = False
+    s = MockSunsynk()
+
+    def stack_warnings():
+        return [message for message in s.log_messages if "cannot infer a LiFePO4 stack size" in message]
+
+    # 40V fits no stack: 8 cells charge to 27.2-30V and 15 cells to 51-56.25V
+    for _ in range(3):
+        if s.nominal_pack_voltage(40.0) != 0.0:
+            print("ERROR: a chargeVolt that fits no stack must still give no voltage")
+            failed = True
+    if len(stack_warnings()) != 1:
+        print(f"ERROR: expected one warning for a repeated chargeVolt, got {stack_warnings()}")
+        failed = True
+    # A different value that fits no stack is new information and is warned about
+    s.nominal_pack_voltage(70.0)
+    if len(stack_warnings()) != 2 or "70.0" not in stack_warnings()[-1]:
+        print(f"ERROR: a new chargeVolt that fits no stack must be warned about, got {stack_warnings()}")
+        failed = True
+    # Neither a placeable value nor one already warned about logs again
+    s.nominal_pack_voltage(56.8)
+    s.nominal_pack_voltage(40.0)
+    if len(stack_warnings()) != 2:
+        print(f"ERROR: no further warnings expected, got {stack_warnings()}")
+        failed = True
+    assert not failed, "test_nominal_pack_voltage_warns_once_per_unmatched_charge_volt"
 
 
 def test_battery_capacity_amp_hours_to_kwh():
@@ -1068,6 +1482,141 @@ def test_cli_reports_telemetry_failure_naming_the_serials():
     assert not failed, "test_cli_reports_telemetry_failure_naming_the_serials"
 
 
+def test_battery_rate_max_is_capped_by_the_inverters_own_current_limit():
+    """A single inverter's charge rate is the lower of the BMS limit and its own batteryMaxCurrentCharge.
+
+    The BMS reports what the bank will accept (chargeCurrentLimit 200 A on a live system), but the
+    inverter's own battery current setting (65 A there) is what it actually charges at - ~62 A was
+    measured. Planning on the BMS figure alone promised 10.24 kW where the inverter delivers ~3.3 kW.
+    """
+    failed = False
+    s = MockSunsynk()
+    cases = {
+        # BMS 200 A, inverter 65 A: the inverter binds. 65 A x 51.2 V.
+        "INV1": ({"chargeCurrentLimit": 200.0, "chargeVolt": 58.0}, {"batteryMaxCurrentCharge": "65"}, 65.0 * 51.2),
+        # The inverter set above the BMS limit: the BMS binds.
+        "INV2": ({"chargeCurrentLimit": 200.0, "chargeVolt": 58.0}, {"batteryMaxCurrentCharge": "250"}, 200.0 * 51.2),
+        # No inverter setting read: unchanged, the BMS limit.
+        "INV3": ({"chargeCurrentLimit": 200.0, "chargeVolt": 58.0}, {}, 200.0 * 51.2),
+        # No BMS limit but the inverter's own is known: that is still a real limit.
+        "INV4": ({"chargeCurrentLimit": 0.0, "maxChargeCurrentLimit": 0.0, "chargeVolt": 58.0}, {"batteryMaxCurrentCharge": "65"}, 65.0 * 51.2),
+    }
+    for sn, (values, settings, expected) in cases.items():
+        s.device_values[sn] = values
+        s.device_settings[sn] = settings
+        rate = s.battery_rate_max(sn)
+        if abs(rate - expected) > 1:
+            print(f"ERROR: {sn} battery_rate_max {rate}W, expected {expected}W")
+            failed = True
+    assert not failed, "test_battery_rate_max_is_capped_by_the_inverters_own_current_limit"
+
+
+def test_battery_rate_max_uses_the_highest_bms_limit_seen():
+    """The BMS charge limit tapers as the battery fills, so the rate is built from the highest seen, saved.
+
+    Live on one bank over a day: 200 A at mid SoC, 175 A at 83%, 108 A at 93% and 0 when full,
+    while the bank still charged at 120 A. maxChargeCurrentLimit reads 0 and the settings read's
+    chargeCurrent mirrors the live value, so nothing reports the fixed maximum.
+    """
+    failed = False
+    s = MockSunsynk()
+    day = datetime(2026, 10, 18, 10, 0, tzinfo=pytz.utc)
+    s.device_values["INV1"] = {"chargeCurrentLimit": 200.0, "chargeVolt": 58.0}
+    if not s._note_bms_charge_limit("INV1", day):
+        print("ERROR: the first limit seen should be recorded as a change")
+        failed = True
+    # Tapering near full: the saved maximum still drives the rate.
+    for live in (108.0, 0.0):
+        s.device_values["INV1"]["chargeCurrentLimit"] = live
+        if s._note_bms_charge_limit("INV1", day + timedelta(hours=3)):
+            print(f"ERROR: a lower live limit ({live} A) must not change the saved maximum")
+            failed = True
+        if abs(s.battery_rate_max("INV1") - 200.0 * 51.2) > 1:
+            print(f"ERROR: with {live} A live the rate should use the saved 200 A, got {s.battery_rate_max('INV1')}")
+            failed = True
+    # A higher reading raises it.
+    s.device_values["INV1"]["chargeCurrentLimit"] = 216.0
+    s._note_bms_charge_limit("INV1", day + timedelta(hours=4))
+    if s.bms_charge_limit_max["INV1"]["amps"] != 216.0:
+        print(f"ERROR: a higher limit should raise the saved maximum, got {s.bms_charge_limit_max['INV1']}")
+        failed = True
+    # Not seen again for over a week (a smaller battery fitted, say): it resets to the live value.
+    s.device_values["INV1"]["chargeCurrentLimit"] = 150.0
+    s._note_bms_charge_limit("INV1", day + timedelta(days=8))
+    if s.bms_charge_limit_max["INV1"]["amps"] != 150.0:
+        print(f"ERROR: a stale maximum should reset to the live 150 A, got {s.bms_charge_limit_max['INV1']}")
+        failed = True
+    # The inverter's own cap still binds below it.
+    s.device_settings["INV1"] = {"batteryMaxCurrentCharge": "65"}
+    if abs(s.battery_rate_max("INV1") - 65.0 * 51.2) > 1:
+        print(f"ERROR: the inverter's 65 A cap should still bind, got {s.battery_rate_max('INV1')}")
+        failed = True
+    assert not failed, "test_battery_rate_max_uses_the_highest_bms_limit_seen"
+
+
+def test_bms_charge_limit_maximum_is_saved_and_restored():
+    """The saved maximum rides in the ratings cache, so a restart at full charge still has a rate."""
+    failed = False
+    s = MockSunsynk()
+    s.bms_charge_limit_max = {"INV1": {"amps": 200.0, "seen": "2026-10-18T10:00:00+00:00"}}
+    saved = {}
+
+    async def fake_save(name, data):
+        """Capture the cache write."""
+        saved[name] = data
+
+    async def fake_load(name):
+        """Serve the saved caches back."""
+        return saved.get(name, {})
+
+    async def fake_age(name):
+        """Every cache is fresh."""
+        return 1.0 if name in saved else None
+
+    with patch.object(s, "save_cache", side_effect=fake_save):
+        run_async_local(s.save_ratings())
+    restored = MockSunsynk()
+    with patch.object(restored, "load_cache", side_effect=fake_load), patch.object(restored, "age_cache", side_effect=fake_age):
+        run_async_local(restored.restore_state())
+    if restored.bms_charge_limit_max != s.bms_charge_limit_max:
+        print(f"ERROR: the BMS maximum was not restored, got {restored.bms_charge_limit_max}")
+        failed = True
+    restored.device_values["INV1"] = {"chargeCurrentLimit": 0.0, "chargeVolt": 58.0}
+    if abs(restored.battery_rate_max("INV1") - 200.0 * 51.2) > 1:
+        print(f"ERROR: a full battery after a restart should still rate at the saved 200 A, got {restored.battery_rate_max('INV1')}")
+        failed = True
+    assert not failed, "test_bms_charge_limit_maximum_is_saved_and_restored"
+
+
+def test_refresh_live_records_the_bms_maximum():
+    """Each live poll updates the saved BMS maximum, and saves the ratings only when it changed."""
+    failed = False
+    s = MockSunsynk()
+    s.device_list = ["INV1"]
+    readings = [200.0, 108.0]
+    saves = []
+
+    async def fake_fetch(sn):
+        """Report the next BMS charge limit in the sequence."""
+        s.device_values[sn] = {"chargeCurrentLimit": readings.pop(0), "chargeVolt": 58.0}
+        return s.device_values[sn]
+
+    async def fake_save_ratings():
+        """Count the ratings saves."""
+        saves.append(dict(s.bms_charge_limit_max))
+
+    with patch.object(s, "fetch_device_data", side_effect=fake_fetch), patch.object(s, "save_ratings", side_effect=fake_save_ratings):
+        run_async_local(s.refresh_live())
+        run_async_local(s.refresh_live())
+    if s.bms_charge_limit_max.get("INV1", {}).get("amps") != 200.0:
+        print(f"ERROR: the 200 A maximum should survive the tapered 108 A poll, got {s.bms_charge_limit_max}")
+        failed = True
+    if len(saves) != 1:
+        print(f"ERROR: the ratings should be saved once (when the maximum was first seen), got {len(saves)}")
+        failed = True
+    assert not failed, "test_refresh_live_records_the_bms_maximum"
+
+
 def test_battery_rate_max_prefers_a_populated_current_field():
     """A zero maxChargeCurrentLimit must not mask a populated chargeCurrentLimit.
 
@@ -1182,11 +1731,24 @@ def run_sunsynk_api_tests(my_predbat):
         ("device_list_unfiltered", test_get_device_list_unfiltered_returns_all),
         ("telemetry_mapping", test_fetch_device_data_maps_telemetry_and_energy),
         ("grid_power_sign", test_grid_power_sign_matches_the_live_export_sample),
+        ("grid_power_ct", test_grid_power_uses_ct_limiter_on_export),
+        ("grid_power_import_ct", test_grid_power_import_matches_ct_when_pac_agrees),
+        ("grid_power_fallback_missing", test_grid_power_falls_back_to_pac_when_ct_missing),
+        ("grid_power_fallback_zero", test_grid_power_falls_back_to_pac_when_ct_reads_zero),
+        ("export_today_ct", test_export_today_integrates_the_ct_not_the_port_counter),
+        ("export_today_no_ct", test_export_today_stays_on_the_port_counter_without_a_ct),
+        ("export_today_ct_day_and_restart", test_export_today_ct_total_across_midnight_and_restart),
+        ("export_today_ct_field_gone", test_export_today_ct_field_gone_after_start_warns_once),
         ("telemetry_absent", test_fetch_device_data_absent_fields_are_not_invented),
         ("nominal_pack_voltage", test_nominal_pack_voltage_variants),
+        ("nominal_pack_voltage_warns_once", test_nominal_pack_voltage_warns_once_per_unmatched_charge_volt),
         ("capacity_ah_to_kwh", test_battery_capacity_amp_hours_to_kwh),
         ("battery_rate_max", test_battery_rate_max_from_charge_current),
         ("rate_max_field_priority", test_battery_rate_max_prefers_a_populated_current_field),
+        ("rate_max_unit_cap", test_battery_rate_max_is_capped_by_the_inverters_own_current_limit),
+        ("rate_max_bms_maximum", test_battery_rate_max_uses_the_highest_bms_limit_seen),
+        ("bms_maximum_persisted", test_bms_charge_limit_maximum_is_saved_and_restored),
+        ("bms_maximum_from_live_poll", test_refresh_live_records_the_bms_maximum),
         ("pack_voltage_window", test_nominal_pack_voltage_across_the_lifepo4_charge_window),
         ("inverter_limit_vs_export", test_inverter_limit_is_the_rating_and_export_limit_is_the_cap),
         ("battery_reserve_min", test_battery_reserve_min_from_settings),

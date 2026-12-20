@@ -21,13 +21,17 @@ import asyncio
 import json
 import argparse
 import traceback
+from math import isfinite
 from datetime import datetime, timezone, timedelta
-from component_base import ComponentBase
+from bindings import INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from component_base import ComponentBase, writes
+from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
 
 SOLAX_TIMEOUT = 20
 SOLAX_RETRIES = 5
 SOLAX_MIN_RESERVE_PERCENT = 10  # SolaX Cloud clamps target_soc/reserve controls to this floor; see control_info()
+SOLAX_INVERTER_TYPES = ("sx4", "solax", "solaxcloud")  # inverter_type values of a hand-written SolaX slot: the Modbus template (templates/solax_sx4.yaml) or SolaX Cloud by hand
 SOLAX_TEST_MODE_DURATION = 60 * 60  # Default timeOfDuration (seconds) for the standalone CLI raw commands
 SOLAX_MIN_MODE_DURATION = 60  # Shortest timeOfDuration (seconds) that can be requested
 SOLAX_CONTROL_RETRY_BACKOFF = 5 * 60  # First wait (seconds) before retrying a control mode the inverter rejected
@@ -49,6 +53,9 @@ SOLAX_PLANT_INFO_MAX_AGE = 8 * 60  # Plant info is static, re-poll it once the d
 SOLAX_DEVICE_INFO_MAX_AGE = 30  # Device info changes rarely, re-poll it once the data is this many minutes old
 SOLAX_CACHE_EXPIRY_HOURS = 24  # Cached plant and device info is discarded by the storage layer after this long
 SOLAX_INFO_RETRY_MINUTES = 5  # Wait this long before retrying a plant or device info read that failed
+SOLAX_COUNTER_DIP_HOLD_HOURS = 24  # A lifetime counter reading below its last published value is held this long before the lower value is taken as a genuine reset
+SOLAX_COUNTER_SAVE_MINUTES = 15  # The last counter values are saved to storage this often, a dip starting or ending is saved at once
+SOLAX_COUNTER_EXPIRY_DAYS = 30  # Saved counter state is discarded by the storage layer after this long
 SOLAX_COMMAND_RETRY_DELAY = 2.0
 SOLAX_COMMAND_MAX_RETRIES = 8
 SOLAX_REGIONS = {
@@ -231,6 +238,18 @@ SOLAX_API_CODES = {
 }
 
 # Device model mapping for Residential (businessType=1)
+# The SolaxCloud INVERTER_DEF row's behaviour, stated in every discovery record so the record alone
+# rebuilds the row (coordinator.inverter_definition()).
+SOLAX_CAPABILITIES = {
+    "support_charge_freeze": True,
+    "support_discharge_freeze": True,
+    "support_feedin_first": True,
+    "can_span_midnight": True,
+    "charge_discharge_with_rate": False,
+    "charge_control_immediate": False,
+    "target_soc_used_for_discharge": True,
+}
+
 SOLAX_DEVICE_MODEL_RESIDENTIAL = {
     1: {  # Inverter
         1: "X1-LX", 2: "X-Hybrid", 3: "X1-Hybrid-G3", 4: "X1-Boost/Air/Mini", 5: "X3-Hybrid-G1/G2",  # cspell:disable-line
@@ -252,6 +271,28 @@ SOLAX_DEVICE_MODEL_RESIDENTIAL = {
         1: "X1/X3-EVC", 2: "X1/X3-EVC G1.1", 3: "X1/X3-HAC", 4: "J1-EVC", 5: "A1-HAC", 6: "C1/C3-HAC",  # cspell:disable-line
     },
 }
+
+# Verified residential string-inverter model codes, using the same API enum as above. These have
+# no battery port: X1-Boost/Air/Mini, X1-Boost-G4, X1-Mini-G4 and X1-SMART-G2 respectively.
+# https://www.solaxpower.com/our-products/x1-boost-g3.html
+# https://kb.solaxpower.com/solution/detail/ff80808188eb4b920188f6abcad1006b
+# Also X3-MIC/PRO-G2 (16), A1-Micro 1 in 1 (27), X1-Micro 2 in 1 (28), X1-Micro 4 in 1 (29) and
+# X1-MINI-G4 PLUS (44): their data sheets list only PV input and AC output, with no battery section.
+# https://www.solaxpower.com/uploads/file/solax-x3-mic-g2-datasheet-en.pdf
+# https://www.solaxpower.com/uploads/file/solax-x3-pro-g2-datasheet-en.pdf
+# https://www.solaxpower.com/uploads/file/solax-a1-micro-1-in-1-datasheet-en.pdf
+# https://www.solaxpower.com/uploads/file/x1-microinverter-2-in-1-datasheet-en.pdf
+# https://www.solaxpower.com/uploads/file/solax-x1-micro-4-in-1-datasheet-en.pdf
+# https://www.solaxpower.com/uploads/file/solax-x1-mini-g4-plus-series-datasheet-en.pdf
+SOLAX_PV_ONLY_MODELS_RESIDENTIAL = {4, 16, 18, 22, 26, 27, 28, 29, 44}
+
+# Residential inverter model codes whose name in SOLAX_DEVICE_MODEL_RESIDENTIAL states how the battery is coupled,
+# for the discovery record's hybrid value. AC-coupled battery inverters: X1-AC (9) and A1-AC-G2 (20). Hybrids: every
+# name carrying Hybrid or HYB - X-Hybrid (2), X1-Hybrid-G3 (3), X3-Hybrid-G1/G2 (5), A1-Hybrid (10), X3-Hybrid-G4 (14),
+# X1-Hybrid-G4 (15), A1-HYB-G2 (19), X3-HYB-G4 PRO (32), A1-HYB-G3 (47) and X1-Hybrid-LV (102). Any other code names
+# no coupling (X1-IES, X3-ULT, ...), so it says nothing.
+SOLAX_AC_COUPLED_MODELS_RESIDENTIAL = {9, 20}
+SOLAX_HYBRID_MODELS_RESIDENTIAL = {2, 3, 5, 10, 14, 15, 19, 32, 47, 102}
 
 # Device model mapping for Commercial & Industrial (businessType=4)
 SOLAX_DEVICE_MODEL_COMMERCIAL = {
@@ -342,6 +383,12 @@ class SolaxAPI(ComponentBase):
     Handles authentication and plant information retrieval
     """
 
+    # Discovery opt-in state, as class defaults so a test double that skips initialize() still has them
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the plants
+    no_plant_warned = False  # Warned that no plant has both an inverter and a battery
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
+
     def initialize(self, client_id, client_secret, region="eu", plant_id=None, automatic=False, enable_controls=True, plant_sn=None):
         """
         Initialise the SolaX API component
@@ -387,6 +434,23 @@ class SolaxAPI(ComponentBase):
         self.realtime_plant_failed = set()
         self.realtime_device_failed = set()
 
+        # Plants whose PV energy has been built from their inverters, these never drop back to the plant total
+        self.plant_pv_from_devices = set()
+
+        # Last value published for each lifetime counter and when it first read lower than that, so that a
+        # counter which dips and recovers is held rather than the recovery being read as energy (GH#5388)
+        self.counter_last = {}
+        self.counter_dip_since = {}
+
+        # The same state as restored from storage. The sensors do not survive a Home Assistant restart and the
+        # dip start time is nowhere else, so both are saved (see save_counter_state)
+        self.counter_stored = {}
+        self.counter_save_due = False
+        self.counter_saved = None
+
+        # Plants already warned for having no inverter with PV inputs or a yield counter
+        self.plant_no_pv_warned = set()
+
         # When the plant and device info was last read successfully, seeded from the storage cache on
         # startup so that a restart does not re-read data that is still current, plus when it was last
         # attempted so that a failing read is retried at a sensible rate rather than every cycle
@@ -408,79 +472,346 @@ class SolaxAPI(ComponentBase):
 
         self.log(f"SolaX API: Initialised with region={region}, base_url={self.base_url}")
 
-    async def automatic_config(self):
-        """
-        Automatically configure the base args based on the plants and devices found
-        """
-
-        # Find all plants with inverters and batteries
+    def _discovery_plants(self):
+        """The plants automatic_config() configures, in its order: those with an inverter and a battery device."""
         plants = []
-        for plant_id in self.plant_inverters:
-            inverter_sns = self.plant_inverters[plant_id]
-            if inverter_sns:
-                # Check if plant has at least one battery
-                has_battery = False
-                for device_sn in self.device_info:
-                    device = self.device_info[device_sn]
-                    if device.get("plantId") == plant_id and device.get("deviceType") == 2:  # Battery
-                        has_battery = True
-                        break
-                if has_battery:
-                    plants.append(plant_id)
-                    self.log(f"SolaX API: Found plant {plant_id} with {len(inverter_sns)} inverter(s) and battery")
+        for plant_id, inverter_sns in self.plant_inverters.items():
+            if inverter_sns and any(device.get("plantId") == plant_id and device.get("deviceType") == 2 for device in self.device_info.values()):
+                plants.append(plant_id)
+        return plants
 
-        num_inverters = len(plants)
-        if not num_inverters:
-            raise ValueError("SolaX API: No plants with inverters and batteries found, cannot configure")
+    def _discovery_hybrid(self, plant):
+        """The plant record's hybrid value from its inverters' residential model codes, or None when none states it.
 
-        self.log(f"SolaX API: Configuring {num_inverters} plant(s) for Predbat")
+        Each inverter states only what its own model code names (SOLAX_AC_COUPLED_MODELS_RESIDENTIAL False,
+        SOLAX_HYBRID_MODELS_RESIDENTIAL True, any other code nothing). SolaX gives one record per plant, so the
+        plant's verdicts combine as the coordinator combines records: any AC-coupled unit -> False, else any
+        hybrid -> True, else None. A device on the commercial table (businessType 4) says nothing, as its codes
+        mean other models. The model code is static device info, so the value does not move between polls.
+        """
+        verdicts = set()
+        for device_sn in self.plant_inverters.get(plant, []):
+            device = self.device_info.get(device_sn, {})
+            # Older cached records omit businessType; the normal discovery path is residential.
+            if as_int(device.get("businessType", BUSINESS_TYPE_RESIDENTIAL)) != BUSINESS_TYPE_RESIDENTIAL:
+                continue
+            code = as_int(device.get("deviceModel"), None)
+            if code in SOLAX_AC_COUPLED_MODELS_RESIDENTIAL:
+                verdicts.add(False)
+            elif code in SOLAX_HYBRID_MODELS_RESIDENTIAL:
+                verdicts.add(True)
+        if False in verdicts:
+            return False
+        if True in verdicts:
+            return True
+        return None
 
-        # Set basic inverter configuration
-        self.set_arg("inverter_type", ["SolaxCloud" for _ in range(num_inverters)])
-        self.set_arg("num_inverters", num_inverters)
+    def _discovery_entities(self, plant, first):
+        """Every setting automatic_config() binds for one plant, as discovery entity descriptors.
 
-        # Set up entity references for each plant
-        # Load/import/export from plant realtime data
-        self.set_arg("load_today", [f"sensor.{self.prefix}_solax_{plant}_total_load" for plant in plants])
-        self.set_arg("import_today", [f"sensor.{self.prefix}_solax_{plant}_total_imported" for plant in plants])
-        self.set_arg("export_today", [f"sensor.{self.prefix}_solax_{plant}_total_exported" for plant in plants])
-        self.set_arg("pv_today", [f"sensor.{self.prefix}_solax_{plant}_total_yield" for plant in plants])
-        self.set_arg("battery_power", [f"sensor.{self.prefix}_solax_{plant}_battery_charge_discharge_power" for plant in plants])
-        self.set_arg("battery_power_invert", [f"True" for plant in plants])
+        Entity ids use the raw plantId and the same f-strings automatic_config() uses, so the two cannot
+        drift; tests/test_solax.py checks they agree both ways. battery_power is published with the
+        opposite sign to Predbat's convention (battery_power_invert), hence invert. battery_min_soc has no
+        entity: automatic_config() sets the constant floor SolaX Cloud clamps to, so it is a value
+        stand-in. battery_temperature_history is site-wide and bound from the first plant only (D15).
+        """
+        stem = f"{self.prefix}_solax_{plant}"
+        load_stem = f"{stem}_{self.plant_inverters[plant][0]}"
 
-        # Power and SOC from device realtime data (using first inverter)
-        inverter_list = [self.plant_inverters[plant][0] for plant in plants]
-        self.set_arg("grid_power", [f"sensor.{self.prefix}_solax_{plant}_{inv}_grid_power" for plant, inv in zip(plants, inverter_list)])
-        self.set_arg("pv_power", [f"sensor.{self.prefix}_solax_{plant}_{inv}_pv_power" for plant, inv in zip(plants, inverter_list)])
-        self.set_arg("load_power", [f"sensor.{self.prefix}_solax_{plant}_{inv}_load_power" for plant, inv in zip(plants, inverter_list)])
-        self.set_arg("battery_scaling", [f"sensor.{self.prefix}_solax_{plant}_{inv}_battery_soh" for plant, inv in zip(plants, inverter_list)])
+        def sensor(leaf, unit=None, prefix=stem, **fields):
+            """A read-only binding to one of the plant's published sensors."""
+            descriptor = {"entity_id": f"sensor.{prefix}_{leaf}", "access": "r", **fields}
+            if unit:
+                descriptor["unit"] = unit
+            return descriptor
 
-        # Sensors
-        self.set_arg("battery_temperature", [f"sensor.{self.prefix}_solax_{plant}_battery_temperature" for plant in plants])
-        self.set_arg("soc_max", [f"sensor.{self.prefix}_solax_{plant}_battery_capacity" for plant in plants])
-        self.set_arg("soc_kw", [f"sensor.{self.prefix}_solax_{plant}_battery_soc" for plant in plants])
-        self.set_arg("battery_rate_max", [f"sensor.{self.prefix}_solax_{plant}_battery_max_power" for plant in plants])
-        self.set_arg("inverter_limit", [f"sensor.{self.prefix}_solax_{plant}_inverter_max_power" for plant in plants])
+        def control(domain, leaf, **fields):
+            """A binding to one of the control entities Predbat writes."""
+            return {"entity_id": f"{domain}.{stem}_{leaf}", "access": "rw", "domain": domain, **fields}
 
-        # Control entities using the controls system
-        self.set_arg("reserve", [f"number.{self.prefix}_solax_{plant}_setting_reserve" for plant in plants])
-        self.set_arg("battery_min_soc", [SOLAX_MIN_RESERVE_PERCENT for plant in plants])
-        self.set_arg("charge_start_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_charge_start_time" for plant in plants])
-        self.set_arg("charge_end_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_charge_end_time" for plant in plants])
-        self.set_arg("charge_limit", [f"number.{self.prefix}_solax_{plant}_battery_schedule_charge_target_soc" for plant in plants])
-        self.set_arg("scheduled_charge_enable", [f"switch.{self.prefix}_solax_{plant}_battery_schedule_charge_enable" for plant in plants])
-        self.set_arg("charge_rate", [f"number.{self.prefix}_solax_{plant}_battery_schedule_charge_rate" for plant in plants])
-        self.set_arg("scheduled_discharge_enable", [f"switch.{self.prefix}_solax_{plant}_battery_schedule_export_enable" for plant in plants])
-        self.set_arg("discharge_target_soc", [f"number.{self.prefix}_solax_{plant}_battery_schedule_export_target_soc" for plant in plants])
-        self.set_arg("discharge_start_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_export_start_time" for plant in plants])
-        self.set_arg("discharge_end_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_export_end_time" for plant in plants])
-        self.set_arg("discharge_rate", [f"number.{self.prefix}_solax_{plant}_battery_schedule_export_rate" for plant in plants])
+        entities = {
+            "load_today": sensor("total_load", "kWh"),
+            "import_today": sensor("total_imported", "kWh"),
+            "export_today": sensor("total_exported", "kWh"),
+            "pv_today": sensor("pv_yield", "kWh"),
+            "battery_power": sensor("battery_charge_discharge_power", "W", invert=True),
+            "grid_power": sensor("grid_power", "W"),
+            "pv_power": sensor("pv_power", "W"),
+            "load_power": sensor("load_power", "W", prefix=load_stem),
+            "battery_scaling": sensor("battery_soh", prefix=load_stem),
+            "battery_temperature": sensor("battery_temperature", "°C"),
+            "soc_max": sensor("battery_capacity", "kWh"),
+            "soc_kw": sensor("battery_soc", "kWh"),
+            "battery_rate_max": sensor("battery_max_power", "W"),
+            "inverter_limit": sensor("inverter_max_power", "W"),
+            "reserve": control("number", "setting_reserve", unit="%"),
+            "battery_min_soc": {"value": SOLAX_MIN_RESERVE_PERCENT, "access": "r"},
+            "charge_start_time": control("select", "battery_schedule_charge_start_time", format="HH:MM:SS"),
+            "charge_end_time": control("select", "battery_schedule_charge_end_time", format="HH:MM:SS"),
+            "charge_limit": control("number", "battery_schedule_charge_target_soc", unit="%"),
+            "scheduled_charge_enable": control("switch", "battery_schedule_charge_enable"),
+            "charge_rate": control("number", "battery_schedule_charge_rate", unit="W"),
+            "scheduled_discharge_enable": control("switch", "battery_schedule_export_enable"),
+            "discharge_target_soc": control("number", "battery_schedule_export_target_soc", unit="%"),
+            "discharge_start_time": control("select", "battery_schedule_export_start_time", format="HH:MM:SS"),
+            "discharge_end_time": control("select", "battery_schedule_export_end_time", format="HH:MM:SS"),
+            "discharge_rate": control("number", "battery_schedule_export_rate", unit="W"),
+        }
+        if first:
+            entities["battery_temperature_history"] = sensor("battery_temperature", "°C")
+        return entities
 
-        # Historical data (use first battery)
-        if plants:
-            self.set_arg("battery_temperature_history", f"sensor.{self.prefix}_solax_{plants[0]}_battery_temperature")
+    def _discovery_ratings(self, plant):
+        """The figures the plant's devices report, under Predbat's setting names (spec D14).
 
-        self.log(f"SolaX API: Automatic configuration complete for {num_inverters} plant(s)")
+        inverter_limit sums the inverters' rated power. battery_rate_max is the battery devices' own
+        rated power only - get_max_power_battery() falls back to the inverters' rating when a battery
+        reports none, which is an estimate, not a rating. soc_max is the plant's reported capacity, never
+        the fallback derived from the state of charge.
+        """
+        ratings = {}
+        inverter_w = sum(float(self.device_info.get(sn, {}).get("ratedPower") or 0) for sn in self.plant_inverters.get(plant, [])) * 1000
+        if inverter_w > 0:
+            ratings["inverter_limit"] = inverter_w
+        capacity = sum(float(info.get("batteryCapacity") or 0) for info in self.plant_info or [] if info.get("plantId") == plant)
+        if capacity > 0:
+            ratings["soc_max"] = capacity
+        battery_w = sum(float(device.get("ratedPower") or 0) for device in self.device_info.values() if device.get("plantId") == plant and device.get("deviceType") == 2) * 1000
+        if battery_w > 0:
+            ratings["battery_rate_max"] = battery_w
+        return ratings
+
+    def build_discovery(self):
+        """
+        Describe the SolaX plants for the discovery catalogue.
+
+        One record per plant automatic_config() configures - a plant with an inverter and a battery - in
+        the same order, keyed by the plant's first inverter serial, with every inverter's serial in serials
+        when there is more than one. SolaX ties batteries to the plant, not to an inverter, so the record
+        stays "direct". The plantId is a cloud identifier and goes in account_ids, published readable like
+        every identifier, as are the entity ids that embed it.
+
+        Never reported: the plant name, the dongle (registerNo) serial and the API credentials.
+
+        hybrid comes from the plant's inverter model codes (_discovery_hybrid()): False for an AC-coupled model,
+        True for a Hybrid model, left out otherwise. The discovery coordinator sets inverter_hybrid from it.
+
+        Returns None when no plant has both an inverter and a battery.
+        """
+        plants = self._discovery_plants()
+        if not plants:
+            return None
+        models = SOLAX_DEVICE_MODEL_RESIDENTIAL.get(1, {})
+        inverters = []
+        for index, plant in enumerate(plants):
+            serials = list(self.plant_inverters[plant])
+            device = self.device_info.get(serials[0], {})
+            info = {"vendor": "SolaX"}
+            if models.get(device.get("deviceModel")):
+                info["model"] = models[device["deviceModel"]]
+            if device.get("armVersion") or device.get("dspVersion"):
+                info["firmware"] = "ARM {} DSP {}".format(device.get("armVersion", "?"), device.get("dspVersion", "?"))
+            inverters.append(
+                inverter_record(
+                    "solax:{}".format(serials[0]),
+                    connection="cloud",
+                    inverter_type="SolaxCloud",
+                    composition="direct",
+                    serials=serials if len(serials) > 1 else None,
+                    hybrid=self._discovery_hybrid(plant),
+                    functions=["solar", "battery"],
+                    capabilities=dict(SOLAX_CAPABILITIES),
+                    hardware_ids={"serial": serials[0]},
+                    account_ids={"plant_id": str(plant)},
+                    info=info,
+                    ratings=self._discovery_ratings(plant),
+                    entities=self._discovery_entities(plant, index == 0),
+                )
+            )
+        return {"automatic": self.automatic, "inverters": inverters}
+
+    async def automatic_config(self):
+        """Hand the SolaX plants to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        SolaX writes no inverter binding itself: it opts in with the coordinator's defaults - no setting skipped or kept,
+        and no PV-only record, as a plant without a battery gets no record - and the coordinator binds what each plant's
+        record names. Inverter slots configured by hand in apps.yaml keep their place.
+
+        Returns True once opted in, so run() asks only once; a plant that appears later is configured from that later
+        report. Returns False, logging one Warn, when no plant has both an inverter and a battery (run() then reports the
+        component as failing, as it did when this raised) or when there is no coordinator (a bare base). Never raises.
+        """
+        if not self.automatic:
+            return False
+        if not self._discovery_plants():
+            if not self.no_plant_warned:
+                self.no_plant_warned = True
+                self.log("Warn: SolaX API: No plants with inverters and batteries found, cannot configure")
+            return False
+        # SolaX's entities are named by the plant id (predbat_solax_<plant>_...): a hand-written slot naming it is that plant
+        if self.allow_automatic_config(match_account_ids=True):
+            self.log("SolaX API: discovery configures the plants from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: SolaX API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _legacy_bindings(self):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg, one entry per plant in _discovery_plants() order.
+
+        Pure: it writes nothing. {} when no plant has both an inverter and a battery (the previous automatic_config()
+        raised then). battery_power_invert keeps the string "True" the previous configuration wrote.
+        """
+        plants = self._discovery_plants()
+        if not plants:
+            return {}
+        stems = ["{}_solax_{}".format(self.prefix, plant) for plant in plants]
+        bindings = {"inverter_type": ["SolaxCloud" for _ in plants], "num_inverters": len(plants)}
+        entities = {
+            "load_today": "sensor.{}_total_load",
+            "import_today": "sensor.{}_total_imported",
+            "export_today": "sensor.{}_total_exported",
+            "pv_today": "sensor.{}_pv_yield",
+            "battery_power": "sensor.{}_battery_charge_discharge_power",
+            # PV and grid power are plant sensors summed over every inverter
+            "grid_power": "sensor.{}_grid_power",
+            "pv_power": "sensor.{}_pv_power",
+            "battery_temperature": "sensor.{}_battery_temperature",
+            "soc_max": "sensor.{}_battery_capacity",
+            "soc_kw": "sensor.{}_battery_soc",
+            "battery_rate_max": "sensor.{}_battery_max_power",
+            "inverter_limit": "sensor.{}_inverter_max_power",
+            "reserve": "number.{}_setting_reserve",
+            "charge_start_time": "select.{}_battery_schedule_charge_start_time",
+            "charge_end_time": "select.{}_battery_schedule_charge_end_time",
+            "charge_limit": "number.{}_battery_schedule_charge_target_soc",
+            "scheduled_charge_enable": "switch.{}_battery_schedule_charge_enable",
+            "charge_rate": "number.{}_battery_schedule_charge_rate",
+            "scheduled_discharge_enable": "switch.{}_battery_schedule_export_enable",
+            "discharge_target_soc": "number.{}_battery_schedule_export_target_soc",
+            "discharge_start_time": "select.{}_battery_schedule_export_start_time",
+            "discharge_end_time": "select.{}_battery_schedule_export_end_time",
+            "discharge_rate": "number.{}_battery_schedule_export_rate",
+        }
+        for setting, pattern in entities.items():
+            bindings[setting] = [pattern.format(stem) for stem in stems]
+        bindings["battery_power_invert"] = ["True" for _ in plants]
+        # Load power and battery health are plant values too, published under the plant's first inverter
+        bindings["load_power"] = ["sensor.{}_{}_load_power".format(stem, self.plant_inverters[plant][0]) for stem, plant in zip(stems, plants)]
+        bindings["battery_scaling"] = ["sensor.{}_{}_battery_soh".format(stem, self.plant_inverters[plant][0]) for stem, plant in zip(stems, plants)]
+        bindings["battery_min_soc"] = [SOLAX_MIN_RESERVE_PERCENT for _ in plants]
+        # Historical data from the first plant's battery
+        bindings["battery_temperature_history"] = "sensor.{}_battery_temperature".format(stems[0])
+        return bindings
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave SolaX's plants; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th plant, found in discovery_slot_map() by its device_id (slots, the coordinator's per-record list, is accepted
+        for the interface and not needed). A plant with no slot that is not on standby is one Warn line. Per-plant
+        settings are compared at that slot, battery_power_invert as a bool (the previous "True" is now the record's
+        invert); num_inverters not at all, as hand-configured slots now keep their place. A summed setting is compared
+        by content: each entity the legacy list counts must be in the live list, once. battery_temperature_history is
+        compared only when SolaX holds the lowest discovered slot, as the coordinator takes a site setting from the
+        lowest slot whose record carries it. A slot configured by hand as a SolaX inverter is a Warn
+        (_check_manual_solax_slots()), including one written by hand as SolaxCloud. With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: SolaX API: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_solax_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as a SolaX inverter beside the SolaX Cloud plants discovery configures.
+
+        A hand-written slot whose entities name the plant's inverter serial, or its plant id as a whole word (a SolaxCloud
+        slot written as docs/apps-yaml-inverter.md describes), is taken over by discovery (bindings._matches()), so a slot still here
+        names neither: typically one left over from the SolaX Modbus template (templates/solax_sx4.yaml), whose entities
+        name neither. It may still be the same inverter, and if it is, it is counted twice and driven twice and needs
+        removing from apps.yaml; the previous automatic configuration overwrote it. Keep this warning when the rest of the
+        checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SOLAX_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: SolaX API: inverter slot {} is configured by hand as {} beside the SolaX Cloud plant(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, plant in enumerate(self._discovery_plants()):
+            device_id = "solax:{}".format(self.plant_inverters[plant][0])
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: SolaX API: discovery gave plant {} no slot, the previous automatic configuration would configure it".format(plant))
+
+        if slots:
+            self._check_manual_solax_slots(warnings, set(slot_of.values()), args)
+        # The coordinator takes a site setting from the lowest discovered slot whose record carries it, which is another
+        # source's when one holds a slot below SolaX's first plant
+        first_slot = slots.get(0)
+        site_elsewhere = first_slot is None or any(slot < first_slot for device_id, slot in slot_of.items() if not str(device_id).startswith("solax:"))
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters" or (setting in SITE_SETTINGS and site_elsewhere):
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: SolaX API: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: SolaX API: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+            elif not isinstance(value, list):
+                if live != value:
+                    self._warn_check(warnings, "Warn: SolaX API: discovery set {} to {}, the previous automatic configuration would set {}".format(setting, live, value))
+            else:
+                for index, slot in sorted(slots.items()):
+                    expected = slot_value(value, index)
+                    actual = slot_value(live, slot)
+                    if setting in INVERT_SETTINGS:
+                        expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                    if actual != expected:
+                        self._warn_check(warnings, "Warn: SolaX API: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("SolaX API: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     async def select_event(self, entity_id, value):
         """
@@ -607,6 +938,160 @@ class SolaxAPI(ComponentBase):
         await self.publish_controls()
         return True
 
+    def inverter_expected(self, device_sn):
+        """
+        True unless the device info says the inverter is offline, an offline inverter is not expected to answer
+        """
+        return self.device_info.get(device_sn, {}).get("onlineStatus", 1) != 0
+
+    def hold_counter_dip(self, entity_id, value):
+        """
+        Value to publish for a lifetime counter in kWh, held at the last published value while it reads lower
+
+        SolaX can return a lower value for a lifetime counter for a while and then the right one again, and
+        published as received the recovery is counted as energy for that day (GH#5388). The last published
+        value is seeded from the sensor itself so that a dip straight after a restart is held too. A lower
+        value that lasts SOLAX_COUNTER_DIP_HOLD_HOURS is taken as a genuine reset. Returns the last published
+        value when there is no reading, or None if there has never been one
+
+        The sensor is the first choice for the last published value as it is exact, the value restored from
+        storage can be a few minutes old and is for when the sensor is gone
+        """
+        try:
+            value = float(value)
+        except (ValueError, TypeError):
+            value = None
+        last = self.counter_last.get(entity_id)
+        if last is None:
+            try:
+                last = float(self.get_state_wrapper(entity_id, default=None))
+            except (ValueError, TypeError):
+                last = self.counter_stored.get(entity_id)
+        if value is None:
+            return last
+        if last is not None and value < last:
+            now = datetime.now(timezone.utc)
+            if entity_id not in self.counter_dip_since:
+                self.counter_dip_since[entity_id] = now
+                self.counter_save_due = True
+                self.log(f"Warn: SolaX API: {entity_id} read {value} which is lower than the last value {last}, keeping the last value")
+            if now - self.counter_dip_since[entity_id] < timedelta(hours=SOLAX_COUNTER_DIP_HOLD_HOURS):
+                self.counter_last[entity_id] = last
+                return last
+            self.log(f"Warn: SolaX API: {entity_id} has read lower than {last} for {SOLAX_COUNTER_DIP_HOLD_HOURS} hours, taking {value} as a reset")
+        if self.counter_dip_since.pop(entity_id, None) is not None:
+            self.counter_save_due = True
+        self.counter_last[entity_id] = value
+        return value
+
+    async def load_counter_state(self):
+        """
+        Restore the lifetime counter state from storage: the last values, and when any dip in progress started
+
+        Without the start time a restart would begin the hold period again, and a system restarted every day
+        would hold the old total for ever after a genuine reset
+        """
+        if not self.storage:
+            return
+        cached = await self.storage.load("solax", "counters")
+        if not isinstance(cached, dict):
+            return
+        for entity_id, value in (cached.get("last") or {}).items():
+            try:
+                self.counter_stored[entity_id] = float(value)
+            except (ValueError, TypeError):
+                pass
+        for entity_id, since in (cached.get("dip_since") or {}).items():
+            try:
+                self.counter_dip_since.setdefault(entity_id, datetime.fromisoformat(since))
+            except (ValueError, TypeError):
+                pass
+        self.log(f"SolaX API: Restored {len(self.counter_stored)} lifetime counter(s) from storage, {len(self.counter_dip_since)} held on a dip")
+
+    async def save_counter_state(self):
+        """
+        Save the lifetime counter state to storage, at once when a dip started or ended and otherwise every
+        SOLAX_COUNTER_SAVE_MINUTES
+
+        Returns:
+            True if the state was saved
+        """
+        if not self.storage or not self.counter_last:
+            return False
+        now = datetime.now(timezone.utc)
+        if not self.counter_save_due and self.counter_saved and now - self.counter_saved < timedelta(minutes=SOLAX_COUNTER_SAVE_MINUTES):
+            return False
+        data = {"last": dict(self.counter_last), "dip_since": {entity_id: since.isoformat() for entity_id, since in self.counter_dip_since.items()}}
+        if not await self.storage.save("solax", "counters", data, format="json", expiry=now + timedelta(days=SOLAX_COUNTER_EXPIRY_DAYS)):
+            return False
+        self.counter_save_due = False
+        self.counter_saved = now
+        return True
+
+    def get_inverter_last_yield(self, entity_plant_id, device_sn):
+        """
+        Last known lifetime yield of an inverter in kWh, or None if it has never given one
+
+        The inverter's own total yield sensor is the record of it, which survives a restart, so an inverter
+        which no longer answers stays in the plant sum rather than stepping it down. A read that comes back
+        lower, 0.0 included, does not replace a known figure
+        """
+        device_yield = None
+        if device_sn not in self.realtime_device_failed:
+            device_yield = self.realtime_device_data.get(device_sn, {}).get("totalYield")
+        return self.hold_counter_dip(f"sensor.{self.prefix}_solax_{entity_plant_id}_{device_sn}_total_yield", device_yield)
+
+    def plant_has_pv_source(self, plant_id):
+        """
+        True if any inverter in the plant has PV inputs or a yield counter, a counter reading 0.0 included. An
+        inverter that has not been read counts as having them
+        """
+        for device_sn in self.plant_inverters.get(plant_id, []):
+            realtime = self.realtime_device_data.get(device_sn)
+            if realtime is None or device_sn in self.realtime_device_failed or realtime.get("mpptMap") or realtime.get("pvMap") or realtime.get("totalYield") is not None:
+                return True
+        return False
+
+    def get_plant_pv_yield(self, plant_id, plant_yield):
+        """
+        Lifetime PV energy for a plant in kWh, summed from its inverters rather than taken from the plant total
+
+        The plant level totalYield includes the AC output of an AC-coupled battery inverter, so battery
+        discharge reads as generation (GH#5356). Each inverter contributes its last known yield, a lifetime
+        counter does not go backwards so a failed read cannot make the sum dip. An inverter with no yield of
+        its own counts as 0, and a plant where no inverter has PV inputs either gives 0 rather than the plant
+        total. Returns None when the value should be held, which is only when an inverter that should be
+        answering failed its read and has never given a yield
+
+        plant_id is the ID as SolaX gives it, which is what the inverters are stored under. The entity names
+        use a tidied form of it
+        """
+        entity_plant_id = plant_id.lower().replace(" ", "_")
+        pv_yield = 0.0
+        for device_sn in self.plant_inverters.get(plant_id, []):
+            device_yield = self.get_inverter_last_yield(entity_plant_id, device_sn)
+            if device_yield is None:
+                read_ok = device_sn in self.realtime_device_data and device_sn not in self.realtime_device_failed
+                if not read_ok and self.inverter_expected(device_sn):
+                    return None
+                device_yield = 0.0
+            pv_yield += device_yield
+        if pv_yield > 0:
+            self.plant_pv_from_devices.add(plant_id)
+            return pv_yield
+        if plant_id in self.plant_pv_from_devices:
+            return None
+        # A plant with no PV inputs at all has no PV figure. Its plant total is the inverter AC output, which is
+        # battery discharge, so 0 is published rather than that. Any PV on the site is on an inverter SolaX
+        # does not measure, and the load then excludes whatever that PV supplies (GH#5388)
+        if not self.plant_has_pv_source(plant_id):
+            if plant_id not in self.plant_no_pv_warned:
+                self.plant_no_pv_warned.add(plant_id)
+                self.log(f"Warn: SolaX API: Plant {plant_id} has no inverter with PV inputs or a yield counter, PV today is published as 0. If the site has PV on another inverter it is not measured, and load today will be low by whatever that PV supplies")
+            return 0.0
+        # The inverters have PV inputs but report no yield of their own, so the plant total is the only PV figure there is
+        return plant_yield
+
     def get_max_power_inverter(self, plant_id):
         rated_power = 0
         for device_id in self.plant_inverters.get(plant_id, []):
@@ -617,15 +1102,34 @@ class SolaxAPI(ComponentBase):
         return rated_power * 1000  # Convert to Watts
 
     def get_max_power_battery(self, plant_id):
+        """
+        Battery capability in Watts, using explicit battery ratings before inverter ratings.
+
+        The inverter fallback excludes known residential PV-only models. Unknown models retain the
+        existing fallback, as missing metadata is not evidence that an inverter has no battery port.
+        This remains a rated-power estimate, not a measurement of the battery's DC charge limit.
+        """
         rated_power = 0
         for device_id in self.plant_batteries.get(plant_id, []):
             try:
-                rated_power += float(self.device_info.get(device_id, {}).get("ratedPower", 0))  # in kW
+                power = float(self.device_info.get(device_id, {}).get("ratedPower", 0))  # in kW
+                if isfinite(power) and power > 0:
+                    rated_power += power
             except (TypeError, ValueError):
                 pass
         if rated_power == 0:
-            # Fallback to inverter power if no battery power found
-            rated_power = self.get_max_power_inverter(plant_id) / 1000  # Convert back to kW
+            for device_id in self.plant_inverters.get(plant_id, []):
+                device = self.device_info.get(device_id, {})
+                # Older cached records omit businessType; the normal discovery path is residential.
+                residential = as_int(device.get("businessType", BUSINESS_TYPE_RESIDENTIAL)) == BUSINESS_TYPE_RESIDENTIAL
+                if residential and as_int(device.get("deviceModel")) in SOLAX_PV_ONLY_MODELS_RESIDENTIAL:
+                    continue
+                try:
+                    power = float(device.get("ratedPower", 0))  # in kW
+                    if isfinite(power) and power > 0:
+                        rated_power += power
+                except (TypeError, ValueError):
+                    pass
         return rated_power * 1000  # Convert to Watts
 
     def get_max_soc_battery(self, plant_id):
@@ -644,7 +1148,7 @@ class SolaxAPI(ComponentBase):
     def get_charge_discharge_power_battery(self, plant_id):
         total_power = 0
         for device_id in self.plant_batteries.get(plant_id, []):
-            total_power += self.realtime_device_data.get(device_id, {}).get("chargeDischargePower", 0)
+            total_power += self.realtime_device_data.get(device_id, {}).get("chargeDischargePower") or 0
         return total_power  # in Watts
 
     def get_current_soc_battery_kwh(self, plant_id):
@@ -653,8 +1157,8 @@ class SolaxAPI(ComponentBase):
         battery_remainings = 0
         battery_size_max = 0
         for device_id in self.plant_batteries.get(plant_id, []):
-            current_soc += self.realtime_device_data.get(device_id, {}).get("batterySOC", 0)
-            battery_remainings += self.realtime_device_data.get(device_id, {}).get("batteryRemainings", 0)
+            current_soc += self.realtime_device_data.get(device_id, {}).get("batterySOC") or 0
+            battery_remainings += self.realtime_device_data.get(device_id, {}).get("batteryRemainings") or 0
             count_devices += 1
         if count_devices > 0:
             current_soc = current_soc / count_devices
@@ -664,7 +1168,9 @@ class SolaxAPI(ComponentBase):
     def get_battery_temperature(self, plant_id):
         temperature = 100.0
         for device_id in self.plant_batteries.get(plant_id, []):
-            temperature = min(self.realtime_device_data.get(device_id, {}).get("batteryTemperature", temperature), temperature)
+            battery_temperature = self.realtime_device_data.get(device_id, {}).get("batteryTemperature")
+            if battery_temperature is not None:
+                temperature = min(battery_temperature, temperature)
         if temperature == 100.0:
             temperature = None
         return temperature
@@ -681,6 +1187,7 @@ class SolaxAPI(ComponentBase):
             current_value = not current_value
         return current_value
 
+    @writes
     async def apply_controls(self, plant_id):
         """
         Apply control settings to the plant
@@ -904,7 +1411,8 @@ class SolaxAPI(ComponentBase):
             else:
                 default = min_value
         elif field == "rate":
-            max_value = self.get_max_power_inverter(plant_id)
+            # SOC target control takes AC power, so retain the inverter ceiling as well.
+            max_value = min(self.get_max_power_inverter(plant_id), self.get_max_power_battery(plant_id))
             min_value = 0
             default = max_value
             field_type = 'number'
@@ -1030,7 +1538,7 @@ class SolaxAPI(ComponentBase):
 
         try:
             timeout = aiohttp.ClientTimeout(total=SOLAX_TIMEOUT)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with self.http_session(timeout=timeout) as session:
                 async with session.post(url, json=payload) as response:
                     status = response.status
                     try:
@@ -1138,7 +1646,7 @@ class SolaxAPI(ComponentBase):
 
         # Make request
         timeout = aiohttp.ClientTimeout(total=SOLAX_TIMEOUT)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with self.http_session(timeout=timeout) as session:
             if post:
                 async with session.post(url, headers=headers, json=json_data) as response:
                     status = response.status
@@ -1474,6 +1982,7 @@ class SolaxAPI(ComponentBase):
                 deviceSn = device.get("deviceSn")
                 if deviceSn:
                     device['deviceType'] = device_type
+                    device['businessType'] = params["businessType"]
                     self.device_info[deviceSn] = device
                     # Store inverter SNs by plant
                     if plant_id not in self.plant_inverters:
@@ -1851,6 +2360,7 @@ class SolaxAPI(ComponentBase):
 
         return status
 
+    @writes
     async def send_command_and_wait(self, endpoint, payload, command_name, sn_list):
         """
         Send a control command and wait for execution result
@@ -1917,6 +2427,7 @@ class SolaxAPI(ComponentBase):
         self.log(f"Warn: SolaX API: Command issuance failed or device offline {sn} status {status} : {status_desc}")
         return False
 
+    @writes
     async def positive_or_negative_mode(self, sn, battery_power, time_of_duration, next_motion=SOLAX_NEXT_MOTION_SELF_CONSUME,
                                         business_type=None):
         """
@@ -1955,6 +2466,7 @@ class SolaxAPI(ComponentBase):
         # Send command and wait for result
         return await self.send_command_and_wait(endpoint, payload, "positive/negative", sn)
 
+    @writes
     async def self_consume_mode(self, sn_list, time_of_duration, next_motion=SOLAX_NEXT_MOTION_SELF_CONSUME,
                                 business_type=None):
         """
@@ -1992,6 +2504,7 @@ class SolaxAPI(ComponentBase):
         # Send command and wait for result
         return await self.send_command_and_wait(endpoint, payload, "self-consume", sn_list)
 
+    @writes
     async def self_consume_charge_only_mode(self, sn_list, time_of_duration, next_motion=SOLAX_NEXT_MOTION_SELF_CONSUME,
                                             business_type=None):
         """
@@ -2030,6 +2543,7 @@ class SolaxAPI(ComponentBase):
         # Send command and wait for result
         return await self.send_command_and_wait(endpoint, payload, "self-consume-charge-only", sn_list)
 
+    @writes
     async def exit_vpp_mode(self, sn_list, business_type=None):
         """
         Exit remote control mode
@@ -2059,6 +2573,7 @@ class SolaxAPI(ComponentBase):
         # Send command and wait for result
         return await self.send_command_and_wait(endpoint, payload, "exit-vpp-mode", sn_list)
 
+    @writes
     async def set_default_work_mode(self, sn_list, business_type=None, mode="selfuse", min_soc=SOLAX_MIN_RESERVE_PERCENT):
         """
         Set the inverter default work mode, the battery holds at min_soc and charges from PV only
@@ -2080,6 +2595,7 @@ class SolaxAPI(ComponentBase):
             self.log(f"Warn: SolaX API: Failed to set default work mode to {mode} min_soc {min_soc} for device {sn_list}")
         return success
 
+    @writes
     async def set_work_mode(self, mode, sn_list, min_soc, charge_upper_soc, charge_from_grid_enable,
                             charge_start_time, charge_end_time,
                             discharge_start_time, discharge_end_time,
@@ -2157,6 +2673,7 @@ class SolaxAPI(ComponentBase):
         # Send command and wait for result
         return await self.send_command_and_wait(endpoint, payload, mode, sn_list)
 
+    @writes
     async def soc_target_control_mode(self, sn_list, target_soc, charge_discharge_power,
                                       business_type=None):
         """
@@ -2269,7 +2786,8 @@ class SolaxAPI(ComponentBase):
                 mpptMap = realtime.get("mpptMap", {})  # cSpell:disable-line
                 totalActivePower = realtime.get("totalActivePower", 0)
                 totalReactivePower = realtime.get("totalReactivePower", 0)
-                totalYield = realtime.get("totalYield", 0)
+                # Held on a dip, this sensor is what the inverter's last known yield is seeded from after a restart
+                totalYield = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_total_yield", realtime.get("totalYield", 0))
                 deviceStatus = realtime.get("deviceStatus", 0)
                 deviceStatusText = SOLAX_INVERTER_STATUS.get(deviceStatus, "Unknown Status")
 
@@ -2289,8 +2807,8 @@ class SolaxAPI(ComponentBase):
                 # The entity SN is pinned to plant_inverters[plant_id][0] for stability; it is
                 # only set once (first inverter processed) so it never gets overwritten.
                 if plant_id not in plant_save:
-                    stable_sn = self.plant_inverters.get(plant_id, [device_sn])[0]
-                    plant_save[plant_id] = {"grid": 0, "pv": 0, "battery": 0, "inverter_sn": stable_sn, "friendly_name": friendly_name, "total_soh": 0, "count_soh": 0}
+                    stable_sn = self.plant_inverters.get(device.get("plantId"), [device_sn])[0]
+                    plant_save[plant_id] = {"grid": 0, "pv": 0, "battery": 0, "inverter_sn": stable_sn, "friendly_name": friendly_name, "total_soh": 0, "count_soh": 0, "raw_plant_id": device.get("plantId")}
                 plant_save[plant_id]["pv"] = (plant_save[plant_id]["pv"] or 0) + (pvPower or 0)
                 plant_save[plant_id]["grid"] = (plant_save[plant_id]["grid"] or 0) + (gridPower or 0)
 
@@ -2386,7 +2904,7 @@ class SolaxAPI(ComponentBase):
 
                 # Store per-plant battery value for load-power calculation (second pass)
                 if plant_id not in plant_save:
-                    plant_save[plant_id] = {"grid": 0, "pv": 0, "battery": 0, "inverter_sn": device_sn, "friendly_name": friendly_name, "total_soh": 0, "count_soh": 0}
+                    plant_save[plant_id] = {"grid": 0, "pv": 0, "battery": 0, "inverter_sn": device_sn, "friendly_name": friendly_name, "total_soh": 0, "count_soh": 0, "raw_plant_id": device.get("plantId")}
 
                 plant_save[plant_id]["battery"] += charge_discharge_power if charge_discharge_power is not None else 0
 
@@ -2491,6 +3009,34 @@ class SolaxAPI(ComponentBase):
             pv = saved["pv"] if saved["pv"] is not None else 0
             battery = saved["battery"] if saved["battery"] is not None else 0
             load_power = pv - battery - grid
+
+            # Plant PV and grid power, held when an inverter that should be answering was not read on this
+            # cycle as a sum with it missing would under-read. An offline inverter counts as 0W
+            if not any((inverter_sn in self.realtime_device_failed or inverter_sn not in self.realtime_device_data) and self.inverter_expected(inverter_sn) for inverter_sn in self.plant_inverters.get(saved.get("raw_plant_id"), [])):
+                plant_name = next((plant.get("plantName", plant_id) for plant in self.plant_info if plant.get("plantId", "unknown").lower().replace(" ", "_") == plant_id), plant_id)
+                self.dashboard_item(
+                    f"sensor.{self.prefix}_solax_{plant_id}_pv_power",
+                    state=pv,
+                    attributes={
+                        "friendly_name": f"SolaX {plant_name} PV Power",
+                        "unit_of_measurement": "W",
+                        "device_class": "power",
+                        "state_class": "measurement",
+                    },
+                    app="solax",
+                )
+                self.dashboard_item(
+                    f"sensor.{self.prefix}_solax_{plant_id}_grid_power",
+                    state=grid,
+                    attributes={
+                        "friendly_name": f"SolaX {plant_name} Grid Power",
+                        "unit_of_measurement": "W",
+                        "device_class": "power",
+                        "state_class": "measurement",
+                    },
+                    app="solax",
+                )
+
             self.dashboard_item(
                 f"sensor.{self.prefix}_solax_{plant_id}_{device_sn}_load_power",
                 state=load_power,
@@ -2635,10 +3181,16 @@ class SolaxAPI(ComponentBase):
             elif realtime_plant_id and realtime_plant_id in self.realtime_data:
                 realtime = self.realtime_data[realtime_plant_id]
 
+                # The lifetime totals are held on a dip, SolaX can return a lower value for a while and the
+                # recovery would otherwise be read as energy. The load below is built from the held values
+                totals = {}
+                for key, name in [("totalYield", "total_yield"), ("totalCharged", "total_charged"), ("totalDischarged", "total_discharged"), ("totalImported", "total_imported"), ("totalExported", "total_exported")]:
+                    totals[key] = self.hold_counter_dip(f"sensor.{self.prefix}_solax_{plant_id}_{name}", realtime.get(key, 0.0)) or 0.0
+
                 # Total Yield sensor
                 self.dashboard_item(
                     f"sensor.{self.prefix}_solax_{plant_id}_total_yield",
-                    state=realtime.get("totalYield", 0.0),
+                    state=totals["totalYield"],
                     attributes={
                         "friendly_name": f"SolaX {plant_name} Total Yield",
                         "unit_of_measurement": "kWh",
@@ -2651,7 +3203,7 @@ class SolaxAPI(ComponentBase):
                 # Total Charged sensor
                 self.dashboard_item(
                     f"sensor.{self.prefix}_solax_{plant_id}_total_charged",
-                    state=realtime.get("totalCharged", 0.0),
+                    state=totals["totalCharged"],
                     attributes={
                         "friendly_name": f"SolaX {plant_name} Total Charged",
                         "unit_of_measurement": "kWh",
@@ -2664,7 +3216,7 @@ class SolaxAPI(ComponentBase):
                 # Total Discharged sensor
                 self.dashboard_item(
                     f"sensor.{self.prefix}_solax_{plant_id}_total_discharged",
-                    state=realtime.get("totalDischarged", 0.0),
+                    state=totals["totalDischarged"],
                     attributes={
                         "friendly_name": f"SolaX {plant_name} Total Discharged",
                         "unit_of_measurement": "kWh",
@@ -2677,7 +3229,7 @@ class SolaxAPI(ComponentBase):
                 # Total Imported sensor
                 self.dashboard_item(
                     f"sensor.{self.prefix}_solax_{plant_id}_total_imported",
-                    state=realtime.get("totalImported", 0.0),
+                    state=totals["totalImported"],
                     attributes={
                         "friendly_name": f"SolaX {plant_name} Total Imported",
                         "unit_of_measurement": "kWh",
@@ -2690,7 +3242,7 @@ class SolaxAPI(ComponentBase):
                 # Total Exported sensor
                 self.dashboard_item(
                     f"sensor.{self.prefix}_solax_{plant_id}_total_exported",
-                    state=realtime.get("totalExported", 0.0),
+                    state=totals["totalExported"],
                     attributes={
                         "friendly_name": f"SolaX {plant_name} Total Exported",
                         "unit_of_measurement": "kWh",
@@ -2699,26 +3251,38 @@ class SolaxAPI(ComponentBase):
                     },
                     app="solax",
                 )
-                # Work out total load
-                # This is will total imported + total discharged - total exported - total charged + total yield
-                total_load = (
-                    realtime.get("totalImported", 0.0)
-                    + realtime.get("totalDischarged", 0.0)
-                    - realtime.get("totalExported", 0.0)
-                    - realtime.get("totalCharged", 0.0)
-                    + realtime.get("totalYield", 0.0)
-                )
-                self.dashboard_item(
-                    f"sensor.{self.prefix}_solax_{plant_id}_total_load",
-                    state=total_load,
-                    attributes={
-                        "friendly_name": f"SolaX {plant_name} Total Load",
-                        "unit_of_measurement": "kWh",
-                        "device_class": "energy",
-                        "state_class": "measurement",
-                    },
-                    app="solax",
-                )
+                # PV energy is built from the inverters, as the plant total yield above counts the output of an
+                # AC-coupled battery inverter as generation. The load is derived from it so both are held together
+                pv_yield = self.get_plant_pv_yield(realtime_plant_id, totals["totalYield"])
+                if pv_yield is None:
+                    self.log(f"Warn: SolaX API: No inverter yield read for plant {realtime_plant_id}, keeping the previous PV yield and load values")
+                else:
+                    self.dashboard_item(
+                        f"sensor.{self.prefix}_solax_{plant_id}_pv_yield",
+                        state=pv_yield,
+                        attributes={
+                            "friendly_name": f"SolaX {plant_name} PV Yield",
+                            "unit_of_measurement": "kWh",
+                            "device_class": "energy",
+                            "state_class": "measurement",
+                        },
+                        app="solax",
+                    )
+
+                    # Work out total load
+                    # This is total imported + total discharged - total exported - total charged + PV yield
+                    total_load = totals["totalImported"] + totals["totalDischarged"] - totals["totalExported"] - totals["totalCharged"] + pv_yield
+                    self.dashboard_item(
+                        f"sensor.{self.prefix}_solax_{plant_id}_total_load",
+                        state=total_load,
+                        attributes={
+                            "friendly_name": f"SolaX {plant_name} Total Load",
+                            "unit_of_measurement": "kWh",
+                            "device_class": "energy",
+                            "state_class": "measurement",
+                        },
+                        app="solax",
+                    )
 
                 # Total Earnings sensor
                 self.dashboard_item(
@@ -2746,6 +3310,7 @@ class SolaxAPI(ComponentBase):
         if first:
             # Reuse whatever hardware information is still current, a restart then avoids re-reading it all
             await self.load_static_info()
+            await self.load_counter_state()
 
         # Plant info is static, it is only re-read once the data itself has aged out
         plant_info_refreshed = False
@@ -2823,10 +3388,19 @@ class SolaxAPI(ComponentBase):
             await self.publish_device_info()
             await self.publish_device_realtime_data()
             await self.publish_controls()
+            await self.save_counter_state()
 
-        # Automatic configuration
-        if first and self.automatic:
-            await self.automatic_config()
+        # Filed every cycle, after this cycle's publish and before automatic_config(), so a plant Predbat
+        # cannot drive is still described. refresh_discovery() owns the compare/retry/guard loop and never raises.
+        self.refresh_discovery()
+
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery coordinator.
+        # No plant Predbat can drive is an error, as it was when automatic_config() raised: the report is filed, and
+        # the controls and the success timestamp are skipped so the component is retried.
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
+            if not self.automatic_config_done and not self._discovery_plants():
+                return False
 
         # Apply controls
         if not is_readonly and self.enable_controls:
@@ -2945,6 +3519,15 @@ async def test_solax_api(client_id, client_secret, region, plant_id, test_mode=N
         return
     else:
         print("✓ Initialisation successful")
+
+    # Show where each plant's PV energy comes from, the plant total against the inverters it is now built from
+    for pv_plant_id in solax.plant_list:
+        plant_realtime = solax.realtime_data.get(pv_plant_id, {})
+        print(f"\nPV yield for plant {pv_plant_id}: plant totalYield {plant_realtime.get('totalYield')} kWh, dailyYield {plant_realtime.get('dailyYield')} kWh")
+        for device_sn in solax.plant_inverters.get(pv_plant_id, []):
+            device_realtime = solax.realtime_device_data.get(device_sn, {})
+            print(f"  Inverter {device_sn}: totalYield {device_realtime.get('totalYield')} dailyYield {device_realtime.get('dailyYield')} totalACOutput {device_realtime.get('totalACOutput')} dailyACOutput {device_realtime.get('dailyACOutput')}")
+        print(f"  Published PV yield: {solax.get_plant_pv_yield(pv_plant_id, plant_realtime.get('totalYield', 0.0))} kWh")
 
     # If raw test commands are specified, issue them in order against the first plant
     if test_commands and solax.plant_list:
