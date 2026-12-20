@@ -545,6 +545,12 @@ In **Custom house images**, choose a variation to preview, then choose a line or
 
 You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
 
+### Currency
+
+The modern interface shows money in your configured [currency_symbols](apps-yaml.md#currency_symbols): costs and savings use the main unit (for example `£1.25`), and rates use the minor unit per kWh (for example `12.35p/kWh`).
+
+When Predbat knows your currency's ISO code, costs and savings follow your browser's language instead, with the symbol in the right place and the right separators, for example `1 234,56 kr` or `1.234,56 €`. Predbat uses Home Assistant's currency (**Settings > System > General**), or [currency_code](apps-yaml.md#currency_code) in `apps.yaml` when that is set. Predbat reads Home Assistant's currency once, so if you change it there, restart Predbat to pick up the change. The code is only used when its symbol is the main symbol in your `currency_symbols`, so a Home Assistant install still on its default EUR keeps showing `£` if that is what you configured. Money always shows two decimal places, because Predbat works in hundredths of your main unit. Rates keep your minor-unit symbol.
+
 ### Plan Timeline
 
 The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
