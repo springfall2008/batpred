@@ -2625,7 +2625,14 @@ class GatewayMQTT(ComponentBase):
 
         pv_only = []
         pv_only_counted = True
-        gateway_coordinates = len(aios) > 1
+        # A Gateway coordinates when two or more AIOs sit behind it. Every AIO the hub lists
+        # counts, whether or not it is reading it: one the hub has lost is still behind the
+        # Gateway, and on such a plant the remaining AIO refuses its own charge-enable write.
+        # Counting only the AIOs reporting battery data sent a two-AIO plant that lost one to
+        # direct AIO control, and with a list naming only the Gateway left nothing to bind.
+        # Behind a Gateway every non-coordinator unit is an AIO (any other inverter there is
+        # not a supported topology).
+        gateway_coordinates = len(candidate_aios) > 1
         if serial_set:
             # gateway_inverter_serial wins: every listed inverter the hub has discovered is
             # used, by its discovery record and not by what the hub reports for it right now.
@@ -2633,7 +2640,6 @@ class GatewayMQTT(ComponentBase):
             # not read until the next restart (#5471). One with no battery is a PV source only.
             aios = [inv for inv in candidate_aios if self._discovery.get(inv.serial.upper(), {}).get("battery")]
             pv_only = [inv for inv in candidate_aios if inv.serial.upper() in self._discovery and not self._discovery[inv.serial.upper()].get("battery")]
-            gateway_coordinates = gateway_coordinates or len(aios) > 1
         elif aios and not self._has_coordinator(all_inverters):
             # No serial list: a battery-less inverter the hub reads alongside the battery
             # inverter(s), with no Gateway or Plant EMS on the site, is a PV-only inverter
@@ -2934,7 +2940,8 @@ class GatewayMQTT(ComponentBase):
         # No car_charging_soc: a charger rarely knows the car's SoC, and when it does only during a session, so
         # sensor.{pfx}_soc is mostly an estimate from the session energy that starts from 0% every session. With the
         # energy and plugged-in sensors the car is tracked as a manual SoC car instead, which the user can set to its real level
-        self.set_arg("car_charging_energy", f"sensor.{pfx}_session_energy")
+        # set_arg_auto() so a user's own list that also held other loads is warned about rather than dropped silently (#6769)
+        self.set_arg_auto("car_charging_energy", f"sensor.{pfx}_session_energy")
         # Live charge power - display only, for the web power flow diagram
         self.set_arg("car_charging_power", f"sensor.{pfx}_power")
         # car_charging_rate is a UI config item (input_number), so update it via

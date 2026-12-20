@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
 import {
   FontAwesomeIcon,
@@ -18,8 +18,8 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
-import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
+import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
 
@@ -44,6 +44,9 @@ type TimelineAction =
   | 'demand'
   | 'unknown'
 
+// Actions whose popup shows the export summary
+const EXPORT_ACTIONS: TimelineAction[] = ['export', 'freeze-export', 'hold-export', 'hold-car-export']
+
 type TimelineEvent = {
   id: string
 
@@ -61,6 +64,11 @@ type TimelineEvent = {
   carCharging: number
 
   solarGeneration: number
+
+  // Grid export over the event and what it earns, in the major currency unit; null when the plan has no export_kwh
+  exportedKwh: number | null
+  exportIncome: number
+  batteryCycleCost: number
 
   target: number | null
   targetSocStart: number | null
@@ -330,18 +338,6 @@ function getActionIcon(action?: TimelineAction) {
   }
 }
 
-function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
-  if (soc <= boundaries.low) {
-    return 'var(--color-battery-low)'
-  }
-
-  if (soc <= boundaries.medium) {
-    return 'var(--color-battery-medium)'
-  }
-
-  return 'var(--color-battery-high)'
-}
-
 /*
  * Parse state_target safely.
  *
@@ -508,6 +504,22 @@ function buildTimelineEvents(
     // the selected action window.
     const solarGeneration = eventRows.reduce((total, row) => total + (row.pv_forecast ?? 0), 0)
 
+    // Each slot's export is paid at that slot's rate; rates are in the minor unit
+    const exportedKwh = eventRows.some((row) => row.export_kwh !== undefined)
+      ? eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+      : null
+
+    const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
+
+    // Wear only on battery energy that reached the grid, slot by slot: not discharge that fed the house, nor solar
+    // exported directly. A freeze or held export never sends the battery to the grid, so its drop all went to the house
+    const batteryExported = currentAction === 'freeze-export' || currentAction === 'hold-export'
+      ? 0
+      : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
+
+    // Predbat charges the cycle cost on both legs, so exported battery energy paid it once going in and once coming out
+    const batteryCycleCost = (2 * batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
+
     /*
      * Use the first reason as the event explanation.
      *
@@ -583,6 +595,12 @@ function buildTimelineEvents(
       carCharging,
 
       solarGeneration,
+
+      exportedKwh,
+
+      exportIncome,
+
+      batteryCycleCost,
 
       explanation,
 
@@ -750,7 +768,7 @@ function formatEventRange(start: Date, end: Date) {
  * landmarks in between.
  */
 // oxlint-disable-next-line react/only-export-components -- exported for the timeline spacing test
-export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
+export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap = 0): TimelineTick[] {
   const ticks: TimelineTick[] = []
   const minimumDateLabelGap = 6 * 60 * 60 * 1000
 
@@ -792,6 +810,11 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
   cursor.setHours(nextHour)
 
+  // The start label sits to the right of its tick, so a landmark too close to it would overlap it
+  while (cursor.getTime() - startMs < minimumLabelGap) {
+    cursor.setHours(cursor.getHours() + 3)
+  }
+
   while (cursor.getTime() < endMs) {
     const midnight = cursor.getHours() === 0
     const dateLabel = midnight
@@ -832,7 +855,7 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
    */
   const lastTick = ticks[ticks.length - 1]
 
-  if (!lastTick || endMs - lastTick.time > 60 * 60 * 1000) {
+  if (!lastTick || endMs - lastTick.time > Math.max(60 * 60 * 1000, minimumLabelGap)) {
     const dateLabel = end.getHours() === 0
       ? end.toLocaleDateString('en-GB', {
         weekday: 'short',
@@ -869,7 +892,8 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
 export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+  const currencySymbols = resolveCurrencySymbols(plan.currency_symbols)
+  const currencyMinor = currencySymbols.minor
 
   const [availableWidth, setAvailableWidth] = useState(0)
 
@@ -975,7 +999,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     ? RATE_EVENT_DETAILS[activeEvent.rateEventType]
     : null
 
-  const ticks = buildTimeTicks(timelineStart, timelineEnd)
+  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
+  const ticks = buildTimeTicks(timelineStart, timelineEnd, (64 / plotWidth) * timelineDuration)
 
   const socPoints = buildSocPoints(plan, timelineEnd)
 
@@ -989,7 +1014,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     return SOC_BOTTOM - (clamp(soc, 0, 100) / 100) * (SOC_BOTTOM - SOC_TOP)
   }
 
-  function updateSocHover(event: ReactPointerEvent<SVGSVGElement>) {
+  function updateSocHover(event: ReactMouseEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
     const x = clamp(((event.clientX - bounds.left) / bounds.width) * timelineWidth, PLOT_LEFT, timelineWidth - PLOT_RIGHT)
     const time = timelineStart + ((x - PLOT_LEFT) / plotWidth) * timelineDuration
@@ -1109,14 +1134,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               </div>
             )}
 
-            {activeEvent.target !== null && (
-              <div>
-                <span>Target</span>
-
-                <strong>{activeEvent.target}%</strong>
-              </div>
-            )}
-
             <div>
               <span>Import</span>
 
@@ -1145,6 +1162,36 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
                 <strong>{activeEvent.solarGeneration.toFixed(2)} kWh</strong>
               </div>
+            )}
+
+            {EXPORT_ACTIONS.includes(activeEvent.action) && activeEvent.exportedKwh !== null && (
+              <>
+                <div>
+                  <span>Exported</span>
+
+                  <strong>{activeEvent.exportedKwh.toFixed(2)} kWh</strong>
+                </div>
+
+                <div>
+                  <span>Income</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols, plan.currency_code)}</strong>
+                </div>
+
+                {activeEvent.batteryCycleCost > 0 && (
+                  <div>
+                    <span>Battery cycle cost</span>
+
+                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                  </div>
+                )}
+
+                <div>
+                  <span>Net of battery wear</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                </div>
+              </>
             )}
 
             {plan.carbon_enable && activeEvent.carbonIntensityMin !== null && (
@@ -1249,14 +1296,27 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                     `${formatEventRange(event.start, event.end)}`
                   }
                   aria-pressed={selectedEventId === event.id}
-                  onMouseEnter={() => {
-                    setHoveredEventId(event.id)
+                  /*
+                   * Only a mouse or pen hover, or keyboard focus, previews an action.
+                   * A tap also fires hover and focus before its click; acting
+                   * on them resized the detail panel, which moved the ribbon
+                   * under the finger, so the click missed the tapped action
+                   * and the panel fell back to the current one.
+                   */
+                  onPointerEnter={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(event.id)
+                    }
                   }}
-                  onMouseLeave={() => {
-                    setHoveredEventId(null)
+                  onPointerLeave={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(null)
+                    }
                   }}
-                  onFocus={() => {
-                    setHoveredEventId(event.id)
+                  onFocus={(focusEvent) => {
+                    if (focusEvent.currentTarget.matches(':focus-visible')) {
+                      setHoveredEventId(event.id)
+                    }
                   }}
                   onBlur={() => {
                     setHoveredEventId(null)
@@ -1291,7 +1351,15 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             role="img"
             aria-label="Predicted battery state of charge"
             onPointerMove={updateSocHover}
-            onPointerLeave={() => setSocHover(null)}
+            // A completed tap places the readout; a swipe that scrolls the timeline ends in pointercancel instead.
+            onClick={updateSocHover}
+            onPointerCancel={() => setSocHover(null)}
+            onPointerLeave={(pointerEvent) => {
+              // A touch "leaves" as soon as the finger lifts: keep the tapped value on screen.
+              if (pointerEvent.pointerType !== 'touch') {
+                setSocHover(null)
+              }
+            }}
           >
             <defs>
               {/*
@@ -1501,7 +1569,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected.
+        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
       </p>
     </section>
   )
