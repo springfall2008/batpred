@@ -159,8 +159,11 @@ test('cost helpers retain today history and format minor currency units', () => 
   assert.equal(latestCostValue(points, Date.parse('2026-09-18T11:00:00Z')), 0)
   assert.equal(formatMinorCurrency(125, '£'), '£1.25')
   assert.equal(formatMinorCurrency(-50, '£'), '-£0.50')
-  assert.equal(formatMinorCurrency(-0.3, '£', 'GBP'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'GBP' }).format(0))
-  assert.equal(formatMinorCurrency(123456, '€', 'EUR'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol' }).format(1234.56))
+  // The test machine's own locale, with the implementation's options, so this passes whatever locale it runs in
+  const eur = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const eurSymbol = eur.formatToParts(0).find((part) => part.type === 'currency').value
+  assert.equal(formatMinorCurrency(-0.3, eurSymbol, 'EUR'), eur.format(0))
+  assert.equal(formatMinorCurrency(123456, eurSymbol, 'EUR'), eur.format(1234.56))
   assert.equal(formatMinorCurrency(125, '€'), '€1.25')
   assert.equal(plannedSaving(240, 180), 60)
 })

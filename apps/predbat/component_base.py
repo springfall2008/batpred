@@ -520,7 +520,7 @@ class ComponentBase(ABC):
     @property
     def currency_code(self):
         """Get the ISO currency code the last plan cycle resolved, or None; never calls Home Assistant"""
-        return getattr(self.base, "currency_code", None)
+        return self.base.currency_code
 
     @property
     def arg_errors(self):

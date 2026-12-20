@@ -176,9 +176,14 @@ def test_currency_code(my_predbat):
             failed = True
 
         my_predbat.args["currency_code"] = "pounds"
+        ha_currency["value"] = "EUR"
+        if my_predbat.get_currency_code() != "EUR":
+            print("ERROR: expected an invalid currency_code to fall back to Home Assistant's EUR, got {}".format(my_predbat.get_currency_code()))
+            failed = True
+
         ha_currency["value"] = None
         if my_predbat.get_currency_code() is not None:
-            print("ERROR: expected an invalid currency_code to be ignored, got {}".format(my_predbat.get_currency_code()))
+            print("ERROR: expected an invalid currency_code with no Home Assistant currency to give none, got {}".format(my_predbat.get_currency_code()))
             failed = True
 
         my_predbat.args["currency_code"] = "GBP"

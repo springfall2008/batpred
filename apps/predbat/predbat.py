@@ -395,6 +395,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Forecast.solar API request metrics for monitoring
         self.currency_symbols = self.args.get("currency_symbols", "£p")
         self.currency_code = None
+        self.currency_code_invalid = None
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
@@ -972,10 +973,14 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Home Assistant's own currency setting is used. Reading it from Home Assistant can block, so only the plan
         cycle calls this; it saves the result in self.currency_code for the web handlers to read.
         """
-        code = self.args.get("currency_code")
+        configured = self.args.get("currency_code")
+        code = normalise_currency_code(configured)
+        if configured and not code and configured != self.currency_code_invalid:
+            self.log("Warn: currency_code {} in apps.yaml is not a three-letter ISO 4217 code such as GBP - using Home Assistant's currency instead".format(configured))
+        self.currency_code_invalid = configured if configured and not code else None
         if not code and hasattr(self.ha_interface, "get_currency"):
-            code = self.ha_interface.get_currency()
-        self.currency_code = normalise_currency_code(code)
+            code = normalise_currency_code(self.ha_interface.get_currency())
+        self.currency_code = code
         return self.currency_code
 
     # @profile
