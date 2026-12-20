@@ -53,6 +53,7 @@ export type CostChartData = {
   generated_at: string
   currency_symbol: string
   currency_unit: string
+  currency_code?: string | null
   series: CostChartSeries
 }
 
@@ -119,6 +120,7 @@ export type SavingsChartData = {
   ready: boolean
   generated_at: string
   currency_symbol: string
+  currency_code?: string | null
   totals: {
     predbat: number
     pv_battery: number
