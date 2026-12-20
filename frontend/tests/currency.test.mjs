@@ -37,3 +37,12 @@ test('currency values and rates use their configured symbols', () => {
   assert.equal(formatMajorCurrency(-0.5, '$'), '-$0.50')
   assert.equal(formatRate(12.345, 'c'), '12.35c/kWh')
 })
+
+test('small amounts show in the minor unit so they keep their precision', () => {
+  const { formatSmallMoney } = loadCurrencyUtilities()
+  const symbols = { major: '£', minor: 'p' }
+
+  assert.equal(formatSmallMoney(0.88, symbols), '88.0p')
+  assert.equal(formatSmallMoney(-0.103, symbols), '-10.3p')
+  assert.equal(formatSmallMoney(1.234, symbols), '£1.23')
+})

@@ -25,6 +25,16 @@ export function formatMajorCurrency(value: number, symbol: string): string {
   return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
 }
 
+/** Format a major-unit amount, in the minor unit below 1 (88.0p rather than £0.88) so small sums keep their precision. */
+export function formatSmallMoney(value: number, symbols: ResolvedCurrencySymbols): string {
+  if (Math.abs(value) >= 1) {
+    return formatMajorCurrency(value, symbols.major)
+  }
+
+  const sign = value < 0 ? '-' : ''
+  return `${sign}${(Math.abs(value) * 100).toFixed(1)}${symbols.minor}`
+}
+
 /** Format an electricity rate using Predbat's configured minor currency unit. */
 export function formatRate(value: number, minorSymbol: string): string {
   return `${value.toFixed(2)}${minorSymbol}/kWh`
