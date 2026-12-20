@@ -35,9 +35,43 @@ export function parseAppsYamlState(state: EditorState) {
   for (const [path, pointer] of pointers) {
     if (!('valueFrom' in pointer)) pointers.set(path, { ...pointer, valueFrom: pointer.keyFrom, valueTo: pointer.keyTo })
   }
+  // The schema package records mapping keys only, so an error in a list item (such as a string in a list
+  // of booleans) had no position and was shown at the start of the file. Record each item too.
+  syntaxTree(state).iterate({
+    enter: node => {
+      if (node.name !== 'Item') return
+      const path = jsonPointerForPosition(state, node.from, 1, 'yaml')
+      if (path && !pointers.has(path)) pointers.set(path, { keyFrom: node.from, keyTo: node.to, valueFrom: node.from, valueTo: node.to })
+    },
+  })
   return {
     data: document.errors.length ? null : document.toJS(),
-    pointers,
+    pointers: new LocatingPointers(pointers),
+  }
+}
+
+type Pointers = ReturnType<typeof getJsonPointers>
+
+/** The schema linter puts an error whose path is not written in the file at position 0, where it
+ * names no setting: a setting brought in by a YAML merge key (`<<: *anchor`) is one. Answer such a
+ * lookup with where that setting's name is written, closest to the path, else its nearest parent. */
+class LocatingPointers extends Map<string, Pointers extends Map<string, infer V> ? V : never> {
+  get(path: string) {
+    const found = super.get(path)
+    if (found || !path) return found
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    const shared = (other: string) => {
+      const a = path.split('/'), b = other.split('/')
+      let count = 0
+      while (count < a.length && a[count] === b[count]) count++
+      return count
+    }
+    const written = [...this.keys()].filter(other => other.endsWith(`/${name}`)).sort((a, b) => shared(b) - shared(a))[0]
+    if (written) return super.get(written)
+    for (let parent = path.slice(0, path.lastIndexOf('/')); parent; parent = parent.slice(0, parent.lastIndexOf('/'))) {
+      if (super.has(parent)) return super.get(parent)
+    }
+    return undefined
   }
 }
 
@@ -75,6 +109,17 @@ export function createAppsYamlLinter() {
       return validate(view).map(diagnostic => {
         const key = blockKeys.get(`${diagnostic.from}:${diagnostic.to}`)
         if (key) diagnostic = { ...diagnostic, ...key }
+        // A boolean setting's text pattern (APPS_SCHEMA_BOOLEAN_TEXT or, for a config switch, the narrower
+        // APPS_SCHEMA_SWITCH_TEXT in web.py) is unreadable in a message.
+        const text = /should match `(\^\(\?:\[oO\]\[nN\].*)`, but received `(.*)`$/s.exec(diagnostic.message)
+        if (text) {
+          const forms = text[1].includes('[yY][eE][sS]') ? 'on/off, yes/no, enabled/disabled, or an entity id' : 'on/off or enable/disable'
+          return {
+            ...diagnostic,
+            message: `Expected true or false (or ${forms}), but received \`${text[2]}\`.`,
+            renderMessage: undefined,
+          }
+        }
         if (prefix && 'valueFrom' in prefix && diagnostic.from === prefix.valueFrom && diagnostic.message.includes('^[a-z][a-z0-9_]*$')) {
           return {
             ...diagnostic,

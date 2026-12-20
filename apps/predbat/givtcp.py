@@ -39,6 +39,7 @@ import re
 
 from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
+from const import EXPORT_LIMIT_DEFAULT_W
 from coordinator import ONLINE_MAX_AGE, inverter_record
 from utils import dp4, givenergy_model_is_hybrid
 from givtcp_rest import GivTCPRest, InverterRestState
@@ -587,6 +588,8 @@ class GivTCPComponent(ComponentBase):
         # (inverter, apps.yaml value, reported value) mismatches of export_limit already logged, so
         # each re-run of automatic_config() does not repeat the note
         self.export_limit_mismatch_noted = set()
+        # Inverters whose 0 export limit (read as no limit, #6819) has already been explained in the log
+        self.export_limit_zero_noted = set()
 
     def rest_session(self):
         """Return the component's open HTTP session, opening one if there is none, or None off its loop.
@@ -967,9 +970,17 @@ class GivTCPComponent(ComponentBase):
                     self.dashboard_item(self._entity_id("sensor", n, "inverter_limit"), state=max_inverter_rate, attributes=self._attributes(n, "inverter_limit"), app="givtcp")
                     published.add("inverter_limit")
 
-                # "is not None", not truthiness: 0 is a zero-export site and must be published as such
+                # A 0 register means no limit is set, not a zero-export site (#6819): published as
+                # EXPORT_LIMIT_DEFAULT_W, as the gateway publishes the hub's 0, since Predbat reads 0 as "no export"
                 export_limit = rest.export_limit()
                 if export_limit is not None:
+                    if not export_limit:
+                        export_limit = int(EXPORT_LIMIT_DEFAULT_W)
+                        if n not in self.export_limit_zero_noted and self.apps_yaml_value("export_limit") is None:
+                            self.export_limit_zero_noted.add(n)
+                            # export_limit takes one entry per inverter, so a bare 0 is rejected on a fleet of two or more
+                            zeros = ", ".join(["0"] * max(self._configured_num_inverters(), len(self.rest), 1))
+                            self.log("Info: GivTCP: inverter {} reports an export limit of 0, which Predbat reads as no limit; if your site may not export, set export_limit: [{}] in apps.yaml, one 0 per inverter".format(n, zeros))
                     self.dashboard_item(self._entity_id("sensor", n, "export_limit"), state=export_limit, attributes=self._attributes(n, "export_limit"), app="givtcp")
                     published.add("export_limit")
 
@@ -1121,7 +1132,7 @@ class GivTCPComponent(ComponentBase):
 
         # givtcp_rest_power_ignore is the documented opt-out for users whose GivTCP power readings
         # are wrong for their setup - typically multi-inverter systems using their own combined
-        # power sensors (see docs/apps-yaml.md). Claiming those keys here would silently override
+        # power sensors (see docs/apps-yaml-inverter.md). Claiming those keys here would silently override
         # exactly the config they set it to protect. It is a per-inverter arg, but these keys are
         # written as one whole list, so any inverter opting out leaves all of them to the user.
         if not any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
@@ -1312,7 +1323,8 @@ class GivTCPComponent(ComponentBase):
             except (ValueError, TypeError):
                 continue
             reported = self.rest[n].export_limit()
-            if reported is None or reported == configured or (n, configured, reported, claimed) in self.export_limit_mismatch_noted:
+            # A 0 register means no limit is set (#6819), so there is no figure to suggest in its place
+            if not reported or reported == configured or (n, configured, reported, claimed) in self.export_limit_mismatch_noted:
                 continue
             self.export_limit_mismatch_noted.add((n, configured, reported, claimed))
             if claimed:
@@ -1497,7 +1509,8 @@ class GivTCPComponent(ComponentBase):
             if max_inverter_rate:
                 ratings["inverter_limit"] = max_inverter_rate
             export_limit = rest.export_limit()
-            if export_limit is not None:
+            # A 0 (no limit set, #6819) is left out, as the gateway's ratings leave out the hub's 0
+            if export_limit:
                 ratings["export_limit"] = export_limit
 
             inverters.append(

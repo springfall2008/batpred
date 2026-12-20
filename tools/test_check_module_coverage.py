@@ -122,11 +122,21 @@ class CoverageFloorCheckerTests(unittest.TestCase):
         if result.returncode != 0:
             raise AssertionError("coverage run failed:\n" + result.stdout + result.stderr)
         cls.data_file = root / ".coverage"
+        # An out-of-scope data file: a driver that imports nothing under apps/predbat, so the
+        # floor measures nothing and the CLI must fail loudly (exit 2) rather than pass silently
+        cls.empty_tree = tempfile.TemporaryDirectory()
+        empty_root = Path(cls.empty_tree.name)
+        (empty_root / "driver.py").write_text('"""A driver the floor never measures."""\n\nprint("no in-scope imports")\n')
+        result = subprocess.run([sys.executable, "-m", "coverage", "run", "driver.py"], cwd=empty_root, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise AssertionError("coverage run failed:\n" + result.stdout + result.stderr)
+        cls.empty_data_file = empty_root / ".coverage"
 
     @classmethod
     def tearDownClass(cls):
-        """Remove the throwaway tree."""
+        """Remove the throwaway trees."""
         cls.tmp.cleanup()
+        cls.empty_tree.cleanup()
 
     def test_evaluate_flags_under_floor(self):
         """A module just below the floor is flagged; one exactly at it is not."""
@@ -171,6 +181,15 @@ class CoverageFloorCheckerTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(TOOL), "--data-file", str(self.data_file), "--floor", "50"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_cli_exits_2_when_nothing_is_in_scope(self):
+        """A data file recording no measured modules fails loudly instead of passing silently."""
+        result = subprocess.run([sys.executable, str(TOOL), "--data-file", str(self.empty_data_file)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("no apps/predbat modules", result.stderr)
+        # A missing data file also exits 2, as the module docstring documents
+        result = subprocess.run([sys.executable, str(TOOL), "--data-file", "/nonexistent/task6/.coverage"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

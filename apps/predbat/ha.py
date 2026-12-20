@@ -317,7 +317,24 @@ class HAHistory(ComponentBase):
         self.history_data = {}
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
+        # Untracked entities whose empty reads may be cached (allow_empty_cache), each with how long in seconds an empty
+        # read of it is kept, and for each one found empty, (epoch it was checked, days it was checked over)
+        self.empty_cacheable = {}
+        self.untracked_empty = {}
         self.history_lock = threading.Lock()
+
+    def allow_empty_cache(self, entity_id, recheck_seconds=HISTORY_EMPTY_RECHECK_SECONDS):
+        """
+        Let an untracked read of entity_id that finds no history be cached as empty for recheck_seconds.
+
+        For a caller that reads a rarely-set entity untracked on every rebuild of a view, such as the History view's event
+        and rate override sensors. Without it each rebuild reads the entity's whole window again, and a history store that
+        has to scan the window to prove it empty (Loki) is slow, and times out under load. Other untracked reads, such as a
+        chart or an ad hoc lookup, are not cached: an entity that has just had its first value must show it at once.
+        recheck_seconds must be longer than the gap between the caller's reads, or the entry has expired by the next one.
+        """
+        with self.history_lock:
+            self.empty_cacheable[entity_id] = recheck_seconds
 
     def add_entity(self, entity_id, days):
         """
@@ -335,8 +352,12 @@ class HAHistory(ComponentBase):
 
         An entity found to have no history is a cache hit too, answered [[]], until a recheck finds some.
         A failed read (None from the interface) is not cached, so it is tried again.
+
+        An untracked read is not cached, except that one of an entity passed to allow_empty_cache that finds no history
+        is answered [[]] from then on, for the recheck it was opted in with and for up to as many days as it was read over.
         """
         result = None
+        now = datetime.now(self.local_tz)
 
         with self.history_lock:
             store = self.history_data.get(entity_id, None)
@@ -347,6 +368,10 @@ class HAHistory(ComponentBase):
                 # corrupting the cache, but must not mutate a returned attributes dict in place
                 # (see EntityHistory.to_records docstring: it may be shared across records)
                 result = [store.to_records()]
+            elif not tracked and entity_id in self.empty_cacheable:
+                empty = self.untracked_empty.get(entity_id, None)
+                if empty and empty[1] >= days and 0 <= now.timestamp() - empty[0] < self.empty_cacheable[entity_id]:
+                    result = [[]]
 
         if result is None:
             ha_interface = self.base.components.get_component("ha")
@@ -356,12 +381,17 @@ class HAHistory(ComponentBase):
             if tracked:
                 self.add_entity(entity_id, days)
                 days = self.history_entities[entity_id]
-            now = datetime.now(self.local_tz)
             history_data = ha_interface.get_history(entity_id, now, days=days)
             if history_data and len(history_data) > 0:
                 history_data = history_data[0]
                 if tracked:
                     self.update_entity(entity_id, history_data, checked_time=now)
+                else:
+                    with self.history_lock:
+                        if not history_data and entity_id in self.empty_cacheable:
+                            self.untracked_empty[entity_id] = (now.timestamp(), days)
+                        else:
+                            self.untracked_empty.pop(entity_id, None)
                 # The store keeps its own compact copy of the data, so the fetched records
                 # can be handed to the caller directly
                 result = [history_data]
@@ -579,12 +609,17 @@ class HAInterface(ComponentBase):
         self.ws_async_event = None  # Created in async context
         self.ws_event_loop = None
         self.ws_bridge_thread = None
+        self.ws_callback_tasks = set()  # Service callbacks running off socketLoop (#3460), referenced so they are not garbage collected
+        self.ws_callback_lock = None  # Created in socketLoop's event loop; runs those callbacks one at a time, in arrival order
         # Set on a web socket reconnect, taken by refresh_states_after_reconnect(): Home Assistant does not
         # restore states written by POST /api/states, so after an HA restart the cache still holds entities HA
         # has lost, and anything published only when missing from the cache is never recreated (#6355)
         self.states_refresh_pending = False
         self.states_refresh_since = None
         self.ws_connected_before = False
+        self.currency = None
+        self.currency_read = False
+        self.currency_retry_after = None
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -734,12 +769,42 @@ class HAInterface(ComponentBase):
 
         return True
 
+    def dispatch_service_callback(self, service_data):
+        """
+        Run the handler for an HA call_service event as its own task, so socketLoop keeps going.
+
+        socketLoop is the only thing that sends queued web socket commands and routes their results.
+        Awaiting a handler inline stalled it for the handler's whole run, so a handler that made a
+        web socket service call of its own (the upgrade and save/restore notifications) waited two
+        minutes for a send that could not happen until it returned (#3460). The lock keeps handlers
+        one at a time and in arrival order, as they were when awaited inline.
+        """
+        task = asyncio.create_task(self.run_service_callback(service_data))
+        self.ws_callback_tasks.add(task)
+        task.add_done_callback(self.ws_callback_tasks.discard)
+
+    async def run_service_callback(self, service_data):
+        """
+        Run one call_service handler under the callback lock, logging any exception it raises.
+        """
+        async with self.ws_callback_lock:
+            try:
+                await self.base.trigger_callback(service_data)
+            except asyncio.CancelledError:
+                # socketLoop's event loop is shutting down (stop, fatal error or component restart)
+                self.log("Warn: Web Socket service callback {} cancelled by shutdown".format(service_data))
+                raise
+            except Exception as e:
+                self.log("Error: Web Socket service callback {} failed: {}".format(service_data, e))
+                self.log("Error: " + traceback.format_exc())
+
     async def socketLoop(self):
         """
         Web socket loop for HA interface
         """
         error_count = 0
         ws_outage = OutageTimer()
+        self.ws_callback_lock = asyncio.Lock()
 
         while True:
             if self.api_stop or self.fatal_error:
@@ -823,7 +888,7 @@ class HAInterface(ComponentBase):
                                                         error_count += 1
                                             elif event_type == "call_service":
                                                 service_data = event_info.get("data", {})
-                                                await self.base.trigger_callback(service_data)
+                                                self.dispatch_service_callback(service_data)
                                                 error_count = 0  # Reset error count on successful result
                                                 self.update_success_timestamp()
                                             else:
@@ -1182,6 +1247,28 @@ class HAInterface(ComponentBase):
             self.states_refresh_pending = True
         return refreshed
 
+    def get_currency(self):
+        """
+        Return Home Assistant's own currency (Settings > General), an ISO 4217 code such as GBP, or None.
+
+        Read once on first use rather than at start-up, as it is optional and only the web UI needs it.
+        """
+        now = time.monotonic()
+        if not self.currency_read and self.ha_key and (self.currency_retry_after is None or now >= self.currency_retry_after):
+            try:
+                config = self.api_call("/api/config", silent=True, track_outage=False)
+            except Exception as e:
+                self.log("Warn: Could not read Home Assistant's currency setting: {}".format(e))
+                config = None
+            if isinstance(config, dict):
+                self.currency_read = True
+                if isinstance(config.get("currency"), str):
+                    self.currency = config["currency"]
+            else:
+                # Home Assistant unreachable: try again later rather than losing the currency until restart
+                self.currency_retry_after = now + 300
+        return self.currency
+
     def ha_core_running(self):
         """
         Return True once Home Assistant reports it has finished starting.
@@ -1227,6 +1314,11 @@ class HAInterface(ComponentBase):
         window of a power sensor is tens of megabytes of JSON, and holding all three
         representations of it at once dominated the peak memory of a plan cycle.
 
+        The exception is a chunked read that may have come back short (a chunk with data after an
+        empty one, #6240): the window is fetched again in one request, which pays the whole-window
+        peak that chunking avoids, alongside any history already gathered from the chunks before it.
+        It happens only on windows longer than chunk_days, such as a cold read after a restart.
+
         :param sensor: The sensor to get the history for.
         :param now: Current time, the end of the window.
         :param days: How many days of history to fetch.
@@ -1254,9 +1346,25 @@ class HAInterface(ComponentBase):
 
         history = []
         cursor = start
+        empty_chunk = None
+        refetched = False
         while cursor < end:
             window_end = min(cursor + timedelta(days=chunk_days), end)
             res = self.get_history_window(sensor, cursor, window_end)
+            if not res:
+                if empty_chunk is None:
+                    empty_chunk = (cursor, window_end)
+            elif empty_chunk and not refetched:
+                # Home Assistant answers an older bounded window with nothing, not an error, when its
+                # check for states before that window fails, though one request ending now returns the
+                # same days (#6240). Data after an empty chunk means this read may have come back short,
+                # and a short read would be cached as complete, so fetch the window again in one request.
+                refetched = True
+                self.log("Info: History for {} came back empty for {} - {} but has later data, fetching the window in one request".format(sensor, empty_chunk[0], empty_chunk[1]))
+                full = self.get_history_window(sensor, start, end)
+                if full:
+                    return full
+                self.log("Warn: History for {} could not be fetched in one request, keeping the chunked history".format(sensor))
             if res:
                 for item in res[0]:
                     # Home Assistant opens every window with the state in effect at start_time.
@@ -1405,10 +1513,12 @@ class HAInterface(ComponentBase):
         """
         Run a write to a Predbat-published control on a thread, waiting up to HA_SERVICE_CALL_TIMEOUT for it.
 
-        This keeps what routing the write through Home Assistant gave: HA fires the call_service event
-        before it runs the service and sends the websocket result after, and the socket loop runs the
-        Predbat handler inline on that event, so the caller waited for the handler, capped by the
-        websocket wait, and a handler exception never reached it. Returns the handler's result, or None
+        Routing the write through Home Assistant used to wait for the handler: HA fires the call_service
+        event before it runs the service and sends the websocket result after, and the socket loop ran the
+        Predbat handler inline on that event. Since #3460 the socket loop runs the handler as a task, so that
+        route returns once HA accepts the call, possibly before the handler has applied the value. Running
+        the handler here keeps the guarantee that the caller waits for it, capped by the same timeout, and
+        that a handler exception never reaches the caller. Returns the handler's result, or None
         (the websocket branch's failure value) if the handler raised or is still running at the timeout,
         in which case it is left to finish on its thread.
         """

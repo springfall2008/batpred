@@ -33,6 +33,7 @@ executor thread.
 """
 
 import asyncio
+import math
 from datetime import datetime
 
 from http_sync import async_http_request
@@ -567,15 +568,20 @@ class GivTCPRest:
 
         GivTCP publishes holding register 26 (grid_port_max_power_output) as Export_Limit in the
         inverter detail block. It is absent on GivTCP v2 and on three-phase models, whose limit
-        lives in a different register GivTCP does not read. A 0 is a real zero-export limit, not
-        a missing reading - the gateway reads the same register the same way - so it is returned
-        as 0 rather than treated as falsy.
+        lives in a different register GivTCP does not read.
+
+        The reading is returned as read, 0 included. A 0 means no limit is set, not a zero-export
+        limit (#6819): an inverter reading 0 there was seen exporting 2 kW. The caller decides how
+        to publish it. A negative or non-finite reading is not a limit and returns None.
         """
         value = self.inverter_details().get("Export_Limit", None)
         try:
-            return float(value) if value is not None else None
+            value = float(value) if value is not None else None
         except (ValueError, TypeError):
             return None
+        if value is None or not math.isfinite(value) or value < 0:
+            return None
+        return value
 
     def in_calibration(self):
         """
