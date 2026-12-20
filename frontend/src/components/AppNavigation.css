@@ -517,8 +517,12 @@
 /* Use the drawer whenever the full top menu would run out of room. */
 @media (width < 1080px) {
   /*
-     * Fixed header at the top of the mobile dashboard.
+     * Fixed header at the top of the mobile dashboard. Full-height pages subtract its height.
      */
+  :root {
+    --mobile-app-header-height: 52px;
+  }
+
   .mobile-app-header {
     position: sticky;
     top: 0;
@@ -526,7 +530,7 @@
     display: flex;
     align-items: center;
     gap: 1.625rem;
-    min-height: 52px;
+    min-height: var(--mobile-app-header-height);
     padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(1rem, env(safe-area-inset-left));
     border-bottom: 1px solid var(--color-border);
     background: var(--color-surface);
@@ -546,8 +550,11 @@
 
   /* Phones in the HA app already have HA's own bar above this one */
   @media (max-width: 700px) {
+    :root {
+      --mobile-app-header-height: 44px;
+    }
+
     .mobile-app-header {
-      min-height: 44px;
       padding-block: 0;
     }
   }

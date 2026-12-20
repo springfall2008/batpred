@@ -1527,7 +1527,8 @@ export default function PlanTable({
       table.style.zoom = String(zoom)
       // Safari doesn't shrink text exactly in proportion, so correct from the measured overflow
       for (let step = 0; step < 3 && scroll.scrollWidth > scroll.clientWidth; step++) {
-        zoom *= scroll.clientWidth / scroll.scrollWidth
+        // A pixel to spare, so a rounded-up scrollWidth can't leave the last step a pixel over
+        zoom *= (scroll.clientWidth - 1) / scroll.scrollWidth
         table.style.zoom = String(zoom)
       }
       // The action menu and tooltip sit inside the table, so they undo the zoom to stay readable
@@ -1543,8 +1544,8 @@ export default function PlanTable({
       active = false
       observer.disconnect()
     }
-    // Refit on every plan refresh: new values can widen the table without changing the row count
-  }, [fitToWidth, columnCount, plan.rows])
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count
+  }, [fitToWidth, columnCount, plan.rows, overrides])
 
   useEffect(() => {
     function closeMenu() {
@@ -1646,7 +1647,8 @@ export default function PlanTable({
         <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
-            {Array.from({ length: columnCount - 1 }, (_, index) => <col key={index} />)}
+            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: (compact ? compactColumns.size : columnCount) - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
