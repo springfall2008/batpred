@@ -69,6 +69,13 @@ PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
 
 
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
+
+
 def available_cpu_count():
     """Return how many CPUs this process may actually use.
 
@@ -330,9 +337,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
@@ -500,6 +509,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",
@@ -1314,6 +1325,37 @@ def is_entity_id(value):
     return isinstance(value, str) and "." in value
 
 
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
+    return entities, bad
+
+
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
+
+
 def is_data_numerical(history, attribute=None):
     """
     Check if history data is numerical (supports both state and attribute checking)
@@ -1822,6 +1864,7 @@ def minute_data(
     debug=False,
     can_modify_history=False,
     pad=True,
+    spread_held=True,
 ):
     """
     Turns data from HA into a hash of data indexed by minute with the data being the value
@@ -1830,6 +1873,11 @@ def minute_data(
     Backwards history is filled minute by minute between records. With pad (the default) the minutes of the window older
     than the oldest record are filled too, with that record's value; pad=False leaves them out, so the result only covers
     the history that exists.
+
+    For an incrementing counter (clean_increment, backwards) a rise after a run of repeated readings is spread back to
+    when the value last changed, as a counter that only steps in whole units collects the energy over the whole run.
+    spread_held=False keeps a repeated reading as a measurement that nothing was added, for history whose records
+    themselves say what was measured.
     """
     if accumulate is None:
         accumulate = []
@@ -1838,6 +1886,8 @@ def minute_data(
     io_adjusted = {}
     newest_state = 0
     newest_age = 999999
+    # Start of the current run of equal readings, so a held counter's rise is measured from its last change
+    run_start_time = None
 
     # Bounds on the data we store
     minute_min = -days * 24 * 60
@@ -2012,7 +2062,11 @@ def minute_data(
                     mdata[minute] = state
             else:
                 if smoothing:
-                    near_midnight = (last_updated_time.time() < time(0, 6)) or (last_updated_time.time() > time(23, 58))
+                    near_midnight = False
+                    if clean_increment and state < last_state and last_state - state < 1:
+                        # A daily counter resets at local midnight (now's time zone), though some reset on UTC midnight,
+                        # and Home Assistant stamps the record in UTC: near midnight on either clock counts
+                        near_midnight = any(clock.time() < time(0, 6) or clock.time() > time(23, 58) for clock in (last_updated_time, last_updated_time.astimezone(now.tzinfo)))
                     if clean_increment and state < last_state and (near_midnight or (last_state - state >= 1)):
                         # If there is a large drop in the data or we are near midnight where the sensor resets to zero,
                         # then smooth out the drop.
@@ -2026,6 +2080,16 @@ def minute_data(
                         # Otherwise linearly interpolate between the two points, ignoring small dips in the data
                         if clean_increment and state < last_state:
                             state = last_state
+
+                        # A counter only steps when its reading crosses a unit, and a source that republishes the held
+                        # value (or a cache refresh that keeps a boundary sample) repeats it until then. The energy in a
+                        # step came in over the whole time the value was held, so spread the rise back to the last change,
+                        # as for a recorder that keeps changes only.
+                        sample_minutes_to = minutes_to
+                        if spread_held and clean_increment and backwards and state > last_state and run_start_time and run_start_time < prev_last_updated_time:
+                            minutes_delta = (last_updated_time - run_start_time).total_seconds() / 60.0
+                            minutes_to = int((now - run_start_time).total_seconds() / 60)
+
                         diff = (state - last_state) / minutes_delta
 
                         if debug:
@@ -2036,6 +2100,8 @@ def minute_data(
                             if debug:
                                 print(f"    Increment larger than max {max_increment}, setting diff to 0.")
                             diff = 0
+                            # Leave the rejected step at the sample it came in, not at the start of the held run
+                            minutes_to = sample_minutes_to
 
                         index = 0
                         while minute < minutes_to:
@@ -2076,7 +2142,9 @@ def minute_data(
                 if minutes >= minute_min and minutes <= minute_max:
                     mdata[minutes] = state
 
-        # Store previous time & state
+        # Store previous time & state, and when the value last changed
+        if run_start_time is None or state != last_state:
+            run_start_time = last_updated_time
         if to_time and not backwards:
             prev_last_updated_time = to_time
         else:
@@ -2328,6 +2396,30 @@ def round_out_to_period(start_minutes, end_minutes, period=30):
     period takes the whole of it. Octopus prices and bills a dispatch by whole half hours.
     """
     return (start_minutes // period) * period, ((end_minutes + period - 1) // period) * period
+
+
+def merge_car_slots(slots):
+    """
+    Merge time-sorted car slots that run back to back at the same rate and price into one slot.
+
+    With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
+    """
+    merged = []
+    for slot in slots:
+        if merged:
+            last = merged[-1]
+            last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
+            rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
+                last["end"] = slot["end"]
+                last["kwh"] = dp3(last["kwh"] + slot["kwh"])
+                last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))
+                continue
+        merged.append(dict(slot))
+    return merged
 
 
 def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_period=None):
@@ -3699,7 +3791,7 @@ def balance_inverters(intent, snapshot, balance_charge, balance_discharge, balan
     # one inverter discharging looks like less load to another, the PV wiring is not declared, and
     # an AC-coupled unit has no PV of its own. The fleet totals can, and they are trustworthy.
     #
-    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml.md, grid_power_invert), and
+    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml-inverter.md, grid_power_invert), and
     # battery_power is +ve discharging, so conservation at the house gives:
     #
     #     PV + battery = load + grid  =>  load  = total_pv + total_battery_power - total_grid
@@ -3980,4 +4072,37 @@ def intelligent_device_is_charger(dispatch_attribute, target_attribute=None):
         return True
     if size is not None and rate is None:
         return False
+    return None
+
+
+def givenergy_model_is_hybrid(model):
+    """
+    Whether a GivEnergy inverter model name is a hybrid (PV on its own DC inputs): None when it cannot tell.
+
+    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid"; it is checked
+    first, so the firmware's reserved "AIO Hybrid" class counts as hybrid). Otherwise False when it contains "ac" or "aio", or any spelling of
+    all-in-one ("All-in-One", "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores
+    removed), and True when it has an "HY" model token as GE Cloud and GivEnergy's part numbers write it
+    ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"). One rule for every component that reads a GivEnergy model name
+    (GE Cloud's device model, GivTCP's Invertor_Type, the Gateway's inv.model), so they cannot disagree about the
+    same box.
+
+    Unknown (None) for an empty or non-string model, for a coordinator's own model - one containing "gateway", or
+    "ems" as a whole word ("Plant EMS", not "Systems") - since a Gateway or EMS says nothing about whether the
+    inverters it fronts are hybrid, and for any other model that names neither, such as a PV-only unit, a Polar
+    (not supported), "Unknown", or a Gateway hub reporting its network-scan name ("GivEnergy WJ2330G027"). Unknown
+    leaves the inverter_hybrid switch as the user set it, rather than guessing hybrid.
+    """
+    if not isinstance(model, str) or not model:
+        return None
+    model = model.lower()
+    if "gateway" in model or re.search(r"\bems\b", model):
+        return None
+    if "hybrid" in model:
+        return True
+    compact = model.replace(" ", "").replace("-", "").replace("_", "")
+    if ("ac" in model) or ("aio" in model) or ("allinone" in compact):
+        return False
+    if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
+        return True
     return None

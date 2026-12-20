@@ -22,6 +22,7 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
     RUN_EVERY,
@@ -56,6 +57,8 @@ from utils import (
     export_limit_sort_key,
     pack_export_limit,
     export_limit_from_stored,
+    minutes_to_time,
+    str2time,
 )
 from prediction import Prediction
 from billing import attach_billing, billing_entity_id, parse_axle_events, parse_saving_events, saving_session_events, BILLING_DAYS, BILLING_EVENT_LABELS, BILLING_SLOT_FORMAT
@@ -83,6 +86,7 @@ REASON_TEMPLATES = {
     "freeze_export": "Freezing export — solar surplus passes straight to the grid, but it's not worth discharging the battery to sell more this slot.",
     "hold_export_unreachable": "Export window active but not triggered — the battery isn't predicted to reach the {target_percent}% level needed to export this slot.",
     "export_high_rate": "Exporting down to {target_percent}% at {rate_kw}kW at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
+    "export_high_rate_limited": "Exporting down to {target_percent}%, discharging at up to {rate_kw}kW (grid export limited to {export_limit_kw}kW) at the export rate of ({rate}p/kWh) using stored energy back to the grid.",
     "manual_override_charge": "You manually set this slot to charge.",
     "manual_override_freeze_charge": "You manually set this slot to freeze charging.",
     "manual_override_export": "You manually set this slot to export.",
@@ -98,6 +102,41 @@ REASON_TEMPLATES = {
 PLAN_SCENARIO_FIELDS = ["soc_percent", "pv_forecast", "load_forecast", "cost_change", "total_cost"]
 # PV10 is the low solar, high use case and PV90 the high solar, low use one
 PLAN_SCENARIO_NAMES = {"10": "Pessimistic", "90": "Optimistic"}
+
+
+def event_slot_contains_minute(slot, minute, midnight_utc, start_key="start", end_key="end"):
+    """Return whether an event slot contains an absolute plan minute."""
+    start = slot.get(start_key)
+    end = slot.get(end_key)
+    if not start or not end:
+        return False
+    try:
+        start_minute = minutes_to_time(str2time(start), midnight_utc)
+        end_minute = minutes_to_time(str2time(end), midnight_utc)
+    except (TypeError, ValueError):
+        return False
+    return start_minute <= minute < end_minute
+
+
+def plan_rate_event_type(base, minute):
+    """Return the programme that produced a plan row's generic ``saving`` rate tag."""
+    matching_free_slots = [slot for slot in base.octopus_free_slots if event_slot_contains_minute(slot, minute, base.midnight_utc)]
+    if any(slot.get("event_type") == "WEEKEND_HAPPY_HOUR" for slot in matching_free_slots):
+        return "octopus_happy_hour"
+    if any(slot.get("event_type") == "FREE_ELECTRICITY" for slot in matching_free_slots):
+        return "octopus_free_electricity"
+    if any("POWER_UP" in str(slot.get("event_type", "")).upper() or slot.get("event_type") == "TURN_UP" for slot in matching_free_slots):
+        return "octopus_power_up"
+    if matching_free_slots:
+        return "octopus_free_electricity"
+    for slot in base.octopus_saving_slots:
+        active_undated_slot = slot.get("state") and not slot.get("start") and not slot.get("end") and (base.minutes_now // 30) * 30 <= minute < (base.minutes_now // 30) * 30 + 30
+        if active_undated_slot or event_slot_contains_minute(slot, minute, base.midnight_utc):
+            return "octopus_power_down"
+    for slot in base.axle_sessions:
+        if event_slot_contains_minute(slot, minute, base.midnight_utc, "start_time", "end_time"):
+            return "axle_{}".format(slot.get("import_export", "event"))
+    return "energy_event"
 
 
 def yesterday_slot_is_exporting(slot_status):
@@ -261,6 +300,7 @@ HISTORY_DAY_FAKED_STATE = (
     "load_minutes_now",
     "car_charging_hold",
     "iboost_energy_subtract",
+    "load_exclude_subtract",
     "iboost_enable",
     "plan_debug",
     "carbon_enable",
@@ -268,6 +308,7 @@ HISTORY_DAY_FAKED_STATE = (
     "predict_soc",
     "predict_metric_best",
     "predict_clipped_best",
+    "predict_export_best",
     "predict_iboost_best",
     "predict_carbon_best",
 )
@@ -300,12 +341,15 @@ class Output:
                 postfix = "_" + str(car_n)
             cancelled_windows = self.car_cancelled_for_export.get(car_n, [])
             cancelled_for_export = []
+            cancelled_slots = []
             live_slots = []
             for window in self.car_charging_slots[car_n]:
                 if (window["start"], window["end"]) in cancelled_windows:
                     cancelled_for_export.append({"start": self.time_abs_str(window.get("start_orig", window["start"])), "end": self.time_abs_str(window["end"])})
+                    cancelled_slots.append(window)
                 else:
                     live_slots.append(window)
+            self.publish_car_cancelled(postfix, cancelled_slots, cancelled_for_export)
             if not live_slots:
                 self.dashboard_item(
                     "binary_sensor." + self.prefix + "_car_charging_slot" + postfix,
@@ -396,6 +440,36 @@ class Output:
                         "icon": "mdi:home-lightning-bolt-outline",
                     },
                 )
+
+    def publish_car_cancelled(self, postfix, cancelled_slots, cancelled_for_export):
+        """
+        Publish binary_sensor.<prefix>_car_charging_cancelled<postfix>: on from FORCE_HOLD_LEAD_MINUTES before one of the
+        car's slots the plan cancels for an export to its end - when Predbat's own holds start - for a user's own
+        automation to hold a charger Predbat does not control off.
+
+        cancelled_slots are the car's cancelled slots in time order, and cancelled_for_export their published windows.
+        next_start and next_end are the cancelled slot under way, or else the next one.
+        """
+        state = False
+        next_slot = None
+        for window in cancelled_slots:
+            if window["end"] <= self.minutes_now:
+                continue
+            if window["start"] - FORCE_HOLD_LEAD_MINUTES <= self.minutes_now:
+                state = True
+            if next_slot is None:
+                next_slot = window
+        self.dashboard_item(
+            "binary_sensor." + self.prefix + "_car_charging_cancelled" + postfix,
+            state="on" if state else "off",
+            attributes={
+                "cancelled_for_export": cancelled_for_export,
+                "next_start": self.time_abs_str(next_slot.get("start_orig", next_slot["start"])) if next_slot else None,
+                "next_end": self.time_abs_str(next_slot["end"]) if next_slot else None,
+                "friendly_name": "Predbat car charging cancelled" + postfix,
+                "icon": "mdi:car-off",
+            },
+        )
 
     def publish_rates_export(self):
         """
@@ -1014,6 +1088,16 @@ class Output:
                 break
         return export_window_n
 
+    def charge_window_target_percent(self, charge_window_n):
+        """Return the SoC percentage a charge window is shown as charging to: its planned target, else its limit."""
+        return calc_percent_limit(self.charge_window_best[charge_window_n].get("target", self.charge_limit_best[charge_window_n]), self.soc_max)
+
+    def charge_window_held(self, charge_window_n, lowest_soc_percent):
+        """Return True if a charge window whose SoC never falls below lowest_soc_percent is shown as HoldChrg, holding at its target."""
+        if self.is_freeze_charge(self.charge_limit_best[charge_window_n]):
+            return False
+        return self.charge_window_target_percent(charge_window_n) <= lowest_soc_percent
+
     def get_charge_export_text(self, minutes_now, charge_window_n, export_window_n):
         """
         Get the charge export text for the given minute
@@ -1038,7 +1122,7 @@ class Output:
             else:
                 text = "force exporting to {}% for the next {}".format(target_export, self.duration_string(self.export_window_best[export_window_n]["end"] - minutes_now))
         elif charge_window_n >= 0:
-            target_charge = calc_percent_limit(self.charge_window_best[charge_window_n].get("target", self.charge_limit_best[charge_window_n]), self.soc_max)
+            target_charge = self.charge_window_target_percent(charge_window_n)
             if self.charge_limit_best[charge_window_n] == self.reserve:
                 text = "freeze charging to {}% for the next {}".format(target_charge, self.duration_string(self.charge_window_best[charge_window_n]["end"] - minutes_now))
             else:
@@ -1243,6 +1327,8 @@ class Output:
 
         sentence += self.car_charging_now_sentence()
 
+        sentence += self.get_additional_load_text()
+
         charge_window_n_next = self.get_next_charge_window(self.minutes_now)
         export_window_n_next = self.get_next_export_window(self.minutes_now)
         if charge_window_n < 0 and charge_window_n_next >= 0:
@@ -1267,7 +1353,12 @@ class Output:
             )
 
         if publish:
+            # Existing HTML version used by the classic Predbat interface.
             self.text_plan = self.get_text_plan_html(sentence)
+
+            # Keep the original textual version as well so that newer
+            # interfaces can consume it without having to parse HTML.
+            self.text_plan_raw = sentence
 
         return sentence
 
@@ -1333,6 +1424,18 @@ class Output:
         if self.predict_soc_best90:
             sources["90"] = (self.predict_soc_best90, self.predict_metric_best90, self.pv_forecast_minute90_step, self.load_minutes_step90)
         return sources
+
+    def plan_local_stamp(self, minute):
+        """
+        The instant minute real minutes after midnight_utc, in the configured timezone
+
+        midnight_utc carries the UTC offset of the run that built it (now with the clock set to 00:00), so
+        midnight_utc + timedelta(minutes=minute) prints that one offset's wall clock for every slot. Across a clock change
+        the slots on the other side were labelled an hour out (GH#1566): adding the minutes in UTC and converting back gives
+        the wall clock the slot really has. The UTC add is right even after the change, when midnight_utc is an hour away
+        from the real start of the day, because the minute keys count from the same midnight_utc anchor.
+        """
+        return (self.midnight_utc.astimezone(timezone.utc) + timedelta(minutes=minute)).astimezone(self.local_tz)
 
     def plan_row_scenarios(self, scenario_sources, minute_relative_start, minute_relative_slot_end, expected):
         """
@@ -1438,14 +1541,22 @@ class Output:
 
         raw_plan["import_cost_threshold"] = import_cost_threshold
         raw_plan["export_cost_threshold"] = export_cost_threshold
-        raw_plan["reason_templates"] = REASON_TEMPLATES
+        # Reason templates are shared by the legacy and modern plan views. Replace the
+        # historical pence label once here so every client receives the configured minor unit.
+        raw_plan["reason_templates"] = {code: template.replace("p/kWh", "{}/kWh".format(self.currency_symbols[1])) for code, template in REASON_TEMPLATES.items()}
+
+        raw_plan["description"] = [line.strip()[2:] if line.strip().startswith("- ") else line.strip() for line in self.text_plan_raw.splitlines() if line.strip()]
+
         raw_plan["currency_symbols"] = self.currency_symbols
+        raw_plan["currency_code"] = self.get_currency_code()
         raw_plan["soc"] = prediction.soc_kw if prediction is not None else self.soc_kw
         raw_plan["soc_max"] = prediction.soc_max if prediction is not None else self.soc_max
         raw_plan["reserve"] = self.reserve
+        raw_plan["metric_battery_cycle"] = self.metric_battery_cycle
         raw_plan["time"] = self.midnight_utc.strftime(TIME_FORMAT)
         raw_plan["mode"] = mode
         raw_plan["plan_debug"] = plan_debug
+        raw_plan["plan_daily_cost"] = self.get_arg("plan_daily_cost", False)
         raw_plan["forecast_minutes"] = self.forecast_minutes
         raw_plan["end_record"] = end_record
         raw_plan["end_plan"] = end_plan
@@ -1463,7 +1574,7 @@ class Output:
             minute_end = minute_relative_end + self.minutes_now
             minute_relative_slot_end = min(minute_relative_end, self.forecast_minutes - PREDICT_STEP)
 
-            minute_timestamp = self.midnight_utc + timedelta(minutes=(minute_relative_start + self.minutes_now))
+            minute_timestamp = self.plan_local_stamp(minute_relative_start + self.minutes_now)
 
             rate_start = minute_timestamp
             # From minute_start, not the aligned interval start: the first row covers now to the end of its
@@ -1514,11 +1625,34 @@ class Output:
                 if discharge_intersect >= 0:
                     charge_end_minute = min(charge_end_minute, self.export_window_best[discharge_intersect]["start"])
 
-                rowspan = min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left)
+                # The span drawn ends at the last whole row before the window ends, is cut by an export or leaves the plan
+                span_end = minute + min(int((charge_end_minute - minute) / self.plan_interval_minutes), periods_left) * self.plan_interval_minutes
+
+                # A window that charges up to its target and then holds there ends this span at the earliest slot
+                # boundary from which SoC stays at the target to the span's end, so the rest starts its own span and
+                # is labelled HoldChrg rather than Chrg (#5990). Staying there is the test the HoldChrg label applies.
+                if export_window_n < 0:
+                    held_from = None
+                    lowest_percent = float("inf")
+                    check_minute = span_end - self.minutes_now
+                    for split_minute in reversed(range(minute, span_end, self.plan_interval_minutes)):
+                        while check_minute >= max(split_minute - self.minutes_now, minute_relative_start):
+                            lowest_percent = min(lowest_percent, calc_percent_limit(self.predict_soc_best.get(check_minute, 0.0), self.soc_max))
+                            check_minute -= PREDICT_STEP
+                        if not self.charge_window_held(charge_window_n, lowest_percent):
+                            break
+                        held_from = split_minute
+                    # Held from the first row means the whole span is held, so there is nothing to split
+                    if held_from is not None and held_from > minute:
+                        span_end = held_from
+                        charge_end_minute = held_from
+
+                rowspan = int((span_end - minute) / self.plan_interval_minutes)
                 if rowspan > 1 and (export_window_n < 0):
                     in_span = True
                     start_span = True
-                    minute_relative_end = self.charge_window_best[charge_window_n]["end"] - minute_now_align
+                    # Judge the label on the span drawn, not the whole window
+                    minute_relative_end = span_end - self.minutes_now
                     rate_text_import = self.rate_range_text(self.rate_import, minute_start, charge_end_minute, rate_value_import)
                 else:
                     rowspan = 0
@@ -1530,7 +1664,8 @@ class Output:
                 if start <= minute and rowspan > 1 and (charge_window_n < 0):
                     in_span = True
                     start_span = True
-                    minute_relative_end = self.export_window_best[export_window_n]["end"] - minute_now_align
+                    # Judge the label on the span drawn, not the whole window
+                    minute_relative_end = minute + rowspan * self.plan_interval_minutes - self.minutes_now
                     rate_text_export = self.rate_range_text(self.rate_export, minute_start, export_end_minute, rate_value_export)
                 else:
                     rowspan = 0
@@ -1702,11 +1837,7 @@ class Output:
 
             if charge_window_n >= 0:
                 limit = self.charge_limit_best[charge_window_n]
-                target = limit
-                if "target" in self.charge_window_best[charge_window_n]:
-                    target = self.charge_window_best[charge_window_n]["target"]
-
-                limit_percent = calc_percent_limit(target, self.soc_max)
+                limit_percent = self.charge_window_target_percent(charge_window_n)
                 if limit > 0.0:
                     if self.is_freeze_charge(limit):
                         state = "FrzChrg&rarr;"
@@ -1714,7 +1845,7 @@ class Output:
                         raw_state = "FrzChrg"
                         limit_percent = soc_percent
                         reason_parts.append({"code": "freeze_charge", "params": {"rate": rate_text_import, "threshold": "{:.2f}".format(import_cost_threshold)}})
-                    elif limit_percent <= soc_percent_min_window:
+                    elif self.charge_window_held(charge_window_n, soc_percent_min_window):
                         state = "HoldChrg&rarr;"
                         state_color = "#34DBEB"
                         raw_state = "HoldChrg"
@@ -1748,7 +1879,7 @@ class Output:
                         holding_for_car_segment = self.plan_row_holding_for_car(minute_start, start, car_hold_minutes)
 
                         soc_change_this = self.predict_soc_best.get(max(start - self.minutes_now, 0), 0.0) - self.predict_soc_best.get(minute_relative_start, 0.0)
-                        split_time_str = (self.midnight_utc + timedelta(minutes=start)).strftime("%H:%M")
+                        split_time_str = self.plan_local_stamp(start).strftime("%H:%M")
                         if holding_for_car_segment:
                             state = "&#128663;"
                             reason_parts.append({"code": "hold_for_car_before_export", "params": {"split_time": split_time_str}})
@@ -1815,7 +1946,12 @@ class Output:
                         raw_state = "Exp"
                         export_rate_adjust = export_power_of(limit)
                         rate_kw = dp2(self.battery_rate_max_export * export_rate_adjust * MINUTE_WATT / 1000.0)
-                        reason_parts.append({"code": "export_high_rate", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw)}})
+                        export_limit_kw = dp2(self.export_limit * MINUTE_WATT / 1000.0)
+                        if export_limit_kw < rate_kw:
+                            # The discharge command is above the grid connection cap, which the model already clips export to (#6844)
+                            reason_parts.append({"code": "export_high_rate_limited", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw), "export_limit_kw": "{:.2f}".format(export_limit_kw)}})
+                        else:
+                            reason_parts.append({"code": "export_high_rate", "params": {"target_percent": dp2(target), "rate": rate_text_export, "rate_kw": "{:.2f}".format(rate_kw)}})
                     show_limit = str(dp2(target))
                     raw_state_target = str(dp2(target))
 
@@ -2082,6 +2218,8 @@ class Output:
             export_rate_adjust_type = self.rate_export_replicated.get(minute)
             if export_rate_adjust_type is not None:
                 json_row["export_rate_adjust_type"] = export_rate_adjust_type
+            if import_rate_adjust_type == "saving" or export_rate_adjust_type == "saving":
+                json_row["rate_event_type"] = plan_rate_event_type(self, minute_start)
             # Add adjusted rates (always included for client-side debug toggle)
             json_row["import_rate_adjusted"] = dp2(rate_value_import / self.battery_loss / self.inverter_loss + self.metric_battery_cycle)
             json_row["export_rate_adjusted"] = dp2(rate_value_export * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle)
@@ -2128,6 +2266,11 @@ class Output:
             json_row["load_forecast10"] = load_forecast10
             json_row["load_forecast_total"] = dp2(raw_load_total)
             json_row["clipped"] = clipped_change
+            # Grid export energy for this slot, so the UI can total kWh and income per action (#6844).
+            # Left out when there is no series (a replayed history day), so the UI hides it rather than showing zero
+            if self.predict_export_best:
+                export_amount = self.predict_export_best.get(minute_relative_start, 0)
+                json_row["export_kwh"] = dp3(max(self.predict_export_best.get(minute_relative_slot_end, export_amount) - export_amount, 0))
 
             # Add color information for client-side rendering
             json_row["rate_color_import"] = rate_color_import
@@ -3096,6 +3239,18 @@ class Output:
             if had_errors:
                 error_count += 1
 
+            status_text = (state_message + detail).lower()
+            status_icon = "mdi:information"
+            if "hold for car" in status_text:
+                status_icon = "mdi:car"
+            elif status_text.startswith("demand"):
+                # "house" is only an alias of the MDI icon "home"; Home Assistant does not resolve aliases, so it would draw nothing (#6606)
+                status_icon = "mdi:home"
+            elif status_text.startswith("charg"):
+                status_icon = "mdi:battery-charging"
+            elif status_text.startswith("export"):
+                status_icon = "mdi:transmission-tower-export"
+
             # Home Assistant rejects entity states over 255 characters, and this message is the state
             # of the status sensor. Clamp what is written as the state - the full text survives in
             # current_status, the log line and the notification, and attributes have no such cap.
@@ -3108,7 +3263,7 @@ class Output:
                 attributes={
                     "friendly_name": "Status",
                     "detail": detail,
-                    "icon": "mdi:information",
+                    "icon": status_icon,
                     "last_updated": self.now_utc_real.strftime(TIME_FORMAT),
                     "debug": debug,
                     "version": THIS_VERSION_DISPLAY,
@@ -3227,6 +3382,8 @@ class Output:
         load_predict_day_stamp = {}
         load_actual_stamp = {}
         load_predict_data = {}
+        additional_predict_data = {}
+        additional_total_now = 0.0
         total_forecast_value_pred = 0
         total_forecast_value_pred_now = 0
 
@@ -3282,6 +3439,17 @@ class Output:
             scaling_dynamic_day = self.load_scaling_dynamic.get(minute, 1.0) if self.load_scaling_dynamic else 1.0
             load_value_pred_day = (load_value_pred + manual_adjust_day) * self.load_scaling * scaling_dynamic_day
 
+            # Named loads (house_load_additional_forecast) go on top unscaled, as add_additional_load_to_step_data()
+            # adds them to the plan after load_scaling and the in-day adjustment. They count towards the predicted
+            # and adjusted totals; the divergence ratio below takes those that have run out of the actual load, so it
+            # compares like with like against the raw model.
+            additional_value_pred = 0.0
+            if self.house_load_additional_forecast_adjust:
+                for offset in range(step):
+                    additional_value_pred += self.house_load_additional_forecast_adjust.get(minute + offset, 0.0) / float(self.plan_interval_minutes)
+            load_value_pred_day += additional_value_pred
+            additional_predict_data[minute] = additional_value_pred
+
             # For FUTURE minutes only, apply load_scaling, load_scaling_dynamic, and
             # manual_load_adjust so the published today_remaining attribute matches
             # step_data_history() (fetch.py), which the plan itself uses to build
@@ -3327,6 +3495,7 @@ class Output:
                 car_total_actual += car_value_actual
                 actual_total_today += load_value_today
                 total_forecast_value_pred_now += forecast_value_pred
+                additional_total_now += additional_value_pred
             else:
                 actual_total_today += load_value_pred
 
@@ -3375,9 +3544,12 @@ class Output:
 
         difference = 1.0
         # Three hours of today's data, counted in real minutes since the day began (GH#5760)
-        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_today > 0.0:
+        # Named loads that have run are in the actual load but not in the model it is compared with, so they are
+        # taken out first: otherwise each one would scale up the rest of the day's forecast as well as being added to it
+        actual_total_model = actual_total_today - additional_total_now
+        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_model > 0.0:
             # Make a ratio only if we have enough data to consider the outcome
-            difference = 1.0 + ((actual_total_today - load_total_pred) / actual_total_today)
+            difference = 1.0 + ((actual_total_model - load_total_pred) / actual_total_model)
 
         # Calculate blending weight for yesterday vs today adjustment: 100% yesterday for the first 3 hours,
         # then a linear blend across the day. Shared with step_data_history(), which carries the adjustment
@@ -3407,15 +3579,19 @@ class Output:
                     dp2(difference * 100.0), dp2(difference_cap * 100.0), self.metric_inday_adjust_damping, dp2(yesterday_adjustment * 100.0), dp2(today_damped_factor * 100.0) if apply_inday_adjustment else 100.0, dp2(yesterday_weight * 100.0)
                 )
             )
-            self.log("Today's predicted so far {}kWh with {}kWh car/iBoost excluded, {}kWh import ignored, and {}kWh forecast extra.".format(dp2(load_total_pred_now), dp2(car_total_pred), dp2(import_ignored_load_pred), dp2(total_forecast_value_pred_now)))
-            self.log("Today's actual load so far {}kWh with {}kWh car/iBoost excluded, and {}kWh import ignored.".format(dp2(actual_total_now), dp2(car_total_actual), dp2(import_ignored_load_actual)))
+            self.log(
+                "Today's predicted so far {}kWh with {}kWh car/iBoost/excluded load removed, {}kWh import ignored, and {}kWh forecast extra.".format(
+                    dp2(load_total_pred_now), dp2(car_total_pred), dp2(import_ignored_load_pred), dp2(total_forecast_value_pred_now)
+                )
+            )
+            self.log("Today's actual load so far {}kWh with {}kWh car/iBoost/excluded load removed, and {}kWh import ignored.".format(dp2(actual_total_now), dp2(car_total_actual), dp2(import_ignored_load_actual)))
 
         # Create adjusted curve
         load_adjusted_stamp = {}
         load_adjusted = actual_total_now
         for minute in range(0, 24 * 60, step):
             if minute >= minutes_now:
-                load = load_predict_data[minute] * difference_cap
+                load = load_predict_data[minute] * difference_cap + additional_predict_data.get(minute, 0.0)
                 load_adjusted += load
                 minute_timestamp = self.midnight_utc + timedelta(seconds=60 * minute)
                 stamp = minute_timestamp.strftime(TIME_FORMAT)
@@ -3867,6 +4043,7 @@ class Output:
         carbon_today_sofar = self.carbon_today_sofar
         car_charging_hold = self.car_charging_hold
         iboost_energy_subtract = self.iboost_energy_subtract
+        load_exclude_subtract = self.load_exclude_subtract
         load_minutes_now = self.load_minutes_now
         soc_max = self.soc_max
         rate_import = self.rate_import
@@ -3891,6 +4068,7 @@ class Output:
         self.pv_today_now = 0
         self.car_charging_hold = False
         self.iboost_energy_subtract = False
+        self.load_exclude_subtract = False
         self.load_minutes_now = 0
         self.rate_import = past_rates
         self.rate_export = past_rates_export
@@ -3946,7 +4124,10 @@ class Output:
         plan_html_baseline, plan_json_baseline = self.plan_write_debug(True, None, yesterday_pv_step, yesterday_pv_step, yesterday_load_step, yesterday_load_step, end_record, prediction=self.prediction)
         plan_json_baseline["refresh_minutes"] = self.history_refresh_minutes()
 
-        # Now show what really happened yesterday (and today so far)
+        # Now show what really happened yesterday (and today so far). There is no recorded export series, so the
+        # baseline run's must not be shown as the day's export; build_history_days() clears it the same way
+        saved_export_best = self.predict_export_best
+        self.predict_export_best = {}
         plan_html_yesterday, plan_json_yesterday = self.replay_history_day(
             view_minutes=end_record + minutes_now,
             status_offset=minutes_now + end_record,
@@ -3958,6 +4139,7 @@ class Output:
             prediction=self.prediction,
             refresh_minutes=self.history_refresh_minutes(),
         )
+        self.predict_export_best = saved_export_best
         self.forecast_minutes = end_record
 
         # Events recorded on the event entities, which outlast the rates' own tags (a restart clears those)
@@ -4172,6 +4354,7 @@ class Output:
         self.pv_today_now = pv_today_now
         self.car_charging_hold = car_charging_hold
         self.iboost_energy_subtract = iboost_energy_subtract
+        self.load_exclude_subtract = load_exclude_subtract
         self.load_minutes_now = load_minutes_now
         self.soc_max = soc_max
         self.rate_import = rate_import
@@ -4540,7 +4723,9 @@ class Output:
 
         Read from the on/off history of the entities octopus_saving_session, octopus_free_electricity and axle_session
         point at, and of Predbat's own import/export rate override sensors. The sensors change a few minutes after an event does and events run on half-hours, so each change is
-        rounded down to its half-hour; an event still on is taken to run to now.
+        rounded down to its half-hour; an event still on is taken to run to now. An entity found with no history is not read again for
+        up to a run longer than history_refresh_minutes() (HAHistory.allow_empty_cache), so that the next rebuild is answered from the cache;
+        an event that starts in that time can be marked that much later (50 minutes with the default plan_interval_minutes and calculate_plan_every).
         """
         sources = []
         for arg, tag in HISTORY_EVENT_ENTITIES:
@@ -4549,10 +4734,18 @@ class Output:
                 sources.append((entity_id, tag))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_import", "manual"))
         sources.append(("binary_sensor." + self.prefix + "_rate_override_export", "manual"))
+        ha_history = self.components.get_component("ha_history") if self.components else None
+        # Longer than the longest gap between History rebuilds (one a plan slot, see history_slot), with a run to spare, so the
+        # empty entry one rebuild stores still answers the next. HISTORY_EMPTY_RECHECK_SECONDS suits the 2-minute tracked refresh,
+        # but at 30 minutes it is no longer than the default slot, so it would expire just as the next rebuild reads
+        empty_recheck_seconds = (self.history_refresh_minutes() + RUN_EVERY) * 60
         spans = []
         for entity_id, default_tag in sources:
             # tracked=False: read only when the History view is rebuilt. Tracking would add these rarely-changing
-            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time
+            # entities to HAHistory's 2-minute refresh, which re-reads a day (or the whole window, while empty) each time.
+            # They are usually empty, so an empty read is cached for a while rather than repeated on every rebuild
+            if ha_history:
+                ha_history.allow_empty_cache(entity_id, recheck_seconds=empty_recheck_seconds)
             history = self.get_history_wrapper(entity_id=entity_id, days=days, required=False, tracked=False)
             if not history or not history[0]:
                 continue
@@ -4708,12 +4901,14 @@ class Output:
                 self.load_minutes_now = 0
                 self.car_charging_hold = False
                 self.iboost_energy_subtract = False
+                self.load_exclude_subtract = False
                 self.iboost_enable = False
                 self.plan_debug = False
                 self.carbon_enable = False
                 self.car_charging_slots = [[] for _ in range(self.num_cars)]
                 # Simulated values with no recorded history behind them: show nothing rather than another day's
                 self.predict_clipped_best = {}
+                self.predict_export_best = {}
                 self.predict_iboost_best = {}
                 self.predict_carbon_best = {}
 
@@ -4769,14 +4964,15 @@ class Output:
             if self.rate_best_cost_threshold_export:
                 self.rate_export_cost_threshold = self.rate_best_cost_threshold_export
                 self.log("Export threshold used for optimisation was {}{}".format(self.rate_export_cost_threshold, curr))
-            self.publish_rates(self.rate_export, True)
+            # With saving sessions valued at their real reward when planning against the baseline (#2090)
+            self.publish_rates(self.rate_export_display or self.rate_export, True)
 
         # Find charging windows
         if self.rate_import:
             if self.rate_best_cost_threshold_charge:
                 self.rate_import_cost_threshold = self.rate_best_cost_threshold_charge
                 self.log("Import threshold used for optimisation was {}{}".format(self.rate_import_cost_threshold, curr))
-            self.publish_rates(self.rate_import, False)
+            self.publish_rates(self.rate_import_display or self.rate_import, False)
 
         # And gas
         if self.rate_gas:
