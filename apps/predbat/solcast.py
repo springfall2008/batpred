@@ -62,7 +62,8 @@ OPEN_METEO_P90_RATIO_MAX = 2.0
 # the HACS "Solcast PV Forecast" integration, when fetch_pv_forecast() falls back to reading HA
 # sensors directly rather than calling any cloud API itself - see that method's final "else"
 # branch, configured_source "ha_sensors") - not entities this component publishes, unlike every
-# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities().
+# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities(), and by
+# fetch_pv_forecast() to decide whether an empty HA-sensor read is worth retrying early (#6855).
 FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecast_d3", "pv_forecast_d4")
 
 # When a configured pv_forecast_* HA sensor returns no forecast (typically the Solcast integration has
