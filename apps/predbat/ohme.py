@@ -28,7 +28,7 @@ from datetime import timedelta, timezone
 from const import TIME_FORMAT_HA, DISPATCH_SOURCE_CHARGER_SCHEDULE
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import car_record, charger_record
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from predbat_metrics import record_api_call
 
 GOOGLE_API_KEY = "AIzaSyC8ZeZngm33tpOXLpbXeKfwtyZ1WrkbdBY"  # cspell:disable-line
@@ -64,6 +64,7 @@ ohme_attribute_table = {
 # Ohme's own energy figure cannot be used for this
 ENERGY_TODAY_ENTITY = "sensor.predbat_ohme_energy_today"
 POWER_WATTS_ENTITY = "sensor.predbat_ohme_power_watts"
+BATTERY_PERCENT_ENTITY = "sensor.predbat_ohme_battery_percent"
 # The charge session's slots, published in the shape of Octopus Intelligent dispatches
 SLOT_ACTIVE_ENTITY = "binary_sensor.predbat_ohme_slot_active"
 
@@ -97,7 +98,7 @@ CHARGER_DISCOVERY_ENTITY_SPEC = {
 # octopus_ready_time/octopus_charge_limit to, and are published unconditionally by publish_data()
 # regardless of whether Intelligent wiring is actually in use.
 CAR_DISCOVERY_ENTITY_SPEC = {
-    "car_charging_soc": {"entity_id": "sensor.predbat_ohme_battery_percent", "domain": "sensor", "access": "r"},
+    "car_charging_soc": {"entity_id": BATTERY_PERCENT_ENTITY, "domain": "sensor", "access": "r"},
     "octopus_intelligent_slot": {"entity_id": SLOT_ACTIVE_ENTITY, "domain": "binary_sensor", "access": "r"},
     "octopus_ready_time": {"entity_id": "select.predbat_ohme_target_time", "domain": "select", "access": "rw"},
     "octopus_charge_limit": {"entity_id": "number.predbat_ohme_target_percent", "domain": "number", "access": "rw"},
@@ -209,6 +210,10 @@ class ChargerStatus(Enum):
 # Charger states that mean a car is plugged in and still wants charge, used for car_charging_planned.
 # FINISHED is excluded deliberately - the car is still plugged in but has nothing left to take
 CONNECTED_STATUSES = (ChargerStatus.PENDING_APPROVAL, ChargerStatus.CHARGING, ChargerStatus.PLUGGED_IN, ChargerStatus.PAUSED)
+
+
+# The statuses in which an Ohme draws nothing, so a force hold needs to send it nothing
+OHME_FORCE_STOPPED = (ChargerStatus.PAUSED, ChargerStatus.UNPLUGGED, ChargerStatus.FINISHED)
 
 
 class ChargerMode(Enum):
@@ -347,10 +352,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # "first or ..."), so the entities this reports against already exist by the time it runs.
         self.refresh_discovery()
 
-        if self.charger_control_active and (seconds % CONTROL_INTERVAL_SECONDS) == 0:
-            self.charger_control_publish_guest("ohme")
+        # With ohme_control off - Octopus driving the charger - only a hold for a slot cancelled for an export runs
+        if (seconds % CONTROL_INTERVAL_SECONDS) == 0 and (self.charger_control_active or self.charger_control_force_tick_wanted()):
             try:
-                await self.charger_control_tick(self.now_utc_exact)
+                if self.charger_control_active:
+                    self.charger_control_publish_guest("ohme")
+                    await self.charger_control_tick(self.now_utc_exact)
+                else:
+                    await self.charger_control_force_tick(self.now_utc_exact)
             except ApiException as exc:
                 # Ohme can refuse a command for reasons Predbat cannot see - the car unplugged since
                 # it was paused, say. Monitoring still worked, so this is a warning rather than a failed
@@ -483,6 +492,62 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             self.control_saved_target = None
         if not charge:
             await client.async_resume_charge()
+
+    def force_status(self, client):
+        """The charger's status for a force hold, or ChargerControlDeferred when there is no charge session to read it from."""
+        try:
+            return client.status
+        except (KeyError, TypeError):
+            raise ChargerControlDeferred()
+
+    def charger_control_can_force_hold(self, client):
+        """Can the Ohme be force-held off for a slot cancelled for an export: with ohme_automatic, which registers it as car 0.
+
+        Without it the Ohme may be wired to another car by hand, so a slot cancelled for car 0 could hold off the
+        charger another car is on.
+        """
+        return bool(self.ohme_automatic)
+
+    @writes
+    async def charger_control_force_pause(self, client, saved):
+        """Take one step towards stopping a force-held Ohme: record whether it was already paused, then pause it.
+
+        The first call only records that, so it is saved before the pause goes out and the hand-back resumes only a
+        pause the hold sent - one the user made in the Ohme app stays. Nothing is sent to a charger already paused,
+        unplugged or finished. One with no session read is left for the next cycle.
+        """
+        status = self.force_status(client)
+        if not isinstance(saved, dict) or "was_paused" not in saved:
+            return {"was_paused": status is ChargerStatus.PAUSED}
+        if status not in OHME_FORCE_STOPPED:
+            self.log("Info: Ohme API: pausing the charger for a hold for an export")
+            await client.async_pause_charge()
+        return saved
+
+    def charger_control_force_stopped(self, client, saved):
+        """Is a force-held Ohme confirmed stopped: paused, unplugged or finished. Unknown is not stopped."""
+        try:
+            return client.status in OHME_FORCE_STOPPED
+        except (KeyError, TypeError):
+            return False
+
+    @writes
+    async def charger_control_force_resume(self, client, saved):
+        """Take one step towards handing back a force-held Ohme: resume it, only if the hold paused it and it is still paused."""
+        if saved.get("was_paused") is not False:
+            return
+        if self.force_status(client) is ChargerStatus.PAUSED:
+            self.log("Info: Ohme API: resuming the charger after its hold for an export")
+            await client.async_resume_charge()
+
+    async def charger_control_force_handed_back(self, client, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or the charger no longer paused. Unknown is not confirmed."""
+        if saved.get("was_paused") is not False:
+            return True
+        try:
+            return client.status is not ChargerStatus.PAUSED
+        except (KeyError, TypeError):
+            return False
 
     def octopus_intelligent_wanted(self):
         """
@@ -702,6 +767,21 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.charger_slots_blocked = None
         return True
 
+    def user_car_soc_configured(self):
+        """
+        Has the user set car 0's car_charging_soc to a sensor of their own, rather than leaving it to Ohme.
+
+        Ohme only ever registers car 0. Its entry does not count when it is unset, or is a template's
+        regex that matched nothing (fetch.car_arg_configured), or names an Ohme sensor - Predbat's own,
+        set here on a previous run or written into apps.yaml by hand, or one left over from the Home
+        Assistant Ohme integration, which this component replaces.
+        """
+        if not self.car_arg_configured("car_charging_soc", 0):
+            return False
+        value = self.get_arg("car_charging_soc", default=None, indirect=False)
+        entry = value[0] if isinstance(value, list) else value
+        return not (isinstance(entry, str) and entry.split(".")[-1].startswith(("predbat_ohme_", "ohme_")))
+
     async def automatic_config(self):
         """
         Register the Ohme charger with Predbat as a car.
@@ -715,7 +795,15 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.set_arg("car_charging_planned", ["binary_sensor.predbat_ohme_connected"])
         # The connected sensor above turns off once a charge finishes, so whether the cable is in is its own sensor
         self.set_arg("car_charging_plugged", ["binary_sensor.predbat_ohme_plugged"])
-        self.set_arg("car_charging_soc", ["sensor.predbat_ohme_battery_percent"])
+        # Ohme only knows the SoC of a car it has an API link to, and reads 0 otherwise, so a car
+        # SoC sensor the user set in apps.yaml for car 0 (from the car's own integration) is kept (#6475).
+        # Otherwise Ohme's sensor goes in car 0's place, keeping any entries the user gave other cars
+        if self.user_car_soc_configured():
+            self.set_arg_auto("car_charging_soc", [BATTERY_PERCENT_ENTITY], overwrite=False)
+        else:
+            existing = self.get_arg("car_charging_soc", default=None, indirect=False)
+            others = existing[1:] if isinstance(existing, list) else []
+            self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY] + others)
         # Whether the car is drawing power, which Octopus Intelligent slot confirmation and the battery hold
         # for the car both read - a power sensor counts as charging from CAR_CHARGING_NOW_POWER_W. Bound
         # whoever owns car_charging_energy below, as it is the Ohme charger drawing the power either way.

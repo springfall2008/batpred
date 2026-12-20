@@ -37,6 +37,7 @@ class MockFoxOAuth(FoxAPI):
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.local_tz = pytz.timezone("Europe/London")
         self.inverter_sn_filter = []
         self.requests_today = 0

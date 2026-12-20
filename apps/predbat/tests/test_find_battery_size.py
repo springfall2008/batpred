@@ -25,9 +25,12 @@ def setup_predbat(my_predbat):
     my_predbat.debug_enable = True  # Enable debug for more info
 
 
-def create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0):
+def create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0, power_scale=1.0):
     """
     Create mock history data for testing find_battery_size
+
+    power_scale multiplies the battery power reported to Predbat but not the energy the SoC follows, as a mis-scaled
+    power sensor would (#6454)
 
     Creates realistic battery charging data with:
     - SoC percentage data that transitions based on actual power added
@@ -84,7 +87,7 @@ def create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0):
         soc_rounded = round(current_soc)
 
         history_dict["sensor.soc_percent"].append({"state": str(soc_rounded), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
-        history_dict["sensor.battery_power"].append({"state": round(battery_power, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
+        history_dict["sensor.battery_power"].append({"state": round(battery_power * power_scale, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
 
     def mock_get_history(entity_id, now=None, days=30):
         if entity_id in history_dict:
@@ -182,6 +185,72 @@ def create_test_history_data_with_soc_glitches(my_predbat, battery_size_kwh=10.0
 
         history_dict["sensor.soc_percent"].append({"state": str(round(soc)), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
         history_dict["sensor.battery_power"].append({"state": round(battery_power, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
+
+    def mock_get_history(entity_id, now=None, days=30):
+        if entity_id in history_dict:
+            return [history_dict[entity_id]]
+        return None
+
+    my_predbat.ha_interface.get_history = mock_get_history
+
+
+def create_test_history_data_charge_discharge(my_predbat, num_days=2, battery_size_kwh=10.0, sensor_inverted=False):
+    """
+    Two charges and two discharges a day (2.44 kW for two hours each, 20% <-> ~69%), with the battery power
+    sensor in Predbat's convention (negative = charging) or, with sensor_inverted, the opposite one.
+    """
+    ha = my_predbat.ha_interface
+    base_time = my_predbat.midnight_utc - timedelta(days=num_days)
+    history_dict = {"sensor.soc_percent": [], "sensor.battery_power": []}
+    ha.dummy_items["sensor.soc_percent"] = 20
+    ha.dummy_items["sensor.battery_power"] = 0
+    power_w = 2600 * 0.94
+    soc_step = (power_w * 5 / 60.0) / (battery_size_kwh * 1000.0) * 100.0
+    sign = -1 if sensor_inverted else 1
+    current_soc = 20.0
+
+    for minutes in range(0, num_days * 24 * 60, 5):
+        timestamp = base_time + timedelta(minutes=minutes)
+        timestamp_str = timestamp.strftime("%Y-%m-%dT%H:%M:%S%z")
+        hour = timestamp.hour
+        if 2 <= hour < 4 or 18 <= hour < 20:
+            battery_power = -power_w  # charging
+            current_soc = min(100.0, current_soc + soc_step)
+        elif 8 <= hour < 10 or 21 <= hour < 23:
+            battery_power = power_w  # discharging
+            current_soc = max(0.0, current_soc - soc_step)
+        else:
+            battery_power = 0
+        history_dict["sensor.soc_percent"].append({"state": str(round(current_soc)), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
+        history_dict["sensor.battery_power"].append({"state": round(sign * battery_power, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
+
+    def mock_get_history(entity_id, now=None, days=30):
+        if entity_id in history_dict:
+            return [history_dict[entity_id]]
+        return None
+
+    my_predbat.ha_interface.get_history = mock_get_history
+
+
+def create_test_history_data_soc_jitter(my_predbat, num_days=2):
+    """
+    Short PV-style charges (1 kW for 30 minutes, hourly from 10:00 to 16:00) on a SoC sensor that jitters by a point:
+    it reads 50% for the first 10 minutes of each charge and 49% otherwise, so every charge clips to a 1% fall.
+    """
+    ha = my_predbat.ha_interface
+    base_time = my_predbat.midnight_utc - timedelta(days=num_days)
+    history_dict = {"sensor.soc_percent": [], "sensor.battery_power": []}
+    ha.dummy_items["sensor.soc_percent"] = 49
+    ha.dummy_items["sensor.battery_power"] = 0
+
+    for minutes in range(0, num_days * 24 * 60, 5):
+        timestamp = base_time + timedelta(minutes=minutes)
+        timestamp_str = timestamp.strftime("%Y-%m-%dT%H:%M:%S%z")
+        charging = 10 <= timestamp.hour < 17 and timestamp.minute < 30
+        battery_power = -1000 if charging else 0
+        soc = 50 if charging and timestamp.minute < 10 else 49
+        history_dict["sensor.soc_percent"].append({"state": str(soc), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
+        history_dict["sensor.battery_power"].append({"state": battery_power, "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
 
     def mock_get_history(entity_id, now=None, days=30):
         if entity_id in history_dict:
@@ -348,8 +417,8 @@ def test_find_battery_size_no_sensors(my_predbat):
     inv.soc_max = 10.0
     inv.battery_scaling = 1.0
 
-    # Don't setup sensors - they should be None
-    my_predbat.args = {}
+    # Don't setup sensors - they should be None. inverter_type stays, as the later tests still build inverters
+    my_predbat.args = {"inverter_type": ["GE"]}
     my_predbat.debug_enable = True
 
     # Should return None when sensors not configured
@@ -416,6 +485,96 @@ def test_find_battery_size_inverted_power(my_predbat):
         traceback.print_exc()
         failed = True
 
+    return failed
+
+
+def test_find_battery_size_wrong_sign_hint(my_predbat):
+    """
+    A battery_power sensor with the wrong sign turns every discharge into a "charge" whose SoC falls: the warning
+    must say so and name the battery_power_invert value to try (#6375). A right-way-round sensor gets an estimate,
+    and a rejection that is not about the sign gets no hint.
+    """
+    print("*** Running test: find_battery_size_wrong_sign_hint ***")
+    failed = False
+    expected_battery_size = 10.0
+    hint = "probably has the wrong sign"
+
+    def run_case(sensor_inverted, invert_flag, battery_size_kwh=expected_battery_size, charge_only=False, soc_jitter=False, size_power=False):
+        """Run find_battery_size on one history and return (estimate, unable-to-find warnings)."""
+        inv = Inverter(my_predbat, 0)
+        inv.battery_rate_max_charge = 2600 / 60000
+        inv.battery_rate_max_discharge = 2600 / 60000
+        inv.soc_max = expected_battery_size
+        inv.battery_scaling = 1.0
+        setup_predbat(my_predbat)
+        my_predbat.args["battery_power_invert"] = [invert_flag]
+        if size_power:
+            # The power history is on battery_size_power, and battery_power points at a sensor with none
+            my_predbat.args["battery_power"] = ["sensor.battery_power_no_history"]
+            my_predbat.args["battery_size_power"] = ["sensor.battery_power"]
+        if charge_only:
+            create_test_history_data(my_predbat, num_days=2, battery_size_kwh=battery_size_kwh)
+        elif soc_jitter:
+            create_test_history_data_soc_jitter(my_predbat, num_days=2)
+        else:
+            create_test_history_data_charge_discharge(my_predbat, num_days=2, battery_size_kwh=battery_size_kwh, sensor_inverted=sensor_inverted)
+        logs = []
+        inv.log = logs.append
+        estimate = inv.find_battery_size()
+        return estimate, [line for line in logs if "Unable to find any suitable charge periods" in line]
+
+    try:
+        # Sensor inverted, flag not set: no estimate, and the warning points at the sign
+        estimate, warnings = run_case(sensor_inverted=True, invert_flag=False)
+        if estimate is not None:
+            print("ERROR: a wrong-sign sensor should give no estimate, got {}".format(estimate))
+            failed = True
+        if len(warnings) != 1 or hint not in warnings[0] or "battery_power_invert to true" not in warnings[0] or "periods where battery_power said" not in warnings[0]:
+            print("ERROR: expected the warning to point at the sign and suggest battery_power_invert true, got {}".format(warnings))
+            failed = True
+
+        # The same sensor with battery_power_invert set: the charges are found
+        estimate, warnings = run_case(sensor_inverted=True, invert_flag=True)
+        if not estimate or not (expected_battery_size * 0.8 <= estimate <= expected_battery_size * 1.2):
+            print("ERROR: with battery_power_invert set the estimate should be near {} kWh, got {}".format(expected_battery_size, estimate))
+            failed = True
+
+        # A right-way-round sensor with battery_power_invert wrongly set: the hint says to turn it off
+        estimate, warnings = run_case(sensor_inverted=False, invert_flag=True)
+        if estimate is not None or len(warnings) != 1 or "battery_power_invert to false" not in warnings[0]:
+            print("ERROR: expected no estimate and a hint to set battery_power_invert false, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # Charges too small to measure (a 100 kWh battery gains ~5%): rejected, but the SoC rose, so no sign hint
+        estimate, warnings = run_case(sensor_inverted=False, invert_flag=False, battery_size_kwh=100.0, charge_only=True)
+        if estimate is not None or len(warnings) != 1 or "soc_change_too_small" not in warnings[0] or hint in warnings[0]:
+            print("ERROR: small charges should be rejected without a sign hint, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # A SoC that jitters by a point makes every short charge clip to a 1% fall: noise, not a sign problem, so no hint
+        estimate, warnings = run_case(sensor_inverted=False, invert_flag=False, soc_jitter=True)
+        if estimate is not None or len(warnings) != 1 or "soc_change_too_small" not in warnings[0] or hint in warnings[0]:
+            print("ERROR: one-point SoC falls should be rejected without a sign hint, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # The power history on battery_size_power with the wrong sign: the hint names battery_size_power, not battery_power
+        estimate, warnings = run_case(sensor_inverted=True, invert_flag=False, size_power=True)
+        if estimate is not None or len(warnings) != 1 or "periods where battery_size_power said" not in warnings[0] or "so battery_size_power probably has the wrong sign" not in warnings[0]:
+            print("ERROR: expected the hint to name battery_size_power, got {} {}".format(estimate, warnings))
+            failed = True
+        my_predbat.args.pop("battery_size_power", None)
+
+        if not failed:
+            print("SUCCESS: wrong-sign battery power is named in the warning, and only then")
+    except Exception as e:
+        print("ERROR: test_find_battery_size_wrong_sign_hint raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+
+    setup_predbat(my_predbat)
+    remove_test_history_data(my_predbat)
     return failed
 
 
@@ -2125,6 +2284,134 @@ def test_battery_size_tracking_estimate_not_pinned(my_predbat):
     return failed
 
 
+def test_find_battery_size_rejects_implausible_estimate(my_predbat):
+    """
+    With no nominal configured, a battery size estimate above BATTERY_SIZE_ESTIMATE_MAX_KWH is thrown away (#6454).
+
+    A 10 kWh battery whose power sensor reads 1000x too high measures as about 10,000 kWh. Before the cap one such sample
+    became the planned size and the plan could not finish; now every sample is rejected and no size is returned.
+    """
+    print("*** Running test: find_battery_size_rejects_implausible_estimate ***")
+    failed = False
+
+    inv = Inverter(my_predbat, 0)
+    inv.battery_rate_max_charge = 2600 / 60000
+    inv.battery_rate_max_discharge = 2600 / 60000
+    inv.soc_max = 0
+    inv.battery_scaling = 1.0
+    setup_predbat(my_predbat)
+
+    # The same history with a correctly scaled sensor still measures about 10 kWh, so the cap is what rejects the scaled one
+    create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0)
+    good_size = inv.find_battery_size(0)
+    if not good_size or not (8.0 <= good_size <= 12.0):
+        print("ERROR: a correctly scaled history should measure about 10 kWh with no nominal, got {}".format(good_size))
+        failed = True
+
+    create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0, power_scale=1000.0)
+    bad_size = inv.find_battery_size(0)
+    if bad_size:
+        print("ERROR: an estimate 1000x too large should be rejected with no nominal configured, got {} kWh".format(bad_size))
+        failed = True
+    elif not failed:
+        print("SUCCESS: implausible estimate rejected, correctly scaled history still measured {} kWh".format(good_size))
+
+    remove_test_history_data(my_predbat)
+    return failed
+
+
+def test_update_soc_max_calculated_sensor_drops_implausible_history(my_predbat):
+    """
+    With no nominal configured, days stored above BATTERY_SIZE_ESTIMATE_MAX_KWH are left out of the mean (#6454).
+
+    They were recorded before find_battery_size capped its samples and would otherwise keep the planned size wrong for a
+    week. With a nominal configured the band in find_battery_size is the check, so large stored values are kept.
+    """
+    print("*** Running test: update_soc_max_calculated_sensor_drops_implausible_history ***")
+    failed = False
+    from datetime import timedelta as td
+
+    sensor_name = "sensor.{}_soc_max_calculated".format(my_predbat.prefix)
+    today = my_predbat.now_utc.date()
+
+    inv = Inverter(my_predbat, 0)
+    inv.soc_max = 0
+    inv.nominal_capacity = 0
+    inv.battery_scaling = 1.0
+    my_predbat.ha_interface.dummy_items[sensor_name] = {"state": "6821.4", "history": {str(today - td(days=2)): 9127.67, str(today - td(days=1)): 4515.12}}
+    result = inv.update_soc_max_calculated_sensor(12.4, 0)
+    if result is None or abs(result - 12.4) > 0.01:
+        print("ERROR: with no nominal the stored 9127.67 and 4515.12 kWh days should be ignored leaving 12.4 kWh, got {}".format(result))
+        failed = True
+
+    # Every stored value implausible and nothing new: no mean at all, so the caller falls back rather than plans with them
+    my_predbat.ha_interface.dummy_items[sensor_name] = {"state": "6821.4", "history": {str(today - td(days=2)): 9127.67, str(today - td(days=1)): 4515.12}}
+    result = inv.update_soc_max_calculated_sensor(None, 0)
+    if result is not None:
+        print("ERROR: with only implausible stored days the mean should be None, got {}".format(result))
+        failed = True
+
+    # A configured 150 kWh battery keeps its large measurements
+    big = _make_inv_for_scaling(my_predbat, 150.0)
+    my_predbat.ha_interface.dummy_items[sensor_name] = {"state": "142.0", "history": {str(today - td(days=2)): 140.0, str(today - td(days=1)): 144.0}}
+    result = big.update_soc_max_calculated_sensor(142.0, 150.0)
+    if result is None or abs(result - 142.0) > 0.01:
+        print("ERROR: with a 150 kWh nominal, stored values above 100 kWh should be kept (mean 142.0), got {}".format(result))
+        failed = True
+
+    if not failed:
+        print("SUCCESS: implausible stored sizes ignored only when no nominal is configured")
+    return failed
+
+
+def test_battery_size_tracking_drops_implausible_stored_mean(my_predbat):
+    """
+    With no nominal, a mean above BATTERY_SIZE_ESTIMATE_MAX_KWH already stored for today is not planned with (#6454).
+
+    Before the cap, an instance could record 4515 kWh for today; every later cycle that day read that state back and
+    planned with it. Now the stored mean is dropped and the size is measured again the same cycle.
+    """
+    print("*** Running test: battery_size_tracking_drops_implausible_stored_mean ***")
+    failed = False
+
+    inv = _make_inv_for_scaling(my_predbat, nominal_kwh=0.0)
+    inv.soc_max = 0
+    inv.nominal_capacity = 0
+    my_predbat.battery_scaling_auto = True
+
+    sensor_name = "sensor.{}_soc_max_calculated".format(my_predbat.prefix)
+    today_key = str(my_predbat.now_utc.date())
+    my_predbat.ha_interface.dummy_items[sensor_name] = {"state": "4515.12", "history": {today_key: 4515.12}, "last_attempt": my_predbat.now_utc.isoformat()}
+
+    calls = []
+
+    def measured(_nc=0):
+        """Record the call and return a realistic size."""
+        calls.append(_nc)
+        return 12.4
+
+    inv.find_battery_size = measured
+    try:
+        inv.battery_size_tracking()
+        if not calls:
+            print("ERROR: an implausible stored mean for today should be measured again, but find_battery_size was not called")
+            failed = True
+        if abs(inv.soc_max - 12.4) > 0.001:
+            print("ERROR: soc_max should be the new 12.4 kWh measurement, got {}".format(inv.soc_max))
+            failed = True
+        if not failed:
+            print("SUCCESS: implausible stored mean dropped, soc_max re-measured as {} kWh".format(inv.soc_max))
+    except Exception as e:
+        print("ERROR: test raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+
+    my_predbat.battery_scaling_auto = False
+    return failed
+
+
 def run_find_battery_size_tests(my_predbat):
     """
     Run all find_battery_size tests
@@ -2137,6 +2424,8 @@ def run_find_battery_size_tests(my_predbat):
     my_predbat.ha_interface = TestHAInterface()
     my_predbat.ha_interface.history_enable = True
     my_predbat.auto_config()
+    # inverter_type no longer defaults to GE, so name it for the tests that never set one
+    my_predbat.args["inverter_type"] = ["GE"]
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
     my_predbat.forecast_minutes = 48 * 60
@@ -2170,11 +2459,27 @@ def run_find_battery_size_tests(my_predbat):
     if failed:
         return failed
 
+    failed |= test_find_battery_size_wrong_sign_hint(my_predbat)
+    if failed:
+        return failed
+
     failed |= test_find_battery_size_different_size(my_predbat)
     if failed:
         return failed
 
     failed |= test_find_battery_size_rejects_soc_glitches(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_rejects_implausible_estimate(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_update_soc_max_calculated_sensor_drops_implausible_history(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_battery_size_tracking_drops_implausible_stored_mean(my_predbat)
     if failed:
         return failed
 
