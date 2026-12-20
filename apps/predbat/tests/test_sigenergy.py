@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sigenergy import (
     SigenergyAPI,
     SIGENERGY_ACTIVE_MODE_CHARGE,
+    SIGENERGY_HOLD_DURATION_MIN,
     SIGENERGY_ACTIVE_MODE_DISCHARGE,
     SIGENERGY_ACTIVE_MODE_SELF,
     SIGENERGY_ACTIVE_MODE_SELF_GRID,
@@ -2780,6 +2781,7 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     # chargingPower is bidirectional on this API, so a freeze export must not cap it — that
     # would also stop the battery serving the house, which is a freeze charge not a freeze export
     assert bat_cmds[0][4] is None, "no charging power cap sent for freeze export, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == 720, "a plain freeze export keeps the 720 minute duration, got {}".format(bat_cmds[0][3])
 
     # Both rates zero — a freeze export with a car-charging or iBoost discharge hold on top.
     # selfConsumption-grid would let the battery discharge to serve the house, which the hold
@@ -2789,6 +2791,8 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for freeze export with a discharge hold, got {}".format(bat_cmds[0][4])
     assert bat_cmds[0][5] == "PV", "PV charge priority for freeze export with a discharge hold, got {}".format(bat_cmds[0][5])
+    # A hold left behind if Predbat stops sending must lapse quickly, not hold the battery idle for 12 hours
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "freeze export with a discharge hold lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
 
     # A discharge hold on its own - the state execute.py leaves for "Hold for car" or an iBoost
     # hold in demand: export rate 0, charge rate still at maximum. Plain self-consumption would
@@ -2798,6 +2802,7 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     assert len(bat_cmds) >= 1, "send_battery_command called for a discharge hold alone"
     assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for a discharge hold alone, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "a discharge hold alone lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
     assert bat_cmds[0][5] == "PV", "PV charge priority for a discharge hold alone, got {}".format(bat_cmds[0][5])
 
     # A normal demand period with both rates live stays in demand
@@ -8290,6 +8295,8 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
     assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_CHARGE, "freeze charge is a charge command, got {}".format(commands)
     assert commands[-1]["kw"] == 0, "freeze charge pins the power to 0, got {}".format(commands[-1]["kw"])
     assert commands[-1]["priority"] == "PV", "freeze charge uses PV priority, got {}".format(commands[-1]["priority"])
+    # The charge window runs to 23:59:59, but the hold is capped so it lapses soon if Predbat stops resending it
+    assert commands[-1]["duration"] == SIGENERGY_HOLD_DURATION_MIN, "freeze charge lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, commands[-1]["duration"])
 
     # Target below the current SOC: eco
     api.controls["SIG001"]["charge"]["target_soc"] = 40
@@ -8298,6 +8305,7 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
         _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
         run_async(api.apply_controls("SIG001"))
     assert commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "eco is self-consumption, got {}".format(commands)
+    assert commands[-1]["duration"] > SIGENERGY_HOLD_DURATION_MIN, "eco is not capped like a hold, got {}".format(commands[-1]["duration"])
     assert commands[-1]["kw"] is None, "eco sends no power figure, got {}".format(commands[-1]["kw"])
 
     # Unknown system: refused

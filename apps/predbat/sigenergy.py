@@ -138,6 +138,8 @@ SIGENERGY_CODE_STATION_INFO_NOT_FOUND_TOP = 13001  # Top-level "station info not
 SIGENERGY_TOKEN_EXPIRY_BUFFER = 600   # refresh token 10 min before expiry
 SIGENERGY_MIN_REQUEST_INTERVAL = 6.0  # enforce ≥10 req/min API limit
 SIGENERGY_POLL_INTERVAL = 300         # realtime data poll every 5 minutes
+SIGENERGY_HOLD_DURATION_MIN = 15      # hold commands lapse after this unless resent (apply_controls resends every ~5 min), so a
+                                      # hold left behind when Predbat stops sending does not keep the battery idle for 12 hours
 SIGENERGY_MQTT_STALE_SECONDS = 300    # an MQTT period reading older than this on arrival is stale - poll REST instead
 # MQTT counts as keeping energy_flow live if a message arrived within this long. Wider than the poll
 # interval because the broker's ~5 min period cadence jitters to ~410s: a 300s window sent REST polls
@@ -3722,6 +3724,11 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             active_mode = SIGENERGY_ACTIVE_MODE_SELF
 
         duration_min = min(duration_min, 720)
+        if new_mode in ("freeze_charge", "freeze_export_hold", "discharge_hold"):
+            # The hold command keeps the battery idle and the house on the grid. If Predbat stops
+            # resending it (pod down, controls switched off, MQTT lost) the plant must fall back to
+            # its own self-consumption soon, not stay idle for the rest of the window or 12 hours.
+            duration_min = min(duration_min, SIGENERGY_HOLD_DURATION_MIN)
 
         self.log("SigenergyAPI: Applying mode={} charge_power_kw={}kW duration={}min charge_priority_type={} discharge_priority_type={} to system {}".format(new_mode, "{:.2f}".format(charge_power_kw) if charge_power_kw is not None else "None", duration_min, charge_priority_type, discharge_priority_type, system_id))
 
