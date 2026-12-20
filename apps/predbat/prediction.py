@@ -100,6 +100,7 @@ class Prediction(PredictionBatch):
         kernel_static_cache=None,
         car_charging_slots=None,
         car_cancel=None,
+        fleet_curves=True,
     ):
         """Build a Prediction, optionally copying simulation state from a base PredBat instance.
 
@@ -114,6 +115,10 @@ class Prediction(PredictionBatch):
 
         car_cancel, when given, is the car_cancel.CarCancelTable for those slots: a target export over a slot in
         it cancels that slot in the prediction. Only the live plan passes one; None leaves the engine unchanged.
+
+        fleet_curves=False leaves the fleet power curves out even when fleet_power_curves_enable is on. They are derived from the live
+        inverters' state and today's charge windows, so a simulation of another day or of other hardware (yesterday's replay, the annual
+        simulation) passes False and keeps the single aggregate battery.
         """
         # Set before the kernel context is built below, which copies the table into it
         self.car_cancel = car_cancel
@@ -207,7 +212,7 @@ class Prediction(PredictionBatch):
             self.fleet_cache_stats = [0, 0]
             self.fleet_build_seconds = 0.0
             self.fleet_demand_load_dependent = False
-            if base.fleet_power_curves_enable:
+            if base.fleet_power_curves_enable and fleet_curves:
                 fleet_start = time.perf_counter()
                 inverters = base.inverters
                 stages = fleet_charge_windows_ahead(base.charge_window_best, base.minutes_now)

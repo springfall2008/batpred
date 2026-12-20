@@ -1448,7 +1448,7 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
     # predbat at construction time (prediction.py, `self.rate_import = base.rate_import`),
     # so a Prediction built first would be billed at the main tariff no matter what was
     # installed afterwards - the swap would appear to work and change nothing.
-    predbat.prediction = Prediction(predbat, zero_step, zero_step, load_step, load_step, soc_kw=0, soc_max=0)
+    predbat.prediction = Prediction(predbat, zero_step, zero_step, load_step, load_step, soc_kw=0, soc_max=0, fleet_curves=False)
     results["no_pvbat"] = _billed_result(predbat, DAY_MINUTES, zero_step)
     if plans is not None:
         plans["no_pvbat"] = _capture_plan(predbat, zero_step, zero_step, load_step, load_step, DAY_MINUTES)
@@ -1473,7 +1473,7 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
     predbat.charge_window_best = []
     predbat.export_window_best = []
     predbat.export_limits_best = []
-    predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=0, soc_max=0)
+    predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=0, soc_max=0, fleet_curves=False)
     results["pv_only"] = _billed_result(predbat, DAY_MINUTES, actual_step)
     if plans is not None:
         plans["pv_only"] = _capture_plan(predbat, actual_step, actual_step, load_step, load_step, DAY_MINUTES)
@@ -1486,7 +1486,7 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
     predbat.charge_limit_best = charge_limit
     predbat.export_window_best = []
     predbat.export_limits_best = []
-    predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=START_SOC_KWH)
+    predbat.prediction = Prediction(predbat, actual_step, actual_step, load_step, load_step, soc_kw=START_SOC_KWH, fleet_curves=False)
     results["without_predbat"] = _billed_result(predbat, DAY_MINUTES, actual_step)
     if plans is not None:
         plans["without_predbat"] = _capture_plan(predbat, actual_step, actual_step, load_step, load_step, DAY_MINUTES)
@@ -1536,7 +1536,7 @@ def _run_scenarios(predbat, config, weather, tariff, load_source, day, midnight_
     # has one) — predbat_load_step is just the household load re-sampled onto the PREDICT_STEP
     # grid, identical regardless of which PV series build_step_data() was called with.
     predbat_load_step, _, _ = build_step_data(predbat, forecast_pv, p10_pv)
-    predbat.prediction = Prediction(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, soc_kw=START_SOC_KWH)
+    predbat.prediction = Prediction(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, soc_kw=START_SOC_KWH, fleet_curves=False)
     results["with_predbat"] = _billed_result(predbat, DAY_MINUTES, actual_step)
     if plans is not None:
         plans["with_predbat"] = _capture_plan(predbat, actual_step, actual_step, predbat_load_step, predbat_load_step, DAY_MINUTES)

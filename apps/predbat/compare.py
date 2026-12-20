@@ -651,7 +651,14 @@ class Compare:
         self.recompute_car_charging(car_charging_slots)
 
         self.log("Running scenario for tariff: {}".format(name))
-        result_data = self.run_scenario(end_record)
+        # The fleet power curves are derived from the live inverters, which a tariff's hardware overrides replace, so every tariff is
+        # planned on the single aggregate battery and the comparison stays like for like
+        fleet_curves_enable = my_predbat.fleet_power_curves_enable
+        my_predbat.fleet_power_curves_enable = False
+        try:
+            result_data = self.run_scenario(end_record)
+        finally:
+            my_predbat.fleet_power_curves_enable = fleet_curves_enable
         result_data["existing_tariff"] = existing_tariff
         result_data["name"] = name
         self.log("Scenario complete for tariff: {}, cost {}{}, metric {}{}".format(name, result_data["cost"], self.currency_symbols[1], result_data["metric"], self.currency_symbols[1]))

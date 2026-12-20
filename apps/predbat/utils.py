@@ -3023,7 +3023,7 @@ def fleet_charge_windows_ahead(charge_windows, minutes_now, min_length=60):
     held as several half-hour slots) and a window of at least min_length minutes counts.
 
     Args:
-        charge_windows: list of dictionaries with start and end in minutes (charge_window_best)
+        charge_windows: list of dictionaries with start and end in minutes (charge_window_best), in any order
         minutes_now: the current minute, the start of the forecast
 
     Returns:
@@ -3031,7 +3031,8 @@ def fleet_charge_windows_ahead(charge_windows, minutes_now, min_length=60):
         window, empty if there are none
     """
     merged = []
-    for window in charge_windows or []:
+    # In time order whatever order the list is held in, or a window listed after a later one would be absorbed into it
+    for window in sorted(charge_windows or [], key=lambda window: window["start"]):
         if window["end"] <= minutes_now:
             continue
         if merged and window["start"] <= merged[-1][1]:

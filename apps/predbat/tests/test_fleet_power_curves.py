@@ -123,6 +123,10 @@ def test_fleet_power_curves(my_predbat):
     if fleet_charge_windows_ahead(slots, 700) != [(260, 180)] or fleet_charge_windows_ahead(slots, 800) != [(160, 160)]:
         print("ERROR: Contiguous charge slots should merge into one window, got {} and {}".format(fleet_charge_windows_ahead(slots, 700), fleet_charge_windows_ahead(slots, 800)))
         failed = True
+    # The same windows in any order give the same stages: a window listed after a later one must not be absorbed into it
+    if fleet_charge_windows_ahead([{"start": 700, "end": 800}, {"start": 100, "end": 200}], 0) != [(200, 100), (800, 200)] or fleet_charge_windows_ahead(list(reversed(slots)), 700) != fleet_charge_windows_ahead(slots, 700):
+        print("ERROR: Charge windows out of time order should give the same stages, got {} and {}".format(fleet_charge_windows_ahead([{"start": 700, "end": 800}, {"start": 100, "end": 200}], 0), fleet_charge_windows_ahead(list(reversed(slots)), 700)))
+        failed = True
     if fleet_charge_windows_ahead(slots, 950) != [] or fleet_charge_windows_ahead([{"start": 780, "end": 810}, {"start": 900, "end": 930}], 700) != [] or fleet_charge_windows_ahead(None, 700) != []:
         print("ERROR: A passed or short window should not count")
         failed = True
@@ -208,6 +212,7 @@ def test_fleet_power_curves_prediction(my_predbat):
     off_charge, off_discharge = curves(False, [10.0, 0.4])
     balanced_charge, balanced_discharge = curves(True, [5.0, 5.0])
     plain_charge, plain_discharge = curves(False, [5.0, 5.0])
+    plain_charge_discharge = (plain_charge, plain_discharge)
     # Only the ends differ for a balanced fleet: nothing can be delivered at reserve or taken at full, where the plain curve still shows the rate
     if balanced_charge[5:100] != plain_charge[5:100] or balanced_discharge[5:100] != plain_discharge[5:100]:
         print("ERROR: Balanced inverters should leave the rate curves unchanged between reserve and full")
@@ -232,6 +237,12 @@ def test_fleet_power_curves_prediction(my_predbat):
         failed = True
     if window_prediction.rate_curves(10, 0)[1][10] > rate * 1.01 or abs(window_prediction.rate_curves(10, 300)[1][10] - plain_discharge[10]) > 1e-9:
         print("ERROR: The discharge should be limited before the charge window and not after it, got {} and {} against {}".format(window_prediction.rate_curves(10, 0)[1][10], window_prediction.rate_curves(10, 300)[1][10], plain_discharge[10]))
+        failed = True
+    # A simulation of another day or of other hardware asks for no fleet curves, and keeps the aggregate battery whatever today's plan is
+    my_predbat.fleet_power_curves_enable = True
+    replay = Prediction(my_predbat, pv_step, pv_step, load_step, load_step, fleet_curves=False)
+    if replay.fleet_stage_ends or replay.fleet_charge_fractions is not None or replay.fleet_discharge_fractions is not None or replay.rate_curves(10, 300) != plain_charge_discharge:
+        print("ERROR: A Prediction built with fleet_curves=False should leave the rate curves alone, got stages {}".format(replay.fleet_stage_ends))
         failed = True
     my_predbat.charge_window_best, my_predbat.minutes_now = saved_windows
 
