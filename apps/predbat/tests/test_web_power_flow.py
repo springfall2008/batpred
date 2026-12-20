@@ -442,7 +442,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.ha_interface.dummy_items.update(
             {
                 "weather.forecast_home": {"state": "cloudy", "temperature": 12.0, "temperature_unit": "C"},
-                "weather.overview_test": {"state": "sunny", "temperature": 17.5, "temperature_unit": "C"},
+                "weather.overview_test": {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40},
                 "sensor.predbat_pv_today": {"state": 12.12, "unit_of_measurement": "kWh"},
                 "sensor.configured_pv_forecast_today": {"state": 7.95, "unit_of_measurement": "kWh"},
                 "sensor.car_status": {"state": "EV Connected"},
@@ -472,7 +472,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("updated_at") != 1792663200.0 or repeated_data.get("updated_at") != data.get("updated_at"):
             print("  ERROR: API requests must retain the timestamp of the last completed power refresh")
             failed += 1
-        if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C"}:
+        if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40.0}:
             print("  ERROR: weather data was not returned from the standalone Overview weather setting: " f"{data.get('weather')!r}, configured={web_interface.get_arg('weather', default=None, indirect=False)!r}")
             failed += 1
         if data.get("pv_forecast_today") != 12.12:
@@ -630,7 +630,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.ha_interface.dummy_items["weather.predheat_test"] = {"state": "rainy", "temperature": 9.5, "temperature_unit": "C"}
 
         predheat_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
-        if predheat_data.get("weather") != {"state": "rainy", "temperature": 9.5, "temperature_unit": "C"}:
+        if predheat_data.get("weather") != {"state": "rainy", "temperature": 9.5, "temperature_unit": "C", "cloud_coverage": None}:
             print("  ERROR: Overview did not reuse the PredHeat weather entity")
             failed += 1
         if predheat_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 3.25, "internal_temperature": 19.7}:

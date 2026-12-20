@@ -27,7 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -295,9 +295,9 @@ function RainRow({ back = false }: { back?: boolean }) {
   )
 }
 
-function CloudComposite() {
+function CloudComposite({ cover }: { cover: OverviewCloudCover }) {
   return (
-    <div className="overview-cloud-composite">
+    <div className="overview-cloud-composite" data-cover={cover}>
       <span className="overview-cloud-layer is-back" />
       <span className="overview-cloud-layer is-middle" />
       <span className="overview-cloud-layer is-front" />
@@ -321,12 +321,12 @@ function CloudComposite() {
   )
 }
 
-function WeatherEffect({ effect }: { effect: OverviewWeatherEffect }) {
+function WeatherEffect({ effect, cloudCover }: { effect: OverviewWeatherEffect; cloudCover: OverviewCloudCover | null }) {
   const raining = effect === 'rain' || effect === 'storm'
 
   return (
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
-      {effect === 'clouds' && <CloudComposite />}
+      {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
       {raining && <RainRow />}
       {raining && <RainRow back />}
@@ -390,7 +390,10 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   ].filter(Boolean).join(' · ') || null
   const weather = powerFlow.weather
   const options = useOverviewOptions()
-  const weatherEffect = options.weatherEffects.enabled ? getOverviewWeatherEffect(weather?.state ?? null) : null
+  const conditionEffect = options.weatherEffects.enabled ? getOverviewWeatherEffect(weather?.state ?? null) : null
+  const cloudCover = options.weatherEffects.enabled ? getOverviewCloudCover(weather?.state ?? null, weather?.cloud_coverage) : null
+  // Clouds follow the cover, so a sunny day with some cloud still gets a few and a cloudy one at under 10% gets none
+  const weatherEffect: OverviewWeatherEffect | null = cloudCover ? 'clouds' : conditionEffect === 'clouds' ? null : conditionEffect
   const detailedWeather = options.detailedWeather.enabled && weather !== null
   const forecast = useWeatherForecast(detailedWeather)
   const forecastSlots = forecast ? getOverviewForecast(forecast) : { hours: [], days: [] }
@@ -513,7 +516,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
-      {weatherEffect && <WeatherEffect effect={weatherEffect} />}
+      {weatherEffect && <WeatherEffect effect={weatherEffect} cloudCover={cloudCover} />}
       <header className="overview-page-header">
         <div>
           <h1>Overview</h1>

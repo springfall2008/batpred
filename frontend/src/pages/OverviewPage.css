@@ -581,6 +581,20 @@
   animation-delay: -75s;
 }
 
+/* Cloud cover: 'many' is the full three-layer sky; 'some' drops the dark front layer; 'few' keeps two faint white puffs. */
+.overview-cloud-composite[data-cover='some'] .overview-cloud-layer.is-front,
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-middle,
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-front {
+  display: none;
+}
+
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-back {
+  opacity: 0.75;
+  box-shadow:
+    40rem 19rem 2rem -1rem rgb(255 255 255 / 50%),
+    125rem 22rem 2.5rem -1.5rem rgb(248 250 252 / 46%);
+}
+
 [data-theme='dark'] .overview-cloud-composite,
 .overview-page.is-night .overview-cloud-composite {
   opacity: 0.72;

@@ -3221,6 +3221,8 @@ chart.render();
                     "state": weather_state,
                     "temperature": weather_temperature,
                     "temperature_unit": weather_temperature_unit or "",
+                    # Percentage cloud cover for the Overview clouds; None where the provider doesn't report it
+                    "cloud_coverage": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="cloud_coverage", default=None)),
                 }
 
             pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))

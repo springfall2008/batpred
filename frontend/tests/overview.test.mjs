@@ -25,7 +25,7 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { applyOverviewPreview, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')
@@ -183,4 +183,13 @@ test('developer preview swaps the sun and weather only when asked', () => {
   assert.deepEqual([day.sun_state, day.weather.state, day.weather.temperature], ['above_horizon', 'hail', 4])
   assert.equal(live.weather.state, 'cloudy')
   assert.equal(applyOverviewPreview({ ...live, weather: null }, { sun: 'night', weather: 'fog' }).weather.state, 'fog')
+})
+
+test('clouds follow the reported cover, falling back to the condition', () => {
+  assert.deepEqual([5, 20, 50, 90].map((cover) => getOverviewCloudCover('sunny', cover)), [null, 'few', 'some', 'many'])
+  assert.equal(getOverviewCloudCover('cloudy', null), 'many')
+  assert.equal(getOverviewCloudCover('partlycloudy', undefined), 'some')
+  assert.equal(getOverviewCloudCover('sunny', null), null)
+  // Rain and snow draw their own effects
+  assert.equal(getOverviewCloudCover('rainy', 100), null)
 })

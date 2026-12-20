@@ -535,7 +535,7 @@ Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses 
 
 Select the settings button at the bottom right of Overview, or go to the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
 
-- **Weather effects** (on by default): rain, snow, fog and storm effects over the house.
+- **Weather effects** (on by default): rain, snow, fog and storm effects over the house. Clouds drift over the sky to match the weather entity's `cloud_coverage` attribute (few, some or many clouds), or follow the condition (partly cloudy or cloudy) when the entity has no coverage.
 - **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
 - **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
 

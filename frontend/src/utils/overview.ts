@@ -151,6 +151,20 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   return null
 }
 
+export type OverviewCloudCover = 'few' | 'some' | 'many'
+
+/**
+ * How much cloud to draw over the house: from the weather entity's cloud_coverage percentage where it reports one,
+ * otherwise from the condition. Rain, snow, storms and fog draw their own effects, so they get none.
+ */
+export function getOverviewCloudCover(state: string | null, coverage: number | null | undefined): OverviewCloudCover | null {
+  const effect = getOverviewWeatherEffect(state)
+  if (effect !== null && effect !== 'clouds') return null
+  if (typeof coverage === 'number' && Number.isFinite(coverage)) return coverage < 10 ? null : coverage < 35 ? 'few' : coverage < 70 ? 'some' : 'many'
+  const value = state?.trim().toLowerCase() ?? ''
+  return value.includes('partly') ? 'some' : effect === 'clouds' ? 'many' : null
+}
+
 export const OVERVIEW_PREVIEW_CONDITIONS = ['sunny', 'clear-night', 'partlycloudy', 'cloudy', 'fog', 'rainy', 'pouring', 'snowy', 'snowy-rainy', 'hail', 'lightning', 'lightning-rainy', 'windy', 'windy-variant'] as const
 
 export type OverviewPreview = { sun: 'live' | 'day' | 'night'; weather: string }
@@ -160,7 +174,8 @@ export function applyOverviewPreview<T extends Pick<PowerFlowData, 'sun_state' |
   if (preview.sun === 'live' && preview.weather === 'live') return flow
   const result = { ...flow }
   if (preview.sun !== 'live') result.sun_state = preview.sun === 'day' ? 'above_horizon' : 'below_horizon'
-  if (preview.weather !== 'live') result.weather = { temperature: null, temperature_unit: '°C', ...flow.weather, state: preview.weather }
+  // The live cloud cover is dropped so the clouds follow the previewed condition
+  if (preview.weather !== 'live') result.weather = { temperature: null, temperature_unit: '°C', ...flow.weather, state: preview.weather, cloud_coverage: null }
   return result
 }
 

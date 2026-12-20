@@ -28,6 +28,7 @@ export type PowerFlowData = {
     state: string | null
     temperature: number | null
     temperature_unit: string
+    cloud_coverage?: number | null
   } | null
 
   car: {
