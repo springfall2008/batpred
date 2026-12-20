@@ -670,7 +670,7 @@
 .overview-rain-drop {
   position: absolute;
   top: -5vmin;
-  height: 0.25vmin;
+  height: 0.125vmin;
   background: #abc2e9;
   clip-path: polygon(0 100%, 100% 0, 100% 100%);
   animation: overview-rain-fall ease-in infinite;
