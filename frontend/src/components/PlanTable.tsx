@@ -54,6 +54,7 @@ import './PlanTable.css'
  * action menu as a bottom sheet. Keep the two in step.
  */
 const ACTION_SHEET_QUERY = '(max-width: 700px)'
+const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -1494,8 +1495,9 @@ export default function PlanTable({
       return 'fit'
     }
   })
-  const fitToWidth = actionSheetLayout && phoneLayout === 'fit'
-  const compact = actionSheetLayout && phoneLayout === 'compact'
+  const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
+  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const compact = smallScreen && phoneLayout === 'compact'
   const scrollRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
 
@@ -1528,7 +1530,7 @@ export default function PlanTable({
         zoom *= scroll.clientWidth / scroll.scrollWidth
         table.style.zoom = String(zoom)
       }
-      // The action bottom sheet sits inside the table, so it undoes the zoom to stay readable
+      // The action menu and tooltip sit inside the table, so they undo the zoom to stay readable
       table.style.setProperty('--plan-fit-zoom', String(zoom))
     }
     fit()

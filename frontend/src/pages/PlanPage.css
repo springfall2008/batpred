@@ -189,6 +189,11 @@
   font-size: 0.85rem;
 }
 
+/* Compact drops most columns, so its few columns share the width instead of keeping the full table's minimum */
+.plan-table.is-compact {
+  min-width: 100%;
+}
+
 .plan-table th {
   position: sticky;
   top: 0;

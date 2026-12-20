@@ -34,7 +34,7 @@
  */
 .plan-table-scroll {
   width: 100%;
-  /* iOS text autosizing enlarges the zoomed text past its table cells */
+  /* iOS automatic text sizing enlarges the zoomed text past its table cells */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   max-height: calc(100dvh - 5rem);
@@ -481,6 +481,14 @@
 
 .plan-warning-flag {
   color: #dc2626;
+}
+
+/* Fit to width zooms the table, so its pop-ups undo the zoom to stay readable */
+.plan-action-tooltip,
+.plan-action-menu,
+.plan-cell-popover,
+.plan-tooltip-trigger::after {
+  zoom: calc(1 / var(--plan-fit-zoom, 1));
 }
 
 .plan-action-tooltip {
@@ -937,7 +945,6 @@
   }
 
   .plan-action-menu {
-    zoom: calc(1 / var(--plan-fit-zoom, 1));
     position: fixed;
     inset: auto 0 0;
     width: auto;

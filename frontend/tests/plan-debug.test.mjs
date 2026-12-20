@@ -505,7 +505,7 @@ test('the plan scroll box is height-bounded so its sticky column headers stay in
 })
 
 test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
-  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)' || query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
   const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }
   const html = renderPlanTable(false, plan, { window, localStorage })
   assert.match(html, /class="plan-table[^"]*is-compact/)
