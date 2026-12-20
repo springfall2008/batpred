@@ -68,8 +68,8 @@
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
-// ABI 17: battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
-#define PK_ABI_VERSION 17
+// ABI 18 (17 is claimed by other open branches): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
+#define PK_ABI_VERSION 18
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -98,9 +98,9 @@
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-// Parity 29: metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
+// Parity 31 (29 and 30 are claimed by other open branches): metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
 // charge demand (lost generation subsidy and the like), after a gone car's share of the import, in forced-charge steps only.
-#define PK_PARITY_REVISION 29
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -379,7 +379,7 @@ struct PkContext {
     double iboost_min_soc;
     double iboost_rate_threshold;
     double iboost_rate_threshold_export;
-    double battery_grid_charge_cost; // prediction.py metric_battery_grid_charge_cost (ABI 17)
+    double battery_grid_charge_cost; // prediction.py metric_battery_grid_charge_cost (ABI 18)
 
     int32_t n_steps;
     int32_t minutes_now;
