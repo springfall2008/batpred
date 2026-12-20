@@ -19,16 +19,30 @@ export function resolveCurrencySymbols(symbols: CurrencySymbols): ResolvedCurren
   }
 }
 
-/** Format a value already expressed in the configured major currency unit, in the browser's locale when an ISO code is known. */
-export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
-  if (code) {
+const currencyFormatters = new Map<string, Intl.NumberFormat | null>()
+
+/** A formatter for an ISO code, or null when the code is unknown or its symbol isn't the configured one. */
+function currencyFormatter(code: string, symbol: string): Intl.NumberFormat | null {
+  const key = `${code}|${symbol}`
+  if (!currencyFormatters.has(key)) {
+    let formatter: Intl.NumberFormat | null = null
     try {
       // signDisplay 'negative' keeps a value that rounds to zero from showing as -0.00; Predbat's minor unit is always 1/100, so always two decimals (JPY, KWD...)
-      return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', signDisplay: 'negative', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+      formatter = new Intl.NumberFormat(undefined, { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', signDisplay: 'negative', minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      // Home Assistant defaults to EUR, so a £ install that never changed it must keep its own symbol
+      if (formatter.formatToParts(0).find((part) => part.type === 'currency')?.value !== symbol) formatter = null
     } catch {
       // An unknown code falls back to the configured symbol
     }
+    currencyFormatters.set(key, formatter)
   }
+  return currencyFormatters.get(key) ?? null
+}
+
+/** Format a value already expressed in the configured major currency unit, in the browser's locale when an ISO code matching the symbol is known. */
+export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
+  const formatter = code ? currencyFormatter(code, symbol) : null
+  if (formatter) return formatter.format(value)
   const sign = value < 0 ? '-' : ''
   return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
 }

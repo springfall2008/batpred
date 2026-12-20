@@ -182,9 +182,21 @@ def test_currency_code(my_predbat):
             failed = True
 
         my_predbat.args["currency_code"] = "GBP"
+        my_predbat.get_currency_code()
         data = _make_web(my_predbat).get_cost_chart_data()
         if data.get("currency_code") != "GBP":
             print("ERROR: expected the cost chart to carry currency_code GBP, got {}".format(data.get("currency_code")))
+            failed = True
+
+        # Web handlers read the code the plan cycle saved and never call Home Assistant, which can block
+        my_predbat.args.pop("currency_code", None)
+
+        def blocking_get_currency():
+            raise AssertionError("web handler called Home Assistant")
+
+        my_predbat.ha_interface.get_currency = blocking_get_currency
+        if _make_web(my_predbat).currency_code != "GBP":
+            print("ERROR: expected the web interface to read the saved currency code without calling Home Assistant")
             failed = True
     finally:
         if original_code is None:
@@ -192,6 +204,7 @@ def test_currency_code(my_predbat):
         else:
             my_predbat.args["currency_code"] = original_code
         del my_predbat.ha_interface.get_currency
+        my_predbat.get_currency_code()
 
     # HAInterface.get_currency reads /api/config once and survives a failed read
     ha = HAInterface.__new__(HAInterface)

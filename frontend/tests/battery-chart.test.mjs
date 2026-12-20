@@ -160,7 +160,7 @@ test('cost helpers retain today history and format minor currency units', () => 
   assert.equal(formatMinorCurrency(125, '£'), '£1.25')
   assert.equal(formatMinorCurrency(-50, '£'), '-£0.50')
   assert.equal(formatMinorCurrency(-0.3, '£', 'GBP'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'GBP' }).format(0))
-  assert.equal(formatMinorCurrency(123456, '£', 'EUR'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol' }).format(1234.56))
+  assert.equal(formatMinorCurrency(123456, '€', 'EUR'), new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol' }).format(1234.56))
   assert.equal(formatMinorCurrency(125, '€'), '€1.25')
   assert.equal(plannedSaving(240, 180), 60)
 })

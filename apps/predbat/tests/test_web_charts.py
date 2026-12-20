@@ -432,7 +432,7 @@ def run_web_charts_tests(my_predbat):
     try:
         history_stamp = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")
         my_predbat.currency_symbols = ["€", "c"]
-        my_predbat.args["currency_code"] = "EUR"
+        my_predbat.currency_code = "EUR"
         web.get_history_wrapper = lambda entity, *args, **kwargs: [] if ".savings_total_" in entity else [[{"state": 125, "last_updated": history_stamp}]]
         for entity, value in total_entities.items():
             my_predbat.ha_interface.dummy_items[entity] = {"state": value, "attributes": {}}
@@ -466,7 +466,7 @@ def run_web_charts_tests(my_predbat):
             failed += 1
     finally:
         my_predbat.currency_symbols = original_currency_symbols
-        my_predbat.args.pop("currency_code", None)
+        my_predbat.currency_code = None
         web.get_history_wrapper = original_history_wrapper
         for entity, value in original_total_states.items():
             if value is None:

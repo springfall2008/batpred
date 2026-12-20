@@ -58,5 +58,15 @@ test('a currency code keeps two decimals as Predbat works in hundredths', () => 
   const { formatMajorCurrency } = loadCurrencyUtilities()
 
   assert.match(formatMajorCurrency(1.5, '¥', 'JPY'), /1[.,]50/)
-  assert.match(formatMajorCurrency(1.5, 'KD', 'KWD'), /1[.,]50(?!0)/)
+  const kwd = formatMajorCurrency(1.5, 'KWD', 'KWD')
+  assert.notEqual(kwd, 'KWD1.50')
+  assert.match(kwd, /1[.,]50(?!0)/)
+})
+
+test('a currency code whose symbol is not the configured one is ignored', () => {
+  const { formatMajorCurrency } = loadCurrencyUtilities()
+
+  // Home Assistant left at its default EUR on a £ install
+  assert.equal(formatMajorCurrency(1.25, '£', 'EUR'), '£1.25')
+  assert.equal(formatMajorCurrency(-0.5, '£', 'EUR'), '-£0.50')
 })

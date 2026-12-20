@@ -19,7 +19,6 @@ single orchestrator that runs the main prediction/optimisation loop every 5 minu
 
 import copy
 import json
-import re
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -97,6 +96,7 @@ from const import (
 from config import APPS_SCHEMA, CONFIG_ITEMS
 import debug_history
 from utils import (
+    normalise_currency_code,
     convert_temperature,
     strptime_aware,
     RepeatLogGate,
@@ -394,6 +394,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         # Forecast.solar API request metrics for monitoring
         self.currency_symbols = self.args.get("currency_symbols", "£p")
+        self.currency_code = None
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
@@ -965,17 +966,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
     def get_currency_code(self):
         """
-        Return the ISO 4217 currency code the web UI formats money with, or None to keep the plain symbols.
+        Resolve the ISO 4217 currency code the web UI formats money with, or None to keep the plain symbols.
 
         apps.yaml currency_code wins, so predbat.com and installs without Home Assistant can set one; otherwise
-        Home Assistant's own currency setting is used.
+        Home Assistant's own currency setting is used. Reading it from Home Assistant can block, so only the plan
+        cycle calls this; it saves the result in self.currency_code for the web handlers to read.
         """
         code = self.args.get("currency_code")
         if not code and hasattr(self.ha_interface, "get_currency"):
             code = self.ha_interface.get_currency()
-        if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
-            return code.strip().upper()
-        return None
+        self.currency_code = normalise_currency_code(code)
+        return self.currency_code
 
     # @profile
     def _emit_snapshot_metrics(self):

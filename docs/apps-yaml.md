@@ -320,6 +320,7 @@ Sets your symbol to use for your main currency e.g. £, € or $ and for 1/100th
 Optional. The [ISO 4217 code](https://en.wikipedia.org/wiki/ISO_4217) for your currency, e.g. GBP, EUR or SEK.
 The web interface uses it to show money the way your browser's language expects, with the symbol in the right place and the right separators, e.g. `1 234,56 kr` rather than `kr1234.56`.
 By default Predbat uses the currency set in Home Assistant under **Settings > System > General** (read once, so restart Predbat after changing it there), so you only need this if you run Predbat without Home Assistant or want a different currency.
+The code is only used when its symbol matches the first entry of `currency_symbols` (for example GBP with `£`, SEK with `kr`); otherwise money is shown with your symbols as before.
 Without a code, money is shown with your `currency_symbols` as before. Rates per kWh always use your minor-unit symbol.
 
 ```yaml
