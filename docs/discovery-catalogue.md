@@ -274,10 +274,10 @@ Warn: Coordinator: Inverter slot 0: teslemetry inverter with entity number.predb
 
 So an install still carrying an older `givenergy_cloud.yaml` template's bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
-`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
-with its own warning. The serials are looked for in your settings as they were before discovery first
+`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id, or own
+entity) is cleared, with its own warning. The serials are looked for in your settings as they were before discovery first
 wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
-that shares no serial, URL or account id with a discovered one is never changed.
+that shares no serial, URL, account id or own entity with a discovered one is never changed.
 
 ### A slot with no inverter_type
 
