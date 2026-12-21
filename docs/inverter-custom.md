@@ -110,6 +110,7 @@ Or the custom method where you can define all the parameter values passed to the
       charge_start_time: "{charge_start_time}"
       charge_end_time: "{charge_end_time}"
 ```
+Service parameters that resolve to `None` (for example, an unresolved placeholder) are omitted. All other resolved values, including `false`, `0` and empty strings, are passed to the service.
 
 You can also call more than one service e.g:
 
