@@ -16,7 +16,7 @@ import {
 import type { PlanData } from '../types/plan'
 import type { PredbatStatus } from '../types/status'
 import type { PowerFlowData } from '../types/powerFlow'
-import { requestRestart } from '../utils/restart'
+import RestartDialog from './RestartDialog'
 
 import './DebugPanel.css'
 
@@ -40,9 +40,7 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
 }
 
 export default function DebugPanel({ planData, statusData, powerFlowData }: DebugPanelProps) {
-  const [restarting, setRestarting] = useState(false)
-
-  const [restartMessage, setRestartMessage] = useState<string | null>(null)
+  const [restartOpen, setRestartOpen] = useState(false)
 
   // Mount the raw API sections only while this outer section is open: collapsing it then unmounts them, so a
   // sub-section left expanded inside is not turned into JSON again on every dashboard refresh while hidden.
@@ -67,33 +65,6 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
     const endpoint = source === 'live' ? '../debug_apps_live' : '../debug_apps'
 
     window.location.href = `${endpoint}?masked=${masked}`
-  }
-
-  /*
-   * Restart Predbat using the existing restart endpoint.
-   */
-  async function restartPredbat() {
-    const confirmed = window.confirm('Are you sure you want to restart Predbat?')
-
-    if (!confirmed) {
-      return
-    }
-
-    setRestarting(true)
-    setRestartMessage(null)
-
-    try {
-      setRestartMessage(await requestRestart())
-    } catch (error) {
-      console.error('Unable to restart Predbat:', error)
-
-      setRestartMessage(
-        error instanceof Error ? `Restart failed: ${error.message}` : 'Restart failed.'
-      )
-    } finally {
-      // Nothing reloads the page after a restart, so free the button on success too, or it stays dead
-      setRestarting(false)
-    }
   }
 
   return (
@@ -233,16 +204,13 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           <button
             type="button"
             className="debug-restart-button"
-            disabled={restarting}
-            onClick={restartPredbat}
+            onClick={() => setRestartOpen(true)}
           >
-            <FontAwesomeIcon icon={faRotateRight} spin={restarting} />
+            <FontAwesomeIcon icon={faRotateRight} />
 
-            {restarting ? 'Restarting…' : 'Restart'}
+            Restart
           </button>
         </div>
-
-        {restartMessage && <div className="debug-restart-message">{restartMessage}</div>}
 
         {/*
          * HA Companion warning retained from the original UI.
@@ -284,6 +252,8 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           )}
         </details>
       </div>
+
+      {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}
     </section>
   )
 }

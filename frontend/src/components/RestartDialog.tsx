@@ -7,7 +7,7 @@ type RestartDialogProps = {
   onClose: () => void
 }
 
-/** Confirmation pop-up for restarting Predbat from the navigation menu. */
+/** Confirmation pop-up for restarting Predbat, shared by the System menu and the Debug panel. */
 export default function RestartDialog({ onClose }: RestartDialogProps) {
   const [restarting, setRestarting] = useState(false)
   const [message, setMessage] = useState<string | null>(null)

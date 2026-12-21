@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 const module = { exports: {} }
 vm.runInNewContext(compiled, {
   module, exports: module.exports,
-  require(specifier) { return specifier.endsWith('.css') || specifier === '../utils/restart' ? {} : require(specifier) }
+  require(specifier) { return specifier.endsWith('.css') || specifier === './RestartDialog' ? { __esModule: true, default: () => null } : require(specifier) }
 })
 
 test('debug history downloads recent snapshots from the registered backend route', () => {
@@ -57,31 +57,29 @@ test('raw API data is not stringified while its sections are closed', () => {
   assert.match(source, /\{apiDataOpen && \(/)
 })
 
-test('the panel frees its Restart button after a successful restart, as well as after a failure', async () => {
+test('the Debug panel Restart opens the shared restart dialog instead of window.confirm', () => {
   let states = [], cursor = 0
   const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
-  let outcome = Promise.resolve('Restart initiated. Predbat will restart shortly.')
+  const RestartDialog = () => null
   const panelModule = { exports: {} }
   vm.runInNewContext(compiled, {
     module: panelModule, exports: panelModule.exports,
-    window: { confirm: () => true },
-    console: { error() {} },
+    window: { confirm: () => { throw new Error('window.confirm should not be used for restart') } },
     require(specifier) {
       if (specifier === 'react') return react
-      if (specifier === '../utils/restart') return { requestRestart: () => outcome }
+      if (specifier === './RestartDialog') return { __esModule: true, default: RestartDialog }
       return specifier.endsWith('.css') ? {} : require(specifier)
     }
   })
   const Panel = panelModule.exports.default
   const props = { planData: {}, statusData: {}, powerFlowData: null }
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
-  const restartButton = () => { cursor = 0; return nodes(Panel(props)).find(node => node.props?.className === 'debug-restart-button') }
+  const render = () => { cursor = 0; return nodes(Panel(props)) }
 
-  await restartButton().props.onClick()
-  assert.equal(restartButton().props.disabled, false)
-
-  outcome = Promise.reject(new Error('boom'))
-  outcome.catch(() => {})
-  await restartButton().props.onClick()
-  assert.equal(restartButton().props.disabled, false)
+  assert.ok(!render().some(node => node.type === RestartDialog))
+  render().find(node => node.props?.className === 'debug-restart-button').props.onClick()
+  const dialog = render().find(node => node.type === RestartDialog)
+  assert.ok(dialog)
+  dialog.props.onClose()
+  assert.ok(!render().some(node => node.type === RestartDialog))
 })
