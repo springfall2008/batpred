@@ -217,9 +217,10 @@ const navigationGroups: NavigationGroup[] = [
   }
 ]
 
+// Chat is left out: the menu hides it when chat is not configured, and its page would then 404.
 export const defaultPageOptions = navigationGroups.flatMap(group => group.items.flatMap(item => {
   const page = pageFromLink(item.href)
-  return page ? [{ value: page, label: item.label }] : []
+  return page && page !== 'chat' ? [{ value: page, label: item.label }] : []
 }))
 
 const horizontalShortcuts = navigationGroups[0].items.slice(0, 3)
