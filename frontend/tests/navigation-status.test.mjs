@@ -12,6 +12,8 @@ const freshnessModule = { exports: {} }
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/dataFreshness.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS }
 }).outputText, { module: freshnessModule, exports: freshnessModule.exports })
+const navigationModule = { exports: {} }
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: navigationModule, exports: navigationModule.exports, URLSearchParams })
 const source = fs.readFileSync(new URL('../src/components/AppNavigation.tsx', import.meta.url), 'utf8')
 const module = { exports: {} }
 const defaultPage = { exports: {} }
@@ -28,6 +30,7 @@ vm.runInNewContext(ts.transpileModule(source, {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
     if (specifier === '../utils/defaultPage') return defaultPage.exports
+    if (specifier === '../utils/uiNavigation') return navigationModule.exports
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
     return require(specifier)
   }

@@ -70,6 +70,7 @@ function renderNavigation(pluginPagesProp, search = '') {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
+      if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
       return require(specifier)
     },
   })
@@ -117,17 +118,22 @@ test('the app routes /ui/plugin to the plugin page and feeds the navigation from
   assert.match(app, /const PluginPage = lazy\(\(\) => import\('\.\/pages\/PluginPage'\)\)/)
   assert.match(app, /currentPage === 'plugin' \? <PluginPage pages=\{pluginPages\} \/>/)
   assert.match(app, /const pluginPages = statusData\?\.plugin_pages \?\? \[\]/)
-  assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 2, 'both navigation shells receive the plugin pages')
+  assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 1, 'the shared navigation shell receives the plugin pages')
   const backend = fs.readFileSync(new URL('../../apps/predbat/web.py', import.meta.url), 'utf8')
   assert.match(backend, /app\.router\.add_get\("\/ui\/plugin", self\.html_modern_ui\)/)
 })
 
 test('a plugin page keeps its own ?page= parameter: the /ui/plugin path decides the current page', () => {
-  const { resolveCurrentPage } = load('../src/utils/defaultPage.ts')
-  const pages = ['dash', 'cards']
-  assert.equal(resolveCurrentPage('/ui/plugin', '?id=example_page&page=2', 'dash', pages), 'plugin')
-  assert.equal(resolveCurrentPage('/ui/dash', '?page=cards', 'dash', pages), 'cards')
-  assert.equal(resolveCurrentPage('/ui/', '', 'dash', pages), 'dash')
+  // App resolves the page once and passes it to the navigation.
+  const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const expression = source.match(/const currentPage = (.+)/)[1]
+  const resolve = (pathname, search) => vm.runInNewContext(expression, {
+    resolvePage: load('../src/utils/uiNavigation.ts').resolvePage, window: { location: { pathname, search } }, initialDefaultPage: 'dash',
+  })
+  assert.equal(resolve('/ui/plugin', '?id=example_page&page=2'), 'plugin')
+  // Predbat's own ?page= routing is unchanged elsewhere.
+  assert.equal(resolve('/ui/dash', '?page=cards'), 'cards')
+  assert.equal(resolve('/ui/', ''), 'dash')
   const nodes = renderNavigation([{ id: 'example_page', title: 'Example', icon: null }], '?id=example_page&page=2')
   const link = nodes.find(node => node.type === 'a' && node.props.href === './plugin?id=example_page')
   assert.equal(link.props['aria-current'], 'page')

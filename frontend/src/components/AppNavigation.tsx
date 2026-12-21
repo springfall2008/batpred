@@ -52,6 +52,7 @@ import batLogoDark from '../assets/bat_logo_dark.png'
 import './AppNavigation.css'
 import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
 import { pageFromLink } from '../utils/defaultPage'
+import { navigatePlanPage } from '../utils/uiNavigation'
 
 type AppNavigationProps = {
   currentPage: string
@@ -491,7 +492,7 @@ export default function AppNavigation({
           </button>
         </div>
 
-        <nav className="navigation-menu">
+        <nav className="navigation-menu" onClick={event => navigatePlanPage(event, currentPage)}>
           <div className="navigation-horizontal-shortcuts">
             {horizontalShortcuts.map((item) => {
               const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`)

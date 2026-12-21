@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -15,8 +17,8 @@ import {
 
 import type { InDayChartData, InDayChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
-import { finalValue, getInDayWindow, latestValueAt } from '../utils/inDayChart'
+import { latestValueAt, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { finalValue, formatAdjustmentFactor, getInDayWindow } from '../utils/inDayChart'
 
 import './BatteryChart.css'
 
@@ -33,6 +35,8 @@ type InDayLegendItem = {
   description: string
   dashed?: boolean
 }
+
+const adjustmentFactorDescription = 'The factor Predbat applies to the remaining load forecast: 100% means no change, below 100% means less load than originally forecast, above 100% means more.'
 
 const legendItems: InDayLegendItem[] = [
   {
@@ -56,10 +60,10 @@ const legendItems: InDayLegendItem[] = [
   },
   {
     key: 'adjustment_factor',
-    label: 'Adjustment',
+    label: 'Adjustment factor',
     colour: '#7c3aed',
     dashed: true,
-    description: 'The percentage correction Predbat currently applies to the remaining load forecast. Positive means it expects more load than originally forecast.'
+    description: adjustmentFactorDescription
   }
 ]
 
@@ -72,20 +76,13 @@ function InDayLegend({ item }: { item: InDayLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
 
 function formatEnergy(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(2)} kWh`
-}
-
-function formatAdjustment(value: number | null): string {
-  if (value === null) {
-    return '—'
-  }
-  return `${value > 0 ? '+' : ''}${value.toFixed(0)}%`
 }
 
 function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> {
@@ -129,7 +126,7 @@ function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> 
 export default function InDayChart({ data }: InDayChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [showAdjustment, setShowAdjustment] = useState(false)
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const actualAll = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const actualPoints = useMemo(
@@ -149,11 +146,6 @@ export default function InDayChart({ data }: InDayChartProps) {
   const currentAdjustment = latestValueAt(adjustmentPoints, generatedAt)
   const adjustmentAvailable = adjustmentPoints.length > 0
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -196,7 +188,7 @@ export default function InDayChart({ data }: InDayChartProps) {
 
     if (showAdjustment && adjustmentAvailable) {
       datasets.push({
-        label: 'Adjustment',
+        label: 'Adjustment factor',
         data: adjustmentPoints,
         borderColor: '#7c3aed',
         backgroundColor: '#7c3aed',
@@ -286,10 +278,10 @@ export default function InDayChart({ data }: InDayChartProps) {
         <div><span>Adjusted day forecast</span><strong>{formatEnergy(adjustedTotal)}</strong></div>
         <div>
           <span className="battery-chart-summary-help" tabIndex={0}>
-            Current adjustment
-            <span className="battery-chart-help-popup" role="tooltip">The correction Predbat applies to the remaining load forecast based on today’s usage so far.</span>
+            Adjustment factor
+            <Popup className="battery-chart-help-popup">{adjustmentFactorDescription}</Popup>
           </span>
-          <strong>{formatAdjustment(currentAdjustment)}</strong>
+          <strong>{formatAdjustmentFactor(currentAdjustment)}</strong>
         </div>
       </div>
 
@@ -306,14 +298,14 @@ export default function InDayChart({ data }: InDayChartProps) {
       <details className="battery-chart-comparisons">
         <summary>Show adjustment detail</summary>
         <div>
-          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? legendItems[3].description : 'No adjustment history is available today'}>
+          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription : 'No adjustment history is available today'}>
             <input
               type="checkbox"
               checked={showAdjustment}
               disabled={!adjustmentAvailable}
               onChange={() => setShowAdjustment((current) => !current)}
             />
-            <span>Adjustment percentage</span>
+            <span>Adjustment factor</span>
             {!adjustmentAvailable && <small>No data today</small>}
           </label>
         </div>

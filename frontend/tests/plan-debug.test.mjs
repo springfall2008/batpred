@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
 const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 const planUtilityPath = fileURLToPath(new URL('../src/utils/plan.ts', import.meta.url))
+const rateSourcePath = fileURLToPath(new URL('../src/components/rateSource.ts', import.meta.url))
 const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-split-actions.json', import.meta.url))
 
 function loadTypeScriptModule(path) {
@@ -26,6 +27,16 @@ function loadTypeScriptModule(path) {
   const module = { exports: {} }
 
   vm.runInNewContext(compiled, { module, exports: module.exports })
+  return module.exports
+}
+
+function loadPopup() {
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/components/Popup.tsx', import.meta.url)), 'utf8')
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
+  }).outputText
+  const module = { exports: {} }
+  vm.runInNewContext(compiled, { module, exports: module.exports, require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
   return module.exports
 }
 
@@ -57,6 +68,22 @@ function loadPlanTable(globals = {}) {
 
       if (specifier.endsWith('/utils/plan')) {
         return loadTypeScriptModule(planUtilityPath)
+      }
+
+      if (specifier === './Popup') {
+        return loadPopup()
+      }
+
+      if (specifier === './planActionIcon') {
+        const iconSource = fs.readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
+        const iconModule = { exports: {} }
+        const iconCode = ts.transpileModule(iconSource, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
+        vm.runInNewContext(iconCode, { module: iconModule, exports: iconModule.exports, require })
+        return iconModule.exports
+      }
+
+      if (specifier === './rateSource') {
+        return loadTypeScriptModule(rateSourcePath)
       }
 
       if (specifier === './NordPoolIcon') {
@@ -171,7 +198,7 @@ test('historical warnings show a flag and all errors in the action tooltip', () 
   })
   assert.match(html, /data-icon="flag"/)
   assert.match(html, /class="[^"]*plan-warning-flag/)
-  const tooltip = html.match(/role="tooltip">(.*?)<\/span>/)?.[1]
+  const tooltip = html.match(/class="popup plan-action-tooltip"[^>]*>(.*?)<\/span>/)?.[1]
   assert.ok(tooltip?.includes('Warn: Sensor &lt;unavailable&gt;; Error: Inverter offline'))
   assert.doesNotMatch(renderPlanTable(false), /data-icon="flag"/)
 })
@@ -445,10 +472,11 @@ test('a past slot is described by its explanation instead of being disabled', ()
     ]
   })
   // The past slot promises no popup (wide screens open none) and is described by its tooltip text.
-  const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
+  // Column help buttons in the header are described too, so look in the body.
+  const pastButton = html.slice(html.indexOf('<tbody')).match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
-  assert.match(html, new RegExp(`id="${pastButton[1]}" class="plan-action-tooltip" role="tooltip">[^<]*Error: Inverter offline`))
+  assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
   assert.match(html, /aria-haspopup="menu"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
@@ -456,7 +484,8 @@ test('a past slot is described by its explanation instead of being disabled', ()
 test('in the sheet layout a past slot opens a dialog, and the layout query matches the CSS', () => {
   const pastPlan = { ...plan, rows: [{ ...row, time: '2020-01-01T12:00:00Z' }, { ...row, time: '2020-01-01T12:30:00Z' }, { ...row, time: '2099-01-01T12:00:00Z' }] }
   const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
-  const pastButton = renderPlanTable(false, pastPlan, { window }).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
+  const sheetHtml = renderPlanTable(false, pastPlan, { window })
+  const pastButton = sheetHtml.slice(sheetHtml.indexOf('<tbody')).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.match(pastButton[0], /aria-haspopup="dialog"/)
   assert.match(pastButton[0], /aria-expanded="false"/)
@@ -496,4 +525,100 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
+})
+
+test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, import_rate_adjust_type: 'future' }] })
+  const button = html.match(/<button[^>]*aria-label="import rate [^"]*, predicted rate"[^>]*>/)
+  assert.ok(button, 'the import rate button says the rate is predicted')
+  const describedBy = button[0].match(/aria-describedby="([^"]+)"/)?.[1]
+  assert.match(html, new RegExp(`id="${describedBy}"[^>]*role="tooltip"[^>]*>Predicted rate: Predbat is using Nord Pool data`))
+  assert.doesNotMatch(renderPlanTable(false), /, predicted rate"/)
+})
+
+function renderRateRow(fields, selectedOverrides = overrides) {
+  const PlanTable = loadPlanTable()
+
+  return renderToStaticMarkup(
+    React.createElement(PlanTable, {
+      plan: { ...plan, rows: [{ ...row, ...fields }] },
+      overrides: selectedOverrides,
+      debugEnabled: false,
+      onOverrideSubmitted() {}
+    })
+  )
+}
+
+test('a published rate carries no rate source marker', () => {
+  const html = renderRateRow({})
+
+  assert.doesNotMatch(html, /plan-rate-value is-/)
+  assert.doesNotMatch(html, /plan-rate-source/)
+  assert.match(html, /aria-label="import rate 10\.00 c per kWh"/)
+})
+
+test('a rate copied from the day before is italic with a question mark', () => {
+  const html = renderRateRow({ import_rate_adjust_type: 'copy' })
+
+  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*aria-hidden="true"[^>]*>\?</)
+  assert.match(html, /aria-label="import rate 10\.00 c per kWh, estimated rate"/)
+  assert.match(html, /estimated from earlier rates, normally the same time the day before/)
+})
+
+test('an offset estimate is italic with a question mark and its own label', () => {
+  const html = renderRateRow({ export_rate_adjust_type: 'offset' })
+
+  assert.match(html, /class="plan-rate-value is-estimated">5\.00c</)
+  assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
+  assert.match(html, /aria-label="export rate 5\.00 c per kWh, estimated rate with offset"/)
+  assert.match(html, /plus the future rate offset/)
+})
+
+test('a Nord Pool prediction is italic with its icon and no text marker', () => {
+  const html = renderRateRow({ import_rate_adjust_type: 'future' })
+
+  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /data-icon="nord-pool"/)
+  assert.match(html, /aria-label="import rate 10\.00 c per kWh, predicted rate"/)
+  assert.doesNotMatch(html, /plan-rate-source/)
+})
+
+test('an unknown adjust type falls back to the estimate marker', () => {
+  const html = renderRateRow({ import_rate_adjust_type: 'something_new' })
+
+  assert.match(html, /class="plan-rate-value is-estimated">10\.00c</)
+  assert.match(html, /class="plan-rate-source is-estimated plan-tooltip-trigger"[^>]*>\?</)
+  assert.match(html, /aria-label="import rate 10\.00 c per kWh, estimated rate"/)
+})
+
+test('configured overrides and increments are upright with their own markers', () => {
+  const userHtml = renderRateRow({ import_rate_adjust_type: 'user' })
+
+  assert.match(userHtml, /class="plan-rate-value is-adjusted">10\.00c</)
+  assert.match(userHtml, /class="plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>=</)
+  assert.match(userHtml, /aria-label="import rate 10\.00 c per kWh, rate override"/)
+
+  const incrementHtml = renderRateRow({ export_rate_adjust_type: 'increment' })
+
+  assert.match(incrementHtml, /class="plan-rate-source is-adjusted plan-tooltip-trigger"[^>]*>±</)
+  assert.match(incrementHtml, /aria-label="export rate 5\.00 c per kWh, rate increment"/)
+})
+
+test('manual and saving-session tags add no marker; the manual dot follows the live override list', () => {
+  const staleHtml = renderRateRow({ import_rate_adjust_type: 'manual' })
+
+  assert.doesNotMatch(staleHtml, /plan-rate-value is-/)
+  assert.doesNotMatch(staleHtml, /plan-rate-source/)
+  assert.doesNotMatch(staleHtml, /plan-rate-manual-dot/)
+
+  const liveHtml = renderRateRow({ import_rate_adjust_type: 'manual' }, { ...overrides, manual_import_rates: [{ minutes: 720, rate: 10 }] })
+
+  assert.match(liveHtml, /plan-rate-manual-dot/)
+  assert.match(liveHtml, /manually overridden/)
+
+  const savingHtml = renderRateRow({ import_rate_adjust_type: 'saving' })
+
+  assert.doesNotMatch(savingHtml, /plan-rate-value is-/)
+  assert.doesNotMatch(savingHtml, /plan-rate-source/)
 })

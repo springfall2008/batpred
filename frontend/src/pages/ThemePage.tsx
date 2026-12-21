@@ -20,6 +20,8 @@ type Props = {
   save: (overwrite?: boolean) => Promise<void>
   reload: () => Promise<void>
   cancel: () => void
+  hasCar?: boolean
+  hasHeatPump?: boolean
 }
 
 const PRESETS = [
@@ -43,7 +45,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, hasCar, hasHeatPump, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -132,6 +134,6 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
-    <HouseEditor />
+    <HouseEditor hasCar={hasCar} hasHeatPump={hasHeatPump} />
   </section>
 }

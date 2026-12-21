@@ -10,8 +10,11 @@ const module = { exports: {} }
 const storage = new Map()
 const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
 vm.runInNewContext(code, { module, exports: module.exports, URLSearchParams, localStorage })
-const { defaultPageStorageKey, lastPageStorageKey, pageFromLink, readPageSetting, resolveCurrentPage, resolveStartPage, shouldRememberPage, writePageSetting } = module.exports
+const { defaultPageStorageKey, lastPageStorageKey, pageFromLink, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } = module.exports
 const pages = ['dash', 'plan', 'overview', 'charts', 'entity', 'cards']
+const navigation = { exports: {} }
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: navigation, exports: navigation.exports, URLSearchParams })
+const { resolvePage } = navigation.exports
 
 test('navigation links supply internal page identifiers', () => {
   assert.equal(pageFromLink('./plan'), 'plan')
@@ -20,39 +23,24 @@ test('navigation links supply internal page identifiers', () => {
   assert.equal(pageFromLink('https://example.com'), null)
 })
 
-test('bare URLs use a validated preference, including under ingress', () => {
-  for (const path of ['/ui/', '/ui', '/api/hassio_ingress/token/ui/']) {
-    assert.equal(resolveCurrentPage(path, '', 'plan', pages), 'plan')
-    assert.equal(resolveCurrentPage(path, '', 'overview', pages), 'overview')
-    assert.equal(resolveCurrentPage(path, '', 'invalid', pages), 'dash')
-  }
-})
-
-test('explicit paths and query links override the preference', () => {
-  assert.equal(resolveCurrentPage('/ui/charts', '', 'plan', pages), 'charts')
-  assert.equal(resolveCurrentPage('/api/hassio_ingress/token/ui/', '?page=entity', 'plan', pages), 'entity')
-  assert.equal(resolveCurrentPage('/ui/plan', '?page=cards', 'overview', pages), 'cards')
-  assert.equal(resolveCurrentPage('/ui/plugin', '?page=cards&id=example', 'plan', pages), 'plugin')
-})
-
 test('changing the preference keeps the current page until the next load', () => {
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const lines = app.match(/  const \[initialDefaultPage\] = .*\n  const currentPage = .*\n/)
   assert.ok(lines, 'App should capture the initial preference before resolving the page')
-  const render = new Function('useState', 'defaultPage', 'window', 'resolveCurrentPage', 'defaultPages', 'resolveStartPage', 'readPageSetting', 'lastPageStorageKey', 'pathname', `${lines[0]}return currentPage`)
+  const render = new Function('useState', 'defaultPage', 'window', 'resolvePage', 'defaultPages', 'resolveStartPage', 'readPageSetting', 'lastPageStorageKey', 'pathname', `${lines[0]}return currentPage`)
   const allowed = [...pages, 'theme']
   const location = { pathname: '/ui/', search: '' }
   let initialValue
   const useState = initialise => [initialValue ??= initialise()]
 
-  assert.equal(render(useState, 'theme', { location }, resolveCurrentPage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'theme')
-  assert.equal(render(useState, 'plan', { location }, resolveCurrentPage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'theme')
-  assert.equal(render(initialise => [initialise()], 'plan', { location }, resolveCurrentPage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'plan')
+  assert.equal(render(useState, 'theme', { location }, resolvePage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'theme')
+  assert.equal(render(useState, 'plan', { location }, resolvePage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'theme')
+  assert.equal(render(initialise => [initialise()], 'plan', { location }, resolvePage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'plan')
   location.pathname = '/ui/charts'
-  assert.equal(render(useState, 'plan', { location }, resolveCurrentPage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'charts')
+  assert.equal(render(useState, 'plan', { location }, resolvePage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'charts')
   location.pathname = '/ui/plugin'
   location.search = '?page=cards'
-  assert.equal(render(useState, 'plan', { location }, resolveCurrentPage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'plugin')
+  assert.equal(render(useState, 'plan', { location }, resolvePage, allowed, resolveStartPage, readPageSetting, lastPageStorageKey, location.pathname), 'plugin')
 })
 
 test('default page storage is scoped to the installation path', () => {

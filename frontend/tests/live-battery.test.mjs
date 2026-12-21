@@ -22,6 +22,8 @@ function load(path) {
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
       if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
+      if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
+      if (specifier === './planActionIcon') return load('../src/components/planActionIcon.tsx')
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === 'react') return { ...React, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       return require(specifier)

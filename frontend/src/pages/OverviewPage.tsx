@@ -24,7 +24,7 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
-import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
+import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
 import { SCENE_IMAGES } from '../components/houseImages'
 
@@ -32,10 +32,11 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useStoredState } from '../hooks/useStoredState'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type OverviewWeatherEffect } from '../utils/overview'
+import { formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type OverviewWeatherEffect } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
+import { gridToCarPath, pathEndPoint } from '../utils/powerFlow'
 import './OverviewPage.css'
 
 type OverviewPageProps = {
@@ -104,6 +105,7 @@ const ENERGY_FLOW_PATHS = {
   batteryToGrid: 'M 1165 745 L 1290 900 L 1430 1080',
   gridToBattery: 'M 1430 1080 L 1290 900 L 1165 745',
   toCar: 'M 1165 745 L 980 760 L 790 705',
+  gridToCar: 'M 1430 480 L 1470 480 L 1470 970 L 792 970 L 792 870',
 } as const
 
 const GRID_POINT = { x: 1430, y: 1080 } as const
@@ -329,7 +331,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
-  const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
+  const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
 
   const now = useCurrentTime()
@@ -424,7 +426,9 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
         gridToBattery: `M ${nextGridPoint.x} ${nextGridPoint.y} L ${gridBend.x} ${gridBend.y} L ${gridBattery.x} ${gridBattery.y}`,
         toCar: customPositions ? path([customPositions.carStart, customPositions.carBend, customPositions.carEnd]) : cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar)
       }
-      setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPaths) ? current : nextFlowPaths)
+      const carEnd = pathEndPoint(nextFlowPaths.toCar) ?? { x: 792, y: 870 }
+      const nextFlowPathsWithGridCar = { ...nextFlowPaths, gridToCar: gridToCarPath(nextGridPoint, carEnd, gridBattery, gridBend) }
+      setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPathsWithGridCar) ? current : nextFlowPathsWithGridCar)
       setGridPoint((current) => current.x === nextGridPoint.x && current.y === nextGridPoint.y ? current : nextGridPoint)
     }
 
@@ -433,7 +437,8 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
     observer.observe(sceneImageElement)
     stage.querySelectorAll<HTMLElement>('[data-overview-connector]').forEach((card) => observer.observe(card))
     updatePaths()
-    const cssControlTimer = window.setInterval(updatePaths, 250)
+    // Live DevTools edits of the CSS alignment controls fire no event, so poll for them in development only.
+    const cssControlTimer = import.meta.env.DEV ? window.setInterval(updatePaths, 250) : undefined
     return () => {
       observer.disconnect()
       window.clearInterval(cssControlTimer)
@@ -493,32 +498,31 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
           </OverviewCard>
 
           {hasCar && (
-            <OverviewCard className="overview-card-ev" connector="car" icon={faCar} title="EV Charger" main={formatPower(powerFlow.car.power)} mainTone={getOverviewPowerTone(powerFlow.car.power, powerFlow.car.charging ? 'is-charge' : '')}>
-              <Detail label="Status" value={carStatus} tone={powerFlow.car.charging ? 'is-charge' : ''} />
-              {powerFlow.car.soc !== null && <Detail label="Car SOC" value={`${powerFlow.car.soc.toFixed(0)}%`} />}
-              <Detail label="Last session" value={formatEnergy(powerFlow.car.energy_today)} />
+            <OverviewCard className="overview-card-ev" connector="car" icon={faCar} title={plan.num_cars > 1 ? 'EV Chargers (total)' : 'EV Charger'} main={formatPower(powerFlow.car.power)} mainTone={getOverviewPowerTone(powerFlow.car.power, powerFlow.car.charging ? 'is-charge' : '')}>
+              {plan.num_cars > 1 && powerFlow.car.cars?.length ? (
+                <>
+                  <Detail label="Combined today" value={formatEnergy(powerFlow.car.energy_today)} />
+                  {powerFlow.car.cars.map((car, index) => (
+                    <div className="overview-ev-car" key={index}>
+                      <strong className="overview-ev-car-title">{formatCarName(car.name, index)}</strong>
+                      <Detail label="Status" value={formatCarStatus(car.status, car.charging === true)} tone={car.charging ? 'is-charge' : ''} />
+                      {car.soc !== null && <Detail label="Car SOC" value={`${car.soc.toFixed(0)}%`} />}
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <>
+                  {powerFlow.car.cars?.[0]?.name && <strong className="overview-ev-car-title">{powerFlow.car.cars[0].name}</strong>}
+                  <Detail label="Status" value={carStatus} tone={powerFlow.car.charging ? 'is-charge' : ''} />
+                  {powerFlow.car.soc !== null && <Detail label="Car SOC" value={`${powerFlow.car.soc.toFixed(0)}%`} />}
+                  <Detail label="Energy today" value={formatEnergy(powerFlow.car.energy_today)} />
+                </>
+              )}
             </OverviewCard>
           )}
 
 
-          <div className="overview-display-controls">
-            {weather && (
-              <button
-                type="button"
-                className="overview-weather-toggle"
-                role="switch"
-                aria-checked={weatherEffectsEnabled}
-                onClick={() => setWeatherEffectsPreference(weatherEffectsEnabled ? 'off' : 'on')}
-              >
-                <FontAwesomeIcon icon={faCloudSun} />
-                <span>Weather effects</span>
-                <span className="overview-weather-toggle-track" aria-hidden="true"><i /></span>
-              </button>
-            )}
-            <a className="overview-house-settings" href="./theme#house-images" aria-label="Customise house image" title="Customise house image">
-              <FontAwesomeIcon icon={faGear} aria-hidden="true" />
-            </a>
-          </div>
+
         </div>
 
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
@@ -535,7 +539,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
             {powerFlow.car.charging && powerFlow.car.power > 0 && (
               <path
                 className="overview-flow overview-flow-car is-active"
-                d={flowPaths.toCar}
+                d={powerFlow.car.inside_clamp ? flowPaths.toCar : flowPaths.gridToCar}
                 markerEnd="url(#overview-arrow-battery)"
               />
             )}
@@ -583,7 +587,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
               value={currentRate === undefined ? 'Unavailable' : formatRate(currentRate, currencyMinor)}
               tone={gridExporting ? 'is-export' : ''}
             />
-            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor)} />
+            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor, powerFlow.currency_code ?? plan.currency_code)} />
             <Detail label="Imported today" value={formatEnergy(powerFlow.totals.import_today)} subvalue={carbon.total} />
             <Detail label="Exported today" value={formatEnergy(powerFlow.totals.export_today)} tone="is-export" />
           </OverviewCard>
@@ -601,13 +605,33 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
               {powerFlow.ashp.energy_today !== null && <Detail label="Energy today" value={formatEnergy(powerFlow.ashp.energy_today)} />}
             </OverviewCard>
           )}
+          <footer className="overview-footer">
+            {updatedAt !== null && (
+              <time className="overview-updated" dateTime={new Date(updatedAt).toISOString()} title="Last completed power-data refresh">
+                Updated {formatMetricAge(updatedAt / 1000, now.getTime() / 1000)}
+              </time>
+            )}
+            <div className="overview-display-controls">
+              {weather && (
+                <button
+                  type="button"
+                  className="overview-weather-toggle"
+                  role="switch"
+                  aria-checked={weatherEffectsEnabled}
+                  onClick={() => setWeatherEffectsPreference(weatherEffectsEnabled ? 'off' : 'on')}
+                >
+                  <FontAwesomeIcon icon={faCloudSun} />
+                  <span>Weather effects</span>
+                  <span className="overview-weather-toggle-track" aria-hidden="true"><i /></span>
+                </button>
+              )}
+              <a className="overview-house-settings" href="./theme#house-images" aria-label="Customise house image" title="Customise house image">
+                <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+              </a>
+            </div>
+          </footer>
         </div>
       </section>
-      {updatedAt !== null && (
-        <time className="overview-updated" dateTime={new Date(updatedAt).toISOString()} title="Last completed power-data refresh">
-          Updated {formatMetricAge(updatedAt / 1000, now.getTime() / 1000)}
-        </time>
-      )}
     </div>
   )
 }
