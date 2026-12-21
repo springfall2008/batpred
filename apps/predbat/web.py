@@ -3089,7 +3089,8 @@ chart.render();
         Get current Predbat dashboard status.
 
         This endpoint provides the live operational state used by the dashboard.
-        Existing fields are retained for backwards compatibility.
+        The legacy calculating and battery_html fields are retained for backwards compatibility.
+        debug_enable is no longer returned: the dashboard has no Debug switch (switch.predbat_debug_enable is a developer setting).
         """
         try:
             # Existing calculation state
