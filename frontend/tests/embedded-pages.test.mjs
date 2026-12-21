@@ -62,7 +62,7 @@ test('the classic apps rows keep the attributes the Apps page groups by', () => 
 })
 
 test('the classic chat page still renders the links the Chat page opens in the shell', () => {
-  // ChatPage selects these exact hrefs; a rename would leave them opening inside the frame.
+  // ChatPage selects these exact link targets; a rename would leave them opening inside the frame.
   const chatSource = read('../../apps/predbat/web_chat.py')
   const chatPage = read('../src/pages/ChatPage.tsx')
   for (const href of ['./log', './components']) {
