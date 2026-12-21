@@ -76,7 +76,7 @@ def assert_held(plan, target, deadline, end=NIGHT_END):
         assert soc[minute - plan.minutes_now] >= target - 0.02, (minute, soc.get(minute - plan.minutes_now), target)
 
 
-def test_charge_completion_margins(plan):
+def test_charge_completion_margins(create_plan):
     """Exercise zero, 30, 60 and 120 minutes, both tariff intervals and two target levels."""
     for margin, price_step, initial_soc, target, start in (
         (0, 30, 8.0, 17.4, 1710),
@@ -84,6 +84,7 @@ def test_charge_completion_margins(plan):
         (60, 15, 5.22, 14.0, 1710),
         (120, 15, 8.0, 17.4, 1710),
     ):
+        plan = create_plan()
         base = setup_charge_completion(plan, [window(start, NIGHT_END)], [target], initial_soc=initial_soc, price_step=price_step)
         assert apply_charge_completion(plan, margin, base) == []
         if margin == 0:
@@ -100,13 +101,14 @@ def test_charge_completion_margins(plan):
         print("  margin {} min, {}-min slots: {:.2f} to {:.2f} kWh held from {} to 06:00".format(margin, price_step, initial_soc, target, plan.time_abs_str(deadline)))
 
 
-def test_charge_completion_fallback(plan):
+def test_charge_completion_fallback(create_plan):
     """Retain the normal schedule when there is too little time, power or cheap energy."""
     for rates, initial_soc, target, power, start, achievable, reason in (
         ([window(1770, 1800)], 15.0, 17.4, 7.5, 1770, True, "period_shorter_than_margin"),
         ([window(1695, 1800)], 12.0, 17.4, 1.5, 1725, False, "no_feasible_cost_neutral_schedule"),
         ([window(1320, 1710, 19.0), window(1710, 1800, 7.0)], 8.0, 17.4, 7.5, 1710, True, "no_feasible_cost_neutral_schedule"),
     ):
+        plan = create_plan()
         base = setup_charge_completion(plan, [window(start, NIGHT_END, rates[-1]["average"])], [target], rates=rates, initial_soc=initial_soc, power=power)
         original = charge_completion_score(plan, base[0], base[1])
         misses = apply_charge_completion(plan, 60, base)
@@ -119,8 +121,58 @@ def test_charge_completion_fallback(plan):
         print("  fallback {}: {:.1f} kW, {:.2f} kWh at 06:00, modelled cost unchanged ({:.2f} minor units)".format(misses[0]["reason"], power, nominal[3][NIGHT_END - plan.minutes_now], nominal[2]))
 
 
-def test_charge_completion_interruptions(plan):
+def test_charge_completion_deadline_before_available_charge(create_plan):
+    """Replan during charging after the deadline, keeping the economic target and site limit."""
+    plan = create_plan()
+    chosen = window(270, 360)
+    target = 14.0
+    setup_charge_completion(plan, [chosen], [target], rates=[window(0, 360)], initial_soc=11.0, capacity=17.28, reserve_percent=15)
+    plan.pv_forecast_minute = {}
+    plan.pv_forecast_minute10 = {}
+    plan.pv_forecast_minute90 = {}
+    plan.load_minutes = {}
+    plan.load_forecast = {minute: max(0, minute - 360) * 2.5 / 60 for minute in range(1500)}
+    plan.minutes_now = 240
+    plan.now_utc = plan.midnight_utc + timedelta(minutes=plan.minutes_now)
+    plan.plan_last_updated_minutes = plan.minutes_now
+    plan.plan_last_updated = plan.now_utc
+    plan.expose_config("charge_completion_margin", 0)
+
+    def economic_plan(*_args):
+        """Fix the economic choice so the test observes the planner's timing decision."""
+        plan.charge_window_best = [dict(chosen, target=target)]
+        plan.charge_limit_best = [target]
+
+    with patch.object(plan, "optimise_all_windows", side_effect=economic_plan):
+        plan.calculate_plan(publish=False)
+        ordinary_windows = [item.copy() for item in plan.charge_window_best]
+        assert plan.charge_limit_best == [target]
+        assert ordinary_windows[0]["end"] == 360
+        # Replan at 05:10 with the target still ahead and reduced charging power.
+        plan.minutes_now = 310
+        plan.now_utc = plan.midnight_utc + timedelta(minutes=plan.minutes_now)
+        plan.soc_kw = 12.0
+        plan.battery_rate_max_charge = plan.battery_rate_max_charge_dc = 5.0 / 60
+        plan.site_import_limit = 4.0 / 60
+        plan.expose_config("charge_completion_margin", 60)
+        with patch.object(plan, "dashboard_item", wraps=plan.dashboard_item) as dashboard:
+            plan.calculate_plan()
+            status = next(call.kwargs for call in dashboard.call_args_list if call.args[0] == plan.prefix + ".charge_completion_missed")
+    assert status["state"] == 1, status
+    assert status["attributes"]["periods"] == [{"deadline": plan.time_abs_str(300), "period_end": plan.time_abs_str(360), "target_kwh": target, "reason": "deadline_before_available_charge"}], status
+    assert plan.charge_window_best == ordinary_windows, plan.charge_window_best
+    assert plan.charge_limit_best == [target]
+    forecast = plan.prediction.run_prediction(plan.charge_limit_best, plan.charge_window_best, [], [], PV_SCENARIO_NOMINAL, plan.end_record, save="best")
+    soc = forecast[11]
+    assert min(soc.values()) >= plan.reserve - 0.02
+    assert abs(soc[50] - target) <= 0.02, soc[50]
+    assert -5.0 <= min(plan.prediction.predict_battery_power.values()) < 0
+    assert 0 < max(plan.prediction.predict_grid_power.values()) <= 4.0
+
+
+def test_charge_completion_interruptions(create_plan):
     """Preserve a price gap, manual action and forced export in the overnight plan."""
+    plan = create_plan()
     rates = [window(1320, 1515, 8.0), window(1575, 1620, 7.5), window(1620, 1800, 7.5)]
     planned = [window(1320, 1440, 8.0), window(1710, 1800, 7.5)]
     base = setup_charge_completion(plan, planned, [8.0, 17.4], rates=rates, initial_soc=4.0, price_step=15)
@@ -135,8 +187,9 @@ def test_charge_completion_interruptions(plan):
     assert_held(plan, 17.4, 1740)
 
 
-def test_charge_completion_low_power(plan):
+def test_charge_completion_low_power(create_plan):
     """Verify the published low-power prediction and the normal maximum-rate fallback."""
+    plan = create_plan()
     base = setup_charge_completion(plan, [window(1620, NIGHT_END)], [17.4], low_power=True)
     assert apply_charge_completion(plan, 60, base) == []
     adjusted = plan.charge_window_best[0]
@@ -154,8 +207,9 @@ def test_charge_completion_low_power(plan):
     assert 0 < requested < max_rate
 
 
-def test_charge_completion_clipped_prediction(plan):
+def test_charge_completion_clipped_prediction(create_plan):
     """Keep the deadline only on charge windows whose original bounds survive prediction."""
+    plan = create_plan()
     base = setup_charge_completion(plan, [window(1560, NIGHT_END)], [17.4], low_power=True)
     timed = dict(base[1][0], charge_complete_by=1740)
     export = window(1680, 1710)
@@ -169,8 +223,9 @@ def test_charge_completion_clipped_prediction(plan):
         assert all("charge_complete_by" not in part for part in clipped), clipped
 
 
-def test_charge_completion_combined_refinement(plan):
+def test_charge_completion_combined_refinement(create_plan):
     """Apply a deadline to a late selected charge inside one merged low-rate tariff window."""
+    plan = create_plan()
     base = setup_charge_completion(plan, [window(1620, NIGHT_END)], [17.4], low_power=True, price_step=15)
     plan.low_rates_tariff, _, _ = plan.rate_scan_window(plan.rate_import, 5, 8.0, False)
     assert plan.combine_charge_slots and len(plan.low_rates_tariff) == 1
@@ -181,8 +236,9 @@ def test_charge_completion_combined_refinement(plan):
     assert_held(plan, 17.4, 1740)
 
 
-def test_charge_completion_replan(plan):
+def test_charge_completion_replan(create_plan):
     """Restore the normal plan from storage and hold a completed charge across a day change."""
+    plan = create_plan()
     base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
     assert apply_charge_completion(plan, 60, base) == []
     start = plan.charge_window_best[0]["start"]
@@ -196,6 +252,7 @@ def test_charge_completion_replan(plan):
     assert plan.charge_window_best[0]["start"] == base[1][0]["start"]
 
     # A fresh economic plan may have no charging left when SoC is already at target.
+    plan = create_plan()
     base = setup_charge_completion(plan, [], [], rates=[window(0, 360)], initial_soc=17.4)
     plan.minutes_now = 300
     reset_rates(plan, 25.0, 0)
@@ -211,10 +268,11 @@ def test_charge_completion_replan(plan):
     assert not plan.charge_window_best, plan.charge_window_best
 
 
-def test_charge_completion_clock_change(plan):
+def test_charge_completion_clock_change(create_plan):
     """Keep the original plan over both Prague transitions instead of shifting wall-clock slots."""
     local_tz = timezone("Europe/Prague")
     for day in (datetime(2026, 3, 28), datetime(2026, 10, 24)):
+        plan = create_plan()
         with patch.object(plan, "local_tz", local_tz), patch.object(plan, "midnight_utc", local_tz.localize(day)):
             base = setup_charge_completion(plan, [window(1710, NIGHT_END)], [17.4])
             misses = apply_charge_completion(plan, 60, base)
@@ -224,8 +282,9 @@ def test_charge_completion_clock_change(plan):
             print("  Prague {}, 22:00–06:00: original window retained, clock change reported".format(day.date()))
 
 
-def test_charge_completion_profitable_peak(plan):
+def test_charge_completion_profitable_peak(create_plan):
     """Leave a profitable peak-price charge and its separated export in the economic plan."""
+    plan = create_plan()
     peak = window(1260, NIGHT_START, 559.0)
     export = window(1440, 1530, 1070.0)  # Synthetic OTE 11.00 CZK minus 0.30 CZK per kWh.
     base = setup_charge_completion(plan, [peak], [8.0], initial_soc=4.0)
@@ -246,15 +305,16 @@ def test_charge_completion_profitable_peak(plan):
     print("  profitable peak: modelled bill CZK {:.2f} with peak charge vs {:.2f} without".format(ordinary[1] / 100, no_charge[1] / 100))
 
 
-def test_charge_completion_full_overnight(plan):
+def test_charge_completion_full_overnight(create_plan):
     """Plan a 15% to 100% overnight charge, including the final modelled top-up."""
     capacity = 17.28
     initial_soc = 2.592
     deadline = NIGHT_END - 60
-    with patch.dict(plan.args, {"currency_scale": 29}), patch.object(plan, "CONFIG_ITEMS", [item.copy() for item in plan.CONFIG_ITEMS]):
-        plan.apply_currency_scale()
-    assert plan.currency_scale == 29
     for price_step, low_power, combine, solar_kw in ((30, False, False, 0), (15, True, False, 0), (15, True, True, 0), (15, True, True, 6)):
+        plan = create_plan()
+        with patch.dict(plan.args, {"currency_scale": 29}), patch.object(plan, "CONFIG_ITEMS", [item.copy() for item in plan.CONFIG_ITEMS]):
+            plan.apply_currency_scale()
+        assert plan.currency_scale == 29
         rates = [window(minute, minute + price_step, 301.0) for minute in range(NIGHT_START, NIGHT_END, price_step)]
         setup_charge_completion(plan, [], [], rates=rates, initial_soc=initial_soc, low_power=low_power, price_step=price_step, capacity=capacity, reserve_percent=15)
         plan.inverter_hybrid = True
@@ -314,11 +374,11 @@ def test_charge_completion_full_overnight(plan):
                 price_step, low_power, combine, sum(plan.load_minutes_step.values()), sum(plan.pv_forecast_minute_step.values()), plan.time_abs_str(adjusted["start"]), target, minimum_soc, forecast[1], ordinary[2] / 100, forecast[0] / 100
             )
         )
-    plan.expose_config("charge_completion_margin", 0)
 
 
-def test_charge_completion_plan_entry(plan):
+def test_charge_completion_plan_entry(create_plan):
     """Run the planner entry point with and without the controls using the same economic seed."""
+    plan = create_plan()
     chosen = window(1710, NIGHT_END)
     setup_charge_completion(plan, [chosen], [17.4])
     plan.pv_forecast_minute = {}
@@ -352,13 +412,13 @@ def test_charge_completion_plan_entry(plan):
 
 
 def run_charge_completion_tests(_plan):
-    """Run the charge timing scenarios on an isolated Predbat instance."""
+    """Run each charge timing scenario with its own Predbat fixture."""
     from unit_test import create_predbat
 
-    plan = create_predbat()
     tests = (
         test_charge_completion_margins,
         test_charge_completion_fallback,
+        test_charge_completion_deadline_before_available_charge,
         test_charge_completion_interruptions,
         test_charge_completion_low_power,
         test_charge_completion_clipped_prediction,
@@ -370,6 +430,6 @@ def run_charge_completion_tests(_plan):
         test_charge_completion_plan_entry,
     )
     for test in tests:
-        test(plan)
+        test(create_predbat)
         print("{} passed".format(test.__name__))
     return False
