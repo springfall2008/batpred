@@ -2228,12 +2228,12 @@ export default function PlanTable({
                         )}
                         <span>
                           {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor)}
+                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
                         </span>
                       </span>
                     </td>
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor)}</td>
+                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
 
                     {showCarbon && (
                       <>
@@ -2291,7 +2291,7 @@ export default function PlanTable({
                 <td>—</td>
                 <td>{plan.totals.soc_percent}%</td>
                 <td>—</td>
-                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor)}</td>
+                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
                 {showCarbon && (
                   <>
                     <td>—</td>

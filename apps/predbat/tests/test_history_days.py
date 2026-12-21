@@ -913,13 +913,34 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
         reads.append((entity_id, tracked))
         return None
 
+    allowed = []
+    rechecks = []
+
+    class _History:
+        """Stands in for the ha_history component, recording which entities are opted in to the empty-read cache."""
+
+        def allow_empty_cache(self, entity_id, recheck_seconds=None):
+            """Record the opt-in and the recheck it asks for."""
+            allowed.append(entity_id)
+            rechecks.append(recheck_seconds)
+
+    class _Components:
+        """Stands in for the component registry, answering only ha_history."""
+
+        def get_component(self, name):
+            """The ha_history stand-in, or None for any other component."""
+            return _History() if name == "ha_history" else None
+
+    saved_components = my_predbat.components
     saved_args = {name: my_predbat.args.get(name) for name in EVENT_ARGS}
     my_predbat.args.update(EVENT_ARGS)
     my_predbat.get_history_wrapper = _recording
+    my_predbat.components = _Components()
     try:
         my_predbat.history_recorded_events(2)
     finally:
         del my_predbat.get_history_wrapper
+        my_predbat.components = saved_components
         for name, value in saved_args.items():
             if value is None:
                 my_predbat.args.pop(name, None)
@@ -928,6 +949,15 @@ def _test_recorded_events_read_untracked(my_predbat, failed):
     want = set(EVENT_ARGS.values()) | {"binary_sensor." + my_predbat.prefix + "_rate_override_import", "binary_sensor." + my_predbat.prefix + "_rate_override_export"}
     if {entity_id for entity_id, _ in reads} != want:
         print("ERROR: should read {}, read {}".format(sorted(want), sorted(entity_id for entity_id, _ in reads)))
+        failed = True
+    if set(allowed) != want:
+        print("ERROR: every event entity should be opted in to the empty-read cache, opted in {}".format(sorted(allowed)))
+        failed = True
+    # The History view rebuilds about once a plan slot, so a recheck no longer than the longest gap between rebuilds would
+    # have expired by the next one and never save a read
+    slow_rebuild_seconds = my_predbat.history_refresh_minutes() * 60
+    if not rechecks or any(recheck is None or recheck <= slow_rebuild_seconds for recheck in rechecks):
+        print("ERROR: the empty-read recheck should be longer than the longest gap between rebuilds ({}s), got {}".format(slow_rebuild_seconds, rechecks))
         failed = True
     tracked = [entity_id for entity_id, is_tracked in reads if is_tracked]
     if tracked:

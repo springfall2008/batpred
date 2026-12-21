@@ -66,7 +66,9 @@ Exporting with Powerwall is tricky, as there is no built in button as such to do
 
 In order to do this you firstly need to create an API refresh token.
 
-- Create 8 input_text helpers to hold the Tesla access and refresh security tokens and your Tesla site id. These can be created via the HA UI, or added to `configuration.yaml`:
+- Create 17 input_text helpers to hold the Tesla access and refresh security tokens and your Tesla site id. These can be created via the HA UI, or added to `configuration.yaml`.
+  A Home Assistant `input_text` holds at most 255 characters, so each token is split across 8 helpers of 255 characters, enough for a token of up to 2040 characters.
+  Tesla's tokens have grown more than once (a current access token can be over 1400 characters); if you set this up with fewer parts, add the missing helpers and update every automation and REST command below, otherwise the token is cut short and the Tesla API calls fail with `401 invalid bearer token`:
 
 ```yaml
 input_text:
@@ -95,6 +97,21 @@ input_text:
     max: 255
     mode: password
 
+  tesla_refresh_token_part6:
+    name: "Tesla Refresh Token - Part 6"
+    max: 255
+    mode: password
+
+  tesla_refresh_token_part7:
+    name: "Tesla Refresh Token - Part 7"
+    max: 255
+    mode: password
+
+  tesla_refresh_token_part8:
+    name: "Tesla Refresh Token - Part 8"
+    max: 255
+    mode: password
+
   tesla_access_token_part1:
     name: "Tesla Access Token - Part 1"
     max: 255
@@ -117,6 +134,21 @@ input_text:
 
   tesla_access_token_part5:
     name: "Tesla Access Token - Part 5"
+    max: 255
+    mode: password
+
+  tesla_access_token_part6:
+    name: "Tesla Access Token - Part 6"
+    max: 255
+    mode: password
+
+  tesla_access_token_part7:
+    name: "Tesla Access Token - Part 7"
+    max: 255
+    mode: password
+
+  tesla_access_token_part8:
+    name: "Tesla Access Token - Part 8"
     max: 255
     mode: password
 
@@ -158,27 +190,42 @@ Now create an automation to populate the access token:
       target:
         entity_id: input_text.tesla_access_token_part1
       data:
-        value: "{{ token_response.stdout[0:250] }}"
+        value: "{{ token_response.stdout[0:255] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part2
       data:
-        value: "{{ token_response.stdout[250:500] }}"
+        value: "{{ token_response.stdout[255:510] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part3
       data:
-        value: "{{ token_response.stdout[500:750] }}"
+        value: "{{ token_response.stdout[510:765] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part4
       data:
-        value: "{{ token_response.stdout[750:1000] }}"
+        value: "{{ token_response.stdout[765:1020] }}"
     - action: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part5
       data:
-        value: "{{ token_response.stdout[1000:] }}"
+        value: "{{ token_response.stdout[1020:1275] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part6
+      data:
+        value: "{{ token_response.stdout[1275:1530] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part7
+      data:
+        value: "{{ token_response.stdout[1530:1785] }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part8
+      data:
+        value: "{{ token_response.stdout[1785:] }}"
   mode: single
 ```
 
@@ -186,7 +233,7 @@ Now create an automation to populate the access token:
 
 - Consult either the [Tesla Fleet API Documentation](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens) or use the [Easy Tesla API Token Generator](https://www.myteslamate.com/tesla-token) to generate an access + refresh token.
 
-- This token needs to be copied, and then split into 4-5 parts (up to 255 characters long), so each part can be copied into the input helpers
+- This token needs to be copied, and then split into parts of up to 255 characters each (up to 8 parts), so each part can be copied into the input helpers in order. Set any parts you do not need to an empty value
 
 - An automation then uses the refresh token to generate an access token valid for 8 hours, and a new refresh token than is valid for ~30 days.<BR>
   Create the following automation using the HA UI or by adding to `configuration.yaml`, the automation triggers an automatic refresh of the access token every 8 hours:
@@ -205,52 +252,82 @@ automation:
       target:
         entity_id: input_text.tesla_access_token_part1
       data:
-        value: "{{ tesla_response.content.access_token[0:250] }}"
+        value: "{{ tesla_response.content.access_token[0:255] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part2
       data:
-       value: "{{ tesla_response.content.access_token[250:500] }}"
+        value: "{{ tesla_response.content.access_token[255:510] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part3
       data:
-        value: "{{ tesla_response.content.access_token[500:750] }}"
+        value: "{{ tesla_response.content.access_token[510:765] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part4
       data:
-        value: "{{ tesla_response.content.access_token[750:1000] }}"
+        value: "{{ tesla_response.content.access_token[765:1020] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_access_token_part5
       data:
-        value: "{{ tesla_response.content.access_token[1000:] }}"
+        value: "{{ tesla_response.content.access_token[1020:1275] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part6
+      data:
+        value: "{{ tesla_response.content.access_token[1275:1530] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part7
+      data:
+        value: "{{ tesla_response.content.access_token[1530:1785] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_access_token_part8
+      data:
+        value: "{{ tesla_response.content.access_token[1785:] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part1
       data:
-        value: "{{ tesla_response.content.refresh_token[0:250] }}"
+        value: "{{ tesla_response.content.refresh_token[0:255] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part2
       data:
-        value: "{{ tesla_response.content.refresh_token[250:500] }}"
+        value: "{{ tesla_response.content.refresh_token[255:510] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part3
       data:
-        value: "{{ tesla_response.content.refresh_token[500:750] }}"
+        value: "{{ tesla_response.content.refresh_token[510:765] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part4
       data:
-        value: "{{ tesla_response.content.refresh_token[750:1000] }}"
+        value: "{{ tesla_response.content.refresh_token[765:1020] }}"
     - service: input_text.set_value
       target:
         entity_id: input_text.tesla_refresh_token_part5
       data:
-        value: "{{ tesla_response.content.refresh_token[1000:] }}"
+        value: "{{ tesla_response.content.refresh_token[1020:1275] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part6
+      data:
+        value: "{{ tesla_response.content.refresh_token[1275:1530] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part7
+      data:
+        value: "{{ tesla_response.content.refresh_token[1530:1785] }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.tesla_refresh_token_part8
+      data:
+        value: "{{ tesla_response.content.refresh_token[1785:] }}"
     - service: persistent_notification.create
       data:
         title: "Tesla Tokens Updated"
@@ -304,7 +381,10 @@ rest_command:
         (states('input_text.tesla_refresh_token_part2') or '') +
         (states('input_text.tesla_refresh_token_part3') or '') +
         (states('input_text.tesla_refresh_token_part4') or '') +
-        (states('input_text.tesla_refresh_token_part5') or '') }}&scope=openid%20email%20offline_access"
+        (states('input_text.tesla_refresh_token_part5') or '') +
+        (states('input_text.tesla_refresh_token_part6') or '') +
+        (states('input_text.tesla_refresh_token_part7') or '') +
+        (states('input_text.tesla_refresh_token_part8') or '') }}&scope=openid%20email%20offline_access"
 
   tesla_api_get_products:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/products"
@@ -315,7 +395,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
 
   tesla_api_get_current_tariff:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/energy_sites/{{ states('input_text.tesla_energy_site_id') }}/tariff_rate"
@@ -326,7 +409,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
 
   tesla_api_set_export_now_tariff:
     url: "https://fleet-api.prd.eu.vn.cloud.tesla.com/api/1/energy_sites/{{ states('input_text.tesla_energy_site_id') }}/time_of_use_settings"
@@ -337,7 +423,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
       Content-Type: application/json
     payload: >
       {% set now = now() %}
@@ -452,7 +541,10 @@ rest_command:
           (states('input_text.tesla_access_token_part2') or '') +
           (states('input_text.tesla_access_token_part3') or '') +
           (states('input_text.tesla_access_token_part4') or '') +
-          (states('input_text.tesla_access_token_part5') or '') }}
+          (states('input_text.tesla_access_token_part5') or '') +
+          (states('input_text.tesla_access_token_part6') or '') +
+          (states('input_text.tesla_access_token_part7') or '') +
+          (states('input_text.tesla_access_token_part8') or '') }}
       Content-Type: application/json
     payload: >
       {
