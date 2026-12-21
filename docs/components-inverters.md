@@ -538,6 +538,7 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 - Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Settings a record does not bind](discovery-catalogue.md#automatic-configuration))
 - When no Fox device has a battery, the scheduler and a capacity, Fox configures no inverter. If every Fox device is solar only, beside another make's battery, that is expected and logged as Info; otherwise Fox logs a warning. Predbat runs as long as another source, or `apps.yaml`, configures an inverter; otherwise it stops with its own "inverter_type is not set" error
 - With `fox_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: off for an AC1 or AC3, on for an H1, H3 or KH, and left alone for any other model or when the two model fields (`deviceType`, `productType`) disagree (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage it yourself
+- After each schedule change Predbat reads the Fox scheduler back to check the inverter took it, at most once an hour per inverter. If the read-back does not show the change, the Fox component is reported unhealthy, so the run status shows a component error naming the inverter, until a later change is read back. Fox accepts the change without an error in that case, so this is the only sign of it. The usual cause is another service holding control of the inverter: check Work Mode in the Fox app, which shows "VPP Controlled" and names the service while a virtual power plant has control
 
 ### Configuration Options (fox)
 
@@ -556,7 +557,7 @@ Predbat fetches the live data from Fox Cloud every 5 minutes by default. Fox Clo
   fox_poll_seconds: 120
 ```
 
-Only the live data follows this setting. Device settings and the scheduler are still read every hour, production totals every 15 minutes, and the device list and details once a day.
+Only the live data follows this setting. Device settings and the scheduler are still read every hour, production totals every 15 minutes, and the device list and details once a day. The scheduler is also read back once after a schedule change, at most once an hour per inverter (see [Important notes](#important-notes-fox)).
 
 Each live poll is one request per inverter, so 2-minute polling raises that from 12 to 30 requests per inverter per hour. Fox Cloud limits how many API calls an account can make, so check your own headroom before going lower, especially with several inverters. Predbat logs its own request rate every minute (`Fox: API usage: ...`) and stops retrying failed requests while that rate is above 60 an hour. Polling faster than once every 5 minutes cannot make the data any fresher than Fox Cloud's own upload interval.
 
