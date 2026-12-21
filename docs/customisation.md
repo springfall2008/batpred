@@ -381,6 +381,9 @@ See the Predbat mode setting above for basic calculation options
 
 **input_number.predbat_forecast_plan_hours** is the minimum length of the Predbat charge plan, and is the number of hours _after_ the first charge slot to include in the plan.
 The default of 24 hours is the recommended value (to match energy rate cycles). Note that the actual length of the Predbat plan will vary depending upon when the first charge slot is.
+The plan stops just before the next repeat of the cheapest charge slot, which is left outside the plan and not scored, so every charge slot inside the plan is weighed against the load it has to cover.
+While the cheapest charge slot is running, the plan already runs to the slot after the next one, so it is the same length just before that slot ends as just after it.
+The plan never runs past the end of the forecast ([forecast_hours](apps-yaml.md#forecast_hours) in `apps.yaml`, 48 by default).
 
 **switch.predbat_calculate_export_oncharge** (_expert mode_) When turned On, calculated export slots will disable or move charge slots, allowing them to intermix in the plan. When Off (the default) export slots will never be placed into charge slots.
 
@@ -616,6 +619,7 @@ level rather than discharging it. This is useful if you don't want to import to 
 Note that if both this and **switch.predbat_set_charge_freeze** are turned Off, Predbat has no way to use a charge window at all and will leave the battery in demand mode throughout.
 
 **switch.predbat_set_export_freeze** When turned On (the default) will allow Predbat to export Solar to the grid rather than charging the battery.
+On most inverters Freeze Export works by disabling charging, so any solar beyond what your house load and export limit can together use is clipped rather than stored, and the plan already allows for that loss. Only inverters with a genuine "Feed-in First" mode put that surplus into the battery - see [inverter_can_charge_during_export](apps-yaml-inverter.md#inverter_can_charge_during_export) for which ones.
 
 **switch.predbat_set_export_freeze_only** (_expert mode_) When turned On forced export is prevented, but export freeze can be used (if enabled) to export excess solar rather than charging the battery.
 This is useful with tariffs that pay you for solar exports but don't allow forced export (brown energy).  Off by default.
@@ -1080,19 +1084,18 @@ This is described in detail in [Manual API](manual-api.md) and is mentioned here
 
 ### Sending debug information with a bug report
 
-When you raise an issue, attach these files. None of them need any debug switch turned on:
+In the modern web interface, open [Log](web-interface.md#log-view). In the classic interface, use the **Debug** panel on the dashboard.
+You can download all three files with debug mode off.
 
-- **`predbat_debug.yaml`** - a full export of your current Predbat configuration and state, which lets the developers replay your plan exactly. Download it with **Create** on the web interface's **Debug** panel. It downloads as `predbat_debug.yaml.txt` so that GitHub accepts it as an attachment. Any sensitive information, such as Solcast or GivEnergy Cloud API keys, is removed automatically.
-- **`predbat.log`** - download it from the **Debug** panel or the **Log** page.
-- **Debug history** - if the problem happened earlier, the recent snapshots Predbat keeps automatically (see [Debug history](#debug-history) below).
+- **Download debug YAML** (classic: **Create** `predbat_debug.yaml`) saves your current Predbat configuration and state as `predbat_debug.yaml.txt`. Attach it to your GitHub issue so developers can replay your plan. Predbat removes sensitive information such as Solcast and GivEnergy Cloud API keys.
+- **Download log** (classic: **Download** `predbat.log`) saves `predbat.log`. Attach the log covering the time of the problem.
+- **Download debug history** (classic: **Download recent**) saves an archive of [recent snapshots](#debug-history). Attach it if the problem happened earlier.
 
 **Note:** The **Create**/**Download** links on the web interface (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
 
-The new web interface currently shows its **Debug** panel only while debug mode is on ([#6631](https://github.com/springfall2008/batpred/issues/6631)). Until that changes, use the classic interface's dashboard **Debug** panel to download `predbat_debug.yaml` and the history; `predbat.log` is always on the new interface's **Log** page.
-
 ### Developer debug mode
 
-**switch.predbat_debug_enable** is a developer tool; you do not need it to report a problem, so leave it Off (the default). With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
+**switch.predbat_debug_enable** (_expert mode_), shown as **Developer Debug Mode**, is a developer tool; you do not need it to report a problem, so leave it Off (the default). It is not on the web interface's dashboard, and while expert mode is Off it is hidden and has no effect, even if the switch is On. With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
 
 **switch.predbat_plan_debug** (_expert mode_) when turned On adds some extra debug to the Predbat HTML plan - see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan) for more details. Off by default.
 
