@@ -134,7 +134,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
       pointHoverRadius: 4,
       showLine: true,
       spanGaps: true,
-      tension: 0.2,
+      cubicInterpolationMode: 'monotone',
       order: 1,
       yAxisID: 'y1'
     }))
