@@ -3,6 +3,7 @@ import { formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { getActionLabel, getActionType, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
 import './PlanSummary.css'
+import { formatPlanTime } from '../utils/planTime'
 
 import {
   FontAwesomeIcon,
@@ -221,12 +222,7 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
 
     nextRateDirection = nextRate < current.import_rate ? 'falling' : 'rising'
 
-    const time = new Date(nextRateChange.time)
-
-    nextRateTime = time.toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit'
-    })
+    nextRateTime = formatPlanTime(nextRateChange.time, plan.timezone, { hour: '2-digit', minute: '2-digit' })
   }
 
   // Falling import prices are positive; rising prices are negative.
@@ -289,13 +285,7 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
   let nextActionLimit: number | undefined
 
   if (nextActionRow && nextActionType) {
-    const startTime = new Date(nextActionRow.time)
-
-    nextActionStart = startTime.toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-
-      minute: '2-digit'
-    })
+    nextActionStart = formatPlanTime(nextActionRow.time, plan.timezone, { hour: '2-digit', minute: '2-digit' })
 
     /*
      * Collect only consecutive rows belonging to this
@@ -331,13 +321,7 @@ function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoun
     const actionEndRow = endOffset >= 0 ? remainingRows[endOffset] : undefined
 
     if (actionEndRow) {
-      const endTime = new Date(actionEndRow.time)
-
-      nextActionEnd = endTime.toLocaleTimeString('en-GB', {
-        hour: '2-digit',
-
-        minute: '2-digit'
-      })
+      nextActionEnd = formatPlanTime(actionEndRow.time, plan.timezone, { hour: '2-digit', minute: '2-digit' })
     }
   }
 

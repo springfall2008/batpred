@@ -30,6 +30,7 @@ vm.runInNewContext(ts.transpileModule(source, {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
     if (specifier === '../utils/defaultPage') return defaultPage.exports
+    if (specifier === './RestartDialog') return { default: () => null }
     if (specifier === '../utils/uiNavigation') return navigationModule.exports
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
     return require(specifier)
@@ -103,6 +104,6 @@ test('default page options come from the internal navigation links', () => {
   const options = module.exports.defaultPageOptions
   const values = options.map(option => option.value)
   for (const page of ['dash', 'plan', 'overview', 'charts', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
-  assert.equal(options.find(option => option.value === 'theme').label, 'UI Settings')
+  assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
   assert.equal(new Set(values).size, values.length)
 })

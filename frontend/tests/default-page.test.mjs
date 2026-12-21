@@ -74,3 +74,15 @@ test('preference is only written when chosen and remains isolated per installati
   writePageSetting(first, 'invalid')
   assert.equal(readPageSetting(first, ['dash', 'last'], 'dash'), 'dash')
 })
+
+test('App saves the visited page and the chosen default under this installation', () => {
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const remember = app.match(/  useEffect\(\(\) => \{\n    if \(shouldRememberPage\(currentPage, defaultPages\)\) (.*)\n  \}, \[currentPage, pathname\]\)/)
+  const change = app.match(/  const changeDefaultPage = \(page: string\) => \{\n([\s\S]*?)\n  \}\n/)
+  assert.ok(remember && change, 'App should remember the page and save the chosen default')
+  const written = []
+  const context = { shouldRememberPage, lastPageStorageKey, defaultPageStorageKey, writePageSetting: (key, value) => written.push([key, value]), setDefaultPage() {}, defaultPages: pages, pathname: '/api/hassio_ingress/token/ui/' }
+  for (const currentPage of ['plan', 'theme', 'plugin']) vm.runInNewContext(`if (shouldRememberPage(currentPage, defaultPages)) ${remember[1]}`, { ...context, currentPage })
+  vm.runInNewContext(`(page => {\n${change[1]}\n})('last')`, context)
+  assert.deepEqual(written, [['predbat-last-page:/api/hassio_ingress/token/', 'plan'], ['predbat-default-page:/api/hassio_ingress/token/', 'last']])
+})

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faBolt } from '@fortawesome/free-solid-svg-icons'
@@ -9,6 +9,7 @@ import { getActionLabel as getPlanActionLabel, getActionType as getTimelineActio
 import { getActionIcon } from './planActionIcon'
 
 import './PlanVisual.css'
+import { formatPlanTime, planDateKey, planHour } from '../utils/planTime'
 
 type PlanVisualProps = {
   plan: Plan
@@ -556,13 +557,10 @@ function formatDuration(start: Date, end: Date) {
   return `${hours}h ${remainingMinutes}m`
 }
 
-function formatEventRange(start: Date, end: Date) {
-  const sameDay =
-    start.getFullYear() === end.getFullYear() &&
-    start.getMonth() === end.getMonth() &&
-    start.getDate() === end.getDate()
+function formatEventRange(start: Date, end: Date, timezone?: string) {
+  const sameDay = planDateKey(start, timezone) === planDateKey(end, timezone)
 
-  const startText = start.toLocaleString('en-GB', {
+  const startText = formatPlanTime(start, timezone, {
     weekday: 'short',
 
     day: 'numeric',
@@ -574,8 +572,9 @@ function formatEventRange(start: Date, end: Date) {
     minute: '2-digit'
   })
 
-  const endText = end.toLocaleString(
-    'en-GB',
+  const endText = formatPlanTime(
+    end,
+    timezone,
     sameDay
       ? {
         hour: '2-digit',
@@ -598,6 +597,12 @@ function formatEventRange(start: Date, end: Date) {
   return `${startText} → ${endText}`
 }
 
+/** The timeline's width: its natural width for the plan's duration, widened to fill the card when that is wider. */
+function timelineWidthFor(durationMs: number, availableWidth: number) {
+  const naturalTimelineWidth = Math.min(2800, Math.max(960, (durationMs / (60 * 60 * 1000)) * 26))
+  return Math.max(naturalTimelineWidth, availableWidth)
+}
+
 /*
  * Build an uncomplicated three-hour time scale.
  *
@@ -605,7 +610,7 @@ function formatEventRange(start: Date, end: Date) {
  * landmarks in between.
  */
 // oxlint-disable-next-line react/only-export-components -- exported for the timeline spacing test
-export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap = 0): TimelineTick[] {
+export function buildTimeTicks(startMs: number, endMs: number, timezone?: string, minimumLabelGap = 0): TimelineTick[] {
   const ticks: TimelineTick[] = []
   const minimumDateLabelGap = 6 * 60 * 60 * 1000
 
@@ -622,13 +627,13 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
   ticks.push({
     time: startMs,
 
-    label: start.toLocaleTimeString('en-GB', {
+    label: formatPlanTime(start, timezone, {
       hour: '2-digit',
 
       minute: '2-digit'
     }),
 
-    dateLabel: start.toLocaleDateString('en-GB', {
+    dateLabel: formatPlanTime(start, timezone, {
       weekday: 'short',
 
       day: 'numeric',
@@ -639,23 +644,31 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
     edge: 'start'
   })
 
-  const cursor = new Date(startMs)
+  const minute = Number(formatPlanTime(start, timezone, { minute: '2-digit' }))
+  let cursorMs = startMs + (60 - minute) * 60_000 - start.getUTCSeconds() * 1000 - start.getUTCMilliseconds()
 
-  cursor.setMinutes(0, 0, 0)
-
-  const nextHour = (Math.floor(cursor.getHours() / 3) + 1) * 3
-
-  cursor.setHours(nextHour)
-
-  // The start label sits to the right of its tick, so a landmark too close to it would overlap it
-  while (cursor.getTime() - startMs < minimumLabelGap) {
-    cursor.setHours(cursor.getHours() + 3)
-  }
-
-  while (cursor.getTime() < endMs) {
-    const midnight = cursor.getHours() === 0
+  while (cursorMs < endMs) {
+    const cursor = new Date(cursorMs)
+    const cursorMinute = Number(formatPlanTime(cursor, timezone, { minute: '2-digit' }))
+    if (cursorMinute !== 0) {
+      cursorMs += (60 - cursorMinute) * 60_000
+      continue
+    }
+    const hour = planHour(cursor, timezone)
+    // A clock set back onto a 3-hour mark (e.g. America/Havana 01:00 -> 00:00) repeats that hour; keep only the first.
+    const previousTick = ticks[ticks.length - 1]
+    if (hour % 3 !== 0 || (previousTick.edge === 'middle' && cursorMs - previousTick.time < 2 * 60 * 60 * 1000)) {
+      cursorMs += 60 * 60 * 1000
+      continue
+    }
+    // The start label sits to the right of its tick, so a landmark too close to it would overlap it
+    if (cursorMs - startMs < minimumLabelGap) {
+      cursorMs += 60 * 60 * 1000
+      continue
+    }
+    const midnight = hour === 0
     const dateLabel = midnight
-      ? cursor.toLocaleDateString('en-GB', {
+      ? formatPlanTime(cursor, timezone, {
         weekday: 'short',
 
         day: 'numeric',
@@ -665,13 +678,13 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
       : undefined
 
     if (dateLabel) {
-      makeRoomForDateLabel(cursor.getTime())
+      makeRoomForDateLabel(cursorMs)
     }
 
     ticks.push({
-      time: cursor.getTime(),
+      time: cursorMs,
 
-      label: cursor.toLocaleTimeString('en-GB', {
+      label: formatPlanTime(cursor, timezone, {
         hour: '2-digit',
 
         minute: '2-digit'
@@ -682,7 +695,7 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
       edge: 'middle'
     })
 
-    cursor.setHours(cursor.getHours() + 3)
+    cursorMs += 60 * 60 * 1000
   }
 
   const end = new Date(endMs)
@@ -693,8 +706,8 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
   const lastTick = ticks[ticks.length - 1]
 
   if (!lastTick || endMs - lastTick.time > Math.max(60 * 60 * 1000, minimumLabelGap)) {
-    const dateLabel = end.getHours() === 0
-      ? end.toLocaleDateString('en-GB', {
+    const dateLabel = planHour(end, timezone) === 0
+      ? formatPlanTime(end, timezone, {
         weekday: 'short',
 
         day: 'numeric',
@@ -710,7 +723,7 @@ export function buildTimeTicks(startMs: number, endMs: number, minimumLabelGap =
     ticks.push({
       time: endMs,
 
-      label: end.toLocaleTimeString('en-GB', {
+      label: formatPlanTime(end, timezone, {
         hour: '2-digit',
 
         minute: '2-digit'
@@ -771,31 +784,26 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const rows = plan.rows
 
+  const slotDuration = inferSlotDuration(rows)
+  const timelineStart = rows.length ? new Date(rows[0].time).getTime() : 0
+  const timelineEnd = rows.length ? new Date(rows[rows.length - 1].time).getTime() + slotDuration : 0
+  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
+  const ticks = useMemo(() => {
+    if (timelineEnd <= timelineStart) return []
+    const duration = timelineEnd - timelineStart
+    const plotWidth = timelineWidthFor(duration, availableWidth) - PLOT_LEFT - PLOT_RIGHT
+    return buildTimeTicks(timelineStart, timelineEnd, plan.timezone, (64 / plotWidth) * duration)
+  }, [timelineStart, timelineEnd, plan.timezone, availableWidth])
+
   if (rows.length === 0) {
     return null
   }
-
-  const slotDuration = inferSlotDuration(rows)
-
-  const timelineStart = new Date(rows[0].time).getTime()
-
-  const timelineEnd = new Date(rows[rows.length - 1].time).getTime() + slotDuration
 
   const timelineDuration = Math.max(1, timelineEnd - timelineStart)
 
   const events = buildTimelineEvents(plan, slotDuration)
 
-  const durationHours = timelineDuration / (60 * 60 * 1000)
-
-  /*
-   * Natural width is based on the duration of the plan.
-   *
-   * If the card is wider than that, expand the timeline to
-   * fill the card instead of leaving unused space.
-   */
-  const naturalTimelineWidth = Math.min(2800, Math.max(960, durationHours * 26))
-
-  const timelineWidth = Math.max(naturalTimelineWidth, availableWidth)
+  const timelineWidth = timelineWidthFor(timelineDuration, availableWidth)
 
   const plotWidth = timelineWidth - PLOT_LEFT - PLOT_RIGHT
 
@@ -835,9 +843,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const activeRateEvent = activeEvent?.rateEventType
     ? RATE_EVENT_DETAILS[activeEvent.rateEventType]
     : null
-
-  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
-  const ticks = buildTimeTicks(timelineStart, timelineEnd, (64 / plotWidth) * timelineDuration)
 
   const socPoints = buildSocPoints(plan, timelineEnd)
 
@@ -941,7 +946,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             <div>
               <strong>{getEventTitle(activeEvent)}</strong>
 
-              <span>{formatEventRange(activeEvent.start, activeEvent.end)}</span>
+              <span>{formatEventRange(activeEvent.start, activeEvent.end, plan.timezone)}</span>
             </div>
 
             {activeRateEvent && (
@@ -1130,7 +1135,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                   }}
                   aria-label={
                     `${rateEvent ? `${rateEvent.label}, ` : ''}${getEventTitle(event)}, ` +
-                    `${formatEventRange(event.start, event.end)}`
+                    `${formatEventRange(event.start, event.end, plan.timezone)}`
                   }
                   aria-pressed={selectedEventId === event.id}
                   /*
@@ -1372,7 +1377,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 <g transform={`translate(${clamp(socHover.x - 57, PLOT_LEFT, timelineWidth - PLOT_RIGHT - 114)} ${yForSoc(socHover.soc) < 48 ? yForSoc(socHover.soc) + 10 : yForSoc(socHover.soc) - 30})`}>
                   <rect width="114" height="22" rx="4" />
                   <text x="57" y="14" textAnchor="middle">
-                    {new Date(socHover.time).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {socHover.soc.toFixed(1)}%
+                    {formatPlanTime(socHover.time, plan.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {socHover.soc.toFixed(1)}%
                   </text>
                 </g>
               </g>
@@ -1406,7 +1411,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
+        <span className="plan-timeline-hint-hover">Hover or focus an action for details. </span>
+        <span className="plan-timeline-hint-touch">Tap an action to keep it selected, or tap the SOC chart to read its value.</span>
       </p>
     </section>
   )

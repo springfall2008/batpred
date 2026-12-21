@@ -213,7 +213,7 @@ from tests.test_plan_staleness_js import test_plan_staleness_js
 from tests.test_plan_totals_js import test_plan_totals_js
 from tests.test_plan_sticky_header import test_plan_sticky_header
 from tests.test_metrics_dashboard_soc_refresh import test_soc_chart_center_text_reads_live_data
-from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cost_colours
+from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cost_colours, test_plan_page_uses_shared_money_helper, test_metrics_publish_adjusted_predbat_saving
 from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests, run_web_page_refresh_tests
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
@@ -312,6 +312,7 @@ from tests.test_octopus_day_night_rates import test_octopus_day_night_rates_wrap
 from tests.test_octopus_tou_windows import test_octopus_tou_windows_wrapper
 from tests.test_basic_rates_utc import test_basic_rates_utc
 from tests.test_fetch_octopus_rates import test_fetch_octopus_rates
+from tests.test_fetch_spot_rates import test_fetch_spot_rates, test_octopus_auto_rates, test_rate_sources, test_fetch_rate_sources, test_auto_config_precedence
 from tests.test_fetch_tariffs import test_fetch_tariffs
 from tests.test_fetch_url_cached import test_fetch_url_cached
 from tests.test_load_free_slot import test_load_free_slot
@@ -864,6 +865,11 @@ def main():
         ("basic_rates_utc", test_basic_rates_utc, "basic_rates utc option tests", False),
         ("download_octopus_rates", test_octopus_download_rates_wrapper, "Test download octopus rates", False),
         ("fetch_octopus_rates", test_fetch_octopus_rates, "Fetch Octopus rates tests", False),
+        ("fetch_spot_rates", test_fetch_spot_rates, "Fetch generic spot rates tests", False),
+        ("octopus_auto_rates", test_octopus_auto_rates, "Octopus auto-config keeps user-chosen rate sources", False),
+        ("rate_sources", test_rate_sources, "Rate source precedence list", False),
+        ("fetch_rate_sources", test_fetch_rate_sources, "Import and export rate source selection", False),
+        ("auto_config_precedence", test_auto_config_precedence, "Octopus auto-config keeps the user's rate source", False),
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
@@ -939,6 +945,8 @@ def main():
         ("plan_sticky_header", test_plan_sticky_header, "Plan table header row stays visible below the menu bar while scrolling (#6444)", False),
         ("metrics_dashboard_soc_refresh", test_soc_chart_center_text_reads_live_data, "Metrics dashboard SoC chart live-refresh tests", False),
         ("metrics_dashboard_cost_colours", test_metrics_dashboard_cost_colours, "Metrics dashboard cost cards coloured by sign", False),
+        ("plan_page_shared_money_helper", test_plan_page_uses_shared_money_helper, "Plan page formats money with the shared helper", False),
+        ("metrics_adjusted_predbat_saving", test_metrics_publish_adjusted_predbat_saving, "Metrics publish the battery-adjusted PredBat saving", False),
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),

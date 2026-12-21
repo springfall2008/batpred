@@ -1687,10 +1687,11 @@ def test_web_api_handlers(my_predbat):
         for body, status in (
             ({"control": "mode", "value": "Control filled"}, 200),
             ({"control": "mode", "value": 5}, 400),
-            ({"control": "debug_enable", "value": True}, 200),
+            ({"control": "debug_enable", "value": True}, 400),
             ({"control": "set_read_only", "value": False}, 200),
+            ({"control": "set_status_notify", "value": False}, 200),
             ({"control": "active", "value": True}, 200),
-            ({"control": "debug_enable", "value": "on"}, 400),
+            ({"control": "set_read_only", "value": "on"}, 400),
             ({"control": "bogus", "value": 1}, 400),
         ):
             response = asyncio.run(web_iface.html_api_dashboard_control(_FakeRequest(body=body)))
@@ -1713,8 +1714,27 @@ def test_web_api_handlers(my_predbat):
         # html_api_get_status: the healthy payload, then a raising get_arg for the 500 path
         response = asyncio.run(web_iface.html_api_get_status(_FakeRequest()))
         payload = json.loads(response.text)
-        if response.status != 200 or "status" not in payload:
-            print(f"  ERROR: the status API should return 200 with a status field, got {response.status} {payload}")
+        if response.status != 200 or "status" not in payload or not isinstance(payload.get("status_notify"), bool):
+            print(f"  ERROR: the status API should return 200 with status and status_notify fields, got {response.status} {payload}")
+            failed = True
+        if "debug_enable" in payload:
+            print("  ERROR: the status API should no longer report debug_enable, which the modern interface does not read")
+            failed = True
+        # status_notify follows set_status_notify, which the test infra sets False; then stub it True
+        if payload.get("status_notify") is not False:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (False), got {payload.get('status_notify')!r}")
+            failed = True
+        original_get_arg = web_iface.get_arg
+        web_iface.get_arg = lambda arg, default=None, **kwargs: True if arg == "set_status_notify" else original_get_arg(arg, default, **kwargs)
+        payload = json.loads(asyncio.run(web_iface.html_api_get_status(_FakeRequest())).text)
+        del web_iface.__dict__["get_arg"]
+        if payload.get("status_notify") is not True:
+            print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
+            failed = True
+        from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
+
+        if payload.get("dev_build") is not (THIS_VERSION_DISPLAY != THIS_VERSION):
+            print(f"  ERROR: dev_build should be true only when the version carries a dev commit, got {payload.get('dev_build')!r} for {THIS_VERSION_DISPLAY!r}")
             failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):
@@ -1970,7 +1990,15 @@ def test_web_page_handlers(my_predbat):
             failed = True
 
         # html_dash_post: every control the legacy dashboard posts, then the raiser path
+        # debug_enable is an expert-mode config item, no longer a dashboard control, so a posted value is ignored
         form = {"mode": "Control filled", "debug_enable": "on", "set_read_only": "off", "active": "on", "unknown": "x"}
+        dash_writes = []
+
+        async def _record_write(entity_id, state, attributes=None):
+            """Record each entity the dashboard POST writes."""
+            dash_writes.append(entity_id)
+
+        web_iface.set_state_external = _record_write
         try:
             asyncio.run(web_iface.html_dash_post(_FakeRequest(form=form)))
             print("  ERROR: html_dash_post should redirect back to the dashboard")
@@ -1979,6 +2007,12 @@ def test_web_page_handlers(my_predbat):
             pass
         except Exception as e:
             print(f"  ERROR: html_dash_post raised {type(e).__name__}: {e}")
+            failed = True
+        finally:
+            del web_iface.__dict__["set_state_external"]
+        expected_writes = [f"select.{web_iface.prefix}_mode", f"switch.{web_iface.prefix}_set_read_only", f"switch.{web_iface.prefix}_active"]
+        if dash_writes != expected_writes:
+            print(f"  ERROR: html_dash_post should write only {expected_writes}, wrote {dash_writes}")
             failed = True
 
         async def _raiser(entity_id, state, attributes=None):
@@ -2027,6 +2061,9 @@ def test_web_page_handlers(my_predbat):
                 print(f"  ERROR: get_status_html raised {type(e).__name__}: {e}")
                 failed = True
                 continue
+            if "debug_enable" in text or "Debug Enable" in text:
+                print("  ERROR: the classic status table should no longer carry the debug_enable switch")
+                failed = True
             if status_text in ("Warn: task6 status",) and "Warn:" not in text:
                 print("  ERROR: a Warn status should render on the status page")
                 failed = True

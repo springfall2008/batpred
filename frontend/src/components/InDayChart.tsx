@@ -25,6 +25,7 @@ import './BatteryChart.css'
 Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, Tooltip, Legend)
 
 type InDayChartProps = {
+  timezone?: string
   data: InDayChartData
 }
 
@@ -123,7 +124,7 @@ function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> 
 }
 
 /** Compare today's measured cumulative load with Predbat's original and adjusted forecasts. */
-export default function InDayChart({ data }: InDayChartProps) {
+export default function InDayChart({ data, timezone }: InDayChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [showAdjustment, setShowAdjustment] = useState(false)
   const themeRevision = useThemeRevision()
@@ -220,7 +221,7 @@ export default function InDayChart({ data }: InDayChartProps) {
               color: textColour,
               maxTicksLimit: 9,
               callback(value) {
-                return formatChartTimestamp(value, { hour: '2-digit', minute: '2-digit' })
+                return formatChartTimestamp(value, { hour: '2-digit', minute: '2-digit' }, timezone)
               }
             }
           },
@@ -241,13 +242,13 @@ export default function InDayChart({ data }: InDayChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, timezone)
               },
               label(item) {
                 const suffix = item.dataset.yAxisID === 'yAdjustment' ? '%' : ' kWh'
@@ -261,7 +262,7 @@ export default function InDayChart({ data }: InDayChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, adjustedPoints, adjustmentAvailable, adjustmentPoints, data, generatedAt, predictedPoints, showAdjustment, themeRevision, window])
+  }, [actualPoints, adjustedPoints, adjustmentAvailable, adjustmentPoints, data, generatedAt, predictedPoints, showAdjustment, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="inday-chart-heading">

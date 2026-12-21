@@ -68,6 +68,7 @@ function renderNavigation(pluginPagesProp, search = '') {
     require(specifier) {
       if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       if (/\.(css|png)$/.test(specifier)) return {}
+      if (specifier === './RestartDialog') return { default: () => null }
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')

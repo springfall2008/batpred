@@ -113,7 +113,7 @@ CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are dr
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
-from predbat import THIS_VERSION_DISPLAY
+from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 from component_base import ComponentBase
 from config import APPS_SCHEMA, CONFIG_ITEMS
 from battery_curve import charge_day
@@ -135,6 +135,11 @@ def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every 
     from ruamel.yaml import YAML as RuamelYAML
 
     return RuamelYAML(*args, **kwargs)
+
+
+# Overview Solar & Weather card: how long a fetched forecast is reused, and the forecast fields it keeps
+WEATHER_FORECAST_CACHE_SECONDS = 15 * 60
+WEATHER_FORECAST_FIELDS = ("datetime", "condition", "temperature", "templow", "precipitation", "precipitation_probability")
 
 
 class LazyPage:
@@ -803,6 +808,8 @@ class WebInterface(ComponentBase):
         self.web_username = str(web_username) if web_username not in (None, "") else ""
         self.web_password = str(web_password) if web_password not in (None, "") else ""
 
+        self.weather_forecast_cache = None
+
         # Plugin registration system
         self.registered_endpoints = []
         self.registered_pages = {}
@@ -1179,6 +1186,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/status", self.html_api_get_status)
         app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
         app.router.add_get("/api/power_flow", self.html_api_power_flow)
+        app.router.add_get("/api/weather_forecast", self.html_api_weather_forecast)
         app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
@@ -1575,7 +1583,6 @@ class WebInterface(ComponentBase):
             text += "<h2>Loading please wait...</h2>"
             return text
 
-        debug_enable, ignore = self.get_ha_config("debug_enable", None)
         read_only, ignore = self.get_ha_config("set_read_only", None)
         mode, ignore = self.get_ha_config("mode", None)
 
@@ -1632,13 +1639,6 @@ class WebInterface(ComponentBase):
         text += "</select></form></td></tr>\n"
 
         text += "<tr><td>SoC</td><td>{}</td></tr>\n".format(self.get_battery_status_icon())
-
-        # Editable Debug Enable field
-        text += "<tr><td>Debug Enable</td><td>"
-        text += f'<form style="display: inline;" method="post" action="./dash">'
-        toggle_class = "toggle-switch active" if debug_enable else "toggle-switch"
-        text += f'<button class="{toggle_class}" type="button" onclick="toggleSwitch(this, \'debug_enable\')"></button>'
-        text += "</form></td></tr>\n"
 
         # Editable Set Read Only field
         text += "<tr><td>Set Read Only</td><td>"
@@ -3081,7 +3081,8 @@ chart.render();
         Get current Predbat dashboard status.
 
         This endpoint provides the live operational state used by the dashboard.
-        Existing fields are retained for backwards compatibility.
+        The legacy calculating and battery_html fields are retained for backwards compatibility.
+        debug_enable is no longer returned: the dashboard has no Debug switch (switch.predbat_debug_enable is a developer setting).
         """
         try:
             # Existing calculation state
@@ -3109,9 +3110,9 @@ chart.render();
             mode = self.get_arg("mode", "")
 
             # Dashboard controls
-            debug_enable = self.get_arg("debug_enable", False)
-
             read_only = self.get_arg("set_read_only", False)
+
+            status_notify = self.get_arg("set_status_notify", True)
 
             predbat_active, _ = self.get_ha_config("active", None)
 
@@ -3136,12 +3137,14 @@ chart.render();
                 "last_updated": last_updated,
                 "last_started": last_started,
                 "version": THIS_VERSION_DISPLAY,
+                # A dev deploy (coverage/deploy) or git checkout adds its commit to the version, so the UI can offer developer previews
+                "dev_build": THIS_VERSION_DISPLAY != THIS_VERSION,
                 "latest_version": latest_version,
                 "update_available": update_available,
                 # Predbat configuration
                 "mode": mode,
-                "debug_enable": debug_enable,
                 "read_only": read_only,
+                "status_notify": status_notify,
                 "active": predbat_active,
                 "chat_enabled": self.chat_enabled(),
                 "plugin_pages": self.plugin_page_summaries(),
@@ -3168,8 +3171,8 @@ chart.render();
 
         Supported controls:
         - mode
-        - debug_enable
         - set_read_only
+        - set_status_notify
         - active
         """
         try:
@@ -3188,7 +3191,7 @@ chart.render();
                 await self.set_state_external(entity_id, value)
 
             # The remaining dashboard controls are Home Assistant switches.
-            elif control in ["debug_enable", "set_read_only", "active"]:
+            elif control in ["set_read_only", "set_status_notify", "active"]:
                 if not isinstance(value, bool):
                     return web.json_response({"result": "error", "error": "Switch value must be boolean"}, status=400)
 
@@ -3233,7 +3236,7 @@ chart.render();
             predheat_config = self.get_arg("predheat", default={}, indirect=False)
             if not isinstance(predheat_config, dict):
                 predheat_config = {}
-            weather_entity = predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+            weather_entity = self.overview_weather_entity()
             weather_state = self.get_state_wrapper(entity_id=weather_entity, default=None)
             weather_temperature = _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="temperature", default=None))
             weather_temperature_unit = self.get_state_wrapper(entity_id=weather_entity, attribute="temperature_unit", default="")
@@ -3243,7 +3246,18 @@ chart.render();
                     "state": weather_state,
                     "temperature": weather_temperature,
                     "temperature_unit": weather_temperature_unit or "",
+                    # Percentage cloud cover for the Overview clouds; None where the provider doesn't report it
+                    "cloud_coverage": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="cloud_coverage", default=None)),
+                    # Wind slants the Overview rain; the bearing is where the wind blows from
+                    "wind_speed": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="wind_speed", default=None)),
+                    "wind_speed_unit": self.get_state_wrapper(entity_id=weather_entity, attribute="wind_speed_unit", default=None) or None,
+                    "wind_bearing": _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="wind_bearing", default=None)),
                 }
+
+            # Rough home position (1 decimal place) so the Overview can place the sun and moon
+            home_latitude = _optional_float(self.get_state_wrapper(entity_id="zone.home", attribute="latitude", default=None))
+            home_longitude = _optional_float(self.get_state_wrapper(entity_id="zone.home", attribute="longitude", default=None))
+            location = {"latitude": round(home_latitude, 1), "longitude": round(home_longitude, 1)} if home_latitude is not None and home_longitude is not None else None
 
             pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))
             if pv_forecast_today is None:
@@ -3375,6 +3389,9 @@ chart.render();
                     "battery_discharging": battery_discharging,
                     "pv_generating": pv_generating,
                     "sun_state": sun_state,
+                    "location": location,
+                    # False when carbon is enabled but no forecast arrived (e.g. the Carbon Intensity API is down), so the plan's zeros aren't real
+                    "carbon_available": self.carbon_forecast_available(),
                     "currency_symbols": self.currency_symbols,
                     "currency_code": self.currency_code,
                     "pv_forecast_today": pv_forecast_today,
@@ -3432,6 +3449,44 @@ chart.render();
         else:
             text = json.dumps(state_data)
             return web.Response(content_type="application/json", text=text)
+
+    def overview_weather_entity(self):
+        """
+        The weather entity Overview shows: PredHeat's, else the standalone weather setting, else Home Assistant's default.
+        """
+        predheat_config = self.get_arg("predheat", default={}, indirect=False)
+        if not isinstance(predheat_config, dict):
+            predheat_config = {}
+        return predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+
+    def fetch_weather_forecast(self, entity_id):
+        """
+        Fetch the hourly and daily forecasts for the Overview Solar & Weather card, keeping only the fields it shows.
+        """
+        forecast = {}
+        for kind, limit in (("hourly", 24), ("daily", 7)):
+            result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
+            items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
+            forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
+        return forecast
+
+    async def html_api_weather_forecast(self, request):
+        """
+        JSON API - hourly and daily forecast for the Overview Solar & Weather card, cached so wall displays don't poll Home Assistant
+        """
+        entity_id = self.overview_weather_entity()
+        now = datetime.now(timezone.utc).timestamp()
+        cache = self.weather_forecast_cache
+        if not cache or cache["entity_id"] != entity_id or now - cache["fetched"] >= WEATHER_FORECAST_CACHE_SECONDS:
+            forecast = await asyncio.get_running_loop().run_in_executor(None, self.fetch_weather_forecast, entity_id)
+            cache = {"entity_id": entity_id, "fetched": now, **forecast}
+            # An empty answer isn't kept, so a weather entity that is still starting up is retried on the next request
+            if forecast["hourly"] or forecast["daily"]:
+                self.weather_forecast_cache = cache
+        temperature_unit = self.get_state_wrapper(entity_id=entity_id, attribute="temperature_unit", default="") or ""
+        precipitation_unit = self.get_state_wrapper(entity_id=entity_id, attribute="precipitation_unit", default="") or ""
+        data = {"hourly": cache["hourly"], "daily": cache["daily"], "temperature_unit": temperature_unit, "precipitation_unit": precipitation_unit}
+        return web.Response(content_type="application/json", text=json.dumps(data))
 
     async def html_api_post_service(self, request):
         """
@@ -4246,7 +4301,7 @@ chart.render();
                     # Update mode - it's a select type
                     entity_id = f"select.{self.prefix}_{key}"
                     await self.set_state_external(entity_id, value)
-                elif key in ["debug_enable", "set_read_only", "active"]:
+                elif key in ["set_read_only", "active"]:
                     # Update switches - convert to boolean
                     entity_id = f"switch.{self.prefix}_{key}"
                     bool_value = value == "on"

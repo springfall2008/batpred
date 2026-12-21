@@ -37,13 +37,14 @@ function mount(respond) {
       setTimeout() {}, clearTimeout() {}, addEventListener() {}, removeEventListener() {}
     },
     localStorage: { getItem: () => null, setItem() {} },
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    document: { hidden: false, documentElement: { dataset: {} }, addEventListener() {}, removeEventListener() {} },
     fetch: async url => ({ ok: true, json: async () => respond(url.slice(url.lastIndexOf('/') + 1)) }),
     require(name) {
       if (name === 'react') return react
       if (name === 'react/jsx-runtime') return require(name)
       if (name.endsWith('.css')) return {}
       if (name.includes('useStoredState')) return { useStoredState: () => ['horizontal', () => {}] }
+      if (name.includes('useThemePreference')) return { useThemePreference: () => ['auto', () => {}, 'light'] }
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
       if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => 'dash' }

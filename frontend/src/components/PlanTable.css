@@ -26,10 +26,19 @@
   color: var(--color-text-muted);
 }
 
-/* Preserve readable columns on narrow screens by scrolling the table horizontally. */
+/*
+ * Preserve readable columns on narrow screens by scrolling the table horizontally.
+ * The box scrolls vertically too, inside a viewport-high window, because sticky
+ * headers stick to their nearest scroll container: without a height limit this box
+ * never scrolls and the column names scroll away with the page (#6862).
+ */
 .plan-table-scroll {
   width: 100%;
-  overflow-x: auto;
+  /* iOS automatic text sizing enlarges the zoomed text past its table cells */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  max-height: calc(100dvh - 5rem);
+  overflow: auto;
 }
 
 .plan-table {
@@ -37,7 +46,7 @@
   min-width: 100%;
   table-layout: auto;
   border-collapse: collapse;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
 }
 
 .plan-debug-notice {
@@ -52,31 +61,6 @@
   color: var(--color-text-secondary);
   font-size: 0.75rem;
   line-height: 1.4;
-}
-
-.plan-colour-style {
-  display: inline-flex;
-  flex: 0 0 auto;
-  padding: 0.12rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-}
-
-.plan-colour-style button {
-  padding: 0.25rem 0.45rem;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.plan-colour-style button.is-active {
-  background: var(--color-current);
-  color: white;
 }
 
 .plan-table thead th {
@@ -97,7 +81,7 @@
 }
 
 .plan-table td {
-  padding: 0.55rem 0.7rem;
+  padding: 0.4rem 0.55rem;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
   color: var(--color-text-secondary);
   vertical-align: middle;
@@ -246,8 +230,7 @@
 .plan-action,
 .plan-rate-button,
 .plan-load-button,
-.plan-target-button,
-.plan-colour-style button {
+.plan-target-button {
   min-height: 32px;
   min-width: 32px;
 }
@@ -256,8 +239,7 @@
   .plan-action,
   .plan-rate-button,
   .plan-load-button,
-  .plan-target-button,
-  .plan-colour-style button {
+  .plan-target-button {
     min-height: 44px;
     min-width: 44px;
   }
@@ -444,6 +426,16 @@
 
 .plan-warning-flag {
   color: #dc2626;
+}
+
+/*
+ * Fit to width zooms the table, so its pop-ups undo the zoom to stay readable.
+ * Popups are placed in viewport pixels too (position: fixed), so they must not be zoomed with the table.
+ */
+.plan-table .popup,
+.plan-action-menu,
+.plan-cell-popover {
+  zoom: calc(1 / var(--plan-fit-zoom, 1));
 }
 
 .plan-action-tooltip {

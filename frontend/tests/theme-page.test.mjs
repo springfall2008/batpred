@@ -20,7 +20,8 @@ vm.runInNewContext(compile(source), {
   require(specifier) {
     if (specifier.endsWith('.css')) return {}
     if (specifier.endsWith('/useThemeSettings')) return theme.exports
-    if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
     if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg', { 'data-icon': 'grid' }) }
     return require(specifier)
   }
@@ -39,7 +40,8 @@ test('house image shortcut scrolls to the editor after theme settings load', () 
       if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: effect => effects.push(effect) }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
       return require(specifier)
     }
@@ -54,7 +56,7 @@ test('theme editor exposes separate palettes, thresholds and contrast warnings',
   const draft = { ...theme.exports.DEFAULT_THEME, preset: 'custom', colours: { light: { 'battery-low': '#123456', charge: '#112233' }, dark: { 'flow-home': '#445566' } } }
   const props = { defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft() {}, dirty: true, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} }
   const html = renderToStaticMarkup(React.createElement(page.exports.default, props))
-  assert.match(html, /<h1>UI Settings<\/h1>/)
+  assert.match(html, /<h1>Theme &amp; UI<\/h1>/)
   assert.match(html, /Light/)
   assert.match(html, /Dark/)
   assert.match(html, /Battery SOC levels/)
@@ -110,7 +112,8 @@ test('editing either colour column updates only that palette and selects its sli
       if (specifier === 'react') return { useState: value => [value, value === 'light' ? next => { mode = next } : () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
@@ -137,7 +140,8 @@ test('the two SOC handles cannot cross and keep whole-percent ranges', () => {
       if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
@@ -163,7 +167,8 @@ test('the SOC slider previews the palette being edited, independent of the page 
       if (specifier === 'react') return { useState: value => [value === 'light' ? 'dark' : value, () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+    if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
@@ -203,7 +208,8 @@ test('default page selector renders options and reports selection changes', () =
       if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/GridIcon') || specifier.endsWith('/OverviewOptions')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/DisplayOptions')) return { AppearanceOptions: () => null, PlanOptions: () => null }
       return require(specifier)
     }
   })
@@ -217,30 +223,4 @@ test('default page selector renders options and reports selection changes', () =
   assert.deepEqual(Array.from(select.props.children, option => [option.props.value, option.props.children]), [['dash', 'Dashboard'], ['plan', 'Plan']])
   select.props.onChange({ target: { value: 'dash' } })
   assert.equal(selected, 'dash')
-})
-
-test('the default page select lists its options and reports a change', () => {
-  const component = { exports: {} }
-  vm.runInNewContext(compile(source), {
-    module: component, exports: component.exports, document: { documentElement: {} },
-    getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
-    require(specifier) {
-      if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
-      if (specifier.endsWith('.css')) return {}
-      if (specifier.endsWith('/useThemeSettings')) return theme.exports
-      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
-      if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
-      return require(specifier)
-    }
-  })
-  let chosen
-  const draft = theme.exports.DEFAULT_THEME
-  const options = [{ value: 'last', label: 'Last opened page' }, { value: 'plan', label: 'Plan' }]
-  const tree = component.exports.default({ defaultPage: 'plan', defaultPageOptions: options, onDefaultPageChange: value => { chosen = value }, saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
-  const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
-  const select = nodes(tree).find(node => node.type === 'select' && node.props.id === 'default-page')
-  assert.equal(select.props.value, 'plan')
-  assert.deepEqual(nodes(select).filter(node => node.type === 'option').map(node => [node.props.value, node.props.children]), [['last', 'Last opened page'], ['plan', 'Plan']])
-  select.props.onChange({ target: { value: 'last' } })
-  assert.equal(chosen, 'last')
 })

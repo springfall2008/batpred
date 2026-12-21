@@ -94,7 +94,7 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
   const preview = custom ? `${houseImageUrl(variant)}?v=${imageVersion}` : SCENE_IMAGES[variant]
   const group = groups.find(item => item.name === groupName) ?? groups[0]
 
-  return <section id="house-images" className="theme-section house-editor"><h2>Custom house images</h2>
+  return <div id="house-images" className="house-editor"><h3>Custom house images</h3>
     <p>Replace the Overview artwork with your own PNG or WebP images (up to 10 MB, 5:4 recommended) and move the energy lines to match. All images share one set of line positions, so keep the house features in the same places.</p>
     {error && <p role="alert" className="theme-message">{error}</p>}
     {!settings ? <button type="button" onClick={() => void refresh(true).catch(() => setError('Unable to load custom house settings.'))}>Retry loading images</button> : <>
@@ -125,5 +125,5 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
       </div>
       <button type="button" className="house-reset-all" disabled={busy} onClick={() => { if (window.confirm('Remove all custom house images and reset their line positions?')) void request('../api/house', { method: 'DELETE' }, true) }}>Reset all customisations</button>
     </>}
-  </section>
+  </div>
 }

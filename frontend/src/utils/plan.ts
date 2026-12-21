@@ -11,8 +11,12 @@ export function selectPlanView(
   return view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline
 }
 
-export function shouldShowPlanDebug(view: PlanView, plan: Plan, dashboardDebugEnabled: boolean) {
-  return view === 'plan' && (dashboardDebugEnabled || plan.plan_debug === true)
+/**
+ * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
+ * not the developer switch.predbat_debug_enable.
+ */
+export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
+  return view === 'plan' && plan.plan_debug === true
 }
 
 export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
@@ -102,4 +106,22 @@ export function getSocColour(soc: number, boundaries: SocBoundaries) {
  */
 export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType: string, clickDetail: number): boolean {
   return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
+}
+
+/**
+ * Zooms the Detailed Plan table so it fits its scroll box (Fit to width), and returns the zoom used.
+ */
+export function fitTableToWidth(scroll: Pick<HTMLElement, 'clientWidth' | 'scrollWidth'>, table: Pick<HTMLElement, 'offsetWidth' | 'style'>): number {
+  table.style.zoom = '1'
+  let zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
+  table.style.zoom = String(zoom)
+  // Safari doesn't shrink text exactly in proportion, so correct from the measured overflow
+  for (let step = 0; step < 3 && scroll.scrollWidth > scroll.clientWidth; step++) {
+    // A pixel to spare, so a rounded-up scrollWidth can't leave the last step a pixel over
+    zoom *= (scroll.clientWidth - 1) / scroll.scrollWidth
+    table.style.zoom = String(zoom)
+  }
+  // The action menu and pop-ups sit inside the table, so they undo the zoom to stay readable
+  table.style.setProperty('--plan-fit-zoom', String(zoom))
+  return zoom
 }

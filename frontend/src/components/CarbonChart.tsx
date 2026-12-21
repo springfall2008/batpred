@@ -41,7 +41,7 @@ function formatKg(value: number | null): string {
 
 
 /** Show actual and forecast household CO₂ alongside forecast grid intensity. */
-export default function CarbonChart({ data }: { data: CarbonChartData }) {
+export default function CarbonChart({ data, timezone }: { data: CarbonChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-carbon-range', 24, [12, 24, 48])
   const themeRevision = useThemeRevision()
@@ -92,7 +92,7 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
         scales: {
           x: {
             type: 'linear', min: window.start, max: window.end, grid: { color: grid },
-            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }
+            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} kg` }, title: { display: true, text: 'Household CO₂', color: text } },
           yIntensity: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: colours.intensity, callback: (value) => `${value} g/kWh` }, title: { display: true, text: 'Grid intensity', color: colours.intensity } }
@@ -101,7 +101,7 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(Number(items[0]?.parsed.x)),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }, timezone),
               label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(item.dataset.yAxisID === 'yIntensity' ? 0 : 2)} ${item.dataset.yAxisID === 'yIntensity' ? 'g/kWh' : 'kg'}`
             }
           }
@@ -110,7 +110,7 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
     }
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [now, points, themeRevision, window])
+  }, [now, points, themeRevision, window, timezone])
 
   const actualNow = latestCostValue(points.actual, now)
   const optimizedEnd = latestCostValue(points.optimized, window.end)

@@ -21,7 +21,6 @@ type PlanPageProps = {
   historyDayEvents: Record<string, string[]>
   baseline: Plan | null
   overrides: PlanOverrides
-  debugEnabled: boolean
   onOverrideSubmitted: () => void
 }
 
@@ -59,7 +58,6 @@ export default function PlanPage({
   historyDayEvents,
   baseline,
   overrides,
-  debugEnabled,
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
@@ -95,7 +93,7 @@ export default function PlanPage({
   const selectedPlan = view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday'
     ? olderPlan?.day === historyDay ? olderPlan.plan : null : selectPlanView(view, plan, yesterday, baseline)
   const historical = view !== 'plan'
-  const showPlanDebug = shouldShowPlanDebug(view, plan, debugEnabled)
+  const showPlanDebug = shouldShowPlanDebug(view, plan)
 
   return (
     <div className="plan-page">

@@ -3,7 +3,8 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowTrendUp, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBolt, faHouse, faMoon, faSolarPanel, faSun } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
-import HouseEditor from '../components/HouseEditor'
+import OverviewOptions from '../components/OverviewOptions'
+import { AppearanceOptions, PlanOptions, type Appearance } from '../components/DisplayOptions'
 import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../hooks/useThemeSettings'
 import './ThemePage.css'
 
@@ -20,6 +21,7 @@ type Props = {
   save: (overwrite?: boolean) => Promise<void>
   reload: () => Promise<void>
   cancel: () => void
+  appearance?: Appearance
   hasCar?: boolean
   hasHeatPump?: boolean
 }
@@ -45,7 +47,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, hasCar, hasHeatPump, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, appearance, hasCar, hasHeatPump, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -59,8 +61,9 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
   useEffect(() => {
-    if (window.location.hash !== '#house-images') return
-    const frame = window.requestAnimationFrame(() => document.getElementById('house-images')?.scrollIntoView())
+    const target = window.location.hash.slice(1)
+    if (!target) return
+    const frame = window.requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView())
     return () => window.cancelAnimationFrame(frame)
   }, [saved])
   const styles = getComputedStyle(document.documentElement)
@@ -82,7 +85,8 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
   } as CSSProperties : undefined
 
   return <section className="theme-page">
-    <header><h1>UI Settings</h1><p>Customise the interface, its appearance and battery colour ranges.</p></header>
+    <header><h1>Theme &amp; UI</h1><p>Choose a look for your dashboard and set your battery colour ranges. Changes preview here until saved.</p></header>
+    {appearance && <AppearanceOptions {...appearance} />}
     <section className="theme-section"><h2>Interface preferences</h2>
       <label htmlFor="default-page">Default page</label>
       <p id="default-page-description">Select the page displayed when opening Predbat. This preference is saved automatically in this browser.</p>
@@ -134,6 +138,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
-    <HouseEditor hasCar={hasCar} hasHeatPump={hasHeatPump} />
+    <PlanOptions />
+    <OverviewOptions hasCar={hasCar} hasHeatPump={hasHeatPump} />
   </section>
 }

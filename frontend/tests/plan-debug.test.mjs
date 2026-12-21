@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
 const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 const planUtilityPath = fileURLToPath(new URL('../src/utils/plan.ts', import.meta.url))
+const planTimeUtilityPath = fileURLToPath(new URL('../src/utils/planTime.ts', import.meta.url))
 const rateSourcePath = fileURLToPath(new URL('../src/components/rateSource.ts', import.meta.url))
 const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-split-actions.json', import.meta.url))
 
@@ -70,6 +71,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath)
       }
 
+      if (specifier.endsWith('/utils/planTime')) {
+        return loadTypeScriptModule(planTimeUtilityPath)
+      }
+
       if (specifier === './Popup') {
         return loadPopup()
       }
@@ -94,7 +99,7 @@ function loadPlanTable(globals = {}) {
     }
   })
 
-  return module.exports.default
+  return module.exports
 }
 
 const row = {
@@ -156,7 +161,7 @@ const overrides = {
 }
 
 function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
-  const PlanTable = loadPlanTable(globals)
+  const PlanTable = loadPlanTable(globals).default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
@@ -234,9 +239,8 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  assert.match(html, /Plan colour display/)
-  assert.match(html, />Dots</)
-  assert.match(html, />Cells</)
+  // The Dots / Cells choice lives on the Theme & UI page
+  assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
   assert.match(html, /XLoad/)
@@ -380,9 +384,8 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  assert.match(html, /Plan colour display/)
-  assert.match(html, />Dots</)
-  assert.match(html, />Cells</)
+  // The Dots / Cells choice lives on the Theme & UI page
+  assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
   assert.doesNotMatch(html, /0\.10, 0\.05/)
@@ -436,11 +439,43 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(selectPlanView('yesterday', plan, history, baseline), history)
   assert.equal(selectPlanView('baseline', plan, history, baseline), baseline)
 
-  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: true }, false), true)
-  assert.equal(shouldShowPlanDebug('plan', plan, true), true)
-  assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }, true), false)
+  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: true }), true)
+  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: false }), false)
+  assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }), false)
+  // The developer switch no longer drives the Plan page's debug columns
+  const app = fs.readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8')
+  assert.doesNotMatch(app, /statusData\.debug_enable/)
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
+})
+
+test('plan rows show local slot times and mark only weather alerts', () => {
+  const rows = [
+    { ...row, time: '2099-01-01T23:30:00Z', alert: true },
+    { ...row, time: '2099-01-02T00:00:00Z', alert: false }
+  ]
+  const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
+  const html = render('Europe/London')
+  assert.match(html, /class="plan-time">23:30/)
+  assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
+  assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
+  assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
+})
+
+test('override forms submit the selected slot in Predbat local time across midnight', () => {
+  const { buildOverrideForm } = loadPlanTable()
+  const time = '2026-12-07T23:30:00+0000'
+  for (const action of ['Set Import', 'Set Load', 'Set SOC', 'Manual Charge']) {
+    const form = buildOverrideForm(time, 'Europe/London', action)
+    assert.equal(form.get('time'), 'Mon 23:30')
+    assert.equal(form.get('action'), action)
+  }
+  assert.equal(buildOverrideForm(time, 'Europe/Madrid', 'Manual Charge').get('time'), 'Tue 00:30')
+  for (const zone of [undefined, 'Invalid/Zone']) {
+    for (const offset of ['+0000', '+0530', '-04:00']) {
+      assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')
+    }
+  }
 })
 
 test('export rates are coloured like the import rates', () => {
@@ -521,10 +556,52 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.equal(socCell(renderPlanTable(false, rowAt(50))), 'var(--color-battery-medium)')
   assert.equal(socCell(renderPlanTable(false, rowAt(20))), 'var(--color-battery-low)')
 
-  const PlanTable = loadPlanTable()
+  const PlanTable = loadPlanTable().default
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
+})
+
+test('the plan scroll box is height-bounded so its sticky column headers stay in view (#6862)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const block = css.match(/\.plan-table-scroll \{([^}]*)\}/)?.[1] ?? ''
+  assert.match(block, /max-height:/)
+  assert.match(block, /overflow: auto;/)
+  assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
+})
+
+test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)' || query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
+  const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }
+  const html = renderPlanTable(false, plan, { window, localStorage })
+  assert.match(html, /class="plan-table[^"]*is-compact/)
+  const style = html.match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
+  const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
+  assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
+
+  // Fit to width is the default and adds no column rules.
+  assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
+})
+
+test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
+  const { fitTableToWidth } = loadTypeScriptModule(planUtilityPath)
+  // A fake table 500px wide whose text, like Safari's, shrinks 3px less than the zoom asks for
+  const fake = (naturalWidth, clientWidth, slack) => {
+    const props = {}
+    const table = { style: { zoom: '', setProperty: (name, value) => { props[name] = value } }, get offsetWidth() { return naturalWidth * Number(this.style.zoom || 1) } }
+    const scroll = { clientWidth, get scrollWidth() { const zoom = Number(table.style.zoom || 1); return Math.max(clientWidth, Math.ceil(naturalWidth * zoom + (zoom < 1 ? slack : 0))) } }
+    return { table, scroll, props }
+  }
+
+  const wide = fake(500, 364, 3)
+  const zoom = fitTableToWidth(wide.scroll, wide.table)
+  assert.ok(zoom < 364 / 500, 'the zoom is corrected below the first guess')
+  assert.equal(wide.scroll.scrollWidth, 364, 'nothing overflows after the correction')
+  assert.equal(wide.table.style.zoom, String(zoom))
+  assert.equal(wide.props['--plan-fit-zoom'], String(zoom), 'pop-ups get the zoom to undo')
+
+  const narrow = fake(300, 364, 3)
+  assert.equal(fitTableToWidth(narrow.scroll, narrow.table), 1, 'a table that already fits is never enlarged')
 })
 
 test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {
@@ -537,7 +614,7 @@ test('a predicted rate tells keyboard and screen-reader users, as its icon canno
 })
 
 function renderRateRow(fields, selectedOverrides = overrides) {
-  const PlanTable = loadPlanTable()
+  const PlanTable = loadPlanTable().default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
