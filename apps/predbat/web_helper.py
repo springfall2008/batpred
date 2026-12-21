@@ -6851,7 +6851,11 @@ def get_plan_css():
     function openDropdown(id) {
         closeDropdowns();
         const dropdown = document.getElementById(id);
-        if (!dropdown) return;
+        if (!dropdown) {
+            // As in toggleForceDropdown: a stale id baked into the cell's onclick would otherwise fail silently (batpred#4474)
+            console.warn("openDropdown: no element found for id", id);
+            return;
+        }
 
         // Keep the batch action in sync with the runtime batch state and
         // ensure only one action is present at a time.
@@ -7157,8 +7161,8 @@ def get_plan_css():
             openDropdown(dropdownId);
             return;
         }
-        // Only toggle selection when batch mode is active. Otherwise just open
-        // the dropdown to allow the user to start batching explicitly.
+        // Only toggle selection when batch mode is active. Otherwise the click
+        // opens or closes the slot's menu, where batching can be started.
         if (getBatchActive()) {
             if (clickEvent && clickEvent.shiftKey && _predbatBatchAnchor !== null) {
                 selectPeriod(_predbatBatchAnchor, time, true);
@@ -7167,11 +7171,23 @@ def get_plan_css():
             }
             const selectedTimes = getSelectedTimeOverrides();
             const key = time;
-            const updated = selectedTimes.includes(key)
-                ? selectedTimes.filter(item => item !== key)
-                : selectedTimes.concat(key);
-            setSelectedTimeOverrides(updated);
+            if (selectedTimes.includes(key)) {
+                // Deselecting a slot doesn't open its menu: an action chosen there would apply
+                // to the other selected slots and not this one
+                setSelectedTimeOverrides(selectedTimes.filter(item => item !== key));
+                closeDropdowns();
+                return;
+            }
+            setSelectedTimeOverrides(selectedTimes.concat(key));
             _predbatBatchAnchor = time;
+            openDropdown(dropdownId);
+            return;
+        }
+        // Clicking an open slot's time again closes its menu, as it did before batching
+        const dropdown = document.getElementById(dropdownId);
+        if (dropdown && dropdown.style.display === 'block') {
+            closeDropdowns();
+            return;
         }
         openDropdown(dropdownId);
     }

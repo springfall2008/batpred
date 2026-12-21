@@ -8,6 +8,8 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 # fmt on
+import json
+import subprocess
 import time
 from http_sync import http_get, http_post
 import os
@@ -41,6 +43,109 @@ def test_plan_renderer_renders_batch_controls():
     assert "cells.slice(firstIndex, lastIndex + 1)" in plan_css
 
 
+BATCH_FUNCTIONS = (
+    "closeDropdowns",
+    "openDropdown",
+    "normalizeSelectedTimeOverrides",
+    "getSelectedTimeOverrides",
+    "setSelectedTimeOverrides",
+    "getBatchActive",
+    "setBatchActive",
+    "toggleTimeSelection",
+    "clearSelectedTimeOverrides",
+    "startPeriodSelection",
+    "selectPeriod",
+    "addToBatchSelection",
+)
+
+# A plan table of three time cells, each with its menu, enough for the batch functions to run against
+BATCH_FAKE_DOM = """
+function makeElement(attrs) {
+    const classes = new Set();
+    return {
+        attrs: attrs || {}, style: {}, children: [],
+        classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: name => classes.has(name) },
+        getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        querySelectorAll() { return { forEach() {} }; },
+        insertBefore(node) { this.children.push(node); },
+        get firstChild() { return this.children[0] || null; },
+    };
+}
+const cells = [], menus = {};
+for (const time of ['Mon 10:00', 'Mon 10:30', 'Mon 11:00']) {
+    const cell = makeElement({ 'data-time-display': time });
+    const menu = makeElement({});
+    menu.closest = () => cell;
+    menus['dd_' + time] = menu;
+    cells.push(cell);
+}
+const document = {
+    body: makeElement({}),
+    getElementById: id => menus[id] || null,
+    getElementsByClassName: () => Object.values(menus),
+    querySelectorAll: () => cells,
+    createElement: () => makeElement({}),
+};
+const window = { event: null };
+const open = () => Object.keys(menus).filter(id => menus[id].style.display === 'block');
+const selected = () => cells.filter(cell => cell.classList.contains('batch-selected')).map(cell => cell.getAttribute('data-time-display'));
+"""
+
+
+def _extract_js_function(source, name):
+    """Return the source of the named JS function from source, by matching its braces."""
+    start = source.index("function {}(".format(name))
+    depth = 0
+    for index in range(source.index("{", start), len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : index + 1]
+    raise ValueError("unbalanced function {}".format(name))
+
+
+def test_plan_batch_selection_clicks():
+    """
+    Run the classic plan's batch selection in node: clicking a slot time toggles its menu, a selected slot
+    clicked again leaves the batch without opening its menu, and a stale menu id is reported rather than thrown.
+    """
+    node = shutil.which("node")
+    if not node:
+        print("node not installed: skipping execution of the plan batch selection")
+        return
+    plan_css = get_plan_css()
+    state = "var _predbatSelectedTimeOverrides = null; var _predbatBatchActive = false; var _predbatPeriodStart = null; var _predbatBatchAnchor = null;\n"
+    functions = "\n".join(_extract_js_function(plan_css, name) for name in BATCH_FUNCTIONS)
+    steps = """
+const warnings = [];
+console.warn = (...args) => warnings.push(args.join(' '));
+const results = {};
+toggleTimeSelection('Mon 10:00', 'dd_Mon 10:00');
+results.opened = open();
+toggleTimeSelection('Mon 10:00', 'dd_Mon 10:00');
+results.closedAgain = open();
+addToBatchSelection('Mon 10:00', 'dd_Mon 10:00');
+toggleTimeSelection('Mon 10:30', 'dd_Mon 10:30');
+results.added = { selected: selected(), open: open() };
+toggleTimeSelection('Mon 10:30', 'dd_Mon 10:30');
+results.deselected = { selected: selected(), open: open() };
+openDropdown('dd_missing');
+results.warned = warnings.length;
+console.log(JSON.stringify(results));
+"""
+    result = subprocess.run([node, "-e", BATCH_FAKE_DOM + state + functions + steps], capture_output=True, encoding="utf-8", timeout=30, check=False)
+    assert result.returncode == 0, "node failed: {}".format(result.stderr)
+    got = json.loads(result.stdout)
+    assert got["opened"] == ["dd_Mon 10:00"], "a click on a slot time opens its menu: {}".format(got)
+    assert got["closedAgain"] == [], "a second click on the same slot time closes its menu: {}".format(got)
+    assert got["added"] == {"selected": ["Mon 10:00", "Mon 10:30"], "open": ["dd_Mon 10:30"]}, "a click while batching adds the slot and opens its menu: {}".format(got)
+    assert got["deselected"] == {"selected": ["Mon 10:00"], "open": []}, "a selected slot clicked again leaves the batch and opens no menu: {}".format(got)
+    assert got["warned"] == 1, "a missing menu id is reported: {}".format(got)
+
+
 def _free_port():
     """Ask the OS for a TCP port nobody is listening on."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -59,6 +164,12 @@ def run_test_web_if(my_predbat):
         test_plan_renderer_renders_batch_controls()
     except AssertionError as error:
         print(f"ERROR: Plan renderer batch control test failed: {error}")
+        failed = 1
+
+    try:
+        test_plan_batch_selection_clicks()
+    except AssertionError as error:
+        print(f"ERROR: Plan batch selection click test failed: {error}")
         failed = 1
 
     # Create temp directory and copy apps.yaml
@@ -420,7 +531,7 @@ def run_test_web_if(my_predbat):
         print("Test POST /plan_override with multiple times")
         address = base_url + "/plan_override"
         data = {"time": "00:00,01:00", "action": "Manual Demand"}
-        res = requests.post(address, data=data)
+        res = http_post(address, data=data)
         if res.status_code in [200]:
             accessed_endpoints.add(("POST", "/plan_override"))
         else:
@@ -431,7 +542,7 @@ def run_test_web_if(my_predbat):
         print("Test POST /plan_override with an invalid slot in the batch")
         manual_charge_before = my_predbat.config_index["manual_charge"].get("value")
         data = {"time": "02:00,not-a-time", "action": "Manual Charge"}
-        res = requests.post(address, data=data)
+        res = http_post(address, data=data)
         if res.status_code != 400:
             print("ERROR: Expected 400 from /plan_override with an invalid slot, got: {} - {}".format(res.status_code, res.text))
             failed = 1
@@ -440,7 +551,7 @@ def run_test_web_if(my_predbat):
             failed = 1
 
         data = {"time": "02:00,03:00", "action": "Not An Action"}
-        res = requests.post(address, data=data)
+        res = http_post(address, data=data)
         if res.status_code != 400:
             print("ERROR: Expected 400 from /plan_override with an unknown action, got: {} - {}".format(res.status_code, res.text))
             failed = 1
