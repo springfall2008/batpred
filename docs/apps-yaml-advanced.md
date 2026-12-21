@@ -33,10 +33,15 @@ but for `apps.yaml` configuration items that can be a list such as **car_chargin
 
 ## Config validation retries
 
-`apps.yaml` is validated at startup and whenever its configuration changes. If a sensor you've mapped isn't populated yet at that exact moment
-(e.g. a slower-starting integration during a Home Assistant restart), Predbat reports a configuration error - correctly, at the time. If that
-sensor comes good on its own a few seconds later, Predbat automatically retries validation a few times, so a self-healed condition clears its
-own error status rather than needing a manual restart.
+`apps.yaml` is validated at startup, whenever its configuration changes, and on Predbat's periodic configuration refresh (every 8 hours).
+If a sensor you've mapped isn't populated yet at that exact moment (e.g. a slower-starting integration during a Home Assistant restart), Predbat
+reports a configuration error - correctly, at the time. If that sensor comes good on its own a few seconds later, Predbat automatically retries
+validation a few times, so a self-healed condition clears its own error status rather than needing a manual restart.
+
+If the error is still there once those quick retries are used up - for example a sensor that stays `unavailable` for several hours - Predbat keeps
+re-checking at a slower pace: every 15 minutes for the first hour, then hourly, until validation passes. The warning then clears by itself within
+an hour or so of the sensor recovering. Each re-check that still fails logs the validation errors again, so a sensor that stays broken adds a few
+log lines an hour. Once validation passes, Predbat stops re-checking.
 
 ```yaml
   validate_config_retries: 2
@@ -44,9 +49,10 @@ own error status rather than needing a manual restart.
 ```
 
 **validate_config_retries** sets how many times to retry after an initial validation failure - the default is 2. **validate_config_retry_minutes**
-sets how long to wait between each retry - the default is 1 minute. Retries only happen after a validation failure; a clean `apps.yaml` is never
-re-checked early. Set **validate_config_retries** to 0 to disable retries entirely and revert to the previous behaviour (a failed validation
-persists until the next restart or config change).
+sets how long to wait between each quick retry - the default is 1 minute. The slower 15-minute and hourly re-checks follow once the quick retries
+are used up. Retries only happen after a validation failure; a clean `apps.yaml` is never re-checked early. Set **validate_config_retries** to 0
+to disable retries entirely, including the slower re-checks (a failed validation then persists until the next restart, config change or
+8-hour configuration refresh).
 
 ## Workarounds
 
