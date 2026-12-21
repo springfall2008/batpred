@@ -229,7 +229,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -238,7 +238,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       }
     ]
 
@@ -255,7 +255,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15
+        cubicInterpolationMode: 'monotone'
       })
     })
 
