@@ -30,6 +30,8 @@ from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
 from utils import curtail_control_slot, pack_export_limit
 from const import EXPORT_MODE_FREEZE
+from datetime import datetime
+import pytz
 
 # The first two hours of the plan carry the negative price
 NEGATIVE_MINUTES = 120
@@ -67,14 +69,20 @@ def _check_curtail_control_slot():
     return failed
 
 
-def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0):
+def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0, clock=None):
     """
     Plan 24 hours with a flat PV and load, negative prices in the first NEGATIVE_MINUTES, and optionally a charge window
-    over them; return the published (curtail_export, curtail_solar) items, None for one not published.
+    over them; return the published (curtail_export, curtail_solar) items, None for one not published. clock, a
+    localised now, sets the clock as update_time() would, after reset_inverter() puts the fixture's back.
     """
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
     reset_inverter(my_predbat)
+    if clock is not None:
+        my_predbat.local_tz = clock.tzinfo
+        my_predbat.now_utc = clock
+        my_predbat.midnight_utc = clock.replace(hour=0, minute=0, second=0, microsecond=0)
+        my_predbat.minutes_now = int((clock - my_predbat.midnight_utc).total_seconds() / 60)
     my_predbat.inverter_limit = 10 / 60.0
     my_predbat.forecast_minutes = 24 * 60
     my_predbat.end_record = 24 * 60
@@ -271,6 +279,18 @@ def test_plan_curtail_control(my_predbat):
     if "curtail" in text.lower() or "Solar is" in text or "Solar will" in text:
         print("ERROR: positive prices put curtailment in the text: {!r}".format(text))
         failed = True
+
+    # On a clock-change day the sensor times follow the wall clock of each slot, as the plan rows do (GH#1566): at 00:30 BST
+    # on 25 Oct 2026 a 2-hour negative-export span ends at 01:30 GMT, after the clocks go back, not 02:30 at BST's offset
+    london = pytz.timezone("Europe/London")
+    saved_clock = {field: getattr(my_predbat, field) for field in ("local_tz", "now_utc", "midnight_utc", "minutes_now")}
+    try:
+        now = london.normalize(london.localize(datetime(2026, 10, 25, 0, 30)))
+        export, _ = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True, clock=now)
+        failed |= _check("clock change day, planned end", export, CURTAIL_EXPORT_BLOCK, planned=lambda v: len(v) == 1 and v[0]["end"] == "2026-10-25T01:30:00+0000", next_change="2026-10-25T01:30:00+0000")
+    finally:
+        for field, value in saved_clock.items():
+            setattr(my_predbat, field, value)
 
     # Switching the mode off sets sensors left from when it was on to off, once
     _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)

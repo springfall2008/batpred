@@ -6425,7 +6425,8 @@ class Plan:
                 periods[-1]["end_minute"] = slot["minute"] + step
                 continue
             periods.append({"state": state, "limit": slot[limit_key], "start_minute": slot["minute"], "end_minute": slot["minute"] + step})
-        stamp = lambda minute: (self.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+        # plan_local_stamp, as the plan rows: the right wall clock for each slot across a clock change (GH#1566)
+        stamp = lambda minute: self.plan_local_stamp(minute).strftime(TIME_FORMAT)
         return [{"start": stamp(p["start_minute"]), "end": stamp(p["end_minute"]), "state": p["state"], limit_key: p["limit"]} for p in periods]
 
     def publish_curtail_control(self):
@@ -6446,7 +6447,8 @@ class Plan:
         if not slots:
             return
         now = slots[0]
-        stamp = lambda minute: (self.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+        # plan_local_stamp, as the plan rows: the right wall clock for each slot across a clock change (GH#1566)
+        stamp = lambda minute: self.plan_local_stamp(minute).strftime(TIME_FORMAT)
 
         def next_change(key):
             for slot in slots[1:]:
