@@ -680,6 +680,18 @@
   font-size: 0.75rem;
 }
 
+@media (hover: none) {
+  .plan-timeline-hint-hover {
+    display: none;
+  }
+}
+
+@media (hover: hover) {
+  .plan-timeline-hint-touch {
+    display: none;
+  }
+}
+
 /*
  * Mobile.
  *

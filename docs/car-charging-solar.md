@@ -167,4 +167,69 @@ Four entities look similar and are easy to mix up:
 | **predbat.solar_surplus_power** | Spare solar *right now*, updated about every minute (`INVERTER_QUICK_UPDATE_SECONDS`), and longer while a plan is being calculated |
 | **binary_sensor.predbat_export_trigger_NAME** | Export *predicted* in the plan for a future slot - see [Triggers in apps.yaml](apps-yaml-advanced.md#triggers) |
 | **binary_sensor.predbat_force_export_slot** | A force export slot in the plan is running now, including freeze export slots where only the solar is being sold |
-| **binary_sensor.predbat_exporting** | Predbat is *commanding* the inverter to export at this moment. Off in read-only mode and while exporting is being held, so it is not a reliable way to tell that a slot is running |
+| **binary_sensor.predbat_exporting** | Predbat is executing an export, including Freeze Export. Off in read-only mode and during Hold exporting. Check battery power to see whether the battery is discharging |
+
+## Solar charging of an EV during forced battery export
+
+A charger's CT clamp at the meter sees export but cannot tell solar generation from battery discharge.
+If the battery has 3.6 kW left to export after supplying the house and the car takes 3.6 kW, almost nothing reaches the grid.
+
+The [automation above](#example-automation) can stop charging during export, but a charger in solar mode can start a charge independently.
+`car_charging_cancel_for_export` can [cancel a planned slot](car-charging.md#cancelling-a-car-slot-for-an-export).
+An unplanned charge detected by `car_charging_now` has no such slot.
+`car_charging_hold` filters past charging out of the house load. It cannot pause the charger.
+
+[Predbat-led Hypervolt charging](components-chargers.md#predbat-led-charging-hypervolt) (`hypervolt_control: True`) stops charging outside planned slots, including charging from genuine solar surplus.
+If [Octopus controls the charger](ev-chargers.md#octopus-intelligent-and-charger-control), leave `hypervolt_control` off.
+
+[Hypervolt's lock guide](https://support.hypervolt.co.uk/en/knowledge-base/the-hypervolt-lock) says a lock requested while the car is plugged in stays `Pending` until you unplug.
+It doesn't say whether a pending lock prevents Super Eco starting or stops a charge in progress. A confirmed lock blocks new sessions, including Boost.
+In the community integration, Lock State is `on` for both `Pending` and `Locked`. Check Lock Status to tell them apart.
+
+### Example alert for Hypervolt Super Eco
+
+In [#6850](https://github.com/springfall2008/batpred/issues/6850), a Hypervolt Home 3 Pro in Super Eco drew over 1 kW about 30 seconds after Predbat showed `Exporting`.
+
+Both export sensors above can be on during **Freeze Export**, which stops battery charging without forcing discharge.
+This diagnostic checks for `Exporting` and measured discharge. It only sends a notification.
+
+This example uses a SigenStor and Intelligent Octopus Go. Check all five entity IDs, raw states and units in **Developer Tools > States**.
+
+- The [community Hypervolt integration](https://github.com/gndean/home-assistant-hypervolt-charger#entities) reports `Super Eco` and EV power in watts. The example skips Boost, Eco and Battery Safe.
+- With Predbat's [direct integration](components-chargers.md#what-it-publishes-hypervolt), use `select.predbat_hypervolt_<id>_charge_mode`, `super_eco` and `sensor.predbat_hypervolt_<id>_power`.
+- If your EV power sensor reads in kW, change `1000` to `1`.
+- The [Sigenergy Local Modbus](https://github.com/TypQxQ/Sigenergy-Local-Modbus) integration (`sigen`) provides Battery Discharging. For another inverter, use a sensor that reads `on` during discharge.
+- Replace the whole ID containing `your_device` with your Octopus Energy [Intelligent Dispatching](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/entities/intelligent/#is-dispatching) sensor. A missing entity prevents alerts. If you have no supplier-controlled charging, remove both lines of the dispatch test.
+
+```yaml
+alias: Check for EV charging during battery export
+triggers:
+  - trigger: template
+    value_template: >
+      {{ is_state('predbat.status', 'Exporting')
+         and is_state('binary_sensor.sigen_plant_battery_discharging', 'on')
+         and is_state('select.hypervolt_charge_mode', 'Super Eco')
+         and is_state(
+           'binary_sensor.octopus_energy_your_device_intelligent_dispatching', 'off')
+         and states('sensor.hypervolt_ev_power') | float(0) > 1000 }}
+    for: "00:00:03"
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: predbat_ev_export
+      title: EV charging during battery export
+      message: >-
+        At {{ now().strftime('%H:%M:%S') }} Super Eco was drawing over 1 kW.
+        Compare EV power with battery discharge and smart meter export in History.
+```
+
+The alert fires when the checks become true and stay true for three seconds. A restart or reload can miss an overlap already in progress.
+Warnings and combined statuses fail the exact `Exporting` check.
+
+The Octopus sensor can show `off` before fresh data arrives. A bump charge doesn't turn it on.
+Your account's Intelligent rates mode determines whether the sensor counts planned dispatch periods as well as started ones.
+
+Check whether EV power rose with battery discharge while little reached the meter. The car may already have been using genuine solar.
+
+Home Assistant updates the same notification each time. For phone alerts, replace `persistent_notification.create` with `notify.send_message`, target your phone's notification entity and remove `notification_id`.
+You may get separate phone alerts if charging stops and starts or a reading briefly becomes unavailable.

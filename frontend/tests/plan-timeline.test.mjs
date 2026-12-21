@@ -9,6 +9,8 @@ const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../src/components/PlanVisual.tsx', import.meta.url), 'utf8')
 const currencySource = readFileSync(new URL('../src/utils/currency.ts', import.meta.url), 'utf8')
 const planSource = readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
+const planTimeSource = readFileSync(new URL('../src/utils/planTime.ts', import.meta.url), 'utf8')
+const iconSource = readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
 
 function compile(value) {
   return ts.transpileModule(value, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
@@ -20,6 +22,12 @@ vm.runInNewContext(compile(currencySource), { module: currencyModule, exports: c
 const planModule = { exports: {} }
 vm.runInNewContext(compile(planSource), { module: planModule, exports: planModule.exports })
 
+const planTimeModule = { exports: {} }
+vm.runInNewContext(compile(planTimeSource), { module: planTimeModule, exports: planTimeModule.exports })
+
+const iconModule = { exports: {} }
+vm.runInNewContext(compile(iconSource), { module: iconModule, exports: iconModule.exports, require })
+
 const module = { exports: {} }
 vm.runInNewContext(compile(source.replace(/function (buildTimelineEvents|buildSocPoints|inferSlotDuration)\(/g, 'export function $1(')), {
   module,
@@ -28,6 +36,8 @@ vm.runInNewContext(compile(source.replace(/function (buildTimelineEvents|buildSo
     if (specifier.endsWith('.css')) return {}
     if (specifier.endsWith('/utils/currency')) return currencyModule.exports
     if (specifier.endsWith('/utils/plan')) return planModule.exports
+    if (specifier.endsWith('/utils/planTime')) return planTimeModule.exports
+    if (specifier === './planActionIcon') return iconModule.exports
     return require(specifier)
   }
 })
@@ -53,9 +63,46 @@ test('timeline keeps nearby date labels from overlapping around midnight', () =>
   assert.match(dateLabels[0].dateLabel, /12 Oct/)
 })
 
+test('timeline labels use the plan timezone when the browser is elsewhere', () => {
+  const previousTimezone = process.env.TZ
+  process.env.TZ = 'Europe/Madrid'
+  try {
+    const start = Date.parse('2026-12-07T22:18:00Z')
+    const ticks = module.exports.buildTimeTicks(start, start + 6 * 60 * 60 * 1000, 'Europe/London')
+    assert.equal(ticks[0].label, '22:18')
+    assert.equal(ticks[1].label, '00:00')
+    assert.equal(ticks[1].dateLabel?.includes('8 Dec'), true)
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ
+    else process.env.TZ = previousTimezone
+  }
+})
+
+test('timeline places three-hour ticks correctly across the UK clock change', () => {
+  const start = Date.parse('2026-03-29T00:30:00Z')
+  const ticks = module.exports.buildTimeTicks(start, start + 4 * 60 * 60 * 1000, 'Europe/London')
+  assert.equal(ticks[0].label, '00:30')
+  assert.equal(ticks[1].label, '03:00')
+  assert.equal(ticks[1].time, Date.parse('2026-03-29T02:00:00Z'))
+})
+
+test('timeline stays on the hour across a 30-minute clock change', () => {
+  const start = Date.parse('2026-10-03T14:00:00Z')
+  const ticks = module.exports.buildTimeTicks(start, start + 6 * 60 * 60 * 1000, 'Australia/Lord_Howe')
+  assert.equal(ticks[0].label, '00:30')
+  assert.equal(ticks[1].label, '03:00')
+  assert.equal(ticks[1].time, Date.parse('2026-10-03T16:00:00Z'))
+})
+
+test('timeline shows a repeated midnight once when the clock goes back onto it', () => {
+  const start = Date.parse('2026-11-01T02:00:00Z')
+  const ticks = module.exports.buildTimeTicks(start, start + 9 * 60 * 60 * 1000, 'America/Havana')
+  assert.equal(ticks.slice(1, 4).map((tick) => tick.label).join(' '), '00:00 03:00 06:00')
+})
+
 test('timeline drops a landmark too close to the start label to fit', () => {
   const start = new Date(2026, 0, 1, 17, 0).getTime()
-  const ticks = module.exports.buildTimeTicks(start, start + 24 * 60 * 60 * 1000, 2 * 60 * 60 * 1000)
+  const ticks = module.exports.buildTimeTicks(start, start + 24 * 60 * 60 * 1000, undefined, 2 * 60 * 60 * 1000)
 
   assert.equal(ticks[0].label, '17:00')
   // 18:00 is only an hour after the start, so the first landmark is 21:00

@@ -56,6 +56,7 @@ export type PlanRow = {
 
   soc_percent: number
   soc_change: number
+  alert?: boolean
 
   cost_change: number
   total_cost: number
@@ -72,6 +73,7 @@ export type PlanRow = {
 
 export type Plan = {
   timestamp?: string | null
+  timezone?: string
   rows: PlanRow[]
   reason_templates: Record<string, string>
   currency_symbols?: string | string[]
@@ -90,6 +92,7 @@ export type Plan = {
   car_charging_from_battery: boolean
   car_energy_reported_load: boolean
   description?: string[]
+  history_events?: string[]
   totals?: {
     total_cost: number
     pv_forecast: number
@@ -111,6 +114,8 @@ export type PlanData = {
   baseline: Plan | null
   overrides: PlanOverrides
   overrides_hash: string
+  history_days?: string[]
+  history_day_events?: Record<string, string[]>
 }
 
 export type ManualRateOverride = {

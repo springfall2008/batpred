@@ -457,7 +457,7 @@ you can also set **latitude** and **longitude** in the alerts section of the `ap
 Events that match the given criteria will try to keep your battery at the percentage level specified by keep (default 100%) during the entire event period.
 This works by using a much stronger version of best_soc_keep but only for that time period.
 
-Your Predbat status will also have [Alert] in it during the alert time period and the triangle alert symbol will show on your HTML plan for the time period of the alert.
+During an active weather alert, Predbat adds `[Alert]` to its status and shows a cloud with lightning (&#127785;) beside the battery state of charge in each affected HTML plan slot.
 
 Predbat records details of any weather alerts in the entity **sensor.predbat_alertfeed_status** which has a state value of the textual description of the alert.  The entity has two attributes:
 
@@ -501,10 +501,10 @@ In the example above, the 'large' trigger will be set to On for the 1-hour perio
 For clarity the trigger is not set based on actual excess solar generation or export.<BR>
 It should also be recognised that this prediction could be wrong; there could be less solar generation or more house load than was predicted in the plan.
 
-If you wish to trigger activities based on Predbat charging or discharging the battery rather than spare solar energy you can instead use the following binary sensors in Home Assistant:
+You can also trigger Home Assistant automations based on how Predbat is controlling the battery.
 
 - **binary_sensor.predbat_charging** - Will be `On` when the home battery is inside a charge slot (either being charged or being held at a level).
 Note that this does include charge freeze slots where the discharge rate is set to zero without charging the battery.
 
-- **binary_sensor.predbat_exporting** - Will be `On` when the home battery is inside a force discharge slot. This does not include
-discharge freeze slots where the charge rate is set to zero to export excess solar only.
+- **binary_sensor.predbat_exporting** - Will be `On` when Predbat is executing an export, including Freeze Export.
+It is `Off` in read-only mode and during `Hold exporting`. Check battery power to see whether the battery is discharging.

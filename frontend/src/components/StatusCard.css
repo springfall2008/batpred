@@ -193,10 +193,16 @@
   color: var(--color-text-muted);
 }
 
+.status-card-detail strong.is-error {
+  color: var(--color-danger);
+}
+
 .status-card-select {
   min-height: 32px;
-  width: 100%;
-  max-width: 240px;
+  /* As wide as the longest mode name, but never wider than its column. */
+  align-self: flex-start;
+  width: auto;
+  max-width: 100%;
   padding: 0.45rem 0.6rem;
   color: var(--color-text);
   background: var(--color-surface);

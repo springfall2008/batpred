@@ -639,6 +639,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_max_rate_bad_warned = set()  # car indexes whose cap sensor read as non-numeric text, warned once
         self.car_charging_max_rate_logged = {}  # car index -> the cap last logged, so a change is logged once
         self.car_charging_max_rate_saved = None  # the held caps last written to storage, so a write only happens on a change
+        self.spot_rates_warned = set()  # one-off spot rate warnings already logged, keyed by message type
         self.car_charging_loss = 1.0
         self.export_window = []
         self.export_limits = []
@@ -802,6 +803,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.execution_state_saved = None
         self.execution_state_saved_at = None
         self.savings_today_predbat = 0.0
+        self.savings_today_predbat_adjusted = 0.0
         self.savings_today_predbat_soc = 0.0
         self.savings_today_pvbat = 0.0
         self.savings_today_actual = 0.0
@@ -846,6 +848,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.pv_forecast_minute90_signatures = None
         self.load_scaling_dynamic = {}
         self.carbon_intensity = {}
+        self.carbon_forecast_ready = False
         self.carbon_history = {}
         self.carbon_enable = False
         self.iboost_enable = False
@@ -1027,6 +1030,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         m.savings_today_pvbat.set(self.savings_today_pvbat)
         m.savings_today_actual.set(self.savings_today_actual)
         m.savings_today_predbat.set(self.savings_today_predbat)
+        m.savings_today_predbat_adjusted.set(self.savings_today_predbat_adjusted)
 
         # Config validity
         m.config_valid.set(0 if self.arg_errors else 1)
