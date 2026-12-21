@@ -53,6 +53,7 @@ type CompareData = {
   ready: boolean
   generated_at: string
   currency_symbol: string
+  currency_code?: string | null
   show_iboost: boolean
   show_carbon: boolean
   actual: Record<string, number>
@@ -110,7 +111,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
         interaction: { intersect: false, mode: 'index' },
         plugins: {
           legend: { labels: { color: textColour, usePointStyle: true, padding: 22 } },
-          tooltip: { callbacks: { label: (context) => `${context.dataset.label}: ${formatMajorCurrency(context.parsed.y ?? 0, data.currency_symbol)}` } }
+          tooltip: { callbacks: { label: (context) => `${context.dataset.label}: ${formatMajorCurrency(context.parsed.y ?? 0, data.currency_symbol, data.currency_code)}` } }
         },
         scales: {
           x: {
@@ -120,7 +121,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
           },
           y: {
             grid: { color: gridColour },
-            ticks: { color: textColour, callback: (tick) => formatMajorCurrency(Number(tick), data.currency_symbol) }
+            ticks: { color: textColour, callback: (tick) => formatMajorCurrency(Number(tick), data.currency_symbol, data.currency_code) }
           }
         }
       }
@@ -196,10 +197,10 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
             </tr></thead><tbody>{data.tariffs.map((tariff) => (
               <tr key={tariff.id} className={tariff.best ? 'is-best' : ''}>
                 <th><a href={`#compare-${tariff.id}`}>{tariff.name}</a><small>{tariff.id}</small></th>
-                <td>{tariff.true_cost === null ? '—' : formatMajorCurrency(tariff.true_cost, data.currency_symbol)}</td>
-                <td>{tariff.cost === null ? '—' : formatMajorCurrency(tariff.cost, data.currency_symbol)}</td>
-                <td>{tariff.cost10 === null ? '—' : formatMajorCurrency(tariff.cost10, data.currency_symbol)}</td>
-                <td>{tariff.average7 === null ? '—' : `${formatMajorCurrency(tariff.average7, data.currency_symbol)} (${tariff.average_days}d)`}</td>
+                <td>{tariff.true_cost === null ? '—' : formatMajorCurrency(tariff.true_cost, data.currency_symbol, data.currency_code)}</td>
+                <td>{tariff.cost === null ? '—' : formatMajorCurrency(tariff.cost, data.currency_symbol, data.currency_code)}</td>
+                <td>{tariff.cost10 === null ? '—' : formatMajorCurrency(tariff.cost10, data.currency_symbol, data.currency_code)}</td>
+                <td>{tariff.average7 === null ? '—' : `${formatMajorCurrency(tariff.average7, data.currency_symbol, data.currency_code)} (${tariff.average_days}d)`}</td>
                 <td>{value(tariff.import_kwh, ' kWh')}</td><td>{value(tariff.export_kwh, ' kWh')}</td><td>{value(tariff.soc, ' kWh')}</td>
                 {data.show_iboost && <td>{value(tariff.final_iboost, ' kWh')}</td>}{data.show_carbon && <td>{value(tariff.final_carbon_g, ' g')}</td>}
                 <td><span className="compare-badges">{tariff.best && <b>Best</b>}{tariff.existing && <i>Current</i>}</span></td>
