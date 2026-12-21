@@ -308,6 +308,8 @@ predbat:
     - sensor.my_ev_charger_energy
 ```
 
+Other loads listed in [**load_exclude_energy**](apps-yaml.md#excluding-other-loads), such as a heat pump, are subtracted from the load history the model learns from too.
+
 ## Setup Instructions
 
 ### Step 1: Verify Prerequisites

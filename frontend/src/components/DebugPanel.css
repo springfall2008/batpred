@@ -87,16 +87,6 @@
   gap: 0.4rem;
 }
 
-.debug-action-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  margin-top: 0.25rem;
-  font-size: 0.65rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
 .debug-action-button,
 .debug-action-buttons button,
 .debug-restart-button {
@@ -133,21 +123,6 @@
 .debug-restart-button:hover {
   background: var(--color-danger);
   color: var(--color-semantic-contrast);
-}
-
-.debug-restart-button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.debug-restart-message {
-  margin-top: 0.75rem;
-  padding: 0.55rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-bg);
-  font-size: 0.7rem;
-  color: var(--color-text-secondary);
 }
 
 .debug-companion-note {

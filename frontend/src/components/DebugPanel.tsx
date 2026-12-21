@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
@@ -16,79 +16,52 @@ import {
 import type { PlanData } from '../types/plan'
 import type { PredbatStatus } from '../types/status'
 import type { PowerFlowData } from '../types/powerFlow'
+import Modal from './Modal'
+import RestartDialog from './RestartDialog'
 
 import './DebugPanel.css'
 
 type DebugPanelProps = {
-  planData: PlanData
+  planData: PlanData | null
   statusData: PredbatStatus
   powerFlowData: PowerFlowData | null
 }
 
 function DebugJson({ title, data }: { title: string; data: unknown }) {
+  // The panel is always on the dashboard, so only stringify the data while someone has this section open.
+  const [open, setOpen] = useState(false)
+
   return (
-    <details className="debug-panel-section">
+    <details className="debug-panel-section" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{title}</summary>
 
-      <pre>{JSON.stringify(data, null, 2)}</pre>
+      {open && <pre>{JSON.stringify(data, null, 2)}</pre>}
     </details>
   )
 }
 
 export default function DebugPanel({ planData, statusData, powerFlowData }: DebugPanelProps) {
-  const [restarting, setRestarting] = useState(false)
+  const [restartOpen, setRestartOpen] = useState(false)
 
-  const [restartMessage, setRestartMessage] = useState<string | null>(null)
+  // Asked in a Modal, like Restart: some WebViews suppress the browser's confirm(), which then always returns false
+  const [appsSource, setAppsSource] = useState<'live' | 'file' | null>(null)
 
-  // Credentials are masked unless the user ticks the box, so a reflexive click never downloads secrets.
-  const [includeCredentials, setIncludeCredentials] = useState(false)
-
-  function appsHref(source: 'live' | 'file') {
-    return `${source === 'live' ? '../debug_apps_live' : '../debug_apps'}?masked=${includeCredentials ? '0' : '1'}`
-  }
-
-  function confirmUnmasked(event: MouseEvent<HTMLAnchorElement>) {
-    if (includeCredentials && !window.confirm('This apps.yaml will contain your real passwords and tokens. Keep it private and never attach it to an issue. Download it?')) event.preventDefault()
-  }
+  // Mount the raw API sections only while this outer section is open: collapsing it then unmounts them, so a
+  // sub-section left expanded inside is not turned into JSON again on every dashboard refresh while hidden.
+  const [apiDataOpen, setApiDataOpen] = useState(false)
 
   /*
-   * Restart Predbat using the existing restart endpoint.
+   * Download either the live in-memory apps.yaml or the
+   * apps.yaml file from disk.
+   *
+   * Predbat supports masked and unmasked versions of both.
    */
-  async function restartPredbat() {
-    const confirmed = window.confirm('Are you sure you want to restart Predbat?')
+  function downloadApps(source: 'live' | 'file', masked: boolean) {
+    setAppsSource(null)
 
-    if (!confirmed) {
-      return
-    }
+    const endpoint = source === 'live' ? '../debug_apps_live' : '../debug_apps'
 
-    setRestarting(true)
-    setRestartMessage(null)
-
-    try {
-      const response = await fetch('../api/restart', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      })
-
-      const result = await response.json()
-
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      setRestartMessage('Restart initiated. Predbat will restart shortly.')
-    } catch (error) {
-      console.error('Unable to restart Predbat:', error)
-
-      setRestartMessage(
-        error instanceof Error ? `Restart failed: ${error.message}` : 'Restart failed.'
-      )
-
-      setRestarting(false)
-    }
+    window.location.href = `${endpoint}?masked=${masked ? '1' : '0'}`
   }
 
   return (
@@ -115,24 +88,19 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           <div className="debug-action-description">
             <strong>apps.yaml</strong>
 
-            <span>Download Predbat configuration, with credentials masked</span>
-
-            <label className="debug-action-option">
-              <input type="checkbox" checked={includeCredentials} onChange={(event) => setIncludeCredentials(event.target.checked)} />
-              Include passwords and tokens
-            </label>
+            <span>Download Predbat configuration</span>
           </div>
 
           <div className="debug-action-buttons">
-            <a className="debug-action-button" href={appsHref('live')} onClick={confirmUnmasked}>
+            <button type="button" onClick={() => setAppsSource('live')}>
               <FontAwesomeIcon icon={faDownload} />
               Live
-            </a>
+            </button>
 
-            <a className="debug-action-button" href={appsHref('file')} onClick={confirmUnmasked}>
+            <button type="button" onClick={() => setAppsSource('file')}>
               <FontAwesomeIcon icon={faDownload} />
               File
-            </a>
+            </button>
           </div>
         </div>
 
@@ -233,16 +201,13 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           <button
             type="button"
             className="debug-restart-button"
-            disabled={restarting}
-            onClick={restartPredbat}
+            onClick={() => setRestartOpen(true)}
           >
-            <FontAwesomeIcon icon={faRotateRight} spin={restarting} />
+            <FontAwesomeIcon icon={faRotateRight} />
 
-            {restarting ? 'Restarting…' : 'Restart'}
+            Restart
           </button>
         </div>
-
-        {restartMessage && <div className="debug-restart-message">{restartMessage}</div>}
 
         {/*
          * HA Companion warning retained from the original UI.
@@ -263,7 +228,7 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
          * This isn't part of the old dashboard but is useful
          * for development, so keep it as a secondary section.
          */}
-        <details className="debug-api-data">
+        <details className="debug-api-data" onToggle={(event) => setApiDataOpen(event.currentTarget.open)}>
           <summary className="debug-api-summary">
             <div className="debug-api-summary-label">
               <FontAwesomeIcon icon={faDatabase} />
@@ -273,15 +238,36 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
             <FontAwesomeIcon icon={faChevronDown} className="debug-api-chevron" />
           </summary>
 
-          <div className="debug-api-data-content">
-            <DebugJson title="Status API" data={statusData} />
+          {apiDataOpen && (
+            <div className="debug-api-data-content">
+              <DebugJson title="Status API" data={statusData} />
 
-            <DebugJson title="Plan API" data={planData} />
+              <DebugJson title="Plan API" data={planData} />
 
-            <DebugJson title="Power Flow API" data={powerFlowData} />
-          </div>
+              <DebugJson title="Power Flow API" data={powerFlowData} />
+            </div>
+          )}
         </details>
       </div>
+
+      {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}
+
+      {appsSource && (
+        <Modal
+          title="Download apps.yaml"
+          onClose={() => setAppsSource(null)}
+          footer={
+            <>
+              <button type="button" onClick={() => setAppsSource(null)}>Cancel</button>
+              <button type="button" onClick={() => downloadApps(appsSource, false)}>With credentials</button>
+              <button type="button" className="is-primary" onClick={() => downloadApps(appsSource, true)}>Masked</button>
+            </>
+          }
+        >
+          <p>Download the {appsSource === 'live' ? 'live' : 'saved'} apps.yaml with credentials masked, or with your real credentials?</p>
+          <p>Use the masked file if you are attaching it to a bug report.</p>
+        </Modal>
+      )}
     </section>
   )
 }
