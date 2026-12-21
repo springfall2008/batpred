@@ -581,10 +581,10 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   // One col per visible column, so a plan without billing columns has no empty cols sharing the width
   assert.equal([...html.match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 7)
 
-  // History with billing keeps Billed and Diff (columns 10 and 11), so the hidden columns don't move
+  // History with billing keeps Billed (column 10) and hides Diff (column 11), so the other hidden columns don't move
   const billedStyle = renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
-  assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7])
-  assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 9)
+  assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7, 11])
+  assert.equal([...renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<colgroup>(.*?)<\/colgroup>/)[1].matchAll(/<col/g)].length, 8)
 
   // Fit to width is the default and adds no column rules.
   assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
