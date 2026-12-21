@@ -448,6 +448,8 @@ The **Status Notify** switch on the Dashboard status card is `switch.predbat_set
 
 ### Read the Dashboard Power Flow diagram
 
+The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
+
 **Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
 
 If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
