@@ -1,5 +1,6 @@
 """Regression checks for externally supplied intervals crossing planning bounds."""
 
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -21,7 +22,10 @@ def test_interval_bounds(my_predbat=None):
 
     # One tiny record must not traverse centuries before reaching the retained window.
     extreme = [{"from": "1900-01-01T00:00:00+00:00", "to": "2100-01-01T00:00:00+00:00", "value": 7}]
+    started = time.monotonic()
     data = convert(extreme)
+    # Unclamped, this record walks ~105 M minutes (many seconds) yet produces the same values.
+    assert time.monotonic() - started < 1.0, "minute_data must clamp out-of-window records before traversing them"
     assert len(data) == 2881 and data[-1440] == data[1440] == 7
     assert convert([row(-2, 3, 9)]) == dict.fromkeys(range(-2, 3), 9)
     assert convert([row(1441, 1441, 9)]) == {}
