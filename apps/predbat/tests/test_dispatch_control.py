@@ -1074,6 +1074,7 @@ def test_dispatch_retries_a_discarded_disable(my_predbat=None):
     `_press_button` only knows the service call did not fail. With the status sensor still reporting
     the block running, the stop is unconfirmed: keep tracking and press again next cycle, up to a
     bound, so a firmware that silently drops the write is not left exporting until the failsafe.
+    A successful new Apply starts a new stop sequence with a fresh retry budget.
     """
     failed = False
     print("**** Testing a disable the device accepted but did not apply is retried ****")
@@ -1118,8 +1119,35 @@ def test_dispatch_retries_a_discarded_disable(my_predbat=None):
         print("ERROR: the failsafe give-up path logged the block as disabled")
         failed = True
 
+    # Two unconfirmed stop attempts followed by a successful new Apply must not spend the next
+    # export window's retry budget. The next stop gets its full allowance from attempt one.
+    base = _DispatchBase(args, dict(INITIAL_STATES))
+    base.states["sensor.solax_dispatch_status"] = "1"
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    stub.dispatch.active = True
+    for _ in range(DISABLE_MAX_ATTEMPTS - 1):
+        base.now_utc += datetime.timedelta(minutes=5)
+        stub.dispatch.disable_dispatch()
+    if stub.dispatch._disable_attempts != DISABLE_MAX_ATTEMPTS - 1:
+        print("ERROR: the cross-window setup did not leave a partially spent retry budget")
+        failed = True
+
+    if not stub.dispatch.apply_dispatch(power_w=-500, soc_min=35, soc_max=100):
+        print("ERROR: the new export window did not apply")
+        failed = True
+    if stub.dispatch._disable_attempts != 0:
+        print("ERROR: a successful new Apply retained {} spent disable attempts".format(stub.dispatch._disable_attempts))
+        failed = True
+
+    base.now_utc += datetime.timedelta(minutes=5)
+    stub.dispatch.disable_dispatch()
+    if stub.dispatch._disable_attempts != 1 or not stub.dispatch.active:
+        print("ERROR: the next stop did not start with a fresh retry budget")
+        failed = True
+
     if not failed:
-        print("PASS: a discarded disable is retried, then left to the failsafe")
+        print("PASS: a discarded disable is retried, and a new Apply resets the retry budget")
     return 1 if failed else 0
 
 

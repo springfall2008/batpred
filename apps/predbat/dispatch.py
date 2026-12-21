@@ -359,6 +359,7 @@ class InverterDispatch:
             return self._not_applied("Warn: Inverter {} dispatch: apply button did not press, dispatch not applied".format(self.inv.id))
         self.active = True
         self._disabled_status = None
+        self._disable_attempts = 0
         self.log("Inverter {} dispatch: applied {}W (soc window {}-{}%) mode {}".format(self.inv.id, power_w, soc_min, soc_max, mode))
         return True
 
