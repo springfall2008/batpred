@@ -68,7 +68,8 @@
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
-#define PK_ABI_VERSION 16
+// ABI 17: PkContext gained metric_net_settlement_window and the net_seed_* fields at the end.
+#define PK_ABI_VERSION 17
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -97,7 +98,10 @@
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-#define PK_PARITY_REVISION 28
+// Parity 29: optional net settlement of import/export within wall-clock windows of
+// metric_net_settlement_window minutes (0 = off, unchanged behaviour), mirroring prediction.py. The
+// current window starts from the already-metered net_seed_* totals handed over by today_cost.
+#define PK_PARITY_REVISION 29
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -123,6 +127,15 @@ struct PkExportLimit {
 };
 
 inline bool pk_export_is_idle(int32_t mode) { return mode == PK_EXPORT_MODE_IDLE; }
+
+// Settled cost of one net settlement window - mirror of utils.py net_settlement_value
+inline double pk_net_settlement_value(double import_kwh, double import_cost, double export_kwh, double export_credit)
+{
+    if (import_kwh >= export_kwh) {
+        return import_kwh > 0 ? import_cost * ((import_kwh - export_kwh) / import_kwh) : 0.0;
+    }
+    return -export_credit * ((export_kwh - import_kwh) / export_kwh);
+}
 inline bool pk_export_is_freeze(int32_t mode) { return mode == PK_EXPORT_MODE_FREEZE; }
 
 
@@ -407,6 +420,13 @@ struct PkContext {
     int32_t iboost_on_export;
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
+    int32_t metric_net_settlement_window; // net settlement window in minutes, 0 = off
+    int32_t net_seed_window;              // window id the seed below belongs to, -1 = none
+    double net_seed_import_kwh;           // already-metered import in that window
+    double net_seed_import_cost;
+    double net_seed_export_kwh;
+    double net_seed_export_credit;
+    double net_seed_applied;              // settled value already inside cost_today_sofar
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -1098,6 +1118,23 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
     // The SoC percent of the previous step (-1 before the first), the starting point of the next lookup
     int32_t soc_percent_hint = -1;
+    // Net settlement state - prediction.py net_window block before the simulation loop
+    const int32_t net_window = c->metric_net_settlement_window;
+    int32_t net_window_id = -1;
+    double net_import_kwh = 0.0;
+    double net_import_cost = 0.0;
+    double net_export_kwh = 0.0;
+    double net_export_credit = 0.0;
+    double net_applied = 0.0;
+    if (net_window > 0 && c->net_seed_window >= 0 && c->net_seed_window == c->minutes_now / net_window) {
+        net_window_id = c->net_seed_window;
+        net_import_kwh = c->net_seed_import_kwh;
+        net_import_cost = c->net_seed_import_cost;
+        net_export_kwh = c->net_seed_export_kwh;
+        net_export_credit = c->net_seed_export_credit;
+        net_applied = c->net_seed_applied;
+    }
+
     // Simulate each forward step - prediction.py:570-1200
     for (int32_t k = 0; k < n_steps; k++) {
         const int32_t minute = k * step;
@@ -1766,6 +1803,19 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             metric_keep += (soc - best_soc_max) * std::max(export_rate, PK_KEEP_TARGET_MIN_RATE) * keep_minute_scaling * step / 60.0;
         }
 
+        // Net settlement - start a new window's totals when the wall-clock window changes (prediction.py)
+        if (net_window > 0) {
+            const int32_t window_id = minute_absolute / net_window;
+            if (window_id != net_window_id) {
+                net_window_id = window_id;
+                net_import_kwh = 0.0;
+                net_import_cost = 0.0;
+                net_export_kwh = 0.0;
+                net_export_credit = 0.0;
+                net_applied = 0.0;
+            }
+        }
+
         // Import/export accounting - prediction.py:1104-1143
         if (diff > 0) {
             // Import
@@ -1779,14 +1829,23 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
             // Premium for car charging capped at the actual grid import - prediction.py:1119-1122
             car_amount_premium = std::min(diff, car_amount_premium);
-            metric += import_rate * diff + car_rate_premium * car_amount_premium;
+            double import_cost = import_rate * diff;
             if (dispatch_risk != 0.0) {
-                // Not on the car's share: the car stops with its dispatch
+                // Not on the car's share: the car stops with its dispatch. A planning risk premium like the
+                // car premium below, so it is never netted
                 metric += dispatch_risk * (diff - car_amount_premium);
             }
             if (car_gone_kwh != 0) {
                 // The car's share of the import is paid at its own rate, not the worst-case rate
-                metric -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
+                import_cost -= std::min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh);
+            }
+            if (net_window > 0) {
+                // Grid import is settled below, the car premium is not netted
+                net_import_kwh += diff;
+                net_import_cost += import_cost;
+                metric += car_rate_premium * car_amount_premium;
+            } else {
+                metric += import_cost + car_rate_premium * car_amount_premium;
             }
         } else {
             // Export
@@ -1795,12 +1854,24 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             if (c->carbon_enable) {
                 carbon_g -= energy * c->carbon[k];
             }
-            if (!c->car_energy_reported_load) {
+            if (net_window > 0) {
+                // Only the export that reaches the meter is netted
+                const double export_valued = !c->car_energy_reported_load ? std::max(0.0, energy - car_load_energy_bypass) : energy;
+                net_export_kwh += export_valued;
+                net_export_credit += export_rate * export_valued;
+            } else if (!c->car_energy_reported_load) {
                 // Export can end up in a car outside the CT clamp, value that amount at 0 - prediction.py:1131-1135
                 metric -= export_rate * std::max(0.0, energy - car_load_energy_bypass);
             } else {
                 metric -= export_rate * energy;
             }
+        }
+
+        // Net settlement - move metric to the window's settled value so far (prediction.py)
+        if (net_window > 0) {
+            const double settled = pk_net_settlement_value(net_import_kwh, net_import_cost, net_export_kwh, net_export_credit);
+            metric += settled - net_applied;
+            net_applied = settled;
         }
 
         // Record final soc & metric - prediction.py:1145-1186
