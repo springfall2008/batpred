@@ -29,7 +29,7 @@ import time
 import threading
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.5"
+THIS_VERSION = "v10.0.6"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
