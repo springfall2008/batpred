@@ -37,17 +37,17 @@ from utils import in_car_slot, in_iboost_slot
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 # ABI 16 (main): site_import_limit follows pv_ac_limit in PkContext (#5490).
-# ABI 17: curtail_mode follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16.
-KERNEL_ABI_VERSION = 17
+# ABI 19: curtail_mode follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16 (17 and 18 are taken on other open branches).
+KERNEL_ABI_VERSION = 19
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 # Parity 26 to 28 (main): the site import limit (#5490) - a battery charge is clamped so the site's grid import stays within
 # site_import_limit, on a hybrid that clamp moves no more PV to the AC side than the inverter passes, and the limit caps the
 # charge window's charge rate instead of clamping every battery charge.
-# Parity 29: curtailment on a negative export price (#3986), merged with main's parity 28 - the export limit is 0 in a step
+# Parity 32: curtailment on a negative export price (#3986), merged with main's parity 28 (29 to 31 are taken on other open branches) - the export limit is 0 in a step
 # with a negative export price, and negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging.
-KERNEL_PARITY_REVISION = 29
+KERNEL_PARITY_REVISION = 32
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS

@@ -68,8 +68,9 @@
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16 (main): site_import_limit follows pv_ac_limit in PkContext (#5490).
-// ABI 17: curtail_mode (const.py CURTAIL_MODE_*) follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16.
-#define PK_ABI_VERSION 17
+// ABI 19: curtail_mode (const.py CURTAIL_MODE_*) follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16
+// (17 and 18 are taken on other open branches).
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -98,11 +99,12 @@
 // Parity 26 to 28 (main): the site import limit (#5490) - a battery charge is clamped so the site's grid import stays within
 // site_import_limit, on a hybrid that clamp moves no more PV to the AC side than the inverter passes, and the limit caps the
 // charge window's charge rate instead of clamping every battery charge.
-// Parity 29: curtailment on a negative export price (#3986), merged with main's parity 28 - the export limit is 0 in a step
+// Parity 32: curtailment on a negative export price (#3986), merged with main's parity 28 (29 to 31 are taken on other open
+// branches) - the export limit is 0 in a step
 // with a negative export rate, PV is off there in solar_production_off, and in curtail_excess_and_negative_buy PV is off in
 // a charge window (charging or holding) at a negative import rate. A hybrid charging with a DC charge limit above its AC one
 // keeps the PV that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends.
-#define PK_PARITY_REVISION 29
+#define PK_PARITY_REVISION 32
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
