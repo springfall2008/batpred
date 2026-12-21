@@ -447,6 +447,20 @@ Your browser remembers the interface you choose for this Predbat installation. O
 
 Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
 
+### Restart Predbat and use the Debug panel
+
+To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
+
+The **Debug** panel is always shown at the foot of the Dashboard. It has downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history, and a **Restart Predbat** button. None of these need debug mode.
+
+The `apps.yaml` **Live** and **File** buttons ask whether to download the file **Masked** (credentials redacted, the one to attach to a bug report) or **With credentials**. **Cancel** downloads nothing.
+
+The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
+
+The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
+
+The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
+
 ### Read the Dashboard Power Flow diagram
 
 The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.

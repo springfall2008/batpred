@@ -434,9 +434,12 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(selectPlanView('yesterday', plan, history, baseline), history)
   assert.equal(selectPlanView('baseline', plan, history, baseline), baseline)
 
-  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: true }, false), true)
-  assert.equal(shouldShowPlanDebug('plan', plan, true), true)
-  assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }, true), false)
+  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: true }), true)
+  assert.equal(shouldShowPlanDebug('plan', { ...plan, plan_debug: false }), false)
+  assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }), false)
+  // The developer switch no longer drives the Plan page's debug columns
+  const app = fs.readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8')
+  assert.doesNotMatch(app, /statusData\.debug_enable/)
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })

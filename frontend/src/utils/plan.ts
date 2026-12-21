@@ -11,8 +11,12 @@ export function selectPlanView(
   return view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline
 }
 
-export function shouldShowPlanDebug(view: PlanView, plan: Plan, dashboardDebugEnabled: boolean) {
-  return view === 'plan' && (dashboardDebugEnabled || plan.plan_debug === true)
+/**
+ * Debug columns follow switch.predbat_plan_debug (HTML Plan Debug), as the classic plan does,
+ * not the developer switch.predbat_debug_enable.
+ */
+export function shouldShowPlanDebug(view: PlanView, plan: Plan) {
+  return view === 'plan' && plan.plan_debug === true
 }
 
 export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'

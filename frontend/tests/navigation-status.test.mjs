@@ -25,6 +25,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   require(specifier) {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
+    if (specifier === './RestartDialog') return { default: () => null }
     if (specifier === '../utils/uiNavigation') return navigationModule.exports
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
     return require(specifier)
