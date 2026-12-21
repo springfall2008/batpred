@@ -154,7 +154,7 @@
 
 @media (width < 1080px) {
   .app-shell {
-    --page-height: calc(100dvh - var(--mobile-app-header-height));
+    --page-height: calc(100dvh - var(--mobile-app-header-height, 52px));
   }
 
   .app-content,

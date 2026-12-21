@@ -19,9 +19,13 @@ test('the page height follows each navigation layout', () => {
   const app = css('App.css')
   assert.match(app, /\.app-shell \{\n {2}\/\*[^\n]*\*\/\n {2}--page-height: 100dvh;/)
   assert.match(app, /\.app-shell\.navigation-horizontal \{\n {4}--page-height: calc\(100dvh - 56px\);/)
-  assert.match(app, /\.app-shell \{\n {4}--page-height: calc\(100dvh - var\(--mobile-app-header-height\)\);/)
+  assert.match(app, /\.app-shell \{\n {4}--page-height: calc\(100dvh - var\(--mobile-app-header-height, 52px\)\);/)
   // A page's top margin must not collapse out of the content area and lengthen short pages.
   assert.match(app, /\.app-content \{\n(?: {2}[^\n]*\n)*? {2}display: flow-root;/)
   // The mobile bar must be exactly the height pages subtract, whatever its border, padding or text size.
-  assert.match(css('components/AppNavigation.css'), /\.mobile-app-header \{[^}]*\n {4}height: var\(--mobile-app-header-height\);/)
+  const navigation = css('components/AppNavigation.css')
+  assert.match(navigation, /\.mobile-app-header \{[^}]*\n {4}height: var\(--mobile-app-header-height\);/)
+  // The bar's height is declared for both mobile breakpoints, which pages and the bar itself depend on.
+  assert.match(navigation, /:root \{\n {4}--mobile-app-header-height: 52px;/)
+  assert.match(navigation, /:root \{\n {6}--mobile-app-header-height: 44px;/)
 })
