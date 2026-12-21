@@ -42,12 +42,14 @@ jobs:
         # and fails the job when a measured module sits below the 90% floor, as the nightly job does for
         # the whole suite. The quick suite alone clears the floor since #6868 and #6870
         PREDBAT_COVERAGE: "1"
-      # In 4 worker processes, one per CPU of the runner. They run inside this job, rather than as a matrix of jobs,
-      # so pre-commit stays the required check that covers the tests, and the setup above isn't repeated per job.
-      # A failed worker prints its whole log at the end, then the command that repeats its run locally
+      # In 6 worker processes on the runner's 4 CPUs, oversubscribed on purpose: more workers than cores keeps
+      # the queue drained while the longest test runs, at some contention cost. They run inside this job, rather
+      # than as a matrix of jobs, so pre-commit stays the required check that covers the tests, and the setup
+      # above isn't repeated per job. A failed worker prints its whole log at the end, then the command that
+      # repeats its run locally
       run: |
         cd coverage
-        python3 ../apps/predbat/unit_test.py --quick --jobs 4
+        python3 ../apps/predbat/unit_test.py --quick --jobs 6
     - name: Verify checked-in x86_64 kernel binary
       run: |
         cd coverage
