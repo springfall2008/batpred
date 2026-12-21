@@ -124,6 +124,7 @@ from tests.test_plugin_pages_modern import run_plugin_pages_modern_tests
 from tests.test_replay_manual_times import run_replay_manual_times_tests
 from tests.test_plan_version_replace import run_plan_version_replace_tests
 from tests.test_plan_charge_keep import run_plan_charge_keep_tests
+from tests.test_record_length import run_record_length_tests
 from tests.test_charge_soc_step import run_charge_soc_step_tests
 from tests.test_pv_calibration import run_pv_calibration_tests
 from tests.test_pv_calibration_clipping import run_pv_calibration_clipping_tests
@@ -1245,6 +1246,7 @@ def main():
         ("replay_manual_times", run_replay_manual_times_tests, "manual_all_times is derived from the manual time lists, including in a debug replay", False),
         ("plan_version_replace", run_plan_version_replace_tests, "A plan made by another Predbat version is always replaced", False),
         ("plan_charge_keep", run_plan_charge_keep_tests, "calculate_plan works out the running charge once for optimise_charge_limit to keep", False),
+        ("record_length", run_record_length_tests, "The plan record ends just before the repeat of the cheap charge, also while a window is running", False),
         ("charge_soc_step", run_charge_soc_step_tests, "Charge optimiser SoC step grows with the battery to at most CHARGE_SOC_STEPS_MAX levels (#6454)", False),
         ("pv_calibration", run_pv_calibration_tests, "PV calibration: shrunk fit, band, evidence merge", False),
         ("pv_calibration_scan", run_pv_calibration_scan_tests, "PV calibration: history scanned into per-slot day evidence", False),
