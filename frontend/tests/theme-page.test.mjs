@@ -218,3 +218,29 @@ test('default page selector renders options and reports selection changes', () =
   select.props.onChange({ target: { value: 'dash' } })
   assert.equal(selected, 'dash')
 })
+
+test('the default page select lists its options and reports a change', () => {
+  const component = { exports: {} }
+  vm.runInNewContext(compile(source), {
+    module: component, exports: component.exports, document: { documentElement: {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+    require(specifier) {
+      if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
+      if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
+      return require(specifier)
+    }
+  })
+  let chosen
+  const draft = theme.exports.DEFAULT_THEME
+  const options = [{ value: 'last', label: 'Last opened page' }, { value: 'plan', label: 'Plan' }]
+  const tree = component.exports.default({ defaultPage: 'plan', defaultPageOptions: options, onDefaultPageChange: value => { chosen = value }, saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
+  const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+  const select = nodes(tree).find(node => node.type === 'select' && node.props.id === 'default-page')
+  assert.equal(select.props.value, 'plan')
+  assert.deepEqual(nodes(select).filter(node => node.type === 'option').map(node => [node.props.value, node.props.children]), [['last', 'Last opened page'], ['plan', 'Plan']])
+  select.props.onChange({ target: { value: 'last' } })
+  assert.equal(chosen, 'last')
+})
