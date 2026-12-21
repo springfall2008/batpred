@@ -20,6 +20,11 @@ optimise_all_windows: it has to run after every pass that can turn an export on,
 exports those passes add are never considered for deferral (#4478). The budgeted plan pass in particular
 only reaches the near-term windows, so it can only ever add exports at the front - exactly the ones this
 pass exists to push back.
+
+The file also hosts the optimise_detailed_pass tests: the per-window refinement pass runs just before
+the swaps in optimise_all_windows, and its debug narration is the only place several of its guard
+branches (the high-price charge skip, the low-price export skip, the per-band first-window line) can
+be observed from the outside.
 """
 
 from tests.test_infra import reset_rates, reset_inverter, update_rates_export, clear_manual_times
@@ -157,6 +162,7 @@ class _RecordingLimits(list):
         self.events = events
 
     def __setitem__(self, index, value):
+        """Record the write, then store the value as a plain list would"""
         self.events.append(("set", index))
         super().__setitem__(index, value)
 
@@ -278,6 +284,122 @@ def _test_full_combine(my_predbat):
     return failed
 
 
+def _test_swap_export_manual_target_is_skipped(my_predbat):
+    """A target whose start is a manual export override is pinned in place: the pass skips it outright,
+    so the export an identically shaped earlier window would otherwise take never moves. The same two
+    windows swap freely when the manual list is empty (the beneficial-swap block in the aggregator)."""
+    failed = False
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 15.0},
+        {"start": now + 30, "end": now + 60, "average": 15.0},
+    ]
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_OFF])
+    saved_manual_export_times = my_predbat.manual_export_times
+    my_predbat.manual_export_times = [now + 30]
+    try:
+        my_predbat.optimise_swap_export(0, len(export_window_best))
+    finally:
+        my_predbat.manual_export_times = saved_manual_export_times
+    if my_predbat.export_limits_best != [EXPORT_FULL, EXPORT_OFF]:
+        print("ERROR: a manual export override on the target's start should pin the plan in place, got limits {}".format(my_predbat.export_limits_best))
+        failed = True
+    return failed
+
+
+def _test_swap_export_drop_rejected_when_export_pays(my_predbat):
+    """With drop=True an export window worth more than the charge it empties is kept: the metric values
+    the battery left in the pack (compute_metric subtracts a battery-value term), so even a 15p export
+    is droppable - but an export priced far above that value is not. The drop trial writes IDLE over
+    the target, prices the plan without it, finds the metric worse and restores the target's limit.
+    Two identically shaped windows queue no swap trial (same limit and length), so the write-and-restore
+    pair is the only thing the pass does to the plan."""
+    failed = False
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 1000.0},
+        {"start": now + 30, "end": now + 60, "average": 1000.0},
+    ]
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_FULL], rate_export=1000.0)
+    events = []
+    my_predbat.export_limits_best = _RecordingLimits(my_predbat.export_limits_best, events)
+    try:
+        my_predbat.optimise_swap_export(0, len(export_window_best), drop=True)
+    finally:
+        my_predbat.export_limits_best = list(my_predbat.export_limits_best)
+    if my_predbat.export_limits_best != [EXPORT_FULL, EXPORT_FULL]:
+        print("ERROR: a drop trial that worsens the metric must restore the target's limit, got {}".format(my_predbat.export_limits_best))
+        failed = True
+    sets = [event[1] for event in events]
+    if sets != [1, 1]:
+        print("ERROR: the rejected drop trial should write the target's limit twice (drop, then restore), got writes {}".format(sets))
+        failed = True
+    return failed
+
+
+def _test_swap_export_drop_accepted_when_export_is_free(my_predbat):
+    """With drop=True and a zero export rate the export window earns nothing, so dropping it leaves the
+    metric unchanged and the drop is accepted (best_metric_drop <= selected_metric): the target's limit
+    goes IDLE for good. The partner's start is pinned so no swap trial follows the drop, and the plan
+    ends with the export dropped from the target rather than moved elsewhere."""
+    failed = False
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 0.0},
+        {"start": now + 30, "end": now + 60, "average": 0.0},
+    ]
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_FULL], rate_export=0.0)
+    my_predbat.debug_enable = True
+    log_lines = []
+    saved_log = my_predbat.log
+    my_predbat.log = log_lines.append
+    saved_manual_export_times = my_predbat.manual_export_times
+    my_predbat.manual_export_times = [now]
+    try:
+        my_predbat.optimise_swap_export(0, len(export_window_best), drop=True)
+    finally:
+        my_predbat.log = saved_log
+        my_predbat.manual_export_times = saved_manual_export_times
+    if my_predbat.export_limits_best != [EXPORT_FULL, EXPORT_OFF]:
+        print("ERROR: a drop that leaves the metric unchanged must be accepted, the target's limit should be IDLE, got {}".format(my_predbat.export_limits_best))
+        failed = True
+    joined = "\n".join(log_lines)
+    if "Drop export window 1" not in joined:
+        print("ERROR: the accepted drop should log 'Drop export window 1', logs:\n{}".format(joined))
+        failed = True
+    return failed
+
+
+def _test_swap_export_debug_narration(my_predbat):
+    """Under debug_enable the swap pass narrates itself: one 'Try target window' line per target, one
+    'Try to swap export combine' line per queued trial and one 'Swap export window' line per kept swap.
+    The narration must not change the plan it describes - the beneficial swap still happens."""
+    failed = False
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 15.0},
+        {"start": now + 30, "end": now + 60, "average": 15.0},
+    ]
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_OFF])
+    my_predbat.debug_enable = True
+    log_lines = []
+    saved_log = my_predbat.log
+    my_predbat.log = log_lines.append
+    try:
+        my_predbat.optimise_swap_export(0, len(export_window_best))
+    finally:
+        my_predbat.log = saved_log
+    joined = "\n".join(log_lines)
+    for fragment in ("Try target window 1", "Try to swap export combine", "Swap export window"):
+        if fragment not in joined:
+            print("ERROR: the debug narration is missing {!r}, logs:\n{}".format(fragment, joined))
+            failed = True
+    if not (export_mode_of(my_predbat.export_limits_best[0]) == EXPORT_MODE_IDLE and export_target_of(my_predbat.export_limits_best[1]) == 0):
+        print("ERROR: the beneficial swap should still happen under debug narration, got limits {}".format(my_predbat.export_limits_best))
+        failed = True
+    return failed
+
+
 def run_optimise_swap_export_tests(my_predbat):
     """Run the pairwise export-window swap optimisation tests and return True on failure."""
     print("**** Running Optimise swap export tests ****")
@@ -362,6 +484,22 @@ def run_optimise_swap_export_tests(my_predbat):
     failed |= _test_full_combine(my_predbat)
 
     # ---------------------------------------------------------------------------------------------
+    # Manual override pins the target: the pass never moves an export the user pinned by hand
+    # ---------------------------------------------------------------------------------------------
+    failed |= _test_swap_export_manual_target_is_skipped(my_predbat)
+
+    # ---------------------------------------------------------------------------------------------
+    # Drop trials: an export that earns its keep is restored, a free one is dropped for good
+    # ---------------------------------------------------------------------------------------------
+    failed |= _test_swap_export_drop_rejected_when_export_pays(my_predbat)
+    failed |= _test_swap_export_drop_accepted_when_export_is_free(my_predbat)
+
+    # ---------------------------------------------------------------------------------------------
+    # Debug narration: the pass narrates its targets, trials and kept swaps under debug_enable
+    # ---------------------------------------------------------------------------------------------
+    failed |= _test_swap_export_debug_narration(my_predbat)
+
+    # ---------------------------------------------------------------------------------------------
     # Ordering regression (#4478): the export swap must run after every pass that can enable an
     # export, otherwise the exports the plan pass / optimise_solar add are never
     # considered for deferral and stay pinned at the front of the plan.
@@ -396,4 +534,73 @@ def run_optimise_swap_export_tests(my_predbat):
         print("**** Optimise swap export tests FAILED ****")
     else:
         print("**** Optimise swap export tests passed ****")
+    return failed
+
+
+def _test_detailed_pass_debug_bands(my_predbat):
+    """The detailed pass narrates its own decisions under debug_enable: the high-price charge skip, the
+    low-price export skip, the per-band first-window line, the adopted limit lines and the end-of-pass
+    window summaries. The narration must not change the plan it describes: the pinned full-charge window
+    stays at 100 through every pass, and the free-charge window before the 60p export gains a limit only
+    because charging at the 30p import rate to export at 60p pays for itself."""
+    failed = False
+    now = my_predbat.minutes_now
+    # C1: free to charge (limit 0) at the 30p import rate, right before the 60p export - charging pays.
+    # C0: pinned at a full charge by a manual override, after everything else - the normal pass never
+    # trims it and no pass can lower it. E0: the 60p export the C1 charge feeds. E1: an idle window in
+    # the same band, below the export price level passed to the pass, so its skip is narrated.
+    charge_window_best = [
+        {"start": now, "end": now + 30, "average": 50.0},
+        {"start": now + 90, "end": now + 120, "average": 5.0},
+    ]
+    export_window_best = [
+        {"start": now + 30, "end": now + 60, "average": 60.0},
+        {"start": now + 120, "end": now + 150, "average": 60.0},
+    ]
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_OFF], battery_soc=0.0)
+    my_predbat.charge_window_best = charge_window_best
+    my_predbat.charge_limit_best = [0, 100]
+    my_predbat.debug_enable = True
+    saved_manual_charge_times = my_predbat.manual_charge_times
+    my_predbat.manual_charge_times = [now + 90]
+    log_lines = []
+    saved_log = my_predbat.log
+    my_predbat.log = log_lines.append
+    try:
+        metric, cost, keep, soc_min, cycle, carbon, import_kwh, battery_value = my_predbat.run_prediction_metric(
+            my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best, end_record=my_predbat.end_record
+        )
+        result = my_predbat.optimise_detailed_pass(0.0, 0.0, 0.0, 100.0, metric, cost, keep, 0.0, cycle, carbon, import_kwh, battery_value, 2, 2)
+    finally:
+        my_predbat.log = saved_log
+        my_predbat.manual_charge_times = saved_manual_charge_times
+    if not (isinstance(result, tuple) and len(result) == 8):
+        print("ERROR: the detailed pass should return its eight tracked quantities, got {}".format(result))
+        failed = True
+    joined = "\n".join(log_lines)
+    for fragment in ("Skip high window", "Skip low window", "Optimise price set", "Optimise export window", "Best charge windows", "Best export windows"):
+        if fragment not in joined:
+            print("ERROR: the detailed pass narration is missing {!r}, logs:\n{}".format(fragment, joined))
+            failed = True
+    if my_predbat.charge_limit_best[1] != 100:
+        print("ERROR: no pass may trim the pinned full-charge window, limit is {}".format(my_predbat.charge_limit_best[1]))
+        failed = True
+    return failed
+
+
+def run_optimise_detailed_pass_tests(my_predbat):
+    """Run the detailed optimisation pass tests and return True on failure."""
+    print("**** Running Optimise detailed pass tests ****")
+    reset_inverter(my_predbat)
+    failed = False
+
+    # ---------------------------------------------------------------------------------------------
+    # Debug narration: every decision the pass narrates under debug_enable, and the plan it describes
+    # ---------------------------------------------------------------------------------------------
+    failed |= _test_detailed_pass_debug_bands(my_predbat)
+
+    if failed:
+        print("**** Optimise detailed pass tests FAILED ****")
+    else:
+        print("**** Optimise detailed pass tests passed ****")
     return failed

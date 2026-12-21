@@ -320,7 +320,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -329,7 +329,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Charge limit',
@@ -366,7 +366,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15,
+        cubicInterpolationMode: 'monotone',
         stepped: key.includes('limit')
       })
     })
