@@ -90,6 +90,9 @@ from const import (
     INVERTER_TEST,
     CONFIG_ROOTS,
     CONFIG_REFRESH_PERIOD,
+    VALIDATE_CONFIG_SLOW_RETRY_MINUTES,
+    VALIDATE_CONFIG_SLOW_RETRY_COUNT,
+    VALIDATE_CONFIG_HOURLY_RETRY_MINUTES,
     INVERTER_QUICK_UPDATE_SECONDS,
     DEBUG_ENABLE_MAX_HOURS,
 )
@@ -373,6 +376,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.arg_warnings = {}
         self.validate_config_retries_remaining = 0
         self.validate_config_next_retry_time = None
+        self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
@@ -2551,6 +2555,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         sensor not populated yet) clears its own error status without needing a manual restart -
         see #4379. A clean validation cancels any retry sequence already in progress.
         """
+        self.validate_config_slow_retries_done = 0
         if errors:
             retries = int(self.get_arg("validate_config_retries", 2))
             if retries > 0:
@@ -2564,29 +2569,49 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.validate_config_retries_remaining = 0
             self.validate_config_next_retry_time = None
 
+    def validate_config_slow_retry_minutes(self):
+        """
+        Minutes until the next slow re-check once the quick retries are used up: every 15 minutes for the first hour, then hourly (#6881).
+        """
+        if self.validate_config_slow_retries_done < VALIDATE_CONFIG_SLOW_RETRY_COUNT:
+            return VALIDATE_CONFIG_SLOW_RETRY_MINUTES
+        return VALIDATE_CONFIG_HOURLY_RETRY_MINUTES
+
     def validate_config_check_retry(self):
         """
         Called every 15 seconds from update_time_loop(). Re-runs validate_config() if a retry is
         due, only while a retry sequence is armed (i.e. only following an actual validation
         failure - see #4379) - a no-op the rest of the time.
+
+        The armed sequence is validate_config_retries quick retries, validate_config_retry_minutes
+        apart. If errors remain once they are used up, it carries on at a slower pace - every 15
+        minutes for the first hour, then hourly - until validation passes, so a sensor that comes
+        back hours later still clears its own warning (#6881).
         """
-        if self.validate_config_retries_remaining <= 0:
-            return
         if self.validate_config_next_retry_time is None or self.now_utc < self.validate_config_next_retry_time:
             return
 
-        self.validate_config_retries_remaining -= 1
+        quick_retry = self.validate_config_retries_remaining > 0
+        if quick_retry:
+            self.validate_config_retries_remaining -= 1
+        else:
+            self.validate_config_slow_retries_done += 1
+
         errors = self.validate_config()
         if errors == 0:
             self.log("Info: Config validation retry succeeded, previous errors have now cleared")
             self.validate_config_retries_remaining = 0
             self.validate_config_next_retry_time = None
-        elif self.validate_config_retries_remaining <= 0:
-            self.log("Warn: Config validation still failing after all retries, giving up until the next restart or config change")
-            self.validate_config_next_retry_time = None
-        else:
+            self.validate_config_slow_retries_done = 0
+        elif self.validate_config_retries_remaining > 0:
             retry_minutes = self.get_arg("validate_config_retry_minutes", 1)
             self.validate_config_next_retry_time = self.now_utc + timedelta(minutes=retry_minutes)
+        else:
+            if quick_retry:
+                self.log(
+                    "Warn: Config validation still failing after all retries, will re-check every {} minutes for the first hour and then every {} minutes until it passes".format(VALIDATE_CONFIG_SLOW_RETRY_MINUTES, VALIDATE_CONFIG_HOURLY_RETRY_MINUTES)
+                )
+            self.validate_config_next_retry_time = self.now_utc + timedelta(minutes=self.validate_config_slow_retry_minutes())
 
     def is_running(self):
         """
