@@ -1714,10 +1714,13 @@ class Fetch:
                 self.load_forecast_only = True  # Use only ML forecast for load if enabled and we have data
 
         # Fetch extra load forecast
-        self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast, extra_forecasts=[self.fetch_heat_pump_forecast()])
+        self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
 
         # Fetch named additional load forecast deltas
         self.rebuild_additional_load_forecasts()
+
+        # The heat-pump forecast (#6157) goes on top with the named loads
+        self.house_load_additional_forecast_adjust = self.add_heat_pump_forecast(self.house_load_additional_forecast_adjust, self.fetch_heat_pump_forecast())
 
         # Load previous load data
         if self.use_ge_cloud_data():
@@ -5047,7 +5050,7 @@ class Fetch:
         The heat-pump forecast (#6157) from sensor.<prefix>_heat_pump_forecast, as minute data from midnight, or {} when it is off.
 
         The heat pump's meter is taken out of the load history while this is on, so its energy so far today is not in
-        the load; the forecast is rebased to zero at the current minute so the in-day comparison sees none of it either.
+        the load; the forecast is rebased to zero at the current minute so it holds none either.
         """
         if not self.get_arg("heat_pump_forecast_enable", False) or not self.get_arg("heat_pump_energy", None, indirect=False):
             return {}
@@ -5075,11 +5078,28 @@ class Fetch:
         self.log("Loaded the heat pump forecast; {}kWh for the rest of today".format(dp1(forecast.get(24 * 60 - PREDICT_STEP, 0))))
         return forecast
 
-    def fetch_extra_load_forecast(self, now_utc, ml_forecast=None, extra_forecasts=None):
+    def add_heat_pump_forecast(self, load_adjust, forecast):
+        """
+        Return the named-load adjustment (energy per plan interval, keyed by minute from midnight) with the heat-pump
+        forecast (cumulative minute data from midnight, zero up to now) added for the minutes from now on.
+
+        Added this way, as named loads are, the heat pump goes on top of the plan's load after load_scaling and the in-day
+        adjustment: the rest of the house running over or under does not scale it, and it does not dilute the in-day
+        comparison, which with its meter taken out of the load history covers the rest of the house only.
+        """
+        if not forecast:
+            return load_adjust
+        combined = dict(load_adjust or {})
+        end = max(forecast)
+        for minute in range(self.minutes_now, end):
+            energy = forecast.get(minute + 1, 0.0) - forecast.get(minute, 0.0)
+            if energy > 0:
+                combined[minute] = combined.get(minute, 0.0) + energy * self.plan_interval_minutes
+        return combined
+
+    def fetch_extra_load_forecast(self, now_utc, ml_forecast=None):
         """
         Fetch extra load forecast, this is future load data
-
-        extra_forecasts are further forecasts already in minute data form (the heat-pump forecast) added on top.
         """
         load_forecast_final = {}
         load_forecast_array = []
@@ -5087,9 +5107,6 @@ class Fetch:
         # Add ML forecast if available
         if ml_forecast:
             load_forecast_array.append(ml_forecast)
-        for extra in extra_forecasts or []:
-            if extra:
-                load_forecast_array.append(extra)
 
         if "load_forecast" in self.args:
             entity_ids = self.get_arg("load_forecast", indirect=False)

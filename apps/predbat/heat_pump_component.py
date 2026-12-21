@@ -133,13 +133,12 @@ def cumulative_results(steps, start_time, step_minutes=STEP_MINUTES):
 class HeatPumpForecast(ComponentBase):
     """Forecasts the heat pump's energy from the outdoor temperature and publishes it for the load forecast."""
 
-    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_rated_kwh_day=None):
+    def initialize(self, heat_pump_forecast_enable, heat_pump_energy):
         """Set up the component from apps.yaml."""
         self.enabled = bool(heat_pump_forecast_enable)
         if isinstance(heat_pump_energy, str):
             heat_pump_energy = [heat_pump_energy]
         self.energy_entities = [entity for entity in (heat_pump_energy or []) if isinstance(entity, str) and entity.startswith("sensor.")]
-        self.rated_kwh_day = float(heat_pump_rated_kwh_day) if heat_pump_rated_kwh_day else None
         self.table = {}
         self.table_loaded = False
         self.bootstrapped = False
@@ -309,7 +308,7 @@ class HeatPumpForecast(ComponentBase):
             profile = recent_profile(records, today)
             hourly_by_day = {today + timedelta(days=offset): (profile if profile is not None else np.zeros(HOURS_PER_DAY)) for offset in range(3)}
         else:
-            hourly_by_day, curve = forecast_days(records, today, targets, rated_kwh_day=self.rated_kwh_day)
+            hourly_by_day, curve = forecast_days(records, today, targets)
         steps = hourly_to_steps(hourly_by_day, today, self.minutes_now, FORECAST_HOURS * 60, STEP_MINUTES)
         return steps, curve, hourly_by_day
 
@@ -329,7 +328,9 @@ class HeatPumpForecast(ComponentBase):
             "forecast_days_kwh": {day.isoformat(): dp2(float(np.sum(hourly))) for day, hourly in sorted(hourly_by_day.items())},
         }
         if curve:
-            attributes.update({"curve_base": curve.base, "curve_a": dp2(curve.a), "curve_b": dp2(curve.b), "curve_c": round(curve.c, 4), "curve_days": curve.days, "curve_rmse": dp2(curve.rmse), "curve_temp_min": dp2(curve.temp_min)})
+            attributes.update(
+                {"curve_base": curve.base, "curve_a": dp2(curve.a), "curve_b": dp2(curve.b), "curve_c": round(curve.c, 4), "curve_days": curve.days, "curve_rmse": dp2(curve.rmse), "curve_temp_min": dp2(curve.temp_min), "curve_bias": dp2(curve.bias)}
+            )
         self.dashboard_item("sensor." + self.prefix + "_heat_pump_forecast", state=dp2(rest_of_today), attributes=attributes, app="heat_pump")
 
     async def run(self, seconds, first):

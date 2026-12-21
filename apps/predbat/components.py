@@ -899,7 +899,6 @@ COMPONENT_LIST = {
         "args": {
             "heat_pump_forecast_enable": {"required_true": True, "config": "heat_pump_forecast_enable", "default": False},
             "heat_pump_energy": {"required": False, "config": "heat_pump_energy", "default": None},
-            "heat_pump_rated_kwh_day": {"required": False, "config": "heat_pump_rated_kwh_day", "default": None},
         },
         "phase": 2,  # After the temperature component (phase 1), whose forecast and location it reads
         "can_restart": True,

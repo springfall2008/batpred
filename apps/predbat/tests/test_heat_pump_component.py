@@ -257,7 +257,7 @@ def _test_run_no_statistics(my_predbat):
 
 
 def _test_fetch_wiring(my_predbat):
-    """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now."""
+    """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
     saved_args = dict(my_predbat.args)
     saved_items = dict(my_predbat.ha_interface.dummy_items)
@@ -282,8 +282,18 @@ def _test_fetch_wiring(my_predbat):
         later = forecast.get(my_predbat.minutes_now + 60)
         failed = _check(failed, later is not None and abs(later - 1.2) < 0.05, "an hour later should hold about 1.2 kWh, got {}".format(later))
 
-        final, array = my_predbat.fetch_extra_load_forecast(my_predbat.now_utc, {0: 1.0}, extra_forecasts=[forecast, {}])
-        failed = _check(failed, len(array) == 2, "the ML and heat-pump forecasts should both be in the array, got {}".format(len(array)))
+        # It goes on top with the named loads, as energy per plan interval from now on, added to any named load already there
+        saved_interval = my_predbat.plan_interval_minutes
+        my_predbat.plan_interval_minutes = 30
+        try:
+            named = {my_predbat.minutes_now + 30: 0.5}
+            adjust = my_predbat.add_heat_pump_forecast(named, forecast)
+        finally:
+            my_predbat.plan_interval_minutes = saved_interval
+        failed = _check(failed, all(minute >= my_predbat.minutes_now for minute in adjust), "nothing should be added before now")
+        hour = sum(adjust.get(minute, 0.0) for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + 60)) / 30.0
+        failed = _check(failed, abs(hour - (1.2 + 0.5 / 30.0)) < 0.05, "an hour of the adjustment should hold 1.2 kWh plus the named load's minute, got {}".format(hour))
+        failed = _check(failed, my_predbat.add_heat_pump_forecast(named, {}) == named, "no forecast should leave the named loads alone")
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)

@@ -46,8 +46,17 @@ MIN_DAYS = 14
 MIN_TEMP_SPAN = 5.0
 MIN_HEATING_DAYS = 5  # days cooler than the top of the balance-point grid, so heating can have run
 
-# Below the coldest day seen the curve is capped, as the heat pump runs flat out near its design temperature
-COLD_CAP_MARGIN = 1.1
+# Below the coldest day seen the curve is followed this many degrees further, then held flat, so a short history cannot
+# extrapolate without limit
+COLD_EXTRAPOLATION = 5.0
+
+# The last few days' energy against the curve corrects a recent change (a new flow temperature, a setting) faster than the
+# 60-day recency weighting can; half the difference is applied, within limits
+BIAS_DAYS = 7
+BIAS_MIN_DAYS = 3
+BIAS_DAMPING = 0.5
+BIAS_MIN = 0.7
+BIAS_MAX = 1.4
 
 # Day shape from similar-temperature days
 SHAPE_DAYS = 28
@@ -91,20 +100,17 @@ class HeatingCurve:
     temp_max: float
     energy_max: float
     rmse: float
+    bias: float = 1.0
 
     def raw(self, temp):
-        """The curve's value at a daily mean temperature, without the cold cap, never below zero."""
+        """The curve's value at a daily mean temperature, without the cold limit, never below zero."""
         degree = max(0.0, self.base - temp)
         return max(0.0, self.a + self.b * degree + self.c * degree * degree)
 
-    def predict_day(self, temp, rated_kwh_day=None):
-        """Energy for a day at this mean temperature. Below the coldest day seen it is capped at the rated input if
-        given, else at the highest daily energy seen plus a margin."""
-        value = self.raw(temp)
-        if temp < self.temp_min:
-            cap = rated_kwh_day if rated_kwh_day else self.energy_max * COLD_CAP_MARGIN
-            value = min(value, cap)
-        return value
+    def predict_day(self, temp):
+        """Energy for a day at this mean temperature. The curve is followed to COLD_EXTRAPOLATION degrees below the
+        coldest day seen and held flat below that."""
+        return self.raw(max(temp, self.temp_min - COLD_EXTRAPOLATION))
 
 
 def usable_days(days, today, window_days=WINDOW_DAYS):
@@ -201,19 +207,39 @@ def recent_profile(days, today, fallback_days=FALLBACK_DAYS):
     return np.mean(profiles, axis=0)
 
 
-def forecast_days(days, today, targets, rated_kwh_day=None):
+def recent_bias(curve, days, today, bias_days=BIAS_DAYS):
+    """The factor the forecast is scaled by for the last bias_days' energy against the curve: 1.0 with too few days.
+
+    Half the ratio of actual to curve energy is applied (BIAS_DAMPING), within BIAS_MIN to BIAS_MAX.
+    """
+    if curve is None:
+        return 1.0
+    start = today - timedelta(days=bias_days)
+    recent = [d for d in days if start <= d.day < today and d.valid()]
+    if len(recent) < BIAS_MIN_DAYS:
+        return 1.0
+    predicted = sum(curve.predict_day(d.mean_temp) for d in recent)
+    if predicted < 1.0:
+        return 1.0
+    ratio = sum(d.energy for d in recent) / predicted
+    return min(BIAS_MAX, max(BIAS_MIN, 1.0 + (ratio - 1.0) * BIAS_DAMPING))
+
+
+def forecast_days(days, today, targets):
     """Hourly energy (24 values, kWh) for each (date, mean temperature) in targets.
 
-    Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy spread
-    by the similar-temperature shape; before the curve is ready each day is the recent average profile, or zero with
+    Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy, scaled
+    by the recent bias (kept on the curve as curve.bias), spread by the similar-temperature shape; before the curve is ready each day is the recent average profile, or zero with
     no hourly history at all.
     """
     curve = fit_heating_curve(days, today)
+    if curve:
+        curve.bias = recent_bias(curve, days, today)
     out = {}
     fallback = None if curve else recent_profile(days, today)
     for target_day, target_temp in targets:
         if curve:
-            out[target_day] = curve.predict_day(target_temp, rated_kwh_day) * similar_day_shape(days, today, target_temp)
+            out[target_day] = curve.predict_day(target_temp) * curve.bias * similar_day_shape(days, today, target_temp)
         elif fallback is not None:
             out[target_day] = fallback.copy()
         else:
@@ -236,7 +262,7 @@ def hourly_to_steps(hourly_by_day, first_day, start_minute, horizon_minutes, ste
     return steps
 
 
-def temperature_adjustment(curve, target_temp, source_temps, rated_kwh_day=None):
+def temperature_adjustment(curve, target_temp, source_temps):
     """Total-load mode: how much a day at target_temp differs from the days a forecast copies (source_temps), in kWh.
 
     Added to a days_previous forecast built from those days, it moves the forecast with the temperature without
@@ -244,5 +270,5 @@ def temperature_adjustment(curve, target_temp, source_temps, rated_kwh_day=None)
     """
     if curve is None or not source_temps:
         return 0.0
-    reference = float(np.mean([curve.predict_day(t, rated_kwh_day) for t in source_temps]))
-    return curve.predict_day(target_temp, rated_kwh_day) - reference
+    reference = float(np.mean([curve.predict_day(t) for t in source_temps]))
+    return curve.predict_day(target_temp) - reference

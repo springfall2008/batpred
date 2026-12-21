@@ -13,7 +13,8 @@ from datetime import date, timedelta
 import numpy as np
 
 from heat_pump_forecast import (
-    COLD_CAP_MARGIN,
+    BIAS_MAX,
+    COLD_EXTRAPOLATION,
     HOURS_PER_DAY,
     DayRecord,
     HeatingCurve,
@@ -21,6 +22,7 @@ from heat_pump_forecast import (
     fit_heating_curve,
     forecast_days,
     hourly_to_steps,
+    recent_bias,
     recent_profile,
     similar_day_shape,
     temperature_adjustment,
@@ -125,16 +127,40 @@ def _test_flat_when_no_temperature_response():
     curve = fit_heating_curve(days, TODAY)
     assert curve is not None
     assert abs(curve.predict_day(2.0) - curve.predict_day(14.0)) < 1.0
-    assert curve.predict_day(-10.0) <= curve.energy_max * COLD_CAP_MARGIN + 1e-9
+    assert curve.predict_day(-10.0) == curve.raw(curve.temp_min - COLD_EXTRAPOLATION)
 
 
-def _test_cold_cap():
-    """Below the coldest day seen the forecast is capped at the highest day plus a margin, or at a rated input."""
+def _test_cold_limit():
+    """The curve is followed to COLD_EXTRAPOLATION degrees below the coldest day seen, then held flat."""
     curve = HeatingCurve(base=12.0, a=2.0, b=3.0, c=0.5, days=100, temp_min=0.0, temp_max=16.0, energy_max=50.0, rmse=1.0)
-    assert curve.predict_day(-10.0) == 50.0 * COLD_CAP_MARGIN
-    assert curve.predict_day(-10.0, rated_kwh_day=60.0) == 60.0
-    # Inside the seen range the cap does not apply
+    # Inside the seen range, and down to the limit, the curve applies
     assert curve.predict_day(2.0) == curve.raw(2.0)
+    assert curve.predict_day(-COLD_EXTRAPOLATION) == curve.raw(-COLD_EXTRAPOLATION)
+    assert curve.predict_day(-3.0) > curve.predict_day(0.0)
+    # Below it the forecast is held flat
+    assert curve.predict_day(-20.0) == curve.raw(-COLD_EXTRAPOLATION)
+
+
+def _test_recent_bias():
+    """Days using more than the curve says scale the forecast up by half the difference, within limits; too few days, none."""
+    curve = HeatingCurve(base=12.0, a=10.0, b=0.0, c=0.0, days=100, temp_min=-5.0, temp_max=20.0, energy_max=60.0, rmse=1.0)
+    recent = [DayRecord(day=TODAY - timedelta(days=n), mean_temp=5.0, energy=12.0) for n in range(1, 8)]
+    assert abs(recent_bias(curve, recent, TODAY) - 1.1) < 1e-9, "20% over the curve should scale by 1.1"
+    much_higher = [DayRecord(day=d.day, mean_temp=5.0, energy=40.0) for d in recent]
+    assert recent_bias(curve, much_higher, TODAY) == BIAS_MAX
+    assert recent_bias(curve, recent[:2], TODAY) == 1.0, "two days are too few"
+    older = [DayRecord(day=TODAY - timedelta(days=n), mean_temp=5.0, energy=12.0) for n in range(8, 20)]
+    assert recent_bias(curve, older, TODAY) == 1.0, "only the last 7 days count"
+    assert recent_bias(None, recent, TODAY) == 1.0
+
+
+def _test_forecast_follows_recent_change():
+    """After a change that adds 30% (a higher flow temperature), the forecast moves up straight away through the bias."""
+    days = _synthetic_days(noise=0.0)
+    changed = [DayRecord(day=d.day, mean_temp=d.mean_temp, energy=d.energy * (1.3 if d.day >= TODAY - timedelta(days=7) else 1.0), hourly=d.hourly) for d in days]
+    forecast, curve = forecast_days(changed, TODAY, [(TODAY, 4.0)])
+    assert curve.bias > 1.05, "the bias should pick up the change, got {}".format(curve.bias)
+    assert abs(forecast[TODAY].sum() - curve.predict_day(4.0) * curve.bias) < 1e-6
 
 
 def _test_recent_days_weigh_more():
@@ -184,7 +210,7 @@ def _test_forecast_follows_temperature():
     assert curve is not None
     mild, cold = forecast[TODAY], forecast[TODAY + timedelta(days=1)]
     assert cold.sum() > mild.sum() + 10.0
-    assert abs(cold.sum() - curve.predict_day(0.0)) < 1e-6
+    assert abs(cold.sum() - curve.predict_day(0.0) * curve.bias) < 1e-6
     assert mild[3] < 1e-6, "no heating at 03:00 in the synthetic house"
 
 
@@ -225,7 +251,9 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_future_days_ignored,
         _test_warm_only_history_not_ready,
         _test_flat_when_no_temperature_response,
-        _test_cold_cap,
+        _test_cold_limit,
+        _test_recent_bias,
+        _test_forecast_follows_recent_change,
         _test_recent_days_weigh_more,
         _test_similar_day_shape,
         _test_shape_flat_without_hourly,
