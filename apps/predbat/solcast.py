@@ -66,8 +66,14 @@ PV_SCALE_PLAN_TIMEOUT = 5
 # the HACS "Solcast PV Forecast" integration, when fetch_pv_forecast() falls back to reading HA
 # sensors directly rather than calling any cloud API itself - see that method's final "else"
 # branch, configured_source "ha_sensors") - not entities this component publishes, unlike every
-# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities().
+# other discovery reporter's own entity specs. Used by SolarAPI._discovery_forecast_entities(), and by
+# fetch_pv_forecast() to decide whether an empty HA-sensor read is worth retrying early (#6855).
 FORECAST_ENTITY_ARGS = ("pv_forecast_today", "pv_forecast_tomorrow", "pv_forecast_d3", "pv_forecast_d4")
+
+# When a configured pv_forecast_* HA sensor returns no forecast (typically the Solcast integration has
+# not loaded yet after a restart), SolarAPI.run() retries this often instead of waiting for the next
+# plan_interval_minutes boundary, so the plan is not built on zero PV for half an hour (#6855).
+PV_FORECAST_EMPTY_RETRY_MINUTES = 5
 
 # Solcast's forecasts endpoint is always called with "hours": 168 (see download_solcast_data()) -
 # a fixed, genuinely-requested horizon, unlike forecast.solar/Open-Meteo below whose horizon is
@@ -161,6 +167,9 @@ class SolarAPI(ComponentBase):
         self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
         self.last_fetched_timestamp = None
+        # When the most recent fetch read a configured pv_forecast_* HA sensor and got no forecast back,
+        # the time of that read; None otherwise. Lets run() retry it after PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+        self.empty_ha_read_timestamp = None
         self.forecast_days = 4
         # Solcast resource ids seen across every site-fetch cycle so far, in the order first
         # encountered - append-only (see download_solcast_data()'s site loop) so build_discovery()
@@ -190,7 +199,14 @@ class SolarAPI(ComponentBase):
             fetch_age = (self.now_utc_exact - self.last_fetched_timestamp).total_seconds() / 60
             same_day = self.last_fetched_timestamp.date() == self.now_utc_exact.date()
 
+        empty_read_retry_due = False
+        if self.empty_ha_read_timestamp:
+            empty_read_age = (self.now_utc_exact - self.empty_ha_read_timestamp).total_seconds() / 60
+            empty_read_retry_due = empty_read_age >= PV_FORECAST_EMPTY_RETRY_MINUTES
+
         if seconds % (self.plan_interval_minutes * 60) == 0 or not same_day or fetch_age > 60:
+            await self.fetch_pv_forecast()
+        elif empty_read_retry_due:  # A configured HA forecast sensor returned nothing last time, try it again sooner (#6855)
             await self.fetch_pv_forecast()
 
         # Publish discovery even when this cycle uses cached data, as Ohme and Octopus do.
@@ -2169,12 +2185,20 @@ class SolarAPI(ComponentBase):
             else:
                 self.update_success_timestamp()
             self.last_fetched_timestamp = self.now_utc_exact
+            self.empty_ha_read_timestamp = None
         else:
             if using_ha_data:
                 self.log("Warn: SolarAPI: No solar forecast data was returned from HA sensors.")
             else:
                 self.log("Warn: SolarAPI: No solar data was returned.")
             self.last_fetched_timestamp = self.now_utc_exact
+            # A configured HA sensor that is not populated yet (Solcast still loading after a restart) is
+            # worth re-reading soon: it is a local read with no API quota. With no source configured at all
+            # (battery-only installs) or a cloud API that failed, keep waiting for the normal interval.
+            if using_ha_data and any(getattr(self, argname, None) for argname in FORECAST_ENTITY_ARGS):
+                self.empty_ha_read_timestamp = self.now_utc_exact
+            else:
+                self.empty_ha_read_timestamp = None
 
     async def refresh_scale_for_plan(self):
         """Publish a changed PV scale before planning, returning whether the forecast was replaced."""

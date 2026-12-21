@@ -13,6 +13,7 @@
         document.documentElement.dataset.theme = preference === 'dark' || (preference !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'
         const prefix = window.location.pathname.match(/^(.*\/)ui(?:\/|$)/)?.[1] ?? '/'
         const cached = JSON.parse(localStorage.getItem('predbat-theme-settings:' + prefix) || 'null')
+        if (localStorage.getItem('predbat-text-size') === 'large') document.documentElement.dataset.textSize = 'large'
         if (cached?.preset === 'coastal') cached.preset = 'predbat'
         const keys = ['battery-low', 'battery-medium', 'battery-high', 'charge', 'export', 'flow-solar', 'flow-grid', 'flow-home']
         const validPalette = palette => palette && typeof palette === 'object' && !Array.isArray(palette) && Object.entries(palette).every(([key, value]) => keys.includes(key) && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value))

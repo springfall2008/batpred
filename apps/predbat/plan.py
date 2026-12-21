@@ -2111,19 +2111,35 @@ class Plan:
 
     def record_length(self, charge_window, charge_limit, best_price):
         """
-        Limit the forecast length to either the total forecast duration or the start of the last window that falls outside the forecast
+        Work out how far ahead the plan is scored (end_record), in minutes from now
+
+        The record runs forecast_plan_hours from the start of the next cheap charge - a window with a limit set priced at
+        or below best_price, including one already running - and is pulled back to the start of the first window it does
+        not wholly cover. That window is the repeat of the cycle: it stays outside the record at its limit and is not
+        scored, while each window inside the record is scored together with the load it has to cover. A record shorter
+        than forecast_plan_hours from now moves on to the start of the next cheap window at or after that point. The
+        record is capped at the end of the forecast.
+
+        A running window is anchored on its start, not its end, so the record is the same while the window runs as after
+        it ends. Anchoring on the end stopped the record just after the next window, scoring that window's charge but none
+        of the load it covers, so the next window showed as a freeze until the running window ended (#6877).
         """
-        next_charge_start = self.forecast_minutes + self.minutes_now
+        forecast_end = self.forecast_minutes + self.minutes_now
+        next_charge_start = forecast_end
+
+        def is_cheap(window_n):
+            """A window the plan really charges in at the cheapest price level"""
+            return charge_limit[window_n] > 0 and charge_window[window_n]["average"] <= best_price
+
+        # Anchor on the start of the next cheap window, including one already running
         if charge_window:
             for window_n in range(len(charge_window)):
-                if charge_limit[window_n] > 0 and charge_window[window_n]["average"] <= best_price:
+                if is_cheap(window_n):
                     next_charge_start = charge_window[window_n]["start"]
-                    if next_charge_start < self.minutes_now:
-                        next_charge_start = charge_window[window_n]["end"]
                     break
 
         end_record_min = self.minutes_now + self.forecast_plan_hours * 60
-        end_record = min(self.forecast_plan_hours * 60 + next_charge_start, self.forecast_minutes + self.minutes_now)
+        end_record = min(self.forecast_plan_hours * 60 + next_charge_start, forecast_end)
 
         # Align to next window
         max_windows = self.max_charge_windows(end_record, charge_window)
@@ -2131,16 +2147,21 @@ class Plan:
             end_record = min(end_record, charge_window[max_windows]["start"])
             # If we are within this window then push to the end of it
             if end_record < self.minutes_now:
-                end_record = min(charge_window[max_windows]["end"], self.forecast_minutes + self.minutes_now)
+                end_record = min(charge_window[max_windows]["end"], forecast_end)
 
-        # avoid too short a plan, find the next charge window if its short
+        # Too short: move to the start of the next cheap window at or after the minimum
         if end_record < end_record_min:
-            # If we are within this window then push to
-            max_windows += 1
-            if len(charge_window) > max_windows:
-                end_record = min(max(end_record, charge_window[max_windows]["start"]), self.forecast_minutes + self.minutes_now)
-            # Final check to avoid too short a plan
-            end_record = max(end_record, end_record_min)
+            moved = False
+            for window_n in range(len(charge_window)):
+                if is_cheap(window_n) and charge_window[window_n]["start"] >= end_record_min:
+                    end_record = min(charge_window[window_n]["start"], forecast_end)
+                    moved = True
+                    break
+            if not moved:
+                max_windows += 1
+                if len(charge_window) > max_windows:
+                    end_record = min(max(end_record, charge_window[max_windows]["start"]), forecast_end)
+                end_record = max(end_record, end_record_min)
 
         self.log("Calculated end_record as {} based on best_price {}{}, next_charge_start {}, max_windows {}".format(self.time_abs_str(end_record), best_price, self.currency_symbols[1], self.time_abs_str(next_charge_start), max_windows))
         return end_record - self.minutes_now

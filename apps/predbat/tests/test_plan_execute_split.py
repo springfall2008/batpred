@@ -914,11 +914,18 @@ def _scenario_plan_once_rescales_pv_before_reading_inputs(my_predbat):
             my_predbat.pv_scaling = 0.0
             base.set_arg("pv_scaling", 0.0)
             mocks["execute_plan"].reset_mock()
-            stack.enter_context(patch.object(solar, "on_component_loop", side_effect=time_out))
             stack.enter_context(patch.object(my_predbat, "_post_run_bookkeeping"))
-            result = my_predbat.update_pred(scheduled=False, scheduled_bookkeeping=False)
+            with patch.object(solar, "on_component_loop", side_effect=time_out):
+                result = my_predbat.update_pred(scheduled=False, scheduled_bookkeeping=False)
             failed = _check(failed, result == {"recomputed": True, "executed": True}, "PV scaling timeout still completes the plan and execution")
             failed = _check(failed, planner_inputs[-1] == (0.02, 0.01, 0.03) and mocks["execute_plan"].call_count == 1, "PV scaling timeout uses the last available forecast")
+
+            mocks["execute_plan"].reset_mock()
+            with patch.object(solar, "publish_scaled_forecast", side_effect=RuntimeError("simulated publication failure")), patch.object(my_predbat, "log", wraps=my_predbat.log) as log:
+                result = my_predbat.update_pred(scheduled=False, scheduled_bookkeeping=False)
+            failed = _check(failed, result == {"recomputed": True, "executed": True}, "PV scaling exception still completes the plan and execution")
+            failed = _check(failed, planner_inputs[-1] == (0.02, 0.01, 0.03) and mocks["execute_plan"].call_count == 1, "PV scaling exception uses the last available forecast")
+            failed = _check(failed, any("Warn: Failed to refresh the PV scaling before planning: simulated publication failure" in str(call) for call in log.call_args_list), "PV scaling exception is logged")
     finally:
         test_api.cleanup()
     return failed
