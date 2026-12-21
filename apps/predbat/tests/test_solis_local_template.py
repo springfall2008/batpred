@@ -102,6 +102,8 @@ def _run_cycle(my_predbat, inv, charge=None, export=None):
     ha.service_store = []
     try:
         status, _ = my_predbat.execute_plan()
+        # Capture legacy RC writes as well, so the test fails if the
+        # template accidentally issues both RC and Remote Dispatch commands.
         calls = [(service, data) for service, data in ha.get_service_store() if service.startswith("solis_modbus/") or "_rc_force_" in str(data.get("entity_id"))]
         return status, calls
     finally:

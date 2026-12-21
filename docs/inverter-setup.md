@@ -972,8 +972,9 @@ if Predbat stops issuing commands.
 
 If your `apps.yaml` uses the RC Force Charge/Discharge select, replace
 the inverter definition and associated control services with those
-from the updated template, retaining your installation-specific
-battery capacity, power limits and sensor configuration.
+from the updated template. Retain your installation-specific battery
+capacity, power limits and sensor configuration, but ensure
+`battery_power` references the *net* sensor.
 
 Remove the existing `charge_rate` and `discharge_rate` entity definitions.
 Power is now passed directly to the Remote Dispatch service.
