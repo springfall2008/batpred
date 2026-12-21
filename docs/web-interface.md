@@ -79,7 +79,8 @@ The System Health row includes a **Data Age** card, showing how many days of his
 - **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
 A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
 A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
-The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured.
+The Cost and savings cards on the Modern UI Dashboard follow the same colour rules, and label the savings and actual cost as yesterday's figures.
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
