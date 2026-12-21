@@ -39,7 +39,6 @@
   text-size-adjust: 100%;
   max-height: calc(100dvh - 5rem);
   overflow: auto;
-  overscroll-behavior-y: contain;
 }
 
 .plan-table {

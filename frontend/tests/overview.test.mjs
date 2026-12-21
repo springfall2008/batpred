@@ -172,6 +172,12 @@ test('Solar & Weather card picks two-hourly slots from now and four days from to
   // Yesterday's entry, which some providers keep until midnight UTC, is skipped
   assert.deepEqual(days.map((item) => new Date(item.datetime).getDate()), [16, 17, 18, 19])
 
+  // A provider whose daily forecast starts tomorrow has no entry for today, so nothing is labelled Today
+  const fromTomorrow = getOverviewForecast({ hourly: [], daily: daily.filter((item) => new Date(item.datetime).getDate() > 16), temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40))
+  assert.equal(fromTomorrow.today, null)
+  assert.equal(new Date(fromTomorrow.days[0].datetime).getDate(), 17)
+  assert.equal(getOverviewForecast({ hourly, daily, temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40)).today, days[0])
+
   const empty = getOverviewForecast({ hourly: [], daily: [], temperature_unit: '' }, new Date(2026, 11, 16, 9, 40))
   assert.equal(empty.hours.length + empty.days.length, 0)
 })

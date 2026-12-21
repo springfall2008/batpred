@@ -202,13 +202,16 @@ export interface WeatherForecast {
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
 
-/** Pick the Solar & Weather card's slots: six two-hourly steps from the current hour, and four days from today. */
-export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date()): { hours: ForecastItem[]; days: ForecastItem[] } {
+/**
+ * Pick the Solar & Weather card's slots: six two-hourly steps from the current hour, and four days from today.
+ * today is the daily entry for today's local date, or null when the provider has none (its first day may be tomorrow).
+ */
+export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date()): { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null } {
   const hourAgo = now.getTime() - 3600000
   const hours = forecast.hourly.filter((item) => new Date(item.datetime).getTime() > hourAgo).filter((_, index) => index % 2 === 0).slice(0, 6)
   const firstToday = forecast.daily.findIndex((item) => localDateKey(new Date(item.datetime)) === localDateKey(now))
   const days = forecast.daily.slice(Math.max(firstToday, 0), Math.max(firstToday, 0) + 4)
-  return { hours, days }
+  return { hours, days, today: firstToday >= 0 ? forecast.daily[firstToday] : null }
 }
 
 /** Use the configured display name or the car's one-based position (entities count from 0, so Car 1 is car 0). */
