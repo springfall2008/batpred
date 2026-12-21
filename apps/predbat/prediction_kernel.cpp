@@ -67,7 +67,8 @@
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-#define PK_ABI_VERSION 15
+// ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
+#define PK_ABI_VERSION 16
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -93,7 +94,10 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
+// Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+// Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
+#define PK_PARITY_REVISION 28
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -347,6 +351,7 @@ struct PkContext {
     double inverter_limit;    // per-minute rate (multiplied by step in the kernel)
     double export_limit;      // per-minute rate
     double pv_ac_limit;       // per-minute rate
+    double site_import_limit; // per-minute rate, 0 = no limit (#5490)
     double battery_rate_min;
     double battery_rate_max_charge;
     double battery_rate_max_charge_dc;
@@ -601,6 +606,21 @@ inline double get_total_inverted(double battery_draw, double pv_dc, double pv_ac
         total_inverted += pv_ac / inverter_loss;
     }
     return total_inverted;
+}
+
+// Mirror of prediction.py site_import_charge_max(): the most the battery can charge this step while the site's grid
+// import stays within site_import_limit. site_load is the house and any car; neither is reduced (#5490). On a hybrid
+// whose house and car alone are over the limit, PV goes to the house only as far as the inverter can pass it
+inline double site_import_charge_max(double pv_now, double site_load, double site_import_limit, double inverter_loss, double inverter_loss_ac, bool inverter_hybrid, double inverter_limit)
+{
+    const double headroom = site_import_limit - site_load;
+    if (!inverter_hybrid) {
+        return std::max((headroom + pv_now * inverter_loss_ac) * inverter_loss, 0.0);
+    }
+    if (headroom >= 0) {
+        return pv_now + headroom * inverter_loss;
+    }
+    return std::max({pv_now + headroom / inverter_loss_ac, pv_now - inverter_limit * inverter_loss / inverter_loss_ac, 0.0});
 }
 
 // Mirror of utils.py get_charge_rate_curve_cached()/get_discharge_rate_curve_cached() (rate_curve_ceiling()).
@@ -1052,6 +1072,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const double inverter_limit = c->inverter_limit * step;
     const double export_limit = c->export_limit * step;
     const double pv_ac_limit = c->pv_ac_limit * step;
+    const double site_import_limit = c->site_import_limit * step;
     const double reserve = c->reserve;
     const double soc_max = c->soc_max;
     const int32_t reserve_percent = calc_percent_limit(reserve, soc_max);
@@ -1498,6 +1519,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             charge_rate_now = battery_rate_max_charge_combined;
             charge_rate_now_curve = rate_curve_pct(soc_percent_round1, battery_rate_max_charge_combined, battery_rate_max_charge_combined, charge_row, battery_rate_min) * battery_rate_max_scaling;
             charge_rate_now_curve_step = charge_rate_now_curve * step;
+            if (site_import_limit > 0) {
+                // Site import limit: the battery charges with whatever import is left after the house and car (#5490)
+                charge_rate_now_curve_step = std::min(charge_rate_now_curve_step, site_import_charge_max(pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_ac, inverter_hybrid, inverter_limit));
+                charge_rate_now_curve = charge_rate_now_curve_step / step;
+            }
 
             battery_draw = -std::max({std::min(charge_rate_now_curve_step, std::max(charge_limit_n - soc, pv_now)), 0.0, -battery_to_max});
             force_charging = true;
