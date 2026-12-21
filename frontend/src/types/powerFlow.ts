@@ -14,6 +14,7 @@ export type PowerFlowData = {
   pv_generating: boolean
   sun_state: string | null
   currency_symbols?: string | string[]
+  currency_code?: string | null
   pv_forecast_today: number | null
 
   totals: {
@@ -38,6 +39,7 @@ export type PowerFlowData = {
     status: string | null
     soc: number | null
     energy_today: number | null
+    cars?: { name?: string | null; status: string | null; soc: number | null; charging?: boolean | null }[]
   }
 
   ashp: {

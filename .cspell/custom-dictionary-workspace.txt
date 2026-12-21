@@ -46,6 +46,7 @@ aspectmode
 aspectratio
 astimezone
 asyncio
+atexit
 atfork
 atleast
 authoriser
@@ -117,6 +118,7 @@ CHECKCODE
 chg
 Chrg
 citem
+cloudflared
 cloudfront
 cmax
 cmin
@@ -131,6 +133,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -321,6 +324,7 @@ getaffinity
 getall
 getattr
 getframe
+getitem
 getmembers
 getpid
 getrusage
@@ -336,6 +340,7 @@ gndean
 gnueabihf
 GOELEC
 goldens
+gpgsign
 gridcharge
 gridcode
 gridcolor
@@ -389,6 +394,7 @@ idetails
 idxs
 IEND
 iess
+iface
 iflux
 IHDR
 IIBBBBB
@@ -449,6 +455,7 @@ ladybugdb
 Lanmate
 larr
 lastrowid
+lgladdy
 libbi
 libc
 libfaketime
@@ -485,6 +492,7 @@ maxrss
 maxsoc
 mbat
 mbuhansen
+mdat
 mdi
 mdlrc
 measurand
@@ -568,6 +576,7 @@ nordpool
 noreferrer
 nosc
 nosuchrun
+NOSYSTEM
 notgithub
 notsn
 nrgheat
@@ -707,6 +716,7 @@ remotecontrol
 renderable
 replayer
 repr
+representer
 resetmidnight
 resultid
 resultmid
@@ -728,6 +738,7 @@ saverestore
 savez
 scalarstring
 scalings
+sched
 searr
 securetoken
 Segoe
@@ -761,6 +772,7 @@ slugified
 slugifies
 slugify
 slugifying
+smarch
 smartflex
 snakeviz
 snprintf
@@ -890,6 +902,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted
