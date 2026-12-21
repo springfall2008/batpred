@@ -1409,7 +1409,7 @@ export default function PlanTable({
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
   const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
-  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'total'])
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'billing-diff', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
       `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
@@ -1678,7 +1678,7 @@ export default function PlanTable({
                   <th>
                     <ColumnHeading
                       label="Billed"
-                      mobileLabel={currencyMajor}
+                      mobileLabel="Billed"
                       help="What your supplier billed for this slot (hover for the rate buckets). Blank until they publish it, usually 1-2 days later."
                     />
                   </th>

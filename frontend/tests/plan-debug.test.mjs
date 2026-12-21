@@ -579,6 +579,10 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
   assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
 
+  // History with billing keeps Billed and Diff (columns 10 and 11), so the hidden columns don't move
+  const billedStyle = renderPlanTable(false, { ...plan, rows: [{ ...row, billed: 0.1, billing_diff: 0 }] }, { window, localStorage }).match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
+  assert.deepEqual([...billedStyle.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1])), [5, 6, 7])
+
   // Fit to width is the default and adds no column rules.
   assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
 })
