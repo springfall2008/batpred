@@ -128,6 +128,8 @@ The 'History' view also shows a **Debug** column with a download link on any tim
 You can easily change Predbat's planned activity for a slot by clicking on the slot time, then selecting Manual Demand, Manual Charge, Manual Export, Manual Freeze Charge or Manual Freeze Export to set the activity.
 If you have previously changed Predbat's planned activity for a slot, choose Clear to return Predbat to its planned activity.
 
+To change several slots at once in the classic interface, click a slot time and choose **Batch select**, then click each further slot you want; each selected slot is outlined, and clicking a selected slot again removes it. To select a run of slots, choose **Select period** on the first slot and then click the last one. While batching, shift-click a slot to add every slot from the last one you clicked. Choose an action from the menu of the last slot you selected to apply it to every selected slot, or **Cancel Batch** to stop. Batch selection is not yet available in the modern interface.
+
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
 
 You can also [create a Predbat Plan card](predbat-plan-card.md) to show Predbat's plan on your own custom dashboard.
