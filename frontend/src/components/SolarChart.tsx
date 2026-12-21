@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -16,7 +18,7 @@ import {
 import type { SolarChartData } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { combineSolarForecast, getSolarChartWindow, getSolarPowerWindow, peakSolarPower, solarAccuracy, sumDailyCumulative } from '../utils/solarChart'
 
 import './BatteryChart.css'
@@ -98,13 +100,9 @@ function SolarLegend({ item }: { item: SolarLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
-}
-
-function latestValueAt(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
 }
 
 function formatPower(value: number | null): string {
@@ -164,7 +162,7 @@ export default function SolarChart({ data }: SolarChartProps) {
   const [powerDays, setPowerDays] = useStoredState<number>('predbat-chart-solar-power-range', 1, [1, 3, 7])
   const [accuracyDays, setAccuracyDays] = useStoredState<number>('predbat-chart-solar-accuracy-range', 7, [1, 3, 7])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set(['raw', 'range']))
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const days = view === 'power' ? powerDays : accuracyDays
   const generatedAt = Date.parse(data.generated_at)
   const allPoints = useMemo(() => ({
@@ -221,11 +219,6 @@ export default function SolarChart({ data }: SolarChartProps) {
     }
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -444,7 +437,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             <div>
               <span className="battery-chart-summary-help" tabIndex={0}>
                 Forecast achieved in view
-                <span className="battery-chart-help-popup" role="tooltip">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</span>
+                <Popup className="battery-chart-help-popup">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</Popup>
               </span>
               <strong>{formatPercentage(accuracy.achieved)}</strong>
             </div>

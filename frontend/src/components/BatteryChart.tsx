@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -148,7 +150,7 @@ function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: b
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -244,7 +246,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-battery-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
@@ -292,11 +294,6 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     return 'No data in this range'
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -501,9 +498,9 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
             aria-label="Battery at chart end: forecast battery energy at the end of the selected chart range."
           >
             Battery at chart end
-            <span className="battery-chart-help-popup" role="tooltip">
+            <Popup className="battery-chart-help-popup">
               Forecast battery energy at the end of the selected {forecastHours}-hour range.
-            </span>
+            </Popup>
           </span>
           <strong>{formatEnergy(horizonEnd)}</strong>
         </div>

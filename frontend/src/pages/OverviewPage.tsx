@@ -19,7 +19,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
-import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
+import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
 import { SCENE_IMAGES } from '../components/houseImages'
 
@@ -481,7 +481,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
-  const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
+  const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
   const now = useCurrentTime(60_000)
   const location = powerFlow.location
@@ -583,7 +583,8 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
     observer.observe(sceneImageElement)
     stage.querySelectorAll<HTMLElement>('[data-overview-connector]').forEach((card) => observer.observe(card))
     updatePaths()
-    const cssControlTimer = window.setInterval(updatePaths, 250)
+    // Live DevTools edits of the CSS alignment controls fire no event, so poll for them in development only.
+    const cssControlTimer = import.meta.env.DEV ? window.setInterval(updatePaths, 250) : undefined
     return () => {
       observer.disconnect()
       window.clearInterval(cssControlTimer)
@@ -658,7 +659,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             <OverviewCard className="overview-card-ev" connector="car" icon={faCar} title={plan.num_cars > 1 ? 'EV Chargers (total)' : 'EV Charger'} main={formatPower(powerFlow.car.power)} mainTone={getOverviewPowerTone(powerFlow.car.power, powerFlow.car.charging ? 'is-charge' : '')}>
               {plan.num_cars > 1 && powerFlow.car.cars?.length ? (
                 <>
-                  <Detail label="Combined energy" value={formatEnergy(powerFlow.car.energy_today)} />
+                  <Detail label="Combined today" value={formatEnergy(powerFlow.car.energy_today)} />
                   {powerFlow.car.cars.map((car, index) => (
                     <div className="overview-ev-car" key={index}>
                       <strong className="overview-ev-car-title">{formatCarName(car.name, index)}</strong>
@@ -672,7 +673,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
                   {powerFlow.car.cars?.[0]?.name && <strong className="overview-ev-car-title">{powerFlow.car.cars[0].name}</strong>}
                   <Detail label="Status" value={carStatus} tone={powerFlow.car.charging ? 'is-charge' : ''} />
                   {powerFlow.car.soc !== null && <Detail label="Car SOC" value={`${powerFlow.car.soc.toFixed(0)}%`} />}
-                  <Detail label="Last session" value={formatEnergy(powerFlow.car.energy_today)} />
+                  <Detail label="Energy today" value={formatEnergy(powerFlow.car.energy_today)} />
                 </>
               )}
             </OverviewCard>

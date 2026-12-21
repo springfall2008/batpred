@@ -11,7 +11,7 @@ function OptionSwitch({ label, description, checked, disabled = false, onChange 
 }
 
 /** Overview options on the Theme & UI page: the switches are per browser, the house images (HouseEditor) are saved server-side. */
-export default function OverviewOptions() {
+export default function OverviewOptions({ hasCar, hasHeatPump }: { hasCar?: boolean; hasHeatPump?: boolean }) {
   const { weatherEffects, detailedWeather, dailyForecast } = useOverviewOptions()
   return (
     <section id="overview-options" className="theme-section overview-options">
@@ -22,7 +22,7 @@ export default function OverviewOptions() {
       <div className="theme-switch-nested">
         <OptionSwitch label="Daily forecast" description="Show the next four days under the hourly forecast." checked={dailyForecast.enabled} disabled={!detailedWeather.enabled} onChange={dailyForecast.set} />
       </div>
-      <HouseEditor />
+      <HouseEditor hasCar={hasCar} hasHeatPump={hasHeatPump} />
     </section>
   )
 }

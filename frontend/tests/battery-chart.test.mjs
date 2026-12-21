@@ -147,7 +147,8 @@ test('cumulative iBoost energy is converted to interval power', () => {
 })
 
 test('cost helpers retain today history and format minor currency units', () => {
-  const { formatMinorCurrency, getCostChartWindow, latestCostValue, plannedSaving } = loadCostChartUtilities()
+  const { formatMinorCurrency, getCostChartWindow, plannedSaving } = loadCostChartUtilities()
+  const { latestValueAt } = loadBatteryChartUtilities()
   const points = [
     { x: Date.parse('2026-09-18T00:00:00Z'), y: 0 },
     { x: Date.parse('2026-09-18T12:00:00Z'), y: 125 }
@@ -156,7 +157,10 @@ test('cost helpers retain today history and format minor currency units', () => 
 
   assert.equal(window.start, Date.parse('2026-09-18T00:00:00Z'))
   assert.equal(window.end, Date.parse('2026-09-19T12:00:00Z'))
-  assert.equal(latestCostValue(points, Date.parse('2026-09-18T11:00:00Z')), 0)
+  assert.equal(latestValueAt(points, Date.parse('2026-09-18T11:00:00Z')), 0)
+  assert.equal(latestValueAt(points, Date.parse('2026-09-17T23:59:59Z')), null)
+  assert.equal(latestValueAt(points, Date.parse('2026-09-18T12:00:00Z')), 125)
+  assert.equal(latestValueAt([], Date.now()), null)
   assert.equal(formatMinorCurrency(125, '£'), '£1.25')
   assert.equal(formatMinorCurrency(-50, '£'), '-£0.50')
   // The test machine's own locale, with the implementation's options, so this passes whatever locale it runs in

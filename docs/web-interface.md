@@ -33,6 +33,12 @@ You can optionally require a login for the pages that change settings by setting
 
 A number of different views of Predbat are available and you can change your view using the top menu bar.
 
+Some views reload themselves to stay current: Config, Discovery and Components every minute, and Plan, Charts, Apps and Compare every 5 minutes.
+They only reload while the browser tab is visible, and first check that Predbat answers.
+If it doesn't (usually because the Home Assistant session ended while the tab was in the background), the page stays as it is and shows **Predbat could not be reached** with a **Reload** button.
+Click **Reload** to reload the whole Home Assistant page, which starts a new session; the page also reloads by itself once Predbat answers again.
+The modern interface shows the same **Reload** button on its warning when it can't refresh its data. It also stops polling Predbat while its tab is hidden, and refreshes as soon as you return to it.
+
 ### Dash View
 
 The initial view is the Dash view which gives a summary of Predbat's status and mode, some easy-to-access debug options (see below), a power flow diagram showing power flowing in and out of your home, a text summary of Predbat's plan, and then all the output entities that Predbat creates.
@@ -46,12 +52,11 @@ and its power is subtracted from the House figure, which then shows the rest of 
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
 These flow paths are representative of the configured connections; individual energy sources and routes are estimates, not direct measurements.
 
-The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
+In the classic interface, the Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
-all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
-This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
+- **Create predbat_debug.yaml** - downloads `predbat_debug.yaml.txt` with your Predbat Home Assistant configuration, all input settings and all output data, including the current HTML plan and the `best_*` entities.
+  Developers can use this file to reproduce bugs and diagnose configuration issues. Predbat redacts confidential information such as Solcast and GECloud API keys.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
 - **History** - a **Download recent** link that downloads the 16 most recent automatically-captured [debug history snapshots](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
@@ -79,7 +84,8 @@ The System Health row includes a **Data Age** card, showing how many days of his
 - **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
 A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
 A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
-The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured.
+The Cost and savings cards on the Modern UI Dashboard follow the same colour rules, and label the savings and actual cost as yesterday's figures.
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -322,7 +328,13 @@ The Errors tab shows a filtered list of logfile Errors, the Info tab shows a fil
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
-The Download tab gives the ability to download the logfile.
+In the classic interface, use the Download tab to save the log file.
+
+In the modern interface, open **Log** to download files for a [bug report](customisation.md#sending-debug-information-with-a-bug-report). All three downloads work with debug mode off.
+
+- **Download log** saves `predbat.log`.
+- **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
+- **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 
@@ -391,6 +403,8 @@ The Browse view gives a simple file system browser to enable you to view any of 
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 
+Previews are limited to 1 MB. A larger file, such as a long `predbat.log` or a debug dump, or a binary file shows a notice with a download link instead.
+
 #### Internals View
 
 The Internals view gives a view of Predbat's internal operations.
@@ -435,6 +449,8 @@ Open **Theme & UI** from the modern interface's menu to change how it looks. **A
 
 ### Read the Dashboard Power Flow diagram
 
+The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
+
 **Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
 
 If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
@@ -476,10 +492,12 @@ pred_bat:
   car_charging_soc:
     - sensor.your_ev_battery_percentage
 
-  # Daily incrementing charger energy in kWh.
+  # Incrementing charger energy (session, daily or lifetime; Wh or kWh).
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+The EV card's **Energy today** is the energy charged since midnight, worked out from the `car_charging_energy` history Predbat already loads for planning, so its units and `car_charging_energy_scale` are applied and a session, daily or lifetime sensor all work. A per-session sensor that resets from below 1 kWh outside midnight is read as a small dip rather than a reset, so the start of that new session can be missed. It updates with each 5-minute fetch cycle rather than live, and while a newly added sensor has less than a day of history it shows everything recorded so far.
 
 With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
 
@@ -554,13 +572,13 @@ You can replace the house artwork on Overview from the modern interface's **Them
 
 Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
 
-The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; for any variation without a custom image, Overview continues to show the original artwork and its original line positions.
+The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. The editor lists only the four variations Overview can show for your system (day or night, with or without snow, matching whether Predbat has a car or heat pump configured), plus any variation you have already uploaded an image for. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; any variation without a custom image shows the original artwork. Until you upload an image, saved line positions also apply to the original artwork. Once you have uploaded any image, the positions are assumed to fit your images, so variations without a custom image go back to the original line positions.
 
 Images are displayed without stretching or cropping. The original artwork uses a 5:4 aspect ratio (1500 × 1200 pixels), which is recommended but not required. All custom images share one set of line positions, so keep the house, solar panels, battery, car and heat pump in the same relative positions across your variations. Different image shapes or layouts may make this harder to achieve.
 
 In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
 
-You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation. Removing images keeps the saved line positions, so if you remove every custom image, those positions apply to the original artwork again. Use **Reset positions** if they no longer line up.
 
 ### Currency
 

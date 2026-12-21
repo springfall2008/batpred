@@ -19,6 +19,8 @@ type Props = {
   reload: () => Promise<void>
   cancel: () => void
   appearance?: Appearance
+  hasCar?: boolean
+  hasHeatPump?: boolean
 }
 
 const PRESETS = [
@@ -42,7 +44,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, appearance }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, appearance, hasCar, hasHeatPump }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -127,6 +129,6 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
       </section>
     </>}
     <PlanOptions />
-    <OverviewOptions />
+    <OverviewOptions hasCar={hasCar} hasHeatPump={hasHeatPump} />
   </section>
 }

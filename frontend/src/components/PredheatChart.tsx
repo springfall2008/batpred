@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import { Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip } from 'chart.js'
 
 import { useStoredState } from '../hooks/useStoredState'
@@ -23,14 +24,9 @@ const series = [
 export default function PredheatChart({ data }: { data: PredheatChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [hours, setHours] = useStoredState<number>('predbat-chart-predheat-range', 24, [12, 24, 48])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => getChartWindow(data.generated_at, hours), [data.generated_at, hours])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return

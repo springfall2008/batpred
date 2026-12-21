@@ -24,6 +24,7 @@ coverage/apps.yaml is never touched; the cwd is restored in a finally block.
 """
 
 import asyncio
+import gzip
 import json
 import os
 import shutil
@@ -32,12 +33,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
+from aiohttp.test_utils import TestClient, TestServer
 
 from const import TIME_FORMAT
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 from utils import SECRET_MASK, is_secret_key
 import web as web_module
-from web import WebInterface, YAML, subtract_series
+from web import BROWSE_PREVIEW_MAX_BYTES, WebInterface, YAML, subtract_series
 
 
 def _bare_web():
@@ -1258,6 +1260,9 @@ def test_web_browse_download_handlers(my_predbat):
         if "Viewing: task6.yaml" not in html or "code-content yaml" not in html:
             print("  ERROR: viewing a yaml file should render it with the yaml syntax class")
             failed = True
+        if 'href="./download?path=.&amp;file=task6.yaml" class="download-button"' not in html:
+            print("  ERROR: the file viewer's Download button should link to the download route")
+            failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.py"}))))
         if "code-content python" not in html:
             print("  ERROR: viewing a python file should render it with the python syntax class")
@@ -1269,6 +1274,26 @@ def test_web_browse_download_handlers(my_predbat):
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6.log"}))))
         if "code-content log" not in html:
             print("  ERROR: viewing a log file should render it with the log syntax class")
+            failed = True
+        # A file over the preview limit is offered as a download, not rendered; binary content gets a notice
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "w") as f:
+            f.write("<x>" * (BROWSE_PREVIEW_MAX_BYTES // 3 + 1))
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_big.log"}))))
+        if "too large to preview" not in html or "download?path=.&amp;file=task6_big.log" not in html or "&lt;x&gt;" in html:
+            print("  ERROR: a file over the preview limit should offer a download instead of rendering")
+            failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6_nul.dat"), "wb") as f:
+            f.write(b"SQLite format 3\x00\x01")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6_nul.dat"}))))
+        if "Cannot display binary file" not in html or 'href="./download?path=.&amp;file=task6_nul.dat"' not in html:
+            print("  ERROR: a file containing NUL bytes should be reported as binary, with a download link")
+            failed = True
+        # The Download button URL-encodes the file name, so "&" can't split the query
+        with open(os.path.join(SCRATCH_DIR, "task6 a&b.txt"), "w") as f:
+            f.write("hello")
+        html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "task6 a&b.txt"}))))
+        if 'href="./download?path=.&amp;file=task6%20a%26b.txt" class="download-button"' not in html:
+            print("  ERROR: the Download button should URL-encode the file name")
             failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "no_such_task6_file"}))))
         if "File not found" not in html:
@@ -1334,26 +1359,43 @@ def test_web_browse_download_handlers(my_predbat):
                 print(f"  ERROR: downloading {name} should be {content_type}, got {response.status} {response.content_type}")
                 failed = True
 
-        # html_download_file PermissionError branch: script the open failure rather than making one
-        # real with chmod 0 - as root a chmod-000 file still opens, and on Windows chmod raises
-        # nothing at all (the technique test_chat_tools.py's read_source test rejected for the same reason).
-        perm_path = os.path.join(SCRATCH_DIR, "task6_perm.txt")
-        with open(perm_path, "w") as f:
-            f.write("secret\n")
-        real_open = open
-        perm_real = os.path.realpath(perm_path)
+        # html_download_file streams through a real server: the body arrives intact with the attachment
+        # header, and a file aiohttp can't open becomes a 403 rather than an error page
+        async def fetch_downloads():
+            """Serve the download route and fetch one readable file and one that can't be opened."""
+            app = aiohttp_web.Application()
+            app.router.add_get("/download", web_iface.html_download_file)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                ok = await client.get("/download", params={"path": ".", "file": "task6_big.log"})
+                ok_result = (ok.status, await ok.read(), ok.headers.get("Content-Disposition"))
+                # aiohttp would serve a .gz sibling in place of the named file to a gzip-accepting client
+                sidecar = await client.get("/download", params={"path": ".", "file": "task6.txt"}, headers={"Accept-Encoding": "gzip"})
+                ok_result += (await sidecar.read(),)
+                with patch("pathlib.Path.open", side_effect=PermissionError(13, "Permission denied")):
+                    denied = await client.get("/download", params={"path": ".", "file": "task6.txt"})
+                return ok_result, denied.status
+            finally:
+                await client.close()
 
-        def refusing_open(file, mode="r", *args, **kwargs):
-            """Refuse only the read of the permission-test file; everything else passes through."""
-            if os.path.realpath(str(file)) == perm_real:
-                raise PermissionError(13, "Permission denied")
-            return real_open(file, mode, *args, **kwargs)
-
-        with patch("builtins.open", new=refusing_open):
-            response = asyncio.run(web_iface.html_download_file(_FakeRequest(query={"path": ".", "file": "task6_perm.txt"})))
-            if response.status != 403:
-                print("  ERROR: downloading an unreadable file should be denied with 403")
-                failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6.txt"), "rb") as f:
+            txt_body = f.read()
+        with gzip.open(os.path.join(SCRATCH_DIR, "task6.txt.gz"), "wb") as f:
+            f.write(b"stale sibling")
+        (ok_status, ok_body, ok_disposition, sidecar_body), denied_status = asyncio.run(fetch_downloads())
+        os.remove(os.path.join(SCRATCH_DIR, "task6.txt.gz"))
+        if sidecar_body != txt_body:
+            print(f"  ERROR: downloading task6.txt should send that file, not its .gz sibling, got {sidecar_body!r}")
+            failed = True
+        with open(os.path.join(SCRATCH_DIR, "task6_big.log"), "rb") as f:
+            big_body = f.read()
+        if ok_status != 200 or ok_body != big_body or ok_disposition != 'attachment; filename="task6_big.log"':
+            print(f"  ERROR: downloading a large file should stream it whole as an attachment, got {ok_status} {len(ok_body)} bytes {ok_disposition}")
+            failed = True
+        if denied_status != 403:
+            print(f"  ERROR: downloading an unreadable file should be denied with 403, got {denied_status}")
+            failed = True
     finally:
         os.chdir(old_cwd)
 
@@ -1636,8 +1678,6 @@ def test_web_api_handlers(my_predbat):
             return "not-a-dict"
         if arg == "car_charging_status":
             return "charging"
-        if arg == "car_charging_energy":
-            return "not-a-number"
         return saved_web_get_arg(arg, default=default, **kwargs)
 
     saved_web_get_arg = web_iface.get_arg

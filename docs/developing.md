@@ -796,7 +796,8 @@ workers all finish at about the same time.
     ```
 
 3. Still in `unit_test.py`, register the test in the `TEST_REGISTRY` list in `main()`. Each entry is
-   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`:
+   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`.
+   Marking a test slow also takes its coverage out of the PR coverage gate, which runs `--quick` only (the nightly gate still counts it), so if it is the only cover for a module, add fast coverage for that module first or the PR gate will fail:
 
     ```python
     ("my_feature", test_my_feature, "Description of what is tested", False),
@@ -844,7 +845,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand (no switch needed) from **Log** in the modern web interface, or the dashboard **Debug** panel in the classic one. Predbat also keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash

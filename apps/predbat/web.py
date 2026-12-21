@@ -72,6 +72,7 @@ from utils import (
     dp2,
     dp4,
     format_time_ago,
+    get_now_from_cumulative,
     get_override_time_from_string,
     history_attribute,
     is_entity_id,
@@ -212,6 +213,7 @@ def make_chat_page(web_interface):
 # debug_history_count reaches 500 since #5070 and the archive is built in memory, so this is the
 # point where a single download stops being practical - not a limit on what is retained on disk.
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
+BROWSE_PREVIEW_MAX_BYTES = 1024 * 1024  # Browse page: larger files are offered as a download rather than rendered (matches the modern UI)
 
 
 # Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
@@ -236,6 +238,14 @@ class UIFileResponse(web.FileResponse):
         # aiohttp otherwise writes an empty compressed stream after the 304/HEAD headers.
         if request.method != "HEAD" and self.status != 304:
             await super()._start_compression(request)
+
+
+class BrowseFileResponse(web.FileResponse):
+    """Send exactly the requested file, never a pre-compressed sibling."""
+
+    def _get_file_path_stat_encoding(self, accept_encoding):
+        """Ignore Accept-Encoding so a download of X never serves X.gz or X.br in its place."""
+        return super()._get_file_path_stat_encoding("")
 
 
 def _optional_float(value):
@@ -3324,13 +3334,9 @@ chart.render();
             # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
             car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 
-            car_energy_values = self.get_arg("car_charging_energy", default=[])
-            if not isinstance(car_energy_values, list):
-                car_energy_values = [car_energy_values] if car_energy_values else []
-            resolved_car_energy = [_optional_float(value) for value in car_energy_values]
-            car_energy_today = sum(value for value in resolved_car_energy if value is not None) if any(value is not None for value in resolved_car_energy) else None
-            if car_energy_today is None and getattr(self.base, "car_charging_energy", None):
-                car_energy_today = sum(self.base.get_from_incrementing(self.base.car_charging_energy, minute) for minute in range(self.base.minutes_now + 1))
+            # Energy charged since midnight from the scaled kWh history, so a session, daily or lifetime sensor all read the same
+            # Real minutes since midnight, so a clock-change day reads back to the right start (GH#5760)
+            car_energy_today = get_now_from_cumulative(self.base.car_charging_energy, self.minutes_since_day_start(), backwards=True) if self.base.car_charging_energy else None
 
             ashp = None
             predheat_is_pump = bool(predheat_config) and str(predheat_config.get("mode", "pump")).lower() == "pump"
@@ -8177,10 +8183,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                     raise PermissionError("Access denied")
 
-                if os.path.isfile(file_abs_path):
+                download_url = f"./download?path={url(current_path)}&amp;file={url(view_file)}"
+                if os.path.isfile(file_abs_path) and os.path.getsize(file_abs_path) > BROWSE_PREVIEW_MAX_BYTES:
+                    # Rendering a multi-MB log into the page ties up the handler and freezes the browser
+                    size_mb = os.path.getsize(file_abs_path) / (1024 * 1024)
+                    text += f'<div class="error">{esc(view_file)} is {size_mb:.1f} MB, too large to preview. <a href="{download_url}" download>Download it</a> instead.</div>\n'
+                elif os.path.isfile(file_abs_path):
                     # Read file content
                     with open(file_abs_path, "r", encoding="utf-8", errors="replace") as f:
                         content = f.read()
+                    if "\0" in content:
+                        # errors="replace" never raises, so report binary content through the existing handler
+                        raise UnicodeDecodeError("utf-8", b"\0", 0, 1, "binary file")
 
                     # Escape HTML content
                     content = html_module.escape(content)
@@ -8192,7 +8206,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<div class="file-header">\n'
                     text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="{download_url}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
                     text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
@@ -8215,7 +8229,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}. <a href="{download_url}" download>Download it</a> instead.</div>\n'
             except Exception as e:
                 text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
@@ -8350,10 +8364,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 return web.Response(text="Access denied", status=403)
 
             if os.path.isfile(file_abs_path):
-                # Read file content
-                with open(file_abs_path, "rb") as f:
-                    content = f.read()
-
                 # Set appropriate content type based on file extension
                 file_ext = os.path.splitext(download_file)[1].lower()
                 content_type = "application/octet-stream"
@@ -8371,10 +8381,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 elif file_ext in [".md"]:
                     content_type = "text/markdown"
 
-                # Create response with download headers
-                response = web.Response(body=content, content_type=content_type)
-                response.headers["Content-Disposition"] = f'attachment; filename="{download_file}"'
-                return response
+                # Stream from disk: Browse sends files too large to preview here, so don't read them into memory
+                # (aiohttp answers 403 on a permission error and 404 if the file has gone)
+                return BrowseFileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
             else:
                 return web.Response(text="File not found", status=404)
         except PermissionError:
