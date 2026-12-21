@@ -33,21 +33,30 @@ Setup (one-time, on whichever always-on machine will run this):
 
 5. Run it. It polls every 5 minutes and keeps running until stopped
    (Ctrl-C, or run it under nohup/tmux/a LaunchAgent to survive a
-   closed terminal):
+   closed terminal). Start it through the supervisor, from the clone:
 
-       python3 tools/triage_daemon.py
+       python3 ~/predbat-triage-bot/batpred/tools/triage_supervisor.py
+
+   The supervisor passes its arguments through to this daemon, and
+   restarts it when main carries a new tools/triage_daemon.py (the daemon
+   checks at the end of each poll cycle and exits for the restart - see
+   restart_for_update()) or when it crashes. The supervisor itself is not
+   refreshed: restart it by hand when the daemon reports that main has a
+   new triage_supervisor.py. Running `python3 tools/triage_daemon.py`
+   directly still works, but then a merged daemon change needs a manual
+   restart, and the daemon prints a reminder when one is waiting.
 
    Add --ollama <model> to run every 'claude' invocation against an Ollama
    model instead of the default Claude model, e.g.:
 
-       python3 tools/triage_daemon.py --ollama glm-5.3-flash:cloud
+       python3 tools/triage_supervisor.py --ollama glm-5.3-flash:cloud
 
    Or add --ollama_review <model> to use Ollama only for the read-only/
    review-ish flows - first-pass triage, follow-up review, PR review, PR
    cleanup - while PR creation (/issue-pr, the flow that actually writes
    the fix) still runs on the default Claude model:
 
-       python3 tools/triage_daemon.py --ollama_review glm-5.3-flash:cloud
+       python3 tools/triage_supervisor.py --ollama_review glm-5.3-flash:cloud
 
    --ollama and --ollama_review are mutually exclusive - --ollama already
    covers every flow --ollama_review does, plus PR creation, so pass at
@@ -142,6 +151,7 @@ against the obvious mistakes, not a sandbox boundary.
 import argparse
 import datetime
 import functools
+import hashlib
 import json
 import os
 import re
@@ -162,6 +172,15 @@ SCRATCH_DIR = BASE_DIR / "scratch"
 LOG_DIR = BASE_DIR / "logs"
 STATE_FILE = BASE_DIR / "state.json"
 POLL_SECONDS = 300
+# Self-update, shared with tools/triage_supervisor.py (test_triage_supervisor.py checks they
+# match). The clone is reset to main before every flow, so the file on disk was always current;
+# the running interpreter was not, and every merged daemon fix waited for someone to notice and
+# restart the process by hand. 75 is the conventional Unix "temporary failure, try again" exit status.
+RESTART_EXIT_CODE = 75
+SUPERVISED_ENV = "TRIAGE_SUPERVISED"
+SUPERVISOR_BLOB_ENV = "TRIAGE_SUPERVISOR_BLOB"
+DAEMON_RELPATH = "tools/triage_daemon.py"
+SUPERVISOR_RELPATH = "tools/triage_supervisor.py"
 
 # The verdict /pr-review opens every review with (step 4a of its SKILL.md), and the label
 # the daemon tags the PR with for each. The bot-review-label workflow strips these again
@@ -958,6 +977,83 @@ def failure_cause(exc):
     if cause:
         return f"{cause} (exit status {status})"
     return f"The Claude run exited with status {status} and its log shows no recognised cause"
+
+
+def git_blob_id(data):
+    """Return the id git gives a file with these bytes, so it can be compared with a commit's tree."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# Read once at import: the code this process is running, whatever the file on disk says later.
+LOADED_DAEMON_BLOB = git_blob_id(Path(__file__).read_bytes())
+# The newest blob each "restart by hand" reminder has been printed for, so an idle daemon says
+# it once per change rather than every five minutes.
+_UPDATE_REMINDED = {}
+
+
+def blob_on_main(relpath):
+    """Return the blob id of `relpath` on origin/main in the clone, or "" when it cannot be read."""
+    result = subprocess.run(["git", "-C", str(CLONE_DIR), "rev-parse", f"origin/main:{relpath}"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def remind_once(key, blob, message):
+    """Print `message` the first time `blob` is seen for `key`, and stay quiet after that."""
+    if _UPDATE_REMINDED.get(key) != blob:
+        _UPDATE_REMINDED[key] = blob
+        print(message, flush=True)
+
+
+def runs_from_clone():
+    """True when this process was loaded from the bot's clone, the only copy sync_repo() keeps current.
+
+    A daemon started from anywhere else (a dev checkout, say) would come back on the same old
+    file after a restart, and find main still different - a restart every poll, forever.
+    """
+    try:
+        return Path(__file__).resolve() == (CLONE_DIR / DAEMON_RELPATH).resolve()
+    except OSError:
+        return False
+
+
+def restart_for_update(state):
+    """Return True when the daemon should exit so the supervisor restarts it on newer code from main.
+
+    Called at the end of a poll cycle, when no flow is running. Fetches main and compares
+    tools/triage_daemon.py there with the code this process loaded. On a difference, under
+    tools/triage_supervisor.py and from the clone, it resets the clone to main (sync_repo(), so
+    the restart loads the new file) and saves the state. Anywhere else it prints a reminder to
+    restart by hand instead, once per change. A failed fetch or sync is logged and retried next
+    cycle - a stale daemon is better than none.
+
+    Also reminds, once per change, when main has a triage_supervisor.py other than the running
+    one: the supervisor cannot refresh itself.
+    """
+    fetch = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", "main"], capture_output=True, text=True, check=False)
+    if fetch.returncode != 0:
+        print(f"[triage] update check: could not fetch main ({fetch.stderr.strip()}) - trying again next cycle", flush=True)
+        return False
+    supervised = os.environ.get(SUPERVISED_ENV) == "1"
+    supervisor_blob = os.environ.get(SUPERVISOR_BLOB_ENV, "")
+    if supervised and supervisor_blob:
+        main_supervisor = blob_on_main(SUPERVISOR_RELPATH)
+        if main_supervisor and main_supervisor != supervisor_blob:
+            remind_once("supervisor", main_supervisor, f"[triage] main has a new {SUPERVISOR_RELPATH} - restart the supervisor by hand to run it")
+    main_daemon = blob_on_main(DAEMON_RELPATH)
+    if not main_daemon or main_daemon == LOADED_DAEMON_BLOB:
+        return False
+    if not supervised or not runs_from_clone():
+        where = "" if runs_from_clone() else f" (this one runs from {Path(__file__).resolve()}, not {CLONE_DIR})"
+        remind_once("daemon", main_daemon, f"[triage] main has a new {DAEMON_RELPATH} - restart the daemon to run it, or run it from the clone under {SUPERVISOR_RELPATH} to restart automatically{where}")
+        return False
+    try:
+        sync_repo()
+    except subprocess.CalledProcessError as exc:
+        print(f"[triage] update check: could not reset the clone to main ({exc}) - trying again next cycle", flush=True)
+        return False
+    save_state(state)
+    print(f"[triage] {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {main_daemon[:8]}) - exiting for the supervisor to restart it", flush=True)
+    return True
 
 
 @functools.lru_cache(maxsize=1)
@@ -3039,6 +3135,8 @@ def main():
                 flush_journal(today, prepare_journal_branch(today))
         except subprocess.CalledProcessError as exc:
             print(f"[triage] error: {exc}", flush=True)
+        if restart_for_update(state):
+            raise SystemExit(RESTART_EXIT_CODE)
         time.sleep(POLL_SECONDS)
 
 
