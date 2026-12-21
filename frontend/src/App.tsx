@@ -12,7 +12,7 @@ import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { resolvePlanData, type PlanDataResponse } from './utils/planData'
+import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
@@ -230,7 +230,7 @@ function App() {
    * Fetch the Predbat plan.
    */
   async function fetchPlan() {
-    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data')
+    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data' + planDataQuery(planDataRef.current))
     const data = resolvePlanData(response, planDataRef.current)
 
     if (!data) {
