@@ -69,8 +69,8 @@ test('Overview page shows the age of their last successful refresh', () => {
 test('the shared refresh timestamp appears once, outside the cards', () => {
   assert.equal((source.match(/className="overview-updated"/g) ?? []).length, 1)
   const footer = source.slice(source.indexOf('<footer className="overview-footer">'), source.indexOf('</footer>'))
-  assert.ok(footer.includes('className="overview-updated"'))
-  assert.ok(footer.indexOf('className="overview-updated"') < footer.indexOf('className="overview-display-controls"'))
+  assert.ok(footer.includes('<UpdatedAge '))
+  assert.ok(footer.indexOf('<UpdatedAge ') < footer.indexOf('className="overview-display-controls"'))
 })
 
 test('Overview clock refreshes every second and clears its timers', () => {
@@ -104,6 +104,16 @@ test('Overview clock refreshes every second and clears its timers', () => {
   assert.equal(updates, 3)
   cleanup()
   assert.deepEqual(cleared, [1, 2])
+  hookModule.exports.useCurrentTime(60_000)
+  assert.ok(timeoutDelay > 0 && timeoutDelay <= 60_000)
+  startInterval()
+  assert.equal(intervalDelay, 60_000)
+})
+
+test('only the clock and refresh age tick every second', () => {
+  assert.match(source, /function OverviewClock\([^)]*\) \{\n  const now = useCurrentTime\(60_000\)/)
+  assert.match(source, /function UpdatedAge\([^)]*\) \{\n  const now = useCurrentTime\(\)/)
+  assert.match(source, /export default function OverviewPage[\s\S]*const now = useCurrentTime\(60_000\)/)
 })
 
 test('successful polling uses the backend snapshot time rather than the request time', async () => {
@@ -142,6 +152,12 @@ test('overview passes the plan time zone to both next action times', () => {
   assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
 })
 
+test('the overview polls its CSS alignment controls only in development', () => {
+  // A wall display shows this page all day; production relies on the ResizeObserver alone.
+  assert.match(source, /import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/)
+  assert.doesNotMatch(source.replace(/import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/, ''), /setInterval\(updatePaths/)
+})
+
 test('multi-car EV card renders one row per car and waits for per-car rows', () => {
   let carRows
   function findCarRows(node) {
@@ -171,13 +187,13 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   ]
   const html = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars, energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
   const text = html.replace(/<[^>]+>/g, '|')
-  assert.match(text, /Combined energy: 4\.2 kWh/)
+  assert.match(text, /Combined today: 4\.2 kWh/)
   // Labels count from Car 1; an unknown (null) charging reading is not Charging; a missing SOC has no SOC line
   assert.match(text, /Car 1\|+Status: Connected\|+Car SOC: 68%/)
   assert.match(text, /Van\|+Status: Unplugged\|+(?!Car SOC)/)
   assert.match(text, /Car 3\|+Status: Charging\|+Car SOC: 40%/)
   // Before the first fetch the API returns no rows: keep the single-car view
   const empty = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
-  assert.match(empty, /Last session: 4\.2 kWh/)
-  assert.doesNotMatch(empty, /Combined energy/)
+  assert.match(empty, /Energy today: 4\.2 kWh/)
+  assert.doesNotMatch(empty, /Combined today/)
 })

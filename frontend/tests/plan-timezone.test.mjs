@@ -59,5 +59,8 @@ test('chart times use the plan zone, and every chart and the Overview clock are 
     assert.equal(component.match(/formatChartTimestamp\([^\n]*'UTC'\)/g)?.length, 2)
   }
   const overview = readFileSync(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
-  assert.equal(overview.match(/timeZone: resolvePlanTimeZone\(plan\.timezone\)/g)?.length, 2)
+  // The clock lives in OverviewClock, which is given the plan zone and uses it for both the time and the date
+  assert.match(overview, /<OverviewClock timezone=\{plan\.timezone\} \/>/)
+  assert.match(overview, /const timeZone = resolvePlanTimeZone\(timezone\)/)
+  assert.equal(overview.match(/new Intl\.DateTimeFormat\(undefined, \{ timeZone, /g)?.length, 2)
 })

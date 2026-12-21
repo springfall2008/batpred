@@ -1,25 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
-
-import {
-  faArrowTrendUp,
-  faArrowRight,
-  faBan,
-  faBolt,
-  faCar,
-  faHouse,
-  faPause,
-  faSnowflake,
-  faWater
-} from '@fortawesome/free-solid-svg-icons'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+import { faBolt } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
-import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
+import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
+import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getEffectivePlanState, getSocColour, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanVisual.css'
 import { formatPlanTime, planDateKey, planHour } from '../utils/planTime'
@@ -31,19 +18,9 @@ type PlanVisualProps = {
 
 type PlanRow = Plan['rows'][number]
 
-type TimelineAction =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-car-export'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
+
+// Actions whose popup shows the export summary
+const EXPORT_ACTIONS: TimelineAction[] = ['export', 'freeze-export', 'hold-export', 'hold-car-export']
 
 type TimelineEvent = {
   id: string
@@ -62,6 +39,11 @@ type TimelineEvent = {
   carCharging: number
 
   solarGeneration: number
+
+  // Grid export over the event and what it earns, in the major currency unit; null when the plan has no export_kwh
+  exportedKwh: number | null
+  exportIncome: number
+  batteryCycleCost: number
 
   target: number | null
   targetSocStart: number | null
@@ -182,51 +164,6 @@ function getTimelineBlockLabel(action: TimelineAction, width: number): string | 
   }
 }
 
-/*
- * Predbat's detailed states are converted into the
- * user-facing action windows we want on the timeline.
- *
- * Hold states stay distinct from active charging/exporting. Event grouping
- * combines consecutive rows only while this action remains unchanged.
- */
-function getTimelineAction(state: string): TimelineAction {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 function getTimelineActionForRow(row: PlanRow): TimelineAction {
   return hasCarHoldBeforeExport(row)
@@ -235,101 +172,9 @@ function getTimelineActionForRow(row: PlanRow): TimelineAction {
 }
 
 function getActionLabel(action: TimelineAction) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
-
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-car-export':
-      return 'Hold for Car → Export'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Other'
-  }
+  return getPlanActionLabel(action, 'Other')
 }
 
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: TimelineAction) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-    case 'hold-car-export':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 /*
  * Parse state_target safely.
@@ -497,6 +342,22 @@ function buildTimelineEvents(
     // the selected action window.
     const solarGeneration = eventRows.reduce((total, row) => total + (row.pv_forecast ?? 0), 0)
 
+    // Each slot's export is paid at that slot's rate; rates are in the minor unit
+    const exportedKwh = eventRows.some((row) => row.export_kwh !== undefined)
+      ? eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+      : null
+
+    const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
+
+    // Wear only on battery energy that reached the grid, slot by slot: not discharge that fed the house, nor solar
+    // exported directly. A freeze or held export never sends the battery to the grid, so its drop all went to the house
+    const batteryExported = currentAction === 'freeze-export' || currentAction === 'hold-export'
+      ? 0
+      : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
+
+    // Predbat charges the cycle cost on both legs, so exported battery energy paid it once going in and once coming out
+    const batteryCycleCost = (2 * batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
+
     /*
      * Use the first reason as the event explanation.
      *
@@ -572,6 +433,12 @@ function buildTimelineEvents(
       carCharging,
 
       solarGeneration,
+
+      exportedKwh,
+
+      exportIncome,
+
+      batteryCycleCost,
 
       explanation,
 
@@ -730,6 +597,12 @@ function formatEventRange(start: Date, end: Date, timezone?: string) {
   return `${startText} → ${endText}`
 }
 
+/** The timeline's width: its natural width for the plan's duration, widened to fill the card when that is wider. */
+function timelineWidthFor(durationMs: number, availableWidth: number) {
+  const naturalTimelineWidth = Math.min(2800, Math.max(960, (durationMs / (60 * 60 * 1000)) * 26))
+  return Math.max(naturalTimelineWidth, availableWidth)
+}
+
 /*
  * Build an uncomplicated three-hour time scale.
  *
@@ -737,7 +610,7 @@ function formatEventRange(start: Date, end: Date, timezone?: string) {
  * landmarks in between.
  */
 // oxlint-disable-next-line react/only-export-components -- exported for the timeline spacing test
-export function buildTimeTicks(startMs: number, endMs: number, timezone?: string): TimelineTick[] {
+export function buildTimeTicks(startMs: number, endMs: number, timezone?: string, minimumLabelGap = 0): TimelineTick[] {
   const ticks: TimelineTick[] = []
   const minimumDateLabelGap = 6 * 60 * 60 * 1000
 
@@ -788,6 +661,11 @@ export function buildTimeTicks(startMs: number, endMs: number, timezone?: string
       cursorMs += 60 * 60 * 1000
       continue
     }
+    // The start label sits to the right of its tick, so a landmark too close to it would overlap it
+    if (cursorMs - startMs < minimumLabelGap) {
+      cursorMs += 60 * 60 * 1000
+      continue
+    }
     const midnight = hour === 0
     const dateLabel = midnight
       ? formatPlanTime(cursor, timezone, {
@@ -827,7 +705,7 @@ export function buildTimeTicks(startMs: number, endMs: number, timezone?: string
    */
   const lastTick = ticks[ticks.length - 1]
 
-  if (!lastTick || endMs - lastTick.time > 60 * 60 * 1000) {
+  if (!lastTick || endMs - lastTick.time > Math.max(60 * 60 * 1000, minimumLabelGap)) {
     const dateLabel = planHour(end, timezone) === 0
       ? formatPlanTime(end, timezone, {
         weekday: 'short',
@@ -864,7 +742,8 @@ export function buildTimeTicks(startMs: number, endMs: number, timezone?: string
 
 export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+  const currencySymbols = resolveCurrencySymbols(plan.currency_symbols)
+  const currencyMinor = currencySymbols.minor
 
   const [availableWidth, setAvailableWidth] = useState(0)
 
@@ -908,10 +787,13 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const slotDuration = inferSlotDuration(rows)
   const timelineStart = rows.length ? new Date(rows[0].time).getTime() : 0
   const timelineEnd = rows.length ? new Date(rows[rows.length - 1].time).getTime() + slotDuration : 0
-  const ticks = useMemo(
-    () => timelineEnd > timelineStart ? buildTimeTicks(timelineStart, timelineEnd, plan.timezone) : [],
-    [timelineStart, timelineEnd, plan.timezone]
-  )
+  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
+  const ticks = useMemo(() => {
+    if (timelineEnd <= timelineStart) return []
+    const duration = timelineEnd - timelineStart
+    const plotWidth = timelineWidthFor(duration, availableWidth) - PLOT_LEFT - PLOT_RIGHT
+    return buildTimeTicks(timelineStart, timelineEnd, plan.timezone, (64 / plotWidth) * duration)
+  }, [timelineStart, timelineEnd, plan.timezone, availableWidth])
 
   if (rows.length === 0) {
     return null
@@ -921,17 +803,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const events = buildTimelineEvents(plan, slotDuration)
 
-  const durationHours = timelineDuration / (60 * 60 * 1000)
-
-  /*
-   * Natural width is based on the duration of the plan.
-   *
-   * If the card is wider than that, expand the timeline to
-   * fill the card instead of leaving unused space.
-   */
-  const naturalTimelineWidth = Math.min(2800, Math.max(960, durationHours * 26))
-
-  const timelineWidth = Math.max(naturalTimelineWidth, availableWidth)
+  const timelineWidth = timelineWidthFor(timelineDuration, availableWidth)
 
   const plotWidth = timelineWidth - PLOT_LEFT - PLOT_RIGHT
 
@@ -1104,14 +976,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
               </div>
             )}
 
-            {activeEvent.target !== null && (
-              <div>
-                <span>Target</span>
-
-                <strong>{activeEvent.target}%</strong>
-              </div>
-            )}
-
             <div>
               <span>Import</span>
 
@@ -1140,6 +1004,36 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
                 <strong>{activeEvent.solarGeneration.toFixed(2)} kWh</strong>
               </div>
+            )}
+
+            {EXPORT_ACTIONS.includes(activeEvent.action) && activeEvent.exportedKwh !== null && (
+              <>
+                <div>
+                  <span>Exported</span>
+
+                  <strong>{activeEvent.exportedKwh.toFixed(2)} kWh</strong>
+                </div>
+
+                <div>
+                  <span>Income</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols, plan.currency_code)}</strong>
+                </div>
+
+                {activeEvent.batteryCycleCost > 0 && (
+                  <div>
+                    <span>Battery cycle cost</span>
+
+                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                  </div>
+                )}
+
+                <div>
+                  <span>Net of battery wear</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                </div>
+              </>
             )}
 
             {plan.carbon_enable && activeEvent.carbonIntensityMin !== null && (
@@ -1517,7 +1411,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
+        <span className="plan-timeline-hint-hover">Hover or focus an action for details. </span>
+        <span className="plan-timeline-hint-touch">Tap an action to keep it selected, or tap the SOC chart to read its value.</span>
       </p>
     </section>
   )
