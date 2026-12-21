@@ -16,6 +16,7 @@ import {
 import type { PlanData } from '../types/plan'
 import type { PredbatStatus } from '../types/status'
 import type { PowerFlowData } from '../types/powerFlow'
+import Modal from './Modal'
 import RestartDialog from './RestartDialog'
 
 import './DebugPanel.css'
@@ -42,6 +43,9 @@ function DebugJson({ title, data }: { title: string; data: unknown }) {
 export default function DebugPanel({ planData, statusData, powerFlowData }: DebugPanelProps) {
   const [restartOpen, setRestartOpen] = useState(false)
 
+  // Asked in a Modal, like Restart: some WebViews suppress the browser's confirm(), which then always returns false
+  const [appsSource, setAppsSource] = useState<'live' | 'file' | null>(null)
+
   // Mount the raw API sections only while this outer section is open: collapsing it then unmounts them, so a
   // sub-section left expanded inside is not turned into JSON again on every dashboard refresh while hidden.
   const [apiDataOpen, setApiDataOpen] = useState(false)
@@ -52,19 +56,12 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
    *
    * Predbat supports masked and unmasked versions of both.
    */
-  function downloadApps(source: 'live' | 'file') {
-    const includeCredentials = window.confirm(
-      'Download apps.yaml with real credentials?\n\n' +
-        'OK = full unmasked file\n' +
-        'Cancel = masked file (credentials redacted)'
-    )
-
-    // Cancelling still downloads a file, but keeps credentials redacted.
-    const masked = includeCredentials ? '0' : '1'
+  function downloadApps(source: 'live' | 'file', masked: boolean) {
+    setAppsSource(null)
 
     const endpoint = source === 'live' ? '../debug_apps_live' : '../debug_apps'
 
-    window.location.href = `${endpoint}?masked=${masked}`
+    window.location.href = `${endpoint}?masked=${masked ? '1' : '0'}`
   }
 
   return (
@@ -95,12 +92,12 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
           </div>
 
           <div className="debug-action-buttons">
-            <button type="button" onClick={() => downloadApps('live')}>
+            <button type="button" onClick={() => setAppsSource('live')}>
               <FontAwesomeIcon icon={faDownload} />
               Live
             </button>
 
-            <button type="button" onClick={() => downloadApps('file')}>
+            <button type="button" onClick={() => setAppsSource('file')}>
               <FontAwesomeIcon icon={faDownload} />
               File
             </button>
@@ -254,6 +251,23 @@ export default function DebugPanel({ planData, statusData, powerFlowData }: Debu
       </div>
 
       {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}
+
+      {appsSource && (
+        <Modal
+          title="Download apps.yaml"
+          onClose={() => setAppsSource(null)}
+          footer={
+            <>
+              <button type="button" onClick={() => setAppsSource(null)}>Cancel</button>
+              <button type="button" onClick={() => downloadApps(appsSource, false)}>With credentials</button>
+              <button type="button" className="is-primary" onClick={() => downloadApps(appsSource, true)}>Masked</button>
+            </>
+          }
+        >
+          <p>Download the {appsSource === 'live' ? 'live' : 'saved'} apps.yaml with credentials masked, or with your real credentials?</p>
+          <p>Use the masked file if you are attaching it to a bug report.</p>
+        </Modal>
+      )}
     </section>
   )
 }

@@ -451,6 +451,8 @@ To restart Predbat, open the **System** menu and select **Restart Predbat**. Pre
 
 The **Debug** panel is always shown at the foot of the Dashboard. It has downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history, and a **Restart Predbat** button. None of these need debug mode.
 
+The `apps.yaml` **Live** and **File** buttons ask whether to download the file **Masked** (credentials redacted, the one to attach to a bug report) or **With credentials**. **Cancel** downloads nothing.
+
 The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
 
 The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
