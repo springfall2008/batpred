@@ -3528,6 +3528,30 @@ class PendingReviewTests(DaemonPathsTestCase):
         self.assertEqual(cmd[cmd.index("--add-label") + 1], "BOT_REVIEW_PENDING")
 
     @patch("builtins.print")
+    def test_a_failed_list_skips_promotion_without_raising(self, mock_print):
+        """main() runs this before the review and cleanup polls; a gh or JSON failure must not cost them their cycle."""
+        for error in (subprocess.CalledProcessError(1, ["gh"]), json.JSONDecodeError("bad", "", 0)):
+            with self.subTest(error=type(error).__name__):
+                self.fetch.side_effect = error
+                triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+                self.assertEqual(self.promoted(), [])
+
+    @patch("builtins.print")
+    def test_a_failed_swap_is_retried_next_poll_and_other_prs_still_promote(self, mock_print):
+        """One PR's gh failure neither raises nor stops the others; its clock keeps running."""
+        self.fetch.return_value = [self.pr(1), self.pr(2)]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        self.run.side_effect = [subprocess.CalledProcessError(1, ["gh"]), MagicMock()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), ["1", "2"])
+        self.assertEqual(list(self.state["review_pending"]), ["1"])
+        self.run.side_effect = None
+        self.fetch.return_value = [self.pr(1)]  # PR 2 lost the label when it was queued
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=triage_daemon.REVIEW_QUIET_SECONDS + 300)
+        self.assertEqual(self.promoted(), ["1", "2", "1"])
+        self.assertEqual(self.state["review_pending"], {})
+
+    @patch("builtins.print")
     def test_the_label_helpers_never_raise(self, mock_print):
         """The review has landed by the time either runs, so a gh failure is logged, not raised."""
         self.run.side_effect = subprocess.CalledProcessError(1, ["gh"])
@@ -3557,19 +3581,48 @@ class BotReviewLabelWorkflowTests(DaemonPathsTestCase):
             body.append(line[indent:] if line.strip() else "")
         return "\n".join(body) + "\n"
 
-    def run_step(self, action, draft, labels):
-        """Run the step with a fake gh that reports `labels` and logs every call; return the logged edits."""
+    def run_step(self, action, draft, labels, pending_label_missing=False, all_calls=False):
+        """Run the step with a fake gh that reports `labels` and logs every call; return the logged
+        edits, or every call with all_calls. pending_label_missing makes the first add of
+        BOT_REVIEW_PENDING fail, as gh does when the repository has no such label yet."""
         bin_dir = Path(self.tmp_dir.name) / "bin"
         bin_dir.mkdir(exist_ok=True)
         log = Path(self.tmp_dir.name) / "gh.log"
         log.write_text("")
         fake_gh = bin_dir / "gh"
-        fake_gh.write_text('#!/bin/bash\necho "$*" >> "$GH_LOG"\nif [ "$1 $2" = "pr view" ]; then printf "%s" "$FAKE_LABELS"; fi\n')
+        fake_gh.write_text(
+            "#!/bin/bash\n"
+            'echo "$*" >> "$GH_LOG"\n'
+            'if [ "$1 $2" = "pr view" ]; then printf "%s" "$FAKE_LABELS"; fi\n'
+            'if [ -n "$MISSING_MARKER" ] && [ "$*" = "pr edit 4742 --add-label BOT_REVIEW_PENDING" ] && [ ! -e "$MISSING_MARKER" ]; then\n'
+            '  touch "$MISSING_MARKER"; echo "could not add label: BOT_REVIEW_PENDING not found" >&2; exit 1\n'
+            "fi\n"
+        )
         fake_gh.chmod(0o755)
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GH_LOG": str(log), "FAKE_LABELS": "".join(f"{label}\n" for label in labels), "PR_NUMBER": "4742", "ACTION": action, "DRAFT": draft}
+        marker = Path(self.tmp_dir.name) / "pending-label-created"
+        if marker.exists():
+            marker.unlink()
+        if pending_label_missing:
+            env["MISSING_MARKER"] = str(marker)
         result = subprocess.run(["bash", "-c", self.step_script()], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return [line for line in log.read_text().splitlines() if line.startswith("pr edit")]
+        calls = log.read_text().splitlines()
+        return calls if all_calls else [line for line in calls if line.startswith("pr edit")]
+
+    def test_a_missing_pending_label_is_created_then_added(self):
+        """Until the daemon restarts on this version nothing else creates BOT_REVIEW_PENDING, so
+        the fallback must create it with valid flags and retry the add."""
+        calls = self.run_step("synchronize", "false", [], pending_label_missing=True, all_calls=True)
+        add = "pr edit 4742 --add-label BOT_REVIEW_PENDING"
+        self.assertEqual([call for call in calls if call.startswith(("pr edit", "label"))][0], add)
+        create = [call for call in calls if call.startswith("label create")]
+        self.assertEqual(len(create), 1)
+        self.assertTrue(create[0].startswith("label create BOT_REVIEW_PENDING --color c5def5 --force --description "), create[0])
+        color, description = triage_daemon.PENDING_REVIEW_LABEL_STYLE
+        self.assertIn(f"--color {color} ", create[0])
+        self.assertTrue(create[0].endswith(f"--description {description}"), create[0])
+        self.assertEqual(calls[-1], add)
 
     def test_triggers_on_open_ready_and_push(self):
         """synchronize is the new-commits event; without it a push never re-queues a review."""

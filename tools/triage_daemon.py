@@ -2348,12 +2348,21 @@ def promote_quiet_pending_reviews(state, now=None):
     record survives restarts; a PR that has lost the label is forgotten. Drafts and PRs
     already queued with BOT_REVIEW or parked with BOT_FAILED are left as they are: the
     review that BOT_REVIEW runs clears BOT_REVIEW_PENDING itself.
+
+    Never raises: main() runs this ahead of the review and cleanup polls, so a gh failure here
+    must not cost them their cycle. A failed list skips promotion until the next poll; a failed
+    swap leaves that PR's clock running, so it is retried next poll.
     """
     now = time.time() if now is None else now
     tracked = state.setdefault("review_pending", {})
+    try:
+        prs = fetch_pending_review_prs()
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        print(f"[review-pr] could not list {PENDING_REVIEW_LABEL} PRs, skipping promotion this cycle: {exc}", flush=True)
+        return
     seen = set()
     changed = False
-    for pr in fetch_pending_review_prs():
+    for pr in prs:
         key = str(pr["number"])
         seen.add(key)
         head = pr["headRefOid"]
@@ -2368,7 +2377,11 @@ def promote_quiet_pending_reviews(state, now=None):
         quiet_for = now - entry["since"]
         if quiet_for < REVIEW_QUIET_SECONDS:
             continue
-        subprocess.run(["gh", "pr", "edit", key, "--repo", REPO, "--remove-label", PENDING_REVIEW_LABEL, "--add-label", "BOT_REVIEW"], check=True)
+        try:
+            subprocess.run(["gh", "pr", "edit", key, "--repo", REPO, "--remove-label", PENDING_REVIEW_LABEL, "--add-label", "BOT_REVIEW"], check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"[review-pr] PR #{key}: could not queue the review, retrying next poll: {exc}", flush=True)
+            continue
         print(f"[review-pr] PR #{key}: no push for {int(quiet_for // 60)} minutes, queued for review - {pr_url(pr['number'])}", flush=True)
         del tracked[key]
         changed = True
