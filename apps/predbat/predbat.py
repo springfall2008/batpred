@@ -845,6 +845,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.pv_forecast_minute90_signatures = None
         self.load_scaling_dynamic = {}
         self.carbon_intensity = {}
+        self.carbon_forecast_ready = False
         self.carbon_history = {}
         self.carbon_enable = False
         self.iboost_enable = False

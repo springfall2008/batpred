@@ -488,22 +488,23 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("location") != {"latitude": 51.5, "longitude": -0.0}:
             print(f"  ERROR: home location should be rounded to one decimal place: {data.get('location')!r}")
             failed += 1
-        original_carbon = (my_predbat.carbon_enable, my_predbat.carbon_intensity)
+        original_carbon = (my_predbat.carbon_enable, my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready)
         try:
-            my_predbat.carbon_enable, my_predbat.carbon_intensity = True, {}
+            my_predbat.carbon_enable, my_predbat.carbon_forecast_ready = True, False
             if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not False:
                 print("  ERROR: carbon enabled with no forecast should report carbon_available false")
                 failed += 1
-            my_predbat.carbon_intensity = {0: 120}
+            # Mid-fetch the forecast dict is emptied, but the last completed fetch had one
+            my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready = {}, True
             if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not True:
-                print("  ERROR: carbon enabled with a forecast should report carbon_available true")
+                print("  ERROR: carbon enabled with a forecast should report carbon_available true, even while a fetch has emptied carbon_intensity")
                 failed += 1
             my_predbat.carbon_enable = False
             if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not None:
                 print("  ERROR: carbon disabled should report carbon_available null")
                 failed += 1
         finally:
-            my_predbat.carbon_enable, my_predbat.carbon_intensity = original_carbon
+            my_predbat.carbon_enable, my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready = original_carbon
         if data.get("pv_forecast_today") != 12.12:
             print("  ERROR: today's published PV forecast did not take precedence")
             failed += 1

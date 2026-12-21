@@ -3370,7 +3370,7 @@ chart.render();
                     "sun_state": sun_state,
                     "location": location,
                     # False when carbon is enabled but no forecast arrived (e.g. the Carbon Intensity API is down), so the plan's zeros aren't real
-                    "carbon_available": bool(self.base.carbon_intensity) if self.base.carbon_enable else None,
+                    "carbon_available": self.carbon_forecast_available(),
                     "currency_symbols": self.currency_symbols,
                     "currency_code": self.currency_code,
                     "pv_forecast_today": pv_forecast_today,
@@ -3444,7 +3444,7 @@ chart.render();
         """
         forecast = {}
         for kind, limit in (("hourly", 24), ("daily", 7)):
-            result = self.base.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
+            result = self.call_service_wrapper("weather/get_forecasts", type=kind, entity_id=entity_id, return_response=True)
             items = result.get(entity_id, {}).get("forecast", []) if isinstance(result, dict) else []
             forecast[kind] = [{field: item.get(field) for field in WEATHER_FORECAST_FIELDS} for item in items[:limit] if isinstance(item, dict)]
         return forecast

@@ -516,3 +516,24 @@ test('the Compact phone layout hides every column but Time, Action, Import, Expo
   // Fit to width is the default and adds no column rules.
   assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
 })
+
+test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
+  const { fitTableToWidth } = loadTypeScriptModule(planUtilityPath)
+  // A fake table 500px wide whose text, like Safari's, shrinks 3px less than the zoom asks for
+  const fake = (naturalWidth, clientWidth, slack) => {
+    const props = {}
+    const table = { style: { zoom: '', setProperty: (name, value) => { props[name] = value } }, get offsetWidth() { return naturalWidth * Number(this.style.zoom || 1) } }
+    const scroll = { clientWidth, get scrollWidth() { const zoom = Number(table.style.zoom || 1); return Math.max(clientWidth, Math.ceil(naturalWidth * zoom + (zoom < 1 ? slack : 0))) } }
+    return { table, scroll, props }
+  }
+
+  const wide = fake(500, 364, 3)
+  const zoom = fitTableToWidth(wide.scroll, wide.table)
+  assert.ok(zoom < 364 / 500, 'the zoom is corrected below the first guess')
+  assert.equal(wide.scroll.scrollWidth, 364, 'nothing overflows after the correction')
+  assert.equal(wide.table.style.zoom, String(zoom))
+  assert.equal(wide.props['--plan-fit-zoom'], String(zoom), 'pop-ups get the zoom to undo')
+
+  const narrow = fake(300, 364, 3)
+  assert.equal(fitTableToWidth(narrow.scroll, narrow.table), 1, 'a table that already fits is never enlarged')
+})

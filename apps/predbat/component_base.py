@@ -844,6 +844,14 @@ class ComponentBase(ABC):
     def call_notify(self, message):
         return self.base.call_notify(message)
 
+    def call_service_wrapper(self, service, **kwargs):
+        """Call a Home Assistant service through the base, e.g. call_service_wrapper("weather/get_forecasts", entity_id=..., return_response=True)."""
+        return self.base.call_service_wrapper(service, **kwargs)
+
+    def carbon_forecast_available(self):
+        """True when the last completed fetch read a carbon forecast, False when it read none, None when carbon is disabled."""
+        return bool(self.base.carbon_forecast_ready) if self.base.carbon_enable else None
+
     def wait_api_started(self, timeout=10 * 60):
         """
         Wait for the component to start.

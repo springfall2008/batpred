@@ -44,6 +44,7 @@ import {
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  fitTableToWidth,
   type SocBoundaries
 } from '../utils/plan'
 
@@ -1521,19 +1522,7 @@ export default function PlanTable({
       table.style.removeProperty('--plan-fit-zoom')
       return
     }
-    const fit = () => {
-      table.style.zoom = '1'
-      let zoom = Math.min(1, scroll.clientWidth / table.offsetWidth)
-      table.style.zoom = String(zoom)
-      // Safari doesn't shrink text exactly in proportion, so correct from the measured overflow
-      for (let step = 0; step < 3 && scroll.scrollWidth > scroll.clientWidth; step++) {
-        // A pixel to spare, so a rounded-up scrollWidth can't leave the last step a pixel over
-        zoom *= (scroll.clientWidth - 1) / scroll.scrollWidth
-        table.style.zoom = String(zoom)
-      }
-      // The action menu and tooltip sit inside the table, so they undo the zoom to stay readable
-      table.style.setProperty('--plan-fit-zoom', String(zoom))
-    }
+    const fit = () => fitTableToWidth(scroll, table)
     fit()
     let active = true
     // A theme font that loads after the first fit changes the table's width
