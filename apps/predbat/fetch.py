@@ -1841,6 +1841,8 @@ class Fetch:
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.octopus_slots = [[] for _ in range(self.num_cars)]
+        # The clock has advanced even if a missing load source aborts this fetch before the car slots.
+        self.octopus_slots_planned = {}
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
         self.import_today = {}
@@ -2764,6 +2766,15 @@ class Fetch:
             car_postfix = "" if car_n == 0 else "_" + str(car_n)
             self.expose_config("car_charging_manual_soc_kwh" + car_postfix, dp3(self.car_charging_soc[car_n]))
 
+    def car_dispatch_plan(self, entity_id):
+        """Read either spelling from the HA cache. An explicit empty list takes precedence over the other spelling."""
+        if self.get_state_wrapper(entity_id=entity_id) in ("unavailable", "unknown"):
+            return None
+        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches")
+        if not isinstance(planned, list):
+            planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
+        return planned if isinstance(planned, list) else None
+
     def fetch_sensor_data_cars(self, save=True):
         """
         Fetch car specific data such as Octopus intelligent slots and vehicle data if we can get it, and calculate current SoC and limits based on that
@@ -2812,8 +2823,6 @@ class Fetch:
         # Cars whose charging plan came from Octopus Intelligent dispatch slots this cycle - used
         # below to decide which cars get a model-facing charge limit override (#4967)
         iog_slot_cars = []
-        # The planned dispatches each car's plan used this cycle, for octopus_held_update()
-        self.octopus_slots_planned = {}
         if save:
             # Read below once the dispatches are in; none without Octopus Intelligent slots. A compare.py run (save False)
             # keeps this cycle's, as the record is the same whatever the tariff
@@ -2827,7 +2836,7 @@ class Fetch:
                     continue
 
                 completed = []
-                planned = []
+                planned = None
                 started = []
                 planned_entity_id = None
                 planned_completed = []
@@ -2836,14 +2845,14 @@ class Fetch:
                     config_entry = self.get_arg("octopus_intelligent_slot_action_config", None, indirect=False)
                     service_name = entity_id.replace(".", "/")
                     result = self.call_service_wrapper(service_name, config_entry=config_entry, return_response=True)
-                    if result and ("slots" in result):
+                    if isinstance(result, dict) and isinstance(result.get("slots"), list):
                         planned = result["slots"]
                     else:
-                        self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_slot using action config {}, result was {}".format(entity_id, car_n, config_entry, result))
+                        self.log("Warn: Unable to read planned dispatches from octopus_intelligent_slot action for car {}".format(car_n))
                 else:
                     try:
                         completed = self.get_state_wrapper(entity_id=entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=entity_id, attribute="completedDispatches")
-                        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
+                        planned = self.car_dispatch_plan(entity_id)
                         # Not merged into octopus_slots or used for any rate/plan decision yet - read
                         # only for the #4516 Stage 1 diagnostic timeline log below, to observe whether
                         # this is a trustworthy earlier-than-completed confirmation signal before
@@ -2861,7 +2870,7 @@ class Fetch:
                         # completed list: it covers a slot from when it ends until the slot sensor lists
                         # it, and load_octopus_slots() drops whatever of it the slot sensor has by then
                         try:
-                            charger_planned = self.get_state_wrapper(entity_id=planned_entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="plannedDispatches")
+                            charger_planned = self.car_dispatch_plan(planned_entity_id)
                             planned_completed = self.get_state_wrapper(entity_id=planned_entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="completedDispatches")
                             # Only once both reads have worked, so a failure leaves the slot sensor's plan whole
                             planned = charger_planned
@@ -2890,16 +2899,24 @@ class Fetch:
                 # Completed and planned slots - merge from all cars
                 if completed:
                     self.octopus_slots[car_n] += completed
-                planned_kept = self.smart_control_off_slots(planned, bool(planned_entity_id)) if smart_control_off else planned
-                planned_used = []
-                if planned_kept and (not self.octopus_intelligent_ignore_unplugged or self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
-                    # We only count planned slots if the car is plugged in or we are ignoring unplugged cars. A car
-                    # charging now is plugged in, even before car_charging_planned catches up with an ad-hoc dispatch
-                    planned_used = planned_kept
+                # A partial or malformed plan cannot prove a withdrawal either. Use the normal slot decoder.
+                if planned:
+                    try:
+                        for slot in planned:
+                            self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        self.log("Warn: Invalid planned dispatches for car {}".format(car_n))
+                        planned = None
+
+                # None means the plan could not be read. An empty list (including a deliberate exclusion)
+                # can withdraw a hold. Pass the same evidence to this cycle's rates and the later poll.
+                planned_used = self.smart_control_off_slots(planned, bool(planned_entity_id)) if smart_control_off else planned
+                if self.octopus_intelligent_ignore_unplugged and not (self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
+                    planned_used = []
                 # The half hours a planned dispatch has already run in, until the completed list has them (#5520).
                 # After the completed list, which is the record once it arrives, and ahead of the planned one
                 self.octopus_slots[car_n] += self.octopus_held_dispatches(car_n, completed or [], planned_used)
-                self.octopus_slots[car_n] += planned_used
+                self.octopus_slots[car_n] += planned_used or []
                 self.octopus_slots_planned[car_n] = planned_used
 
                 # Extract vehicle data if we can get it

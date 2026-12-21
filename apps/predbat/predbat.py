@@ -1582,6 +1582,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         recompute = False
         self.reset_run_status()
 
+        # Until fetch_sensor_data starts, both dispatches and car slots belong to the old clock.
+        self.octopus_slots_planned = None
         self.update_time(now=plan_at)
         self.save_current_config()
 
