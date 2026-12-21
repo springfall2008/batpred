@@ -212,6 +212,11 @@ def run_solis_local_template_tests(my_predbat):
     failed = test_solis_local_sensors(my_predbat, template)
     try:
         inv = _build_inverter(my_predbat, template)
+        # These tests supply the plan directly, bypassing the capability checks in fetch_inverter_data().
+        for flag in ("inv_support_charge_freeze", "inv_support_discharge_freeze", "inv_support_feedin_first"):
+            if getattr(inv, flag) is not True:
+                print("ERROR: Solis local template should enable {}".format(flag))
+                failed = True
         _setup_execute(my_predbat, inv)
         failed |= test_solis_local_holds(my_predbat, inv)
         failed |= test_solis_local_dispatch(my_predbat, inv)
