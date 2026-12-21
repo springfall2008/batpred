@@ -39,6 +39,18 @@ import type { PowerFlowData } from './types/powerFlow'
 import './App.css'
 import { snapshotState } from './utils/dataFreshness'
 
+/*
+ * Under HA ingress, reloading HA's page opens a new ingress session;
+ * reloading only Predbat's frame would reuse the expired one.
+ */
+function reloadHomeAssistant() {
+  try {
+    window.top!.location.reload()
+  } catch {
+    window.location.reload()
+  }
+}
+
 type ApiSource = 'plan' | 'status' | 'powerFlow'
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
@@ -436,6 +448,8 @@ function App() {
      * Status is live operational data.
      */
     const statusTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchStatus().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -447,6 +461,8 @@ function App() {
      * The plan changes less frequently.
      */
     const planTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPlan().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -458,6 +474,8 @@ function App() {
      * Power Flow is live data.
      */
     const powerFlowTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPowerFlow().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -465,9 +483,23 @@ function App() {
       })
     }, 5000)
 
+    /*
+     * The timers skip their polls while the tab is hidden, so a forgotten
+     * background tab doesn't keep Predbat busy. Poll at once when the tab
+     * comes back rather than showing stale data until the next tick.
+     */
+    function refreshOnVisible() {
+      if (!document.hidden) {
+        Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      }
+    }
+
+    document.addEventListener('visibilitychange', refreshOnVisible)
+
     return () => {
       cancelled = true
 
+      document.removeEventListener('visibilitychange', refreshOnVisible)
       window.clearInterval(statusTimer)
       window.clearInterval(planTimer)
       window.clearInterval(powerFlowTimer)
@@ -641,7 +673,11 @@ function App() {
               <>
                 {apiWarning && (
                   <div className="api-error-notice" role="alert">
-                    {apiWarning}
+                    <span>{apiWarning}</span>
+                    {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+                    <button type="button" onClick={reloadHomeAssistant}>
+                      Reload
+                    </button>
                   </div>
                 )}
 
