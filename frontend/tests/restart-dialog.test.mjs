@@ -102,3 +102,35 @@ test('a failed restart keeps Restart available so it can be retried, and success
   assert.match(html, />Close<\/button>/)
   assert.doesNotMatch(html, />Restart<\/button>/)
 })
+
+test('clicking Restart Predbat in the System menu opens the restart dialog and closes the top-bar dropdown', () => {
+  for (const layout of ['side', 'horizontal']) {
+    let states = [], cursor = 0
+    const react = {
+      useState(initial) {
+        const index = cursor++
+        if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+        return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+      },
+      useEffect: () => {}
+    }
+    const RestartDialog = () => null
+    const navigation = load('../src/components/AppNavigation.tsx', {
+      react,
+      './RestartDialog': { __esModule: true, default: RestartDialog },
+      './theme': { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
+    })
+    const render = () => { cursor = 0; return navigation.default({ collapsed: false, layout, onCollapsedChange() {}, onLayoutChange() {}, planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '' }) }
+    const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+
+    let tree = render()
+    assert.ok(!nodes(tree).some(node => node.type === RestartDialog), `${layout}: dialog starts closed`)
+    const restart = nodes(tree).find(node => node.props?.className?.includes('navigation-item-button'))
+    const removed = []
+    restart.props.onClick({ currentTarget: { closest: () => ({ removeAttribute: name => removed.push(name) }) } })
+
+    tree = render()
+    assert.ok(nodes(tree).some(node => node.type === RestartDialog), `${layout}: clicking opens the dialog`)
+    assert.deepEqual(removed, layout === 'horizontal' ? ['open'] : [], `${layout}: only the top-bar dropdown is closed`)
+  }
+})
