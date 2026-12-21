@@ -325,7 +325,7 @@ def test_automatic_config_skips_unavailable_capability_args():
     if "battery_min_soc" in d.set_args:
         print(f"ERROR: battery_min_soc should be unset without config/battery, got {d.set_args['battery_min_soc']}")
         failed = True
-    if not any("soc_max must be set manually" in m for m in d.log_messages):
+    if not any("(missing from INVA), set soc_max in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected a warning telling the user to set soc_max, got {d.log_messages}")
         failed = True
     # The rest of the mapping still happens - one missing capability must not block control
@@ -388,10 +388,10 @@ def test_automatic_config_skips_missing_ratings():
         if f"sensor.predbat_deye_inv1_{leaf}" in d.published:
             print(f"ERROR: {leaf} sensor should not be published without a source")
             failed = True
-    if not any("battery_rate_max must be set manually" in m for m in d.log_messages):
+    if not any("from INV1, set battery_rate_max in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected a battery_rate_max warning, got {d.log_messages}")
         failed = True
-    if not any("inverter_limit must be set manually" in m for m in d.log_messages):
+    if not any("reported by INV1, set inverter_limit in apps.yaml" in m for m in d.log_messages):
         print(f"ERROR: expected an inverter_limit warning, got {d.log_messages}")
         failed = True
     assert not failed, "test_automatic_config_skips_missing_ratings"

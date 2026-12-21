@@ -33,6 +33,7 @@ def opt_in_only(component, answer=True):
         return answer
 
     component.allow_automatic_config = allow
+    component.held_skip_settings = lambda: None  # Nothing held from a previous instance
     component.refresh_discovery = lambda: refreshes.append(1)
     return opt_ins, refreshes
 

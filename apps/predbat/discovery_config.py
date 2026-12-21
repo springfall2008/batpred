@@ -16,7 +16,9 @@ passive checker comparing the result with what the component's own automatic con
 
 The component sets DISCOVERY_NAME, DISCOVERY_PREFIX and DISCOVERY_INVERTER_TYPES, holds device_list, device_energy
 ({serial: {total: value}}), automatic and automatic_ignore_pv, and supplies build_discovery() and _legacy_bindings().
-Its records have the device_id "<DISCOVERY_PREFIX>:<serial>" and bind only the totals in complete_energy_totals(). Its
+Its records have the device_id "<DISCOVERY_PREFIX>:<serial>" and bind only the totals in complete_energy_totals(). Only a
+component whose every inverter record binds those totals may use the mixin: a total stays skipped until every record
+binds it, so a record that never binds one would keep it skipped for ever. Its
 run() calls file_discovery_report() where it would call refresh_discovery(), and configure_until_done().
 
 The state is held in immutable class attributes, replaced (never mutated) on the instance, so that it exists on a
@@ -62,14 +64,16 @@ class DiscoveryConfigMixin:
 
         A total also stays skipped until every inverter record in the report the coordinator holds binds it, as a pass
         runs on that report: one that failed to build or file must not have the total's skip lifted. _discovery_report
-        is that report (refresh_discovery() advances it only after filing); with none filed yet there is nothing to run
-        a pass on.
+        is that report (refresh_discovery() advances it only after filing). With none filed yet by this instance, the
+        coordinator may still hold a previous instance's report (a restart), so no skip it holds is lifted.
         """
         skip = set(COMPACT_SETTINGS) - set(self.complete_energy_totals())
         skip |= set(self.user_energy_totals())
         if self.automatic_ignore_pv:
             skip |= {"pv_today", "pv_power"}
-        if self._discovery_report is not None:
+        if self._discovery_report is None:
+            skip |= set((self.automatic_options_sent or {}).get("skip_settings", ()))
+        else:
             records = self._discovery_report.get("inverters") or []
             skip |= {total for total in COMPACT_SETTINGS if not all(total in (record.get("entities") or {}) for record in records)}
         return {"skip_settings": tuple(sorted(skip))}
@@ -96,13 +100,31 @@ class DiscoveryConfigMixin:
         """Log, once, a failure to keep the coordinator's options up to date."""
         self._log_automatic_once("Warn: {}: could not update the discovery configuration options: {}".format(self.DISCOVERY_NAME, e))
 
+    def _adopt_held_options(self):
+        """Before opting in, take what the coordinator already holds for this component as what has been sent to it.
+
+        Only a restarted component finds anything: the coordinator keeps the previous instance's opt-in and last report,
+        and the first report of the new one must not go out ahead of its skips. This is not opting in, which
+        automatic_config() still does.
+        """
+        if self.automatic_options_sent is None:
+            held = self.held_skip_settings()
+            if held is not None:
+                self.automatic_options_sent = {"skip_settings": tuple(sorted(held))}
+
     def _prepare_options_for_report(self):
         """Before a report is filed, add any new skips. Returns False only if the report must not be filed.
 
         A total is kept once seen, so a report stops binding one only when an inverter that has never reported it joins
         device_list, but that can happen. So if the new options cannot be worked out, every total is skipped instead,
-        which uses nothing of the component's. Only if the coordinator will not take that either is the report held back.
+        which uses nothing of the component's. Only if the coordinator will not take that either, or cannot say what it
+        already holds, is the report held back.
         """
+        try:
+            self._adopt_held_options()
+        except Exception as e:
+            self._log_options_failure(e)
+            return False
         if self.automatic_options_sent is None:
             return True
         try:

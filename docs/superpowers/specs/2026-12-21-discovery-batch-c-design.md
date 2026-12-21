@@ -80,6 +80,10 @@ Delivery: one plan, three PRs, in the order Deye, AlphaESS, Hanchu, each branche
 What has been seen is held in memory, not stored, as for Sunsynk. After a restart a total is bound again once every
 inverter has reported it.
 
+Restarting a single component keeps the coordinator, its opt-in and the previous instance's report. Before the new
+instance files its first report it takes over the skips the coordinator holds, adds its own, and lifts none until it has
+filed a report itself, so a total in `args` keeps its value until a filed report binds it for every inverter.
+
 ### Ratings
 
 Ratings (`soc_max`, `battery_rate_max`, `inverter_limit`, and Deye's `battery_min_soc`) become per inverter, as the

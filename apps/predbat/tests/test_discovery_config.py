@@ -464,6 +464,123 @@ def test_mixin_checker_never_raises():
     assert len([line for line in component.log_messages if line.startswith("Info: FakeCloud: could not compare")]) == 1, component.log_messages
 
 
+def restarted(base, harness, old):
+    """A new instance of old's class on the same Coordinator, not yet run, as Components.restart() builds one: (component, recorded writes).
+
+    It holds what old held; the caller changes what its first poll brought back.
+    """
+    component = type(old)(base, serials=tuple(old.device_list), automatic=old.automatic, automatic_ignore_pv=old.automatic_ignore_pv)
+    component.component_name = "fake"
+    harness.register("fake", component)
+    return component, record_writes(base)
+
+
+def energy_totals(base):
+    """A copy of the energy totals args hold."""
+    return copy.deepcopy({total: base.args.get(total) for total in COMPACT_SETTINGS})
+
+
+def assert_totals_untouched(base, before, writes):
+    """args hold the totals as before, and none was written as None on the way (a clear followed by a rebind)."""
+    assert energy_totals(base) == before, (energy_totals(base), before)
+    assert not [write for write in writes if write[0] in COMPACT_SETTINGS and write[1] is None], writes
+
+
+def assert_totals_bound(base, component):
+    """Every total is bound to every inverter's own sensor, and the checker has no Warn."""
+    for total in COMPACT_SETTINGS:
+        assert base.args.get(total) == [component.entity(sn, total) for sn in component.device_list], (total, base.args.get(total))
+    assert not checker_warnings(component.log_messages, "FakeCloud"), component.log_messages
+
+
+def test_mixin_restart_with_nothing_reported():
+    """A restarted component whose first poll brings no totals leaves them all bound, then binds them again once it polls."""
+    base, old, harness = site()
+    before = energy_totals(base)
+    component, writes = restarted(base, harness, old)
+    component.device_energy = {}
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    component.device_energy = {sn: {total: 1.0 for total in COMPACT_SETTINGS} for sn in component.device_list}
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    assert_totals_bound(base, component)
+
+
+def test_mixin_restart_missing_a_total():
+    """A restarted component whose first poll leaves one total of one inverter out keeps it bound."""
+    base, old, harness = site()
+    before = energy_totals(base)
+    component, writes = restarted(base, harness, old)
+    del component.device_energy[B]["load_today"]
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    component.device_energy[B]["load_today"] = 1.0
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    assert_totals_bound(base, component)
+
+
+def test_mixin_restart_keeps_the_users_total():
+    """The user's own total, never bound before the restart, keeps its value until a report after it binds every inverter."""
+    base, old, harness = site(apps_yaml={"load_today": ["sensor.user_load"]}, setup=lambda c: c.device_energy[B].pop("load_today"))
+    before = energy_totals(base)
+    assert before["load_today"] == ["sensor.user_load"], before
+    component, writes = restarted(base, harness, old)
+    del component.device_energy[B]["load_today"]
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    component.device_energy[B]["load_today"] = 1.0
+    cycle(component)
+    assert ("load_today", None) not in writes, writes
+    assert_totals_bound(base, component)
+
+
+def test_mixin_restart_with_a_failed_build():
+    """A skip the coordinator holds stays while the new instance has filed no report, even once its poll is complete."""
+    base, old, harness = site(apps_yaml={"load_today": ["sensor.user_load"]}, setup=lambda c: c.device_energy[B].pop("load_today"))
+    before = energy_totals(base)
+    component, writes = restarted(base, harness, old)
+    real_build = component.build_discovery
+    component.build_discovery = fail_build
+    cycle(component)
+    cycle(component)
+    assert_totals_untouched(base, before, writes)
+    component.build_discovery = real_build
+    cycle(component)
+    assert ("load_today", None) not in writes, writes
+    assert_totals_bound(base, component)
+
+
+def test_mixin_restart_opts_in_again():
+    """The new instance opts in itself: _after_opt_in() is awaited once, and its lines are logged."""
+    base, old, harness = site()
+    component, _ = restarted(base, harness, old)
+    assert not component.automatic_config_done
+    cycle(component)
+    cycle(component)
+    assert component.automatic_config_done and component.after_opt_in_calls == 1, component.after_opt_in_calls
+    assert component.log_messages.count("FakeCloud: discovery configures the inverters from this component's report") == 1, component.log_messages
+
+
+def test_mixin_restart_without_reading_the_coordinator():
+    """A coordinator that cannot say what it holds raises nothing into run(), and no report is filed over it."""
+    base, old, harness = site()
+    before = energy_totals(base)
+    component, writes = restarted(base, harness, old)
+    component.device_energy = {}
+
+    def broken():
+        """Fail as a broken coordinator would."""
+        raise RuntimeError("boom")
+
+    component.held_skip_settings = broken
+    component.file_discovery_report()
+    component.file_discovery_report()
+    assert_totals_untouched(base, before, writes)
+    assert len([line for line in component.log_messages if "boom" in line]) == 1, component.log_messages
+
+
 def run_discovery_config_tests(my_predbat):
     """Run all shared automatic configuration tests."""
     failed = False
@@ -491,6 +608,12 @@ def run_discovery_config_tests(my_predbat):
         test_mixin_checker_warns_on_difference,
         test_mixin_checker_inverter_without_a_slot,
         test_mixin_checker_never_raises,
+        test_mixin_restart_with_nothing_reported,
+        test_mixin_restart_missing_a_total,
+        test_mixin_restart_keeps_the_users_total,
+        test_mixin_restart_with_a_failed_build,
+        test_mixin_restart_opts_in_again,
+        test_mixin_restart_without_reading_the_coordinator,
     ):
         try:
             test()

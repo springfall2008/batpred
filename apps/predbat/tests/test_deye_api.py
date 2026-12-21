@@ -9,12 +9,14 @@
 """Tests for the DEYE Cloud API component (``deye.py``)."""
 
 import predbat  # noqa: F401  (import first - avoids circular import: config.py does `from predbat import THIS_VERSION`)
+import copy
 import pytz
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from coordinator import validate_report
 from deye import DeyeAPI
-from deye_const import DEYE_BASE_URLS, DEYE_TELEMETRY_KEYS, CONFIG_BATTERY_KEYS, DEYE_LATEST_BODY_KEY
+from deye_const import DEYE_BASE_URLS, DEYE_TELEMETRY_KEYS, CONFIG_BATTERY_KEYS, DEYE_LATEST_BODY_KEY, DEYE_ENERGY_KEYS
+from mock_base import CoordinatorHarness, MockBase
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.discovery_config_helpers import assert_matches_legacy, attach_coordinator, checker_warnings, opt_in_only, site_lines
 from tests.test_infra import run_async as run_async_local
@@ -1138,7 +1140,106 @@ def test_accept_deye_rating_falls_back_per_slot():
     base, d, harness = _deye_site(apps_yaml={"inverter_limit": [5000, 3600]}, setup=no_rating_for_b)
     lines = site_lines(d, harness)
     assert base.args["inverter_limit"] == [d._sensor_name(DY_A, "inverter_limit"), 3600], base.args.get("inverter_limit")
+    expected = "Warn: DEYE no RatedPower reported by {}, set inverter_limit in apps.yaml for it, as a list with one entry per inverter".format(DY_B)
+    assert lines.count(expected) == 1, lines
     assert checker_warnings(lines, "DEYE") == [], lines
+    return False
+
+
+def _deye_polled(base, harness, energy):
+    """A DeyeAPI for two inverters on base's Coordinator whose live poll brings back energy[serial] totals, or nothing for a serial not named.
+
+    Ratings are as restore_state() brings them back from the cache, so only the energy totals depend on the poll.
+    """
+    d = MockDeye(auth_method="oauth")
+    d.access_token = "tok"
+    d.automatic = True
+    fleet = _deye_driven_fleet(DY_A, DY_B)
+    for name in ("device_battery_config", "device_pack_voltage", "device_rated_power", "device_capacity"):
+        setattr(d, name, copy.deepcopy(getattr(fleet, name)))
+    d.base = base
+    d.component_name = "deye"
+    harness.register("deye", d)
+
+    async def fake_dev_list():
+        """Discover both inverters."""
+        d.device_list = [DY_A, DY_B]
+        return d.device_list
+
+    async def fake_data(sn):
+        """A SoC reading and the totals in energy, or nothing when the poll fails."""
+        if sn not in energy:
+            return {}
+        d.device_energy[sn] = {total: 1.0 for total in energy[sn]}
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    d.patches = patch.multiple(
+        d,
+        get_device_list=fake_dev_list,
+        fetch_device_data=fake_data,
+        fetch_battery_config=AsyncMock(return_value={}),
+        publish_data=AsyncMock(),
+        publish_schedule_settings_ha=AsyncMock(),
+        get_schedule_settings_ha=AsyncMock(return_value={}),
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
+    )
+    return d
+
+
+def _deye_poll(d, first=True):
+    """One run() cycle with a live poll."""
+    d._tier_refreshed.pop("live", None)
+    with d.patches:
+        return run_async_local(d.run(0 if first else 60, first))
+
+
+def _deye_restart(first_poll):
+    """Configure two inverters, then restart: a new DeyeAPI on the same Coordinator whose first poll brings back first_poll.
+
+    The totals must be untouched by that cycle and, after a complete poll, bound for both inverters with the checker quiet.
+    """
+    everything = {DY_A: tuple(DEYE_ENERGY_KEYS), DY_B: tuple(DEYE_ENERGY_KEYS)}
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = {}
+    base.apps_yaml_override_warned = set()
+    assert _deye_poll(_deye_polled(base, harness, everything)) is True
+    before = {total: copy.deepcopy(base.args.get(total)) for total in DEYE_ENERGY_KEYS}
+    assert all(len(value or []) == 2 for value in before.values()), before
+
+    writes = []
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Record the write, then make it."""
+        writes.append((key, copy.deepcopy(value)))
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    polled = dict(first_poll)
+    d = _deye_polled(base, harness, polled)
+    _deye_poll(d)
+    assert {total: base.args.get(total) for total in DEYE_ENERGY_KEYS} == before, ({total: base.args.get(total) for total in DEYE_ENERGY_KEYS}, before)
+
+    polled.update(everything)
+    assert _deye_poll(d, first=not d.automatic_config_done) is True
+    for total in DEYE_ENERGY_KEYS:
+        assert base.args.get(total) == [d._sensor_name(sn, total) for sn in (DY_A, DY_B)], (total, base.args.get(total))
+    assert not [write for write in writes if write[0] in DEYE_ENERGY_KEYS and write[1] is None], writes
+    assert checker_warnings(d.log_messages + harness.log_lines, "DEYE") == [], d.log_messages + harness.log_lines
+
+
+def test_accept_deye_restart_with_a_failed_first_poll():
+    """Case A: the first live poll after a restart returns nothing, and no energy total is lost."""
+    _deye_restart({})
+    return False
+
+
+def test_accept_deye_restart_missing_a_total():
+    """Case B: one inverter leaves load_today out of the first poll after a restart, and it stays bound."""
+    _deye_restart({DY_A: tuple(DEYE_ENERGY_KEYS), DY_B: tuple(total for total in DEYE_ENERGY_KEYS if total != "load_today")})
     return False
 
 
@@ -1487,6 +1588,8 @@ def run_deye_api_tests(my_predbat):
         ("accept_manual_slot_kept", test_accept_deye_manual_slot_kept),
         ("accept_rating_falls_back_per_slot", test_accept_deye_rating_falls_back_per_slot),
         ("accept_record_wins_over_user_rating", test_accept_deye_record_wins_over_user_rating),
+        ("accept_restart_with_a_failed_first_poll", test_accept_deye_restart_with_a_failed_first_poll),
+        ("accept_restart_missing_a_total", test_accept_deye_restart_missing_a_total),
         ("station_ids_failure", test_get_station_ids_failure_returns_empty),
         ("device_list_failure_and_pagination", test_get_device_list_device_failure_and_pagination),
         ("fetch_device_data_empty_rows", test_fetch_device_data_empty_rows),

@@ -26,7 +26,7 @@ import os
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from discovery_config import DiscoveryConfigMixin
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 from oauth_mixin import OAuthMixin
 from tou_schedule import TouScheduleMixin
 from deye_const import (
@@ -1264,23 +1264,32 @@ class DeyeAPI(DiscoveryConfigMixin, ComponentBase, OAuthMixin, TouScheduleMixin)
                 continue
             if all(leaf in self.device_energy.get(sn, {}) for sn in self.device_list):
                 bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
+
         # Only point Predbat at capability sensors that are actually published: config/battery
         # is unsupported on some models, and an arg aimed at a non-existent sensor is worse
         # than an absent arg (which the user can fill in via apps.yaml).
-        if all(self.battery_capacity(sn) > 0 for sn in self.device_list):
+        # Ratings are per inverter, and a single apps.yaml value reaches the first inverter only, so name those without one
+        def missing(rating):
+            """The serials rating(sn) gives no figure for, comma separated; "" when every inverter has one."""
+            return ", ".join(sn for sn in self.device_list if not rating(sn) > 0)
+
+        without = missing(self.battery_capacity)
+        if not without:
             bindings["soc_max"] = [self._sensor_name(sn, "battery_capacity") for sn in devices]
         else:
-            log("Warn: DEYE no battery capacity available for every inverter, soc_max must be set manually in apps.yaml")
+            log("Warn: DEYE no battery capacity available for every inverter (missing from {}), set soc_max in apps.yaml for it, as a list with one entry per inverter".format(without))
         if all(sn in self.device_battery_config for sn in self.device_list):
             bindings["battery_min_soc"] = [self._sensor_name(sn, "battery_reserve_min") for sn in devices]
-        if all(self.battery_rate_max(sn) > 0 for sn in self.device_list):
+        without = missing(self.battery_rate_max)
+        if not without:
             bindings["battery_rate_max"] = [self._sensor_name(sn, "battery_rate_max") for sn in devices]
         else:
-            log("Warn: DEYE no battery charge-current limit available, battery_rate_max must be set manually in apps.yaml")
-        if all(self.device_rated_power.get(sn, 0.0) > 0 for sn in self.device_list):
+            log("Warn: DEYE no battery charge-current limit available from {}, set battery_rate_max in apps.yaml for it, as a list with one entry per inverter".format(without))
+        without = missing(lambda sn: self.device_rated_power.get(sn, 0.0))
+        if not without:
             bindings["inverter_limit"] = [self._sensor_name(sn, "inverter_limit") for sn in devices]
         else:
-            log("Warn: DEYE no RatedPower reported, inverter_limit must be set manually in apps.yaml")
+            log("Warn: DEYE no RatedPower reported by {}, set inverter_limit in apps.yaml for it, as a list with one entry per inverter".format(without))
         bindings["reserve"] = [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices]
         bindings["charge_start_time"] = [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices]
         bindings["charge_end_time"] = [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices]
@@ -1374,9 +1383,10 @@ class DeyeAPI(DiscoveryConfigMixin, ComponentBase, OAuthMixin, TouScheduleMixin)
 
         Every serial in device_list (already filtered to deviceType "INVERTER") is a "DeyeCloud"
         record with no further test, binding both PV and battery entities. Deye's API offers no way
-        to tell a PV-only unit from a hybrid, so neither can this: every record carries inverter_type "DeyeCloud" and functions solar and battery. That is
-        exactly what Predbat believes about the device - and the fact a maintainer needs when a
-        PV-only unit has been configured as a battery inverter.
+        to tell a PV-only unit from a hybrid, so neither can this: every record carries
+        inverter_type "DeyeCloud" and functions solar and battery. That is exactly what Predbat
+        believes about the device - and the fact a maintainer needs when a PV-only unit has been
+        configured as a battery inverter.
 
         capabilities is the literal DEYE_CAPABILITIES; entities is every setting the coordinator
         configures, as this device has it (_discovery_entities); ratings are the figures the device itself
@@ -1792,9 +1802,8 @@ class DeyeAPI(DiscoveryConfigMixin, ComponentBase, OAuthMixin, TouScheduleMixin)
         if first and not live_ok:
             # Startup has not really succeeded without telemetry: opting in now would have the
             # coordinator configure from a report holding only what the cached ratings back.
-            # Returning False leaves first set,
-            # so ComponentBase retries the whole startup path on its backoff (60s doubling
-            # to 128 minutes) until a poll comes back.
+            # Returning False leaves first set, so ComponentBase retries the whole startup path
+            # on its backoff (60s doubling to 128 minutes) until a poll comes back.
             self.log("Warn: DEYE first poll returned no telemetry, deferring startup; it will be retried after a backoff")
             return False
 
@@ -1876,8 +1885,13 @@ async def test_deye_api(args):  # pragma: no cover
     publishes entities but never writes to the inverter. --write-schedule opts in
     to a real charge-window write and polls the resulting order.
     """
+    # A real discovery coordinator, so the run shows what it would configure: Deye configures the inverters only through it.
+    # Built before the component, which copies base.log at construction
     mock_base = MockBase()
+    harness = CoordinatorHarness(mock_base)
     deye = _build_deye(mock_base, args)
+    deye.component_name = "deye"
+    harness.register("deye", deye)
 
     print("Calling run() once (read-only: discover, poll, publish)...")
     await deye.run(seconds=0, first=True)

@@ -211,6 +211,8 @@ It is logged only once opted in, and not for a total in `user_energy_totals()` o
     six acceptance tests (the rating tests use `inverter_limit` with no `poinv`, and `soc_max`).
   - `test_alphaess_car_settings_written_once`: with a charger, `car_charging_energy` and `car_charging_power` are written
     on opting in, not again on the next cycle, and not at all with no coordinator.
+  - `test_accept_alphaess_restart_with_a_failed_first_poll`: a new component on the same coordinator as a configured one,
+    whose first poll fails, leaves the four totals unchanged, never writing one as `None`.
   - `test_accept_alphaess_unbind_one_of_two`: `num_inverters == 1`, `inverter_type == ["AlphaESSCloud"]`, and
     `load_today` holds only the remaining system's sensor.
   - `test_accept_alphaess_unbind_one_of_two_in_apps_yaml`: `apps.yaml` holds both and the first is unbound:
@@ -325,6 +327,8 @@ the end of a list), and `limit`, the record's value:
   - `test_accept_hanchu_beside_hand_configured`: a hand-written GivTCP slot 0 and `98` give `[98, 45]`.
   - `test_accept_hanchu_user_total_is_whole`: two devices, `apps.yaml` `import_today: ["sensor.meter"]`:
     `args["import_today"] == ["sensor.meter"]`, `load_today` has both devices' sensors, one Info line, no Warn.
+  - `test_accept_hanchu_restart_with_a_failed_first_poll`: a new component on the same coordinator as a configured one,
+    whose first poll fails, leaves the four totals unchanged, never writing one as `None`.
   - `test_hanchu_checker_warns_on_reserve_limit`: after `args["inverter_reserve_max"] = [98]`, one Warn naming it.
 - [ ] **Step 2: Run and watch them fail.** `./run_all -k hanchu > /tmp/hanchu.log 2>&1`.
 - [ ] **Step 3: Implement**, with `run()` changed as in Task 2. The offline-datalogger health check at its end is unchanged.
