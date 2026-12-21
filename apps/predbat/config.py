@@ -1422,10 +1422,11 @@ CONFIG_ITEMS = [
     },
     {
         "name": "debug_enable",
-        "friendly_name": "Debug Enable",
-        "description": "Enables detailed Predbat diagnostic logging and debug output; intended for troubleshooting rather than normal operation.",
+        "friendly_name": "Developer Debug Mode",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Only available in expert mode, not needed to report a problem, and turns itself off automatically.",
         "type": "switch",
         "icon": "mdi:bug-outline",
+        "enable": "expert_mode",
         "default": False,
     },
     {
@@ -3478,6 +3479,8 @@ APPS_SCHEMA = {
     "metric_octopus_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus import cost or consumption data used for metric comparisons."},
     "metric_octopus_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus export income or energy data used for metric comparisons."},
     "metric_standing_charge": {"type": "sensor|float", "sensor_type": "float", "transient_ok": True, "description": "Current daily electricity standing-charge entity, included in Predbat cost totals and comparisons."},
+    "metric_spot_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate import cost used for metric comparisons."},
+    "metric_spot_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate export cost used for metric comparisons."},
     "octopus_api_key": {"type": "string", "empty": False, "description": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data."},
     "octopus_api_account": {"type": "string", "empty": False, "description": "Octopus Energy account number associated with the configured API key."},
     "rates_import": {"type": "dict_list", "description": "Manual import-tariff periods. Each item defines a rate and its start and end time."},

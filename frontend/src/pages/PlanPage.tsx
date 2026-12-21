@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import PlanSummary from '../components/PlanSummary'
 import PlanTable from '../components/PlanTable'
@@ -17,9 +17,10 @@ type PlanPageProps = {
   batteryStale: boolean
   socBoundaries: { low: number; medium: number }
   yesterday: Plan | null
+  historyDays: string[]
+  historyDayEvents: Record<string, string[]>
   baseline: Plan | null
   overrides: PlanOverrides
-  debugEnabled: boolean
   onOverrideSubmitted: () => void
 }
 
@@ -35,6 +36,17 @@ const EMPTY_OVERRIDES: PlanOverrides = {
   manual_soc: []
 }
 
+// The dot is hidden from screen readers, which read the event names instead; the title is for mouse users
+function eventDot(events: string[] | undefined) {
+  if (!events?.length) return null
+  return (
+    <span className="plan-history-event" title={`${events.join(', ')} on this day: the bill may not show it the way Predbat priced it`}>
+      <span aria-hidden="true"> ●</span>
+      <span className="visually-hidden">{`, events: ${events.join(', ')}`}</span>
+    </span>
+  )
+}
+
 export default function PlanPage({
   plan,
   mode,
@@ -42,15 +54,46 @@ export default function PlanPage({
   batteryStale,
   socBoundaries,
   yesterday,
+  historyDays,
+  historyDayEvents,
   baseline,
   overrides,
-  debugEnabled,
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
-  const selectedPlan = selectPlanView(view, plan, yesterday, baseline)
+  const [historyDay, setHistoryDay] = useState('yesterday')
+  const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
+  const [retry, setRetry] = useState(0)
+  const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
+  // The days list is a new array on every plan refresh; its joined value only changes when Predbat rebuilds the days
+  const historyDaysKey = historyDays.join()
+  // A billing revision rebuilds a day in place with the same keys, so also reload the shown day on each new plan, as the classic page does
+  const planTimestamp = plan.timestamp ?? null
+
+  useEffect(() => {
+    if (!historyDayAvailable) {
+      setHistoryDay('yesterday')
+      setOlderPlan(null)
+      setHistoryStatus(null)
+      return
+    }
+    if (view !== 'yesterday' || historyDay === 'yesterday') return
+    const controller = new AbortController()
+    fetch(`../api/plan_history?date=${encodeURIComponent(historyDay)}`, { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error('History unavailable')
+        return response.json() as Promise<Plan>
+      })
+      .then((data) => { if (!controller.signal.aborted) { setOlderPlan({ day: historyDay, plan: data }); setHistoryStatus(null) } })
+      .catch(() => { if (!controller.signal.aborted) setHistoryStatus('error') })
+    return () => controller.abort()
+  }, [view, historyDay, retry, historyDayAvailable, historyDaysKey, planTimestamp])
+
+  const selectedPlan = view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday'
+    ? olderPlan?.day === historyDay ? olderPlan.plan : null : selectPlanView(view, plan, yesterday, baseline)
   const historical = view !== 'plan'
-  const showPlanDebug = shouldShowPlanDebug(view, plan, debugEnabled)
+  const showPlanDebug = shouldShowPlanDebug(view, plan)
 
   return (
     <div className="plan-page">
@@ -75,14 +118,39 @@ export default function PlanPage({
             className={view === value ? 'is-active' : ''}
             aria-pressed={view === value}
             key={value}
-            onClick={() => setView(value)}
+            onClick={() => {
+              setView(value)
+              if (value === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday' && view !== value) setHistoryStatus('loading')
+            }}
           >
             {label}
           </button>
         ))}
       </div>
 
-      {selectedPlan ? (
+      {view === 'yesterday' && historyDays.length > 0 && (
+        <div className="plan-history-picker" role="group" aria-label="History day">
+          {[...historyDays].sort().map((day) => (
+            <button key={day} type="button" className={historyDay === day ? 'is-active' : ''} aria-pressed={historyDay === day}
+              onClick={() => { if (day !== historyDay) { setHistoryDay(day); setHistoryStatus('loading') } }}>
+              {new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
+              {eventDot(historyDayEvents[day])}
+            </button>
+          ))}
+          <button type="button" className={!historyDayAvailable || historyDay === 'yesterday' ? 'is-active' : ''} aria-pressed={!historyDayAvailable || historyDay === 'yesterday'}
+            onClick={() => { setHistoryDay('yesterday'); setHistoryStatus(null) }}>
+            Yesterday + today
+            {eventDot(yesterday?.history_events)}
+          </button>
+        </div>
+      )}
+
+      {view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday' && historyStatus && olderPlan?.day !== historyDay ? (
+        <section className="plan-view-empty" role="status">
+          <p>{historyStatus === 'loading' ? 'Loading history…' : 'Unable to load this day’s history. Select another day or try again.'}</p>
+          {historyStatus === 'error' && <button type="button" onClick={() => { setHistoryStatus('loading'); setRetry((value) => value + 1) }}>Try again</button>}
+        </section>
+      ) : selectedPlan ? (
         <>
           <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
 
