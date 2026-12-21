@@ -144,15 +144,7 @@ def test_mixin_total_arrives_later():
     component = FakeCloud(MockBase())
     del component.device_energy[B]["load_today"]
     base, harness = attach_coordinator(component, "fake", {"load_today": ["sensor.user_load"]})
-    writes = []
-    real_set_arg = base.set_arg
-
-    def set_arg(key, value, index=None):
-        """Record the write, then make it."""
-        writes.append((key, copy.deepcopy(value)))
-        real_set_arg(key, value, index=index)
-
-    base.set_arg = set_arg
+    writes = record_writes(base)
     cycle(component)
     cycle(component)
     assert base.args["load_today"] == ["sensor.user_load"], base.args.get("load_today")
@@ -208,16 +200,73 @@ def test_mixin_ignore_pv():
 
 
 def test_mixin_user_total_is_whole():
-    """A total the component leaves to the user keeps the whole apps.yaml value, with one Info line."""
-    base, component, harness = site(apps_yaml={"import_today": ["sensor.meter"]}, cls=UserImportCloud, setup=lambda c: c.device_energy[B].pop("export_today"))
-    component.device_energy[B]["export_today"] = 1.0
+    """A total the component leaves to the user keeps the whole apps.yaml value, with no incomplete-total Warn though one inverter does not report it."""
+    base, component, harness = site(apps_yaml={"import_today": ["sensor.meter"]}, cls=UserImportCloud, setup=lambda c: c.device_energy[B].pop("import_today"))
     component.file_discovery_report()
     lines = site_lines(component, harness)
     assert base.args["import_today"] == ["sensor.meter"], base.args.get("import_today")
-    assert base.args["load_today"] == [component.entity(A, "load_today"), component.entity(B, "load_today")], base.args.get("load_today")
+    for total in ("load_today", "export_today", "pv_today"):
+        assert base.args[total] == [component.entity(A, total), component.entity(B, total)], (total, base.args.get(total))
+    assert not incomplete_warnings(lines), lines
+    assert not checker_warnings(lines, "FakeCloud"), lines
+
+
+def test_mixin_user_total_info_line():
+    """Where the previous configuration would have bound the user's total, the checker says it is kept, once."""
+    base, component, harness = site(apps_yaml={"import_today": ["sensor.meter"]}, cls=UserImportCloud)
+    component.file_discovery_report()
+    lines = site_lines(component, harness)
+    assert base.args["import_today"] == ["sensor.meter"], base.args.get("import_today")
     assert lines.count("Info: FakeCloud: import_today keeps your apps.yaml value, as the previous automatic configuration did") == 1, lines
     assert not checker_warnings(lines, "FakeCloud"), lines
-    assert not [line for line in incomplete_warnings(lines) if "import_today" in line], lines
+
+
+def record_writes(base):
+    """Wrap base.set_arg to keep a copy of every (key, value) written, returning the list."""
+    writes = []
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Record the write, then make it."""
+        writes.append((key, copy.deepcopy(value)))
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    return writes
+
+
+def fail_build():
+    """A build_discovery() that fails."""
+    raise RuntimeError("build failed")
+
+
+def total_arrives_in_an_unfiled_cycle(build, opted_in=True):
+    """B's load_today arrives in a cycle whose report is not filed (build stands in for build_discovery()), then a good cycle follows."""
+    component = FakeCloud(MockBase())
+    del component.device_energy[B]["load_today"]
+    base, _ = attach_coordinator(component, "fake", {"load_today": ["sensor.user_load"]})
+    writes = record_writes(base)
+    if opted_in:
+        cycle(component)
+    else:
+        component.file_discovery_report()
+    component.device_energy[B]["load_today"] = 1.0
+    real_build = component.build_discovery
+    component.build_discovery = build
+    cycle(component)
+    assert component.automatic_config_done
+    assert base.args["load_today"] == ["sensor.user_load"], base.args.get("load_today")
+    component.build_discovery = real_build
+    cycle(component)
+    assert base.args["load_today"] == [component.entity(A, "load_today"), component.entity(B, "load_today")], base.args.get("load_today")
+    assert ("load_today", None) not in writes, writes
+
+
+def test_mixin_total_waits_for_a_filed_report():
+    """A skip is lifted only once the report the coordinator holds binds the total, so the user's value is never cleared."""
+    for build in (fail_build, lambda: None):
+        total_arrives_in_an_unfiled_cycle(build)
+        total_arrives_in_an_unfiled_cycle(build, opted_in=False)
 
 
 def test_mixin_opts_in_once():
@@ -265,6 +314,90 @@ def test_mixin_automatic_config_never_raises():
     assert run_async(component.automatic_config()) is False
     assert run_async(component.automatic_config()) is False
     assert len([line for line in component.log_messages if "boom" in line]) == 1, component.log_messages
+
+
+def test_mixin_legacy_logging_failure():
+    """The previous configuration's lines failing to log stops nothing."""
+    component = FakeCloud(MockBase())
+    _, refreshes = opt_in_only(component)
+
+    def broken(log=None):
+        """Fail."""
+        raise RuntimeError("boom")
+
+    component._legacy_bindings = broken
+    run_async(component.configure_until_done())
+    run_async(component.configure_until_done())
+    assert component.automatic_config_done and len(refreshes) == 1 and component.after_opt_in_calls == 1, (refreshes, component.after_opt_in_calls)
+    assert len([line for line in component.log_messages if "boom" in line]) == 1, component.log_messages
+
+
+def test_mixin_after_opt_in_is_retried():
+    """A failure in _after_opt_in() is asked again next cycle, repeating no log line."""
+    component = FakeCloud(MockBase())
+    del component.device_energy[B]["load_today"]
+    attach_coordinator(component, "fake")
+    calls = []
+
+    async def after_opt_in():
+        """Fail twice, then succeed."""
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("boom")
+
+    component._after_opt_in = after_opt_in
+    cycle(component)
+    assert not component.automatic_config_done
+    cycle(component)
+    assert not component.automatic_config_done
+    cycle(component)
+    cycle(component)
+    assert component.automatic_config_done and len(calls) == 3, calls
+    assert len(component.log_messages) == len(set(component.log_messages)), component.log_messages
+    assert len([line for line in component.log_messages if "boom" in line]) == 1, component.log_messages
+
+
+def test_mixin_report_never_raises():
+    """A failure working out the options is logged once, not raised."""
+    base, component, _ = site()
+    before = copy.deepcopy(base.args)
+    component.device_energy[B] = None
+    component.file_discovery_report()
+    component.file_discovery_report()
+    assert base.args == before, base.args
+    assert len([line for line in component.log_messages if line.startswith("Warn: FakeCloud: could not update")]) == 1, component.log_messages
+
+
+def test_mixin_report_failure_clears_no_total():
+    """With the options failing, a report that stops binding a total (an inverter joining without it) does not clear it."""
+    base, component, _ = site(serials=(A,))
+    writes = record_writes(base)
+
+    def broken():
+        """Fail."""
+        raise RuntimeError("boom")
+
+    component.user_energy_totals = broken
+    component.device_list = [A, B]
+    component.device_energy[B] = {total: 1.0 for total in COMPACT_SETTINGS if total != "load_today"}
+    component.file_discovery_report()
+    assert base.args["num_inverters"] == 2, "the report is still filed"
+    assert base.args["load_today"] == [component.entity(A, "load_today")], base.args.get("load_today")
+    assert ("load_today", None) not in writes, writes
+
+    # With the coordinator not taking the all-skipped options either, the report is held back
+    base, component, _ = site(serials=(A,))
+    before = copy.deepcopy(base.args)
+
+    def refuse(**kwargs):
+        """Fail as a broken coordinator would."""
+        raise RuntimeError("boom")
+
+    component.allow_automatic_config = refuse
+    component.device_list = [A, B]
+    component.device_energy[B] = {total: 1.0 for total in COMPACT_SETTINGS if total != "load_today"}
+    component.file_discovery_report()
+    assert base.args == before, base.args
 
 
 def test_mixin_device_order_change():
@@ -342,10 +475,16 @@ def run_discovery_config_tests(my_predbat):
         test_mixin_inverter_joins_without_a_total,
         test_mixin_ignore_pv,
         test_mixin_user_total_is_whole,
+        test_mixin_total_waits_for_a_filed_report,
+        test_mixin_user_total_info_line,
         test_mixin_opts_in_once,
         test_mixin_asks_until_opted_in,
         test_mixin_automatic_off,
         test_mixin_automatic_config_never_raises,
+        test_mixin_legacy_logging_failure,
+        test_mixin_after_opt_in_is_retried,
+        test_mixin_report_never_raises,
+        test_mixin_report_failure_clears_no_total,
         test_mixin_device_order_change,
         test_mixin_manual_slot_kept,
         test_mixin_own_type_hand_slot_warns,

@@ -59,37 +59,83 @@ class DiscoveryConfigMixin:
 
         skip_settings leaves args as they are for every total not every inverter reports (which the coordinator would
         otherwise clear), the totals that are the user's, and pv_today and pv_power under automatic_ignore_pv.
+
+        A total also stays skipped until every inverter record in the report the coordinator holds binds it, as a pass
+        runs on that report: one that failed to build or file must not have the total's skip lifted. _discovery_report
+        is that report (refresh_discovery() advances it only after filing); with none filed yet there is nothing to run
+        a pass on.
         """
         skip = set(COMPACT_SETTINGS) - set(self.complete_energy_totals())
         skip |= set(self.user_energy_totals())
         if self.automatic_ignore_pv:
             skip |= {"pv_today", "pv_power"}
+        if self._discovery_report is not None:
+            records = self._discovery_report.get("inverters") or []
+            skip |= {total for total in COMPACT_SETTINGS if not all(total in (record.get("entities") or {}) for record in records)}
         return {"skip_settings": tuple(sorted(skip))}
+
+    def _allow_with_options(self, options):
+        """Call allow_automatic_config() with options, keeping automatic_options_sent as what the coordinator holds; returns its answer."""
+        previous = self.automatic_options_sent
+        # Recorded first: allow_automatic_config() runs a pass, and so the checker, before it returns
+        self.automatic_options_sent = options
+        accepted = False
+        try:
+            accepted = self.allow_automatic_config(**options)
+        finally:
+            if not accepted:
+                self.automatic_options_sent = previous
+        return accepted
 
     def _send_automatic_options(self, options):
         """Once opted in, give the coordinator new options when they differ from the ones it holds."""
-        previous = self.automatic_options_sent
-        if previous is None or options == previous:
-            return
-        # Recorded first: allow_automatic_config() runs a pass, and so the checker, before it returns
-        self.automatic_options_sent = options
-        if not self.allow_automatic_config(**options):
-            self.automatic_options_sent = previous
+        if self.automatic_options_sent is not None and options != self.automatic_options_sent:
+            self._allow_with_options(options)
+
+    def _log_options_failure(self, e):
+        """Log, once, a failure to keep the coordinator's options up to date."""
+        self._log_automatic_once("Warn: {}: could not update the discovery configuration options: {}".format(self.DISCOVERY_NAME, e))
+
+    def _prepare_options_for_report(self):
+        """Before a report is filed, add any new skips. Returns False only if the report must not be filed.
+
+        A total is kept once seen, so a report stops binding one only when an inverter that has never reported it joins
+        device_list, but that can happen. So if the new options cannot be worked out, every total is skipped instead,
+        which uses nothing of the component's. Only if the coordinator will not take that either is the report held back.
+        """
+        if self.automatic_options_sent is None:
+            return True
+        try:
+            options = self._automatic_options()
+            skip = set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])
+            self._send_automatic_options(dict(options, skip_settings=tuple(sorted(skip))))
+            return True
+        except Exception as e:
+            self._log_options_failure(e)
+        try:
+            skip = set(COMPACT_SETTINGS) | set(self.automatic_options_sent["skip_settings"])
+            self._send_automatic_options(dict(self.automatic_options_sent, skip_settings=tuple(sorted(skip))))
+            return True
+        except Exception as e:
+            self._log_options_failure(e)
+            return False
 
     def file_discovery_report(self):
         """File the discovery report, keeping the coordinator's options in step with it. run() calls this in place of refresh_discovery().
 
         A skip is added before the report that stops binding a total, and removed only after the report that binds one:
         allow_automatic_config() runs a pass on the report the coordinator already has, which would otherwise clear the
-        user's own total.
+        user's own total. Like refresh_discovery(), it never raises.
         """
-        if self.automatic_options_sent is not None:
-            options = self._automatic_options()
-            self._send_automatic_options(dict(options, skip_settings=tuple(sorted(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))))
-        self.refresh_discovery()
-        if self.automatic_options_sent is not None:
+        if self._prepare_options_for_report():
+            self.refresh_discovery()
+        if self.automatic_options_sent is None:
+            return
+        try:
             self._send_automatic_options(self._automatic_options())
             self._warn_incomplete_totals()
+        except Exception as e:
+            self._log_options_failure(e)
 
     def _warn_incomplete_totals(self):
         """Warn about each total not every inverter reports, naming those that do not, so one that joins later is logged too."""
@@ -107,30 +153,37 @@ class DiscoveryConfigMixin:
     async def automatic_config(self):
         """Hand the inverters to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Returns True once opted in. False, writing nothing, with automatic off, no inverters or no coordinator (one
-        Warn). Never raises.
+        Returns True once opted in and _after_opt_in() has run. False with automatic off, no inverters or no
+        coordinator (one Warn), writing nothing; or when a step failed, so that run() asks again (opting in twice is
+        harmless). Never raises, and repeated asks do not repeat its log lines.
         """
         if not self.automatic or not self.device_list:
             return False
         try:
-            options = self._automatic_options()
-            if not self.allow_automatic_config(**options):
+            if not self._allow_with_options(self._automatic_options()):
                 if not self.automatic_unavailable_warned:
                     self.automatic_unavailable_warned = True
                     self.log("Warn: {}: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured".format(self.DISCOVERY_NAME))
                 return False
-            self.automatic_options_sent = options
-            self._legacy_bindings(log=self._log_automatic_once)
-            self.log("{}: discovery configures the inverters from this component's report".format(self.DISCOVERY_NAME))
+            try:
+                # Called for its log lines only, so its failure must not stop the report or _after_opt_in()
+                self._legacy_bindings(log=self._log_automatic_once)
+            except Exception as e:
+                self._log_automatic_once("Warn: {}: could not list what the previous automatic configuration could not bind: {}".format(self.DISCOVERY_NAME, e))
+            self._log_automatic_once("{}: discovery configures the inverters from this component's report".format(self.DISCOVERY_NAME))
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
             await self._after_opt_in()
         except Exception as e:
             self._log_automatic_once("Warn: {}: automatic configuration failed: {}".format(self.DISCOVERY_NAME, e))
-        return self.automatic_options_sent is not None
+            return False
+        return True
 
     async def _after_opt_in(self):
-        """What a component does itself, once, on opting in (a setting the coordinator does not own). Nothing here."""
+        """What a component does itself on opting in (a setting the coordinator does not own). Nothing here.
+
+        If it raises it is called again next cycle, so it must be safe to repeat.
+        """
 
     async def configure_until_done(self):
         """Ask for automatic configuration until opted in. run() calls this each cycle."""
