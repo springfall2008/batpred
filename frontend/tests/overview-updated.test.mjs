@@ -172,13 +172,13 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
   ]
   const html = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars, energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
   const text = html.replace(/<[^>]+>/g, '|')
-  assert.match(text, /Combined energy: 4\.2 kWh/)
+  assert.match(text, /Combined today: 4\.2 kWh/)
   // Labels count from Car 1; an unknown (null) charging reading is not Charging; a missing SOC has no SOC line
   assert.match(text, /Car 1\|+Status: Connected\|+Car SOC: 68%/)
   assert.match(text, /Van\|+Status: Unplugged\|+(?!Car SOC)/)
   assert.match(text, /Car 3\|+Status: Charging\|+Car SOC: 40%/)
   // Before the first fetch the API returns no rows: keep the single-car view
   const empty = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
-  assert.match(empty, /Last session: 4\.2 kWh/)
-  assert.doesNotMatch(empty, /Combined energy/)
+  assert.match(empty, /Energy today: 4\.2 kWh/)
+  assert.doesNotMatch(empty, /Combined today/)
 })

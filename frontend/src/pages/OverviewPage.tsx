@@ -501,7 +501,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
             <OverviewCard className="overview-card-ev" connector="car" icon={faCar} title={plan.num_cars > 1 ? 'EV Chargers (total)' : 'EV Charger'} main={formatPower(powerFlow.car.power)} mainTone={getOverviewPowerTone(powerFlow.car.power, powerFlow.car.charging ? 'is-charge' : '')}>
               {plan.num_cars > 1 && powerFlow.car.cars?.length ? (
                 <>
-                  <Detail label="Combined energy" value={formatEnergy(powerFlow.car.energy_today)} />
+                  <Detail label="Combined today" value={formatEnergy(powerFlow.car.energy_today)} />
                   {powerFlow.car.cars.map((car, index) => (
                     <div className="overview-ev-car" key={index}>
                       <strong className="overview-ev-car-title">{formatCarName(car.name, index)}</strong>
@@ -515,7 +515,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
                   {powerFlow.car.cars?.[0]?.name && <strong className="overview-ev-car-title">{powerFlow.car.cars[0].name}</strong>}
                   <Detail label="Status" value={carStatus} tone={powerFlow.car.charging ? 'is-charge' : ''} />
                   {powerFlow.car.soc !== null && <Detail label="Car SOC" value={`${powerFlow.car.soc.toFixed(0)}%`} />}
-                  <Detail label="Last session" value={formatEnergy(powerFlow.car.energy_today)} />
+                  <Detail label="Energy today" value={formatEnergy(powerFlow.car.energy_today)} />
                 </>
               )}
             </OverviewCard>
