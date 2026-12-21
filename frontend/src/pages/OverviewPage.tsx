@@ -24,7 +24,7 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
-import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
+import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
 import { SCENE_IMAGES } from '../components/houseImages'
 
@@ -331,7 +331,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
-  const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
+  const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
 
   const now = useCurrentTime()
