@@ -55,7 +55,7 @@ that names the same serial (with a warning). The options above still apply - `ge
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
 the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
 does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
-does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub, SolaX Cloud, Enphase, Growatt, Teslemetry, Sigenergy and Sunsynk have been converted so far. See
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub, SolaX Cloud, Enphase, Growatt, Teslemetry, Sigenergy, Sunsynk and Deye have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -855,6 +855,10 @@ Integrates with DEYE (Sunsynk-family) hybrid inverters via the DeyeCloud OpenAPI
 - Freeze-charge is implemented via the reserve, and freeze-export is signalled by setting the export target SOC to 99% (100% already means export is disabled)
 - Writes are combined into one atomic `strategy_dynamic_control` call per cycle with change detection (no write when the payload is unchanged), and the resulting `orderId` is polled asynchronously until success
 - The reserve control entity writes to DeyeCloud immediately on change, like Fox and Enphase
+- With `deye_automatic: true` DEYE hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), once the first telemetry poll has succeeded. Each inverter takes an inverter slot after any you configured by hand, and an inverter found later is configured without a restart
+- A rating (battery size, charge rate, inverter limit, minimum SoC) is used for each inverter that reports it, even if another inverter does not. An inverter that does not report one keeps your `apps.yaml` value
+- The daily energy totals are configured only when every inverter reports them, so a partial total never reaches the load history and a total you set in `apps.yaml` is kept until then. Once reported, a total stays configured if a later poll leaves it out. An inverter added later that does not yet report a total leaves the earlier inverters' total in place until it does
+- An inverter you configured by hand as `DeyeCloud` with entities that name no inverter serial is kept rather than overwritten, and DEYE warns about it: if it is the same inverter, remove it from `apps.yaml`, or it is counted and driven twice. A slot whose entities name the serial, such as the old automatic configuration saved into `apps.yaml`, is taken over by discovery
 
 ### Configuration Options (deye)
 
