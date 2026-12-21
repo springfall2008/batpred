@@ -699,3 +699,39 @@ test('manual and saving-session tags add no marker; the manual dot follows the l
   assert.doesNotMatch(savingHtml, /plan-rate-value is-/)
   assert.doesNotMatch(savingHtml, /plan-rate-source/)
 })
+
+test('history billing adds Billed and Diff columns with the classic markers', () => {
+  const billedRow = (overrides) => ({ ...row, time: '2020-01-01T12:00:00Z', billed: null, billed_buckets: null, billing_diff: null, billing_pending_export: false, billing_event: null, billing_credit: null, billing_axle: null, billing_saving: null, billing_saving_value: null, ...overrides })
+  const html = renderPlanTable(false, {
+    ...plan,
+    rows: [
+      billedRow({ billed: 0.15, billed_buckets: { Day: { kwh: 0.5, cost: 0.15 } }, billing_diff: 0.03 }),
+      billedRow({ billed: 0.1, billing_diff: -0.02, billing_credit: 'pending' }),
+      billedRow({ billed: 0.2, billing_pending_export: true }),
+      billedRow({ billed: 0.05, billing_diff: 0.001, billing_axle: 0.4, billing_saving: 120, billing_saving_value: 0.96, billing_event: 'Free electricity' }),
+      billedRow({})
+    ]
+  })
+  assert.match(html, /plan-column-label">Billed</)
+  assert.match(html, /plan-column-label">Diff</)
+  const billed = [...html.matchAll(/<td class="plan-number plan-billed(?: has-billing-event)?"[^>]*>(.*?)<\/td>/g)].map(match => match[1].replace(/<[^>]+>/g, ''))
+  assert.equal(billed.length, 5)
+  assert.match(billed[0], /^€0.15$/)
+  assert.match(html, /title="Day: 0.5 kWh 15c"/)
+  assert.match(billed[1], /\*.*not posted yet/)
+  assert.match(billed[2], /import, export not billed yet/)
+  assert.match(billed[3], /†.*40c estimated.*§.*about 120 points \(worth about 96c\).*\(Free electricity\)/)
+  assert.equal(billed[4], '—')
+  assert.match(html, /plan-billed has-billing-event/)
+  const diffs = [...html.matchAll(/<td class="plan-number plan-billed-diff([^"]*)">(.*?)<\/td>/g)].map(match => [match[1].trim(), match[2].replace(/<!-- -->/g, '')])
+  assert.deepEqual(diffs, [['is-more', '+€0.03'], ['is-less', '-€0.02'], ['', '—'], ['', '€0.00'], ['', '—']])
+  // The totals row gains a cell per billing column, so it still lines up
+  const totals = html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1]
+  assert.equal([...totals.matchAll(/<td/g)].length, 9)
+})
+
+test('plans without billing keep the table unchanged', () => {
+  const html = renderPlanTable(false)
+  assert.doesNotMatch(html, /plan-billed|>Billed<|>Diff</)
+  assert.equal([...html.match(/<tr class="plan-totals-row">(.*?)<\/tr>/)[1].matchAll(/<td/g)].length, 7)
+})

@@ -921,3 +921,26 @@
     font-size: 0.84rem;
   }
 }
+
+/* Supplier billing on History views */
+.plan-table td.plan-billed.has-billing-event {
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+}
+
+.plan-billing-note {
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+}
+
+.plan-billing-mark {
+  margin-left: 0.1rem;
+  cursor: help;
+}
+
+.plan-table td.plan-billed-diff.is-more {
+  color: var(--color-danger);
+}
+
+.plan-table td.plan-billed-diff.is-less {
+  color: var(--color-success-text);
+}
