@@ -494,7 +494,7 @@ class ComponentBase(ABC):
             return []
         return coordinator.standby_records(self.component_name)
 
-    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 
         False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
@@ -503,7 +503,9 @@ class ComponentBase(ABC):
         coordinator = self._coordinator()
         if not coordinator:
             return False
-        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids)
+        return coordinator.allow_automatic(
+            self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids, match_own_entities=match_own_entities
+        )
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.
@@ -893,6 +895,14 @@ class ComponentBase(ABC):
 
     def call_notify(self, message):
         return self.base.call_notify(message)
+
+    def call_service_wrapper(self, service, **kwargs):
+        """Call a Home Assistant service through the base, e.g. call_service_wrapper("weather/get_forecasts", entity_id=..., return_response=True)."""
+        return self.base.call_service_wrapper(service, **kwargs)
+
+    def carbon_forecast_available(self):
+        """True when the last completed fetch read a carbon forecast, False when it read none, None when carbon is disabled."""
+        return bool(self.base.carbon_forecast_ready) if self.base.carbon_enable else None
 
     def wait_api_started(self, timeout=10 * 60):
         """

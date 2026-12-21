@@ -1422,10 +1422,11 @@ CONFIG_ITEMS = [
     },
     {
         "name": "debug_enable",
-        "friendly_name": "Debug Enable",
-        "description": "Enables detailed Predbat diagnostic logging and debug output; intended for troubleshooting rather than normal operation.",
+        "friendly_name": "Developer Debug Mode",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Only available in expert mode, not needed to report a problem, and turns itself off automatically.",
         "type": "switch",
         "icon": "mdi:bug-outline",
+        "enable": "expert_mode",
         "default": False,
     },
     {
@@ -3048,8 +3049,12 @@ APPS_SCHEMA = {
     "ge_cloud_automatic_split_ct": {"type": "boolean", "description": "Treats discovered GivEnergy inverters as having separate grid current transformers and combines their readings."},
     "ge_cloud_automatic_split_pv": {"type": "boolean", "description": "Combines separate PV readings discovered across multiple GivEnergy inverters."},
     "num_inverters": {"type": "integer", "zero": False, "description": "Number of battery inverters Predbat should model and control. Inverter-specific lists normally require one entry per inverter."},
-    "validate_config_retries": {"type": "integer", "zero": True, "description": "Number of times Predbat retries unavailable Home Assistant entities while validating apps.yaml during startup."},
-    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between startup configuration-validation retries when required entities are unavailable."},
+    "validate_config_retries": {
+        "type": "integer",
+        "zero": True,
+        "description": "Number of quick retries after a failed apps.yaml validation (for example unavailable Home Assistant entities). If errors remain, Predbat keeps re-checking every 15 minutes for an hour, then hourly, until validation passes. Set 0 to turn off all retries.",
+    },
+    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between the quick retries after a failed apps.yaml validation. It does not change the later 15-minute and hourly re-checks, which are fixed."},
     "givtcp_rest": {"type": "string_list", "entries": "num_inverters", "description": "GivTCP REST base URL for each inverter. Direct REST control is faster and more reliable than writing Home Assistant entities."},
     "geserial": {"type": "string", "description": "GivTCP serial-number value or regular-expression lookup used by {geserial} placeholders in entity IDs."},
     "geserial2": {"type": "string", "description": "Second GivTCP serial-number value or lookup used by {geserial2} placeholders in multi-inverter entity IDs."},

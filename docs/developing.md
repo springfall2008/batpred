@@ -209,6 +209,8 @@ The scripts then create and cd to a `predbat_standalone` (or `predbat_standalone
 
 To copy your code into the app instead, run `./deploy`, which doesn't need the Python environment. Predbat restarts itself when it sees the new files.
 
+When Predbat runs from a deploy or a git checkout, its version includes the commit, and the modern interface's Overview page shows two extra menus beside its settings button. Use them to preview the page by day or night and in any weather condition, without changing Home Assistant. The preview only lasts until you leave or reload the page, and release installs never show these menus.
+
 `predbat_standalone/apps.yaml` is a copy of your live configuration and `predbat_standalone_ha/secrets.yaml` is a copy of your secrets, which may include passwords and access tokens.
 Never commit them, delete the folders when you have finished, and check [what you are about to commit](#check-what-you-are-about-to-commit) before every commit.
 
@@ -494,6 +496,13 @@ your fork and your branch.
 By opening a pull request you agree that your contribution is made under clause 8 of the [Predbat licence](https://github.com/springfall2008/batpred/blob/main/License.md):
 the copyright in it passes to the project owner, who may include it in versions of Predbat that are licensed to others.
 Only submit work that you wrote yourself, or that you have the right to submit, and say in the PR if it includes code from another project and under which licence.
+
+To accept these terms, tick the contribution terms box in the PR description. A PR can't be merged until the box is ticked.
+The box is already there when you open a PR on GitHub's website. If you open one another way, for example with the `gh` command line, add this line to the description and tick it:
+
+```text
+- [ ] I agree that this contribution is made under clause 8 of the Predbat licence (License.md), and that it is my own work or I have the right to submit it.
+```
 
 The PR should describe the work you've done in a way that
 makes it easy for someone to review your work, and either
@@ -794,7 +803,8 @@ workers all finish at about the same time.
     ```
 
 3. Still in `unit_test.py`, register the test in the `TEST_REGISTRY` list in `main()`. Each entry is
-   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`:
+   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`.
+   Marking a test slow also takes its coverage out of the PR coverage gate, which runs `--quick` only (the nightly gate still counts it), so if it is the only cover for a module, add fast coverage for that module first or the PR gate will fail:
 
     ```python
     ("my_feature", test_my_feature, "Description of what is tested", False),
@@ -842,7 +852,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand (no switch needed) from **Log** in the modern web interface, or the dashboard **Debug** panel in the classic one. Predbat also keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash
