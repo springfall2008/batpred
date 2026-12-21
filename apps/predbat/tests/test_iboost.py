@@ -222,6 +222,9 @@ def run_iboost_smart_remainder_test(my_predbat):
     # One cheap slot with a dear neighbour after it and none before
     slot_then_slot = {(0, 30): 5.0, (300, 330): 6.0, (30, 60): 25.0}
 
+    # A cheap hour, a slot over the threshold after it, then another cheap slot
+    gap_after_hour = {(0, 60): 5.0, (60, 90): 50.0, (90, 120): 5.0}
+
     # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh, used today, smart)
     cases = [
         ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
@@ -234,6 +237,7 @@ def run_iboost_smart_remainder_test(my_predbat):
         ("energy used today leaves less than a window: dropped, not a short run", 15, hour_then_slot, 3.6, 30, 9999, [], 0, 2.4, True),
         ("energy used today: the leftover is placed as usual", 15, hour_then_slot, 4.6, 30, 9999, [(0, 50), (300, 330)], 4.0, 0.6, True),
         ("without smart the earliest choice is taken", 30, hour_then_slot, 4, 30, 9999, [(0, 80)], 4.0, 0, False),
+        ("without smart a leftover that keeps no minimum is dropped", 30, gap_after_hour, 3.5, 30, 10, [(0, 60)], 3.0, 0, False),
     ]
     try:
         for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh, used_today, smart in cases:
