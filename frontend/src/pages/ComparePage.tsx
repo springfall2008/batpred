@@ -89,14 +89,14 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
         backgroundColor: `${colours[index % colours.length]}99`,
         borderWidth: rolling ? 2 : 1,
         pointRadius: 2,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone' as const
       }))
       .filter((dataset) => dataset.data.length)
 
     if (!rolling) {
-      datasets.push({ type: 'line', label: 'Actual', data: toChartPoints(data.actual), borderColor: '#111827', backgroundColor: '#111827', borderWidth: 2, pointRadius: 2, tension: 0.2 })
+      datasets.push({ type: 'line', label: 'Actual', data: toChartPoints(data.actual), borderColor: '#111827', backgroundColor: '#111827', borderWidth: 2, pointRadius: 2, cubicInterpolationMode: 'monotone' })
       if (Object.keys(data.actual_no_car).length) {
-        datasets.push({ type: 'line', label: 'Actual without car', data: toChartPoints(data.actual_no_car), borderColor: '#64748b', backgroundColor: '#64748b', borderWidth: 2, borderDash: [5, 4], pointRadius: 2, tension: 0.2 })
+        datasets.push({ type: 'line', label: 'Actual without car', data: toChartPoints(data.actual_no_car), borderColor: '#64748b', backgroundColor: '#64748b', borderWidth: 2, borderDash: [5, 4], pointRadius: 2, cubicInterpolationMode: 'monotone' })
       }
     }
 

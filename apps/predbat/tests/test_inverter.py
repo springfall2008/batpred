@@ -7526,6 +7526,41 @@ def run_inverter_tests(my_predbat_dummy):
         twice=False,
     )
 
+    # Explicit falsy service parameters are meaningful; only unresolved/None values are omitted.
+    failed |= test_call_service_template(
+        "test_service_template_falsy_values",
+        my_predbat,
+        inv,
+        service_name="complex_service",
+        domain="charge",
+        data={"test": "data"},
+        service_template={
+            "service": "funny",
+            "boolean_false": False,
+            "integer_zero": 0,
+            "float_zero": 0.0,
+            "empty_string": "",
+            "empty_dict": {},
+            "boolean_true": True,
+            "explicit_none": None,
+            "unresolved": "{__predbat_missing_service_arg_regression__}",
+        },
+        expected_result=[
+            [
+                "funny",
+                {
+                    "boolean_false": False,
+                    "integer_zero": 0,
+                    "float_zero": 0.0,
+                    "empty_string": "",
+                    "empty_dict": {},
+                    "boolean_true": True,
+                },
+            ]
+        ],
+        clear=True,
+        twice=False,
+    )
     service_template = """
 charge_start_service:
   - service: select.select_option

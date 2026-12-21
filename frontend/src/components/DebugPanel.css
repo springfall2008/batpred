@@ -125,21 +125,6 @@
   color: var(--color-semantic-contrast);
 }
 
-.debug-restart-button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.debug-restart-message {
-  margin-top: 0.75rem;
-  padding: 0.55rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-bg);
-  font-size: 0.7rem;
-  color: var(--color-text-secondary);
-}
-
 .debug-companion-note {
   display: flex;
   flex-direction: column;
