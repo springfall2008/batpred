@@ -27,11 +27,34 @@ DISPATCH = "solis_modbus/solis_dispatch"
 STOP = "solis_modbus/solis_dispatch_stop"
 
 
-def _build_inverter(my_predbat):
+def test_solis_local_sensors(my_predbat, template):
+    """Resolve the Solis sensor patterns with and without a model name (#6088)."""
+    suffixes = {
+        "load_today": "household_load_today_energy",
+        "import_today": "today_energy_imported_from_grid",
+        "export_today": "today_energy_fed_into_grid",
+        "pv_today": "pv_today_energy_generation",
+        "pv_power": "total_pv_power",
+        "grid_power": "grid_power_net",
+        "load_power": "household_load_power",
+        "battery_power": "battery_power_net",
+        "soc_percent": "battery_soc",
+    }
+    failed = False
+    for prefix in ("sensor.solis_", "sensor.solis_s6_eh1p_", "sensor.solis_s6_eh3p10k_h_zp_"):
+        # Put the plain power sensor first so an ambiguous pattern cannot pass by luck.
+        state_keys = [prefix + "battery_power"] + [prefix + suffix for suffix in suffixes.values()]
+        for key, suffix in suffixes.items():
+            expected = prefix + suffix
+            matched, entity = my_predbat.resolve_arg_re(key, template[key], state_keys)
+            if not matched or entity != expected:
+                print("ERROR: Solis {} resolved to {} (matched {}), expected {}".format(key, entity, matched, expected))
+                failed = True
+    return failed
+
+
+def _build_inverter(my_predbat, template):
     """Use the real service definitions with a 3kW inverter and a 10kWh battery."""
-    # Reject duplicate keys so a second charge_freeze_service cannot silently replace the first.
-    with open(TEMPLATE) as handle:
-        template = YAML(typ="safe").load(handle)["pred_bat"]
     my_predbat.args["inverter_type"] = [TEST_TYPE]
     my_predbat.args["inverter"] = template["inverter"]
     my_predbat.args["num_inverters"] = 1
@@ -183,10 +206,14 @@ def test_solis_local_dispatch(my_predbat, inv):
 
 def run_solis_local_template_tests(my_predbat):
     """Run the Solis local template tests with the same inverter across transitions."""
+    # Reject duplicate keys so a second charge_freeze_service cannot silently replace the first.
+    with open(TEMPLATE) as handle:
+        template = YAML(typ="safe").load(handle)["pred_bat"]
+    failed = test_solis_local_sensors(my_predbat, template)
     try:
-        inv = _build_inverter(my_predbat)
+        inv = _build_inverter(my_predbat, template)
         _setup_execute(my_predbat, inv)
-        failed = test_solis_local_holds(my_predbat, inv)
+        failed |= test_solis_local_holds(my_predbat, inv)
         failed |= test_solis_local_dispatch(my_predbat, inv)
         return failed
     finally:

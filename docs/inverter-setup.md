@@ -951,6 +951,11 @@ Time of Use schedules or normal storage mode.
 Remote Dispatch V02 or later is required. Check the **Dispatch Function Map**
 sensor in the Solis Modbus integration, which should report 2 or higher.
 
+If the sensor reports **1**, do not use this template. Keep your existing RC
+configuration and ask Solis whether a firmware update is available for your
+inverter. Even the charge and export commands in this template set
+`disable_discharge`, which requires V02 or later.
+
 Set the inverter's normal storage mode to Self-Use and ensure that
 RC Force Charge/Discharge is set to None.
 
@@ -962,7 +967,9 @@ RC Force Charge/Discharge is set to None.
   grid charging disabled. This is intended to allow surplus solar
   generation to continue charging the battery during a hold.
 - **Freeze Export** uses Feed-in Priority, preferentially exporting
-  surplus solar generation before charging the battery.
+  surplus solar generation before charging the battery. Discharge remains
+  enabled so the battery can cover house load when solar generation falls
+  short. Predbat does not request a forced battery export in this mode.
 
 Predbat refreshes active dispatch commands on each execution cycle.
 A 10-minute failsafe returns the inverter to its normal operating mode
