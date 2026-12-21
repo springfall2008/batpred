@@ -207,6 +207,7 @@ def make_chat_page(web_interface):
 # debug_history_count reaches 500 since #5070 and the archive is built in memory, so this is the
 # point where a single download stops being practical - not a limit on what is retained on disk.
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
+BROWSE_PREVIEW_MAX_BYTES = 1024 * 1024  # Browse page: larger files are offered as a download rather than rendered (matches the modern UI)
 
 
 # Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
@@ -231,6 +232,14 @@ class UIFileResponse(web.FileResponse):
         # aiohttp otherwise writes an empty compressed stream after the 304/HEAD headers.
         if request.method != "HEAD" and self.status != 304:
             await super()._start_compression(request)
+
+
+class BrowseFileResponse(web.FileResponse):
+    """Send exactly the requested file, never a pre-compressed sibling."""
+
+    def _get_file_path_stat_encoding(self, accept_encoding):
+        """Ignore Accept-Encoding so a download of X never serves X.gz or X.br in its place."""
+        return super()._get_file_path_stat_encoding("")
 
 
 def _optional_float(value):
@@ -1892,6 +1901,28 @@ class WebInterface(ComponentBase):
                 history = [[curr_record]]
         return history
 
+    def get_power_today(self, entity_id, scale=1.0):
+        """
+        Return today's recorded history of a kW power sensor as {timestamp: kW}, from midnight to now.
+
+        Points are kept 5 minutes apart, the plan's step, so the actual line has the same resolution
+        as the predicted one it continues. scale multiplies each value (-1.0 flips the sign).
+
+        The recorder stores a state only when it changes, so a battery idle for hours has no points
+        in between: each value is held across the gap until the next one (otherwise the line would
+        ramp between them), starting from the last value recorded before midnight, and the current
+        state is added at now so the line reaches the plan rather than stopping at the last change.
+        """
+        history = history_attribute(self.get_history_wrapper(entity_id, 1, required=False), scale=scale)
+        if not history:
+            return {}
+        try:
+            history[self.now_utc.strftime(TIME_FORMAT)] = dp4(float(self.get_state_wrapper(entity_id)) * scale)
+        except (ValueError, TypeError):
+            pass
+        held = prune_today(history, self.now_utc, self.midnight_utc, prune=False, group=5, intermediate=True)
+        return {stamp: value for stamp, value in held.items() if str2time(stamp) >= self.midnight_utc}
+
     def get_entity_attributes(self, entity_id):
         """
         get_entity_attributes returns a list of attribute names for the given entity_id
@@ -3348,6 +3379,7 @@ chart.render();
                     "pv_generating": pv_generating,
                     "sun_state": sun_state,
                     "currency_symbols": self.currency_symbols,
+                    "currency_code": self.currency_code,
                     "pv_forecast_today": pv_forecast_today,
                     "totals": {
                         "load_today": _optional_float(getattr(self.base, "load_minutes_now", None)),
@@ -4363,6 +4395,7 @@ chart.render();
             "generated_at": now_str,
             "currency_symbol": self.currency_symbols[0],
             "currency_unit": self.currency_symbols[1],
+            "currency_code": self.currency_code,
             "series": {
                 "actual": self.get_entity_results(self.prefix + ".cost_today"),
                 "actual_import": self.get_entity_results(self.prefix + ".cost_today_import"),
@@ -4507,6 +4540,7 @@ chart.render();
             "ready": any(series.values()),
             "generated_at": now_str,
             "currency_symbol": self.currency_symbols[0],
+            "currency_code": self.currency_code,
             "totals": {
                 "predbat": latest_total(total_predbat),
                 "pv_battery": latest_total(total_pv_battery),
@@ -4727,7 +4761,6 @@ chart.render();
         pv_power_best = self.get_entity_results(self.prefix + ".pv_power_best")
         grid_power_best = self.get_entity_results(self.prefix + ".grid_power_best")
         load_power_best = self.get_entity_results(self.prefix + ".load_power_best")
-        iboost_best = self.get_entity_results(self.prefix + ".iboost_best")
         metric = self.get_entity_results(self.prefix + ".metric")
         best_metric = self.get_entity_results(self.prefix + ".best_metric")
         best10_metric = self.get_entity_results(self.prefix + ".best10_metric")
@@ -4793,14 +4826,24 @@ chart.render();
                 extra_yaxis = {"title": "Inverter SoC (%)", "series_names": inverter_series_names, "decimals": 0, "opposite": True, "min": 0, "max": 100}
             text += self.render_chart(series_data, "kWh", "Battery SoC Prediction", now_str, extra_yaxis=extra_yaxis)
         elif chart == "Power":
+            # The *_best series are the plan, which starts at now. The actual lines are the live sensors
+            # Predbat publishes each cycle, read back from history, so the chart covers today from midnight.
+            # A sensor the recorder doesn't keep has no history, and its actual line is left out (see the FAQ's recorder filter).
+            # Each actual line shares its plan line's colour, so the two read as one line across now.
+            # grid_power is positive when exporting but grid_power_best (load - battery - pv) is positive
+            # when importing, so the actual grid line is negated to match. There is no iBoost line: iboost_best
+            # is the day's cumulative iBoost energy in kWh, not power, so it does not belong on this kW axis.
             series_data = [
-                {"name": "battery", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "pv", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "grid", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "load", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "iboost", "data": iboost_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
+                {"name": "battery actual", "data": self.get_power_today(self.prefix + ".battery_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
+                {"name": "pv actual", "data": self.get_power_today(self.prefix + ".pv_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {"name": "grid actual", "data": self.get_power_today(self.prefix + ".grid_power", scale=-1.0), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "load actual", "data": self.get_power_today(self.prefix + ".load_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "battery forecast", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
+                {"name": "pv forecast", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {"name": "grid forecast", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "load forecast", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
             ]
-            text += self.render_chart(series_data, "kW", "Best Power", now_str)
+            text += self.render_chart(series_data, "kW", "Today and Best Forecast Power", now_str)
         elif chart == "Cost":
             series_data = [
                 {"name": "Actual", "data": cost_today, "opacity": "0.2", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area"},
@@ -6267,6 +6310,7 @@ chart.render();
             "ready": any(tariff["date"] for tariff in tariffs),
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_symbol": self.currency_symbols[0],
+            "currency_code": self.currency_code,
             "show_iboost": self.base.iboost_enable,
             "show_carbon": self.base.carbon_enable,
             "actual": actual,
@@ -8080,10 +8124,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                     raise PermissionError("Access denied")
 
-                if os.path.isfile(file_abs_path):
+                download_url = f"./download?path={url(current_path)}&amp;file={url(view_file)}"
+                if os.path.isfile(file_abs_path) and os.path.getsize(file_abs_path) > BROWSE_PREVIEW_MAX_BYTES:
+                    # Rendering a multi-MB log into the page ties up the handler and freezes the browser
+                    size_mb = os.path.getsize(file_abs_path) / (1024 * 1024)
+                    text += f'<div class="error">{esc(view_file)} is {size_mb:.1f} MB, too large to preview. <a href="{download_url}" download>Download it</a> instead.</div>\n'
+                elif os.path.isfile(file_abs_path):
                     # Read file content
                     with open(file_abs_path, "r", encoding="utf-8", errors="replace") as f:
                         content = f.read()
+                    if "\0" in content:
+                        # errors="replace" never raises, so report binary content through the existing handler
+                        raise UnicodeDecodeError("utf-8", b"\0", 0, 1, "binary file")
 
                     # Escape HTML content
                     content = html_module.escape(content)
@@ -8095,7 +8147,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<div class="file-header">\n'
                     text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="{download_url}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
                     text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
@@ -8118,7 +8170,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}. <a href="{download_url}" download>Download it</a> instead.</div>\n'
             except Exception as e:
                 text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
@@ -8253,10 +8305,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 return web.Response(text="Access denied", status=403)
 
             if os.path.isfile(file_abs_path):
-                # Read file content
-                with open(file_abs_path, "rb") as f:
-                    content = f.read()
-
                 # Set appropriate content type based on file extension
                 file_ext = os.path.splitext(download_file)[1].lower()
                 content_type = "application/octet-stream"
@@ -8274,10 +8322,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 elif file_ext in [".md"]:
                     content_type = "text/markdown"
 
-                # Create response with download headers
-                response = web.Response(body=content, content_type=content_type)
-                response.headers["Content-Disposition"] = f'attachment; filename="{download_file}"'
-                return response
+                # Stream from disk: Browse sends files too large to preview here, so don't read them into memory
+                # (aiohttp answers 403 on a permission error and 404 if the file has gone)
+                return BrowseFileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
             else:
                 return web.Response(text="File not found", status=404)
         except PermissionError:

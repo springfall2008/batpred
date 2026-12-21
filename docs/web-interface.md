@@ -79,7 +79,8 @@ The System Health row includes a **Data Age** card, showing how many days of his
 - **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
 A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
 A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
-The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured.
+The Cost and savings cards on the Modern UI Dashboard follow the same colour rules, and label the savings and actual cost as yesterday's figures.
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -133,7 +134,10 @@ The chart also shows where charging is planned under the Base and Best scenarios
 If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
-- **Power** - Shows predicted Power for the plan duration. This includes battery charge and discharge, solar generation (PV), house load, iBoost load, car charging load, and grid import/export
+- **Power** - Shows actual power so far today and the Best plan's forecast power for the plan duration. The forecast lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.
+The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the forecast line they lead into.
+Battery is positive when discharging and grid is positive when importing, on both the actual and the forecast lines.
+An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
@@ -388,6 +392,8 @@ The Browse view gives a simple file system browser to enable you to view any of 
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 
+Previews are limited to 1 MB. A larger file, such as a long `predbat.log` or a debug dump, or a binary file shows a notice with a download link instead.
+
 #### Internals View
 
 The Internals view gives a view of Predbat's internal operations.
@@ -546,6 +552,29 @@ Images are displayed without stretching or cropping. The original artwork uses a
 In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
 
 You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+
+### Currency
+
+The modern interface shows money in your configured [currency_symbols](apps-yaml.md#currency_symbols): costs and savings use the main unit (for example `£1.25`), and rates use the minor unit per kWh (for example `12.35p/kWh`).
+
+When Predbat knows your currency's ISO code, costs and savings follow your browser's language instead, with the symbol in the right place and the right separators, for example `1 234,56 kr` or `1.234,56 €`. Predbat uses Home Assistant's currency (**Settings > System > General**), or [currency_code](apps-yaml.md#currency_code) in `apps.yaml` when that is set. Predbat reads Home Assistant's currency once, so if you change it there, restart Predbat to pick up the change. The code is only used when its symbol is the main symbol in your `currency_symbols`, so a Home Assistant install still on its default EUR keeps showing `£` if that is what you configured. Money always shows two decimal places, because Predbat works in hundredths of your main unit. Rates keep your minor-unit symbol.
+
+### Plan Timeline
+
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+
+For an export, freeze export or held export action, the details also show what the export is worth:
+
+- **Exported** - the energy Predbat expects to send to the grid during the action, in kWh
+- **Income** - each slot's export multiplied by that slot's export rate, added up
+- **Battery cycle cost** - the [battery cycle cost](customisation.md#battery-margins-and-metrics-options) (`input_number.predbat_metric_battery_cycle`) for the battery energy that reaches the grid, counted twice because that energy was charged into the battery and then discharged; shown only when that setting is above 0
+- **Net of battery wear** - income less the battery cycle cost. It does not include what the energy cost to charge the battery in the first place, so for a battery charged from the grid it is not your profit on the export
+
+Amounts under 1 in your main currency are shown in the minor unit (for example 88.0p) so small sums keep their precision.
+
+These figures are not shown on the History view, because Predbat has no forecast export to show for a past day.
+
+If your [export_limit](apps-yaml-inverter.md#export_limit) is below the battery's export rate, the explanation for an export action names both, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)". The plan already limits export to `export_limit`, so the predicted SoC and the exported kWh take the limit into account.
 
 ### Chart controls
 
