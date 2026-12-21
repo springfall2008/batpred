@@ -1197,21 +1197,21 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 <div>
                   <span>Income</span>
 
-                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols)}</strong>
+                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols, plan.currency_code)}</strong>
                 </div>
 
                 {activeEvent.batteryCycleCost > 0 && (
                   <div>
                     <span>Battery cycle cost</span>
 
-                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols)}</strong>
+                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
                   </div>
                 )}
 
                 <div>
                   <span>Net of battery wear</span>
 
-                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols)}</strong>
+                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
                 </div>
               </>
             )}

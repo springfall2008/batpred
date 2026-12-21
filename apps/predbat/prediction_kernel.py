@@ -36,14 +36,18 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-# ABI 16: curtail_mode follows has_iboost_plan in PkContext (#3986).
-KERNEL_ABI_VERSION = 16
+# ABI 16 (main): site_import_limit follows pv_ac_limit in PkContext (#5490).
+# ABI 17: curtail_mode follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16.
+KERNEL_ABI_VERSION = 17
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-# Parity 26: curtailment on a negative export price (#3986).
-# Parity 27: negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging (#3986).
-KERNEL_PARITY_REVISION = 27
+# Parity 26 to 28 (main): the site import limit (#5490) - a battery charge is clamped so the site's grid import stays within
+# site_import_limit, on a hybrid that clamp moves no more PV to the AC side than the inverter passes, and the limit caps the
+# charge window's charge rate instead of clamping every battery charge.
+# Parity 29: curtailment on a negative export price (#3986), merged with main's parity 28 - the export limit is 0 in a step
+# with a negative export price, and negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging.
+KERNEL_PARITY_REVISION = 29
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -106,6 +110,7 @@ class PkContext(ctypes.Structure):
         ("inverter_limit", ctypes.c_double),
         ("export_limit", ctypes.c_double),
         ("pv_ac_limit", ctypes.c_double),
+        ("site_import_limit", ctypes.c_double),
         ("battery_rate_min", ctypes.c_double),
         ("battery_rate_max_charge", ctypes.c_double),
         ("battery_rate_max_charge_dc", ctypes.c_double),
@@ -878,6 +883,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.inverter_limit = pred.inverter_limit
         ctx.export_limit = pred.export_limit
         ctx.pv_ac_limit = pred.pv_ac_limit
+        ctx.site_import_limit = pred.site_import_limit
         ctx.battery_rate_min = pred.battery_rate_min
         ctx.battery_rate_max_charge = pred.battery_rate_max_charge
         ctx.battery_rate_max_charge_dc = pred.battery_rate_max_charge_dc
