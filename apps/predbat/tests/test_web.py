@@ -1731,6 +1731,11 @@ def test_web_api_handlers(my_predbat):
         if payload.get("status_notify") is not True:
             print(f"  ERROR: the status API's status_notify should follow set_status_notify (True), got {payload.get('status_notify')!r}")
             failed = True
+        from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
+
+        if payload.get("dev_build") is not (THIS_VERSION_DISPLAY != THIS_VERSION):
+            print(f"  ERROR: dev_build should be true only when the version carries a dev commit, got {payload.get('dev_build')!r} for {THIS_VERSION_DISPLAY!r}")
+            failed = True
 
         def _raising_get_arg(arg, default=None, **kwargs):
             """Raise for every argument, to exercise the status route's error guard."""

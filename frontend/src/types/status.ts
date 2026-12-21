@@ -22,6 +22,8 @@ export type PredbatStatus = {
   update_available: boolean
 
   mode: string
+  // True for a dev deploy or git checkout: the Overview then offers a weather preview
+  dev_build?: boolean
   read_only: boolean
   status_notify: boolean
   active: boolean

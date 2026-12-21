@@ -35,8 +35,6 @@ import {
   faSliders,
   faXmark,
   faCircleHalfStroke,
-  faMoon,
-  faSun,
   faTableColumns,
 } from '@fortawesome/free-solid-svg-icons'
 
@@ -52,14 +50,13 @@ import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
 import RestartDialog from './RestartDialog'
-import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
 import { navigatePlanPage, resolvePage } from '../utils/uiNavigation'
 
 type AppNavigationProps = {
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
   layout: 'side' | 'horizontal'
-  onLayoutChange: (layout: 'side' | 'horizontal') => void
+  resolvedTheme?: 'light' | 'dark'
 
   planStatus: 'unavailable' | 'calculating' | 'ready' | 'stale'
   batterySoc: number | null
@@ -147,7 +144,7 @@ const navigationGroups: NavigationGroup[] = [
         href: './config',
         icon: faSliders
       },
-      { label: 'Theme', href: './theme', icon: faCircleHalfStroke },
+      { label: 'Theme & UI', href: './theme', icon: faCircleHalfStroke },
       {
         label: 'Apps',
         href: './apps',
@@ -269,7 +266,7 @@ export default function AppNavigation({
   collapsed,
   onCollapsedChange,
   layout,
-  onLayoutChange,
+  resolvedTheme = 'light',
   planStatus,
   batterySoc,
   batteryStale = false,
@@ -325,44 +322,6 @@ export default function AppNavigation({
       document.body.style.overflow = originalOverflow
     }
   }, [mobileOpen])
-
-  const [theme, setTheme] = useState<ThemePreference>(() => {
-    try {
-      return readThemePreference(localStorage.getItem('predbat-theme'))
-    } catch {
-      // Theme preference is non-critical.
-      return 'auto'
-    }
-  })
-  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
-  const resolvedTheme = resolveTheme(theme, systemDark)
-
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-color-scheme: dark)')
-    const updateSystemTheme = (event: MediaQueryListEvent) => setSystemDark(event.matches)
-
-    query.addEventListener('change', updateSystemTheme)
-
-    return () => query.removeEventListener('change', updateSystemTheme)
-  }, [])
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      'content',
-      resolvedTheme === 'dark' ? '#111827' : '#f3f4f6'
-    )
-
-    try {
-      localStorage.setItem('predbat-theme', theme)
-    } catch {
-      // Theme preference is non-critical.
-    }
-  }, [resolvedTheme, theme])
-
-  const nextTheme = getNextThemePreference(theme)
-  const themeLabel = theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'
-  const nextThemeLabel = nextTheme === 'light' ? 'Light' : nextTheme === 'dark' ? 'Dark' : 'Auto'
 
   const currentPage = resolvePage(window.location.pathname, window.location.search)
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
@@ -581,39 +540,13 @@ export default function AppNavigation({
           ))}
         </nav>
 
-        <footer className="navigation-footer">
-          <div className="navigation-footer-actions">
-            <button
-              type="button"
-              className="navigation-layout-button"
-              aria-label={layout === 'side' ? 'Use top navigation' : 'Use side navigation'}
-              title={layout === 'side' ? 'Top navigation' : 'Side navigation'}
-              onClick={() => onLayoutChange(layout === 'side' ? 'horizontal' : 'side')}
-            >
-              <FontAwesomeIcon icon={layout === 'side' ? faBars : faTableColumns} />
-
-              <span className="navigation-layout-label">{layout === 'side' ? 'Top' : 'Side'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="navigation-theme-button"
-              aria-label={`Theme is ${themeLabel}. Switch to ${nextThemeLabel.toLowerCase()} mode`}
-              title={theme === 'auto' ? `Auto follows browser settings. Switch to ${nextThemeLabel.toLowerCase()} mode` : `Switch to ${nextThemeLabel.toLowerCase()} mode`}
-              onClick={() => setTheme(getNextThemePreference)}
-            >
-              <FontAwesomeIcon icon={theme === 'light' ? faSun : theme === 'dark' ? faMoon : faCircleHalfStroke} />
-
-              <span className="navigation-theme-label">{themeLabel}</span>
-            </button>
-          </div>
-
-          {layout === 'side' && (
+        {layout === 'side' && (
+          <footer className="navigation-footer">
             <span className="navigation-version" title={`Predbat ${version}`}>
               {version}
             </span>
-          )}
-        </footer>
+          </footer>
+        )}
       </aside>
 
       {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}

@@ -233,7 +233,12 @@
   width: 100%;
   min-width: 1050px;
   border-collapse: collapse;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
+}
+
+/* Compact drops most columns, so its few columns share the width instead of keeping the full table's minimum */
+.plan-table.is-compact {
+  min-width: 100%;
 }
 
 .plan-table th {
@@ -252,7 +257,7 @@
 }
 
 .plan-table td {
-  padding: 0.55rem 0.7rem;
+  padding: 0.4rem 0.55rem;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
   color: var(--color-text-secondary);
   vertical-align: middle;

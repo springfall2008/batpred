@@ -445,6 +445,8 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
+Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
@@ -473,9 +475,11 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
 
+With carbon enabled, the Grid card shows the current carbon intensity and the carbon of today's imports. If no carbon forecast has arrived (for example while the Carbon Intensity API is down), it hides those figures and shows **Carbon data unavailable** in orange under the grid power instead.
+
 For all forecast sources, **Forecast today** on the solar card shows Predbat's published forecast (`sensor.<prefix>_pv_today`). If that forecast is unavailable, the card uses the Home Assistant sensor configured in `pv_forecast_today`.
 
-The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
+The solar card can display the current weather, and optional weather effects can be shown on the house view. To enable, add a weather entity:
 
 ```yaml
 pred_bat:
@@ -562,13 +566,23 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
 
-Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading, weather effects and their toggle.
+Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
+
+#### Overview display options
+
+Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
+
+- **Weather effects** (on by default): rain, snow, fog and storm effects over the house. Clouds drift over the sky to match the weather entity's `cloud_coverage` attribute (few, some or many clouds), or follow the condition (partly cloudy, cloudy, or windy and cloudy) when the entity has no coverage. The sun and moon (with its current phase) sit above the roof, moving left to right through the day from their real positions, worked out from the `zone.home` location. They are hidden in rain, snow, fog and storms. In wind of 15 km/h or more the rain leans the way the wind blows, using the entity's `wind_speed` and `wind_bearing` attributes. The rain falls faster the more rain is forecast for the current hour (from 1 mm/h up to 4 mm/h), or by the condition (pouring is faster) when the forecast has no amount. Snow and rain shows the snow with slow rain over it. When it's dry and the wind is 15 km/h or more, faint horizontal lines sweep across the scene the way the wind blows, more and faster as it strengthens.
+- **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
+- **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
+
+The forecast comes from Home Assistant's `weather.get_forecasts` action on the same weather entity. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
 The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 
 ### Customise the Overview house
 
-You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+You can replace the house artwork on Overview from the modern interface's **Theme & UI** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
 
 Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
 

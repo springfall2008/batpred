@@ -100,7 +100,7 @@
 
 @media (max-width: 680px) {
   .app-content > main:has(> .browse-page) {
-    min-height: calc(100dvh - 52px);
+    min-height: calc(100dvh - var(--mobile-app-header-height, 52px));
     padding: 1rem 0.75rem;
   }
 
