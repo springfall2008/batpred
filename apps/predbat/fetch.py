@@ -39,6 +39,8 @@ from utils import (
     intelligent_device_is_charger,
     load_exclude_entity_ids,
     heat_pump_exclude_ids,
+    heat_pump_forecast_applied,
+    heat_pump_meters,
     load_exclude_split,
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
@@ -5045,14 +5047,25 @@ class Fetch:
             if minute < self.minutes_now:
                 self.load_forecast[minute] = value
 
+    def heat_pump_settings(self):
+        """
+        (applied, meters) for the heat-pump forecast (#6157): whether it is on and not read-only, and the heat pump's
+        energy entity ids (heat_pump_energy, else the heat_pump entries of load_exclude_energy).
+        """
+        applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", False))
+        meters = heat_pump_meters(self.get_arg("heat_pump_energy", None, indirect=False), self.get_arg("load_exclude_energy", None, indirect=False))
+        return applied, meters
+
     def fetch_heat_pump_forecast(self):
         """
-        The heat-pump forecast (#6157) from sensor.<prefix>_heat_pump_forecast, as minute data from midnight, or {} when it is off.
+        The heat-pump forecast (#6157) from sensor.<prefix>_heat_pump_forecast, as minute data from midnight, or {} when it
+        is off or read-only (heat_pump_forecast_shadow), when the plan is left as it would be without it.
 
         The heat pump's meter is taken out of the load history while this is on, so its energy so far today is not in
         the load; the forecast is rebased to zero at the current minute so it holds none either.
         """
-        if not self.get_arg("heat_pump_forecast_enable", False) or not self.get_arg("heat_pump_energy", None, indirect=False):
+        applied, meters = self.heat_pump_settings()
+        if not applied or not meters:
             return {}
         results = self.get_state_wrapper("sensor." + self.prefix + "_heat_pump_forecast", attribute="results")
         if not isinstance(results, dict) or not results:
@@ -5721,7 +5734,7 @@ class Fetch:
                     self.load_exclude_warn("Warn: load_exclude_energy {} not a sensor - ignoring {}".format("entry is" if len(bad) == 1 else "entries are", ", ".join("{}: {}".format(name, entity) for name, entity in bad)))
                     self.record_status("Warn: load_exclude_energy has an entry that is not a sensor", had_errors=True)
         # heat_pump_energy is taken out too while the heat-pump forecast adds it back (#6157)
-        entities = entities + heat_pump_exclude_ids(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_energy", None, indirect=False), entities)
+        entities = entities + heat_pump_exclude_ids(*self.heat_pump_settings(), entities)
         return entities
 
     def load_exclude_warn(self, message):

@@ -726,6 +726,7 @@ resultmid
 retryable
 reweight
 reweighted
+rmse
 rname
 Roboto
 rowspan

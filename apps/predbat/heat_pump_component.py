@@ -12,7 +12,10 @@
 Keeps a daily table of the heat pump's energy and the outdoor temperature, fits a heating curve to it (see
 heat_pump_forecast.py) and publishes a 48-hour forecast of the heat pump's energy as
 sensor.<prefix>_heat_pump_forecast, in the cumulative format the load forecast reads. The heat_pump_energy sensors
-are taken out of the load history (fetch.py and the ML load model), and this forecast is added back on top.
+are taken out of the load history (fetch.py and the ML load model), and this forecast is added back on top, with the
+named loads. In read-only mode (heat_pump_forecast_shadow) the forecast is published but the load and plan are left as
+they would be without it, so its accuracy can be watched first: each day's day-ahead forecast is kept and published
+against the energy the heat pump actually used.
 
 The table is filled on first start from Home Assistant's long-term statistics for the meter (kept indefinitely) and
 the Open-Meteo archive for temperature, then kept up to date from the recent history and sensor.<prefix>_temperature.
@@ -27,7 +30,7 @@ import numpy as np
 
 from component_base import ComponentBase
 from heat_pump_forecast import HOURS_PER_DAY, DayRecord, forecast_days, hourly_to_steps, recent_profile
-from utils import dp2
+from utils import dp2, heat_pump_meters
 
 STORAGE_MODULE = "heat_pump"
 STORAGE_FILE = "daily_table"
@@ -39,6 +42,9 @@ MIN_HOURS_FOR_MEAN = 18
 FORECAST_HOURS = 48
 STEP_MINUTES = 5
 RUN_EVERY_SECONDS = 30 * 60
+# Forecast against actual is published for this many days, the points for a chart for this many
+CHECK_DAYS = 14
+POINT_DAYS = 120
 
 
 def daily_means_from_hourly(hourly_temps, midnight_utc, min_hours=MIN_HOURS_FOR_MEAN):
@@ -133,13 +139,14 @@ def cumulative_results(steps, start_time, step_minutes=STEP_MINUTES):
 class HeatPumpForecast(ComponentBase):
     """Forecasts the heat pump's energy from the outdoor temperature and publishes it for the load forecast."""
 
-    def initialize(self, heat_pump_forecast_enable, heat_pump_energy):
-        """Set up the component from apps.yaml."""
+    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_forecast_shadow=False, load_exclude_energy=None):
+        """Set up the component from apps.yaml: the meters are heat_pump_energy, else load_exclude_energy's heat_pump entries."""
         self.enabled = bool(heat_pump_forecast_enable)
-        if isinstance(heat_pump_energy, str):
-            heat_pump_energy = [heat_pump_energy]
-        self.energy_entities = [entity for entity in (heat_pump_energy or []) if isinstance(entity, str) and entity.startswith("sensor.")]
+        self.shadow = bool(heat_pump_forecast_shadow)
+        self.energy_entities = [entity for entity in heat_pump_meters(heat_pump_energy, load_exclude_energy) if entity.startswith("sensor.")]
         self.table = {}
+        self.forecast_log = {}
+        self.last_checked = None
         self.table_loaded = False
         self.bootstrapped = False
         self.curve = None
@@ -187,6 +194,50 @@ class HeatPumpForecast(ComponentBase):
         oldest = (today - timedelta(days=TABLE_DAYS)).strftime("%Y-%m-%d")
         for key in [key for key in self.table if key < oldest]:
             del self.table[key]
+        oldest_check = (today - timedelta(days=CHECK_DAYS)).strftime("%Y-%m-%d")
+        for key in [key for key in self.forecast_log if key < oldest_check]:
+            del self.forecast_log[key]
+
+    # ---------------------------------------------------------------- accuracy
+
+    def log_forecast(self, hourly_by_day, today):
+        """
+        Keep each day's day-ahead forecast: tomorrow's is overwritten on every run until midnight, so what is kept is the
+        last one made the day before, which the overnight plan used. Today's is kept from the first run that has it.
+        """
+        for day, hourly in hourly_by_day.items():
+            key = day.isoformat()
+            if day == today + timedelta(days=1) or (day == today and key not in self.forecast_log):
+                self.forecast_log[key] = dp2(float(np.sum(hourly)))
+
+    def forecast_check(self, today):
+        """[{date, forecast, actual}] for the complete days with a logged forecast, oldest first, and their mean absolute error."""
+        rows = []
+        for key in sorted(self.forecast_log):
+            entry = self.table.get(key, {})
+            if key < today.isoformat() and entry.get("energy") is not None:
+                rows.append({"date": key, "forecast": self.forecast_log[key], "actual": dp2(entry["energy"])})
+        mae = dp2(sum(abs(row["forecast"] - row["actual"]) for row in rows) / len(rows)) if rows else None
+        return rows, mae
+
+    def report_check(self, rows):
+        """Log yesterday's forecast against actual once, when that day is first complete."""
+        if rows and rows[-1]["date"] != self.last_checked:
+            self.last_checked = rows[-1]["date"]
+            row = rows[-1]
+            self.log("HeatPumpForecast: {} forecast {} kWh, actual {} kWh ({:+.1f})".format(row["date"], row["forecast"], row["actual"], row["forecast"] - row["actual"]))
+
+    def chart_points(self, today):
+        """The last POINT_DAYS days as [date, temperature, kWh], for a scatter chart against the curve."""
+        start = (today - timedelta(days=POINT_DAYS)).isoformat()
+        return [[record.day.isoformat(), dp2(record.mean_temp), dp2(record.energy)] for record in self.records() if record.valid() and start <= record.day.isoformat() < today.isoformat()]
+
+    @staticmethod
+    def curve_points(curve):
+        """The fitted curve as [temperature, kWh] each 1 C, from its cold limit to just above the balance point, without the bias."""
+        low = int(np.floor(curve.temp_min - 5))
+        high = int(np.ceil(max(curve.temp_max, curve.base + 2)))
+        return [[t, dp2(curve.predict_day(t))] for t in range(low, high + 1)]
 
     async def load_table(self):
         """Restore the daily table from storage."""
@@ -196,12 +247,13 @@ class HeatPumpForecast(ComponentBase):
         data = await self.storage.load(STORAGE_MODULE, STORAGE_FILE)
         if isinstance(data, dict):
             self.table = data.get("days", {}) or {}
+            self.forecast_log = data.get("forecast_log", {}) or {}
             self.bootstrapped = bool(data.get("bootstrapped", False))
 
     async def save_table(self):
         """Persist the daily table."""
         if self.storage:
-            await self.storage.save(STORAGE_MODULE, STORAGE_FILE, {"days": self.table, "bootstrapped": self.bootstrapped}, format="json", expiry=None)
+            await self.storage.save(STORAGE_MODULE, STORAGE_FILE, {"days": self.table, "forecast_log": self.forecast_log, "bootstrapped": self.bootstrapped}, format="json", expiry=None)
 
     # ---------------------------------------------------------------- sources
 
@@ -312,7 +364,7 @@ class HeatPumpForecast(ComponentBase):
         steps = hourly_to_steps(hourly_by_day, today, self.minutes_now, FORECAST_HOURS * 60, STEP_MINUTES)
         return steps, curve, hourly_by_day
 
-    def publish(self, steps, curve, hourly_by_day, today):
+    def publish(self, steps, curve, hourly_by_day, today, check=None):
         """Publish the forecast sensor (results in the load forecast's cumulative format) with the curve's details."""
         start_time = self.midnight_utc + timedelta(minutes=self.minutes_now)
         results = cumulative_results(steps, start_time)
@@ -324,13 +376,28 @@ class HeatPumpForecast(ComponentBase):
             "state_class": "measurement",
             "results": results,
             "mode": "curve" if curve else "fallback",
+            "applied": not self.shadow,
+            "points": self.chart_points(today),
             "days_in_table": len(self.table),
             "forecast_days_kwh": {day.isoformat(): dp2(float(np.sum(hourly))) for day, hourly in sorted(hourly_by_day.items())},
         }
         if curve:
             attributes.update(
-                {"curve_base": curve.base, "curve_a": dp2(curve.a), "curve_b": dp2(curve.b), "curve_c": round(curve.c, 4), "curve_days": curve.days, "curve_rmse": dp2(curve.rmse), "curve_temp_min": dp2(curve.temp_min), "curve_bias": dp2(curve.bias)}
+                {
+                    "curve_points": self.curve_points(curve),
+                    "curve_base": curve.base,
+                    "curve_a": dp2(curve.a),
+                    "curve_b": dp2(curve.b),
+                    "curve_c": round(curve.c, 4),
+                    "curve_days": curve.days,
+                    "curve_rmse": dp2(curve.rmse),
+                    "curve_temp_min": dp2(curve.temp_min),
+                    "curve_bias": dp2(curve.bias),
+                }
             )
+        rows, mae = check if check else ([], None)
+        attributes["forecast_check"] = rows
+        attributes["forecast_check_mae"] = mae
         self.dashboard_item("sensor." + self.prefix + "_heat_pump_forecast", state=dp2(rest_of_today), attributes=attributes, app="heat_pump")
 
     async def run(self, seconds, first):
@@ -353,9 +420,14 @@ class HeatPumpForecast(ComponentBase):
                 self.log("HeatPumpForecast: curve {:.2f} + {:.2f}*D + {:.4f}*D^2 below {} C from {} days (error {:.1f} kWh/day)".format(curve.a, curve.b, curve.c, curve.base, curve.days, curve.rmse))
             elif not curve and self.curve is None and first:
                 self.log("HeatPumpForecast: not enough history for the curve yet ({} days); forecasting the heat pump from its recent average day".format(len(self.table)))
+            if first:
+                self.log("HeatPumpForecast: {} from {}".format("read-only, the plan is not changed" if self.shadow else "added to the load forecast", ", ".join(self.energy_entities)))
             self.curve = curve
             self.last_forecast = steps
-            self.publish(steps, curve, hourly_by_day, today)
+            self.log_forecast(hourly_by_day, today)
+            check = self.forecast_check(today)
+            self.report_check(check[0])
+            self.publish(steps, curve, hourly_by_day, today, check)
             await self.save_table()
             self.update_success_timestamp()
         except Exception as error:  # pylint: disable=broad-except

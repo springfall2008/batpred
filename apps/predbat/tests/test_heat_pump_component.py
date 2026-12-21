@@ -26,7 +26,7 @@ from heat_pump_component import (
     parse_forecast_results,
 )
 from tests.test_infra import make_test_storage
-from utils import heat_pump_exclude_ids
+from utils import heat_pump_exclude_ids, heat_pump_forecast_applied, heat_pump_meters
 
 NOW = datetime(2026, 12, 20, 14, 30, tzinfo=timezone.utc)
 MIDNIGHT = NOW.replace(hour=0, minute=0)
@@ -71,12 +71,12 @@ class _Components:
 class MockHeatPumpForecast(HeatPumpForecast):
     """HeatPumpForecast without ComponentBase's start-up, on a stand-in base."""
 
-    def __init__(self, base, enable=True, entities=METER):
+    def __init__(self, base, enable=True, entities=METER, shadow=False, load_exclude_energy=None):
         self.base = base
         self.prefix = "predbat"
         self.logs = []
         self.published = {}
-        self.initialize(heat_pump_forecast_enable=enable, heat_pump_energy=entities)
+        self.initialize(heat_pump_forecast_enable=enable, heat_pump_energy=entities, heat_pump_forecast_shadow=shadow, load_exclude_energy=load_exclude_energy)
 
     def log(self, message):
         """Capture log lines."""
@@ -172,6 +172,15 @@ def _test_exclude_ids():
     failed = _check(failed, heat_pump_exclude_ids(True, METER) == [METER], "a string meter should be excluded")
     failed = _check(failed, heat_pump_exclude_ids(True, [METER, METER, "not an entity"]) == [METER], "duplicates and non-entities should be dropped")
     failed = _check(failed, heat_pump_exclude_ids(True, METER, already=[METER]) == [], "a meter already in load_exclude_energy should not be added twice")
+
+    # Which meters: heat_pump_energy first, else load_exclude_energy's heat_pump entries
+    exclude = {"heat_pump": "sensor.hp_one", "HeatPump_2": ["sensor.hp_two"], "heatpump": "sensor.hp_three", "heat_pump_hot_water": "sensor.dhw", "hot_tub": "sensor.tub"}
+    failed = _check(failed, heat_pump_meters(METER, exclude) == [METER], "heat_pump_energy should win over load_exclude_energy")
+    failed = _check(failed, heat_pump_meters([METER, "sensor.other"]) == [METER, "sensor.other"], "a list should be kept in order")
+    found = heat_pump_meters(None, exclude)
+    failed = _check(failed, found == ["sensor.hp_one", "sensor.hp_two", "sensor.hp_three"], "the heat_pump, HeatPump_2 and heatpump entries should be found, not hot water or the tub, got {}".format(found))
+    failed = _check(failed, heat_pump_meters(None, None) == [] and heat_pump_meters(None, ["sensor.x"]) == [], "nothing set, or a list in place of names, should find none")
+    failed = _check(failed, heat_pump_forecast_applied(True, False) and not heat_pump_forecast_applied(True, True) and not heat_pump_forecast_applied(False, False), "applied only when on and not read-only")
     return failed
 
 
@@ -193,6 +202,11 @@ def _test_run_with_history(my_predbat):
         results = attributes["results"]
         failed = _check(failed, results[NOW.isoformat()] == 0.0, "the forecast should start at 0 at the run time")
         failed = _check(failed, len(results) == 48 * 12 + 1, "48 hours of 5-minute steps should be published, got {}".format(len(results)))
+        failed = _check(failed, attributes["applied"] is True, "the forecast should be applied when not read-only")
+        points = attributes["points"]
+        failed = _check(failed, len(points) == 60 and len(points[0]) == 3, "60 days of chart points should be published, got {}".format(len(points)))
+        curve_points = attributes["curve_points"]
+        failed = _check(failed, curve_points and curve_points[-1][1] <= curve_points[0][1], "the curve points should fall towards the mild end")
         days_kwh = attributes["forecast_days_kwh"]
         for offset in range(3):
             day = MIDNIGHT.date() + timedelta(days=offset)
@@ -256,6 +270,48 @@ def _test_run_no_statistics(my_predbat):
     return failed
 
 
+def _test_shadow_and_fallback_meter(my_predbat):
+    """Read-only mode publishes as normal but says it is not applied; the meter can come from load_exclude_energy."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        component = MockHeatPumpForecast(_make_base(history_days=30, storage=make_test_storage(my_predbat, tmpdir)), entities=None, shadow=True, load_exclude_energy={"heat_pump": METER})
+        _archive_for(component)
+        asyncio.run(component.run(0, True))
+        sensor = component.published.get("sensor.predbat_heat_pump_forecast")
+        failed = _check(failed, sensor is not None, "the load_exclude_energy heat_pump entry should be used as the meter")
+        if sensor:
+            failed = _check(failed, sensor["attributes"]["applied"] is False, "read-only mode should publish applied False")
+        failed = _check(failed, any("read-only" in line for line in component.logs), "read-only mode should be logged")
+    return failed
+
+
+def _test_forecast_check():
+    """Tomorrow's forecast is kept as the day-ahead one, today's from its first run; complete days are checked against actual."""
+    failed = 0
+    component = MockHeatPumpForecast(_make_base(history_days=0))
+    today = MIDNIGHT.date()
+    tomorrow = today + timedelta(days=1)
+    component.log_forecast({today: [1.0] * 24, tomorrow: [0.5] * 24}, today)
+    component.log_forecast({today: [2.0] * 24, tomorrow: [0.75] * 24}, today)
+    failed = _check(failed, component.forecast_log[today.isoformat()] == 24.0, "today's forecast should be kept from its first run, got {}".format(component.forecast_log))
+    failed = _check(failed, component.forecast_log[tomorrow.isoformat()] == 18.0, "tomorrow's should be the latest, got {}".format(component.forecast_log))
+
+    # A day later, yesterday is complete with 20 kWh used
+    component.set_day(tomorrow, hourly=[20.0 / 24] * 24)
+    rows, mae = component.forecast_check(tomorrow + timedelta(days=1))
+    failed = _check(failed, [row["date"] for row in rows] == [tomorrow.isoformat()], "only the complete day with a forecast should be checked, got {}".format(rows))
+    failed = _check(failed, rows and rows[0]["actual"] == 20.0 and mae == 2.0, "forecast 18 against actual 20 should be 2.0 out, got {} {}".format(rows, mae))
+    component.report_check(rows)
+    component.report_check(rows)
+    failed = _check(failed, sum("forecast 18.0 kWh, actual 20.0 kWh" in line for line in component.logs) == 1, "the check should be logged once, got {}".format(component.logs))
+
+    # Old entries are pruned with the table
+    component.forecast_log["2020-01-01"] = 1.0
+    component.prune_table(today)
+    failed = _check(failed, "2020-01-01" not in component.forecast_log, "old forecasts should be pruned")
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -269,6 +325,10 @@ def _test_fetch_wiring(my_predbat):
         failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "with the forecast off nothing should be read")
 
         my_predbat.args["heat_pump_forecast_enable"] = True
+        my_predbat.args["heat_pump_forecast_shadow"] = True
+        failed = _check(failed, my_predbat.load_exclude_entities() == [], "in read-only mode the meter must stay in the load")
+        failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "in read-only mode nothing should be added")
+        my_predbat.args["heat_pump_forecast_shadow"] = False
         failed = _check(failed, my_predbat.load_exclude_entities() == [METER], "with the forecast on the meter should be excluded, got {}".format(my_predbat.load_exclude_entities()))
         my_predbat.args["load_exclude_energy"] = {"hot_tub": "sensor.hot_tub_energy", "heat_pump": METER}
         failed = _check(failed, my_predbat.load_exclude_entities() == ["sensor.hot_tub_energy", METER], "a meter already in load_exclude_energy should be listed once, got {}".format(my_predbat.load_exclude_entities()))
@@ -294,6 +354,12 @@ def _test_fetch_wiring(my_predbat):
         hour = sum(adjust.get(minute, 0.0) for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + 60)) / 30.0
         failed = _check(failed, abs(hour - (1.2 + 0.5 / 30.0)) < 0.05, "an hour of the adjustment should hold 1.2 kWh plus the named load's minute, got {}".format(hour))
         failed = _check(failed, my_predbat.add_heat_pump_forecast(named, {}) == named, "no forecast should leave the named loads alone")
+
+        # With no heat_pump_energy, load_exclude_energy's heat_pump entry is the meter, and it is excluded once
+        my_predbat.args.pop("heat_pump_energy", None)
+        failed = _check(failed, my_predbat.heat_pump_settings() == (True, [METER]), "the heat_pump entry should be the meter, got {}".format(my_predbat.heat_pump_settings()))
+        failed = _check(failed, my_predbat.load_exclude_entities() == ["sensor.hot_tub_energy", METER], "the fallback meter should be excluded once, got {}".format(my_predbat.load_exclude_entities()))
+        failed = _check(failed, my_predbat.fetch_heat_pump_forecast().get(my_predbat.minutes_now + 60) is not None, "the forecast should be read with the fallback meter")
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
@@ -312,6 +378,8 @@ def run_heat_pump_component_tests(my_predbat):
         ("run_short_history_fallback", lambda: _test_run_short_history_fallback(my_predbat)),
         ("run_disabled", lambda: _test_run_disabled()),
         ("run_no_statistics", lambda: _test_run_no_statistics(my_predbat)),
+        ("shadow_and_fallback_meter", lambda: _test_shadow_and_fallback_meter(my_predbat)),
+        ("forecast_check", lambda: _test_forecast_check()),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))

@@ -1341,12 +1341,40 @@ def load_exclude_entity_ids(value):
     return entities, bad
 
 
+# load_exclude_energy names taken as the heat pump when heat_pump_energy is not set: heat_pump, heatpump, heat_pump_2 ...
+HEAT_PUMP_EXCLUDE_NAME = re.compile(r"^heat_?pump(_\d+)?$", re.IGNORECASE)
+
+
+def heat_pump_meters(heat_pump_energy, load_exclude_energy=None):
+    """
+    The heat pump's energy entity ids: heat_pump_energy (a sensor or a list) when it is set, else the load_exclude_energy
+    entries named heat_pump, heatpump or heat_pump_<n> (any case), so a setup that already excludes its heat pump for
+    Predheat only needs heat_pump_forecast_enable.
+    """
+    if heat_pump_energy:
+        values = [heat_pump_energy] if isinstance(heat_pump_energy, str) else list(heat_pump_energy)
+    elif isinstance(load_exclude_energy, dict):
+        values = []
+        for name, value in load_exclude_energy.items():
+            if isinstance(name, str) and HEAT_PUMP_EXCLUDE_NAME.match(name.strip()):
+                values.extend([value] if isinstance(value, str) else list(value or []))
+    else:
+        values = []
+    return [entity for entity in dict.fromkeys(values) if is_entity_id(entity)]
+
+
+def heat_pump_forecast_applied(enable, shadow):
+    """True when the heat-pump forecast is on and not in read-only (heat_pump_forecast_shadow) mode."""
+    return bool(enable) and not bool(shadow)
+
+
 def heat_pump_exclude_ids(enabled, heat_pump_energy, already=()):
     """
     The heat_pump_energy entity ids to take out of the load history, after those already listed (already).
 
-    Only while the heat-pump forecast is on (enabled): it adds the heat pump's forecast back, so excluding the meter
-    without it would leave the heat pump out of the load forecast altogether. A sensor already listed is not added twice.
+    Only while the heat-pump forecast is applied (enabled: on and not read-only): it adds the heat pump's forecast back,
+    so excluding the meter without it would leave the heat pump out of the load forecast altogether. A sensor already
+    listed is not added twice.
     """
     if not enabled or not heat_pump_energy:
         return []

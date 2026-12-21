@@ -1,0 +1,169 @@
+# Heat pump forecast
+
+Predbat can forecast your heat pump's electricity from the outdoor temperature forecast and add it to the load forecast.
+It is for houses where heating makes up a large share of the load, so a cold spell would otherwise be planned for as an average day.
+
+## Table of Contents
+
+- [Why a separate forecast](#why-a-separate-forecast)
+- [What you need](#what-you-need)
+- [Configuration](#configuration)
+- [Trying it in read-only mode](#trying-it-in-read-only-mode)
+- [How it works](#how-it-works)
+- [Using it with ML load prediction or days_previous](#using-it-with-ml-load-prediction-or-days_previous)
+- [Hot water](#hot-water)
+- [The forecast sensor](#the-forecast-sensor)
+- [Charting the curve](#charting-the-curve)
+- [Troubleshooting](#troubleshooting)
+
+## Why a separate forecast
+
+The load forecast, whether from [ML load prediction](load-ml.md) or from `days_previous`, is built from your recent history.
+A heat pump's energy follows the outdoor temperature: a day at 0 °C can use two or three times the energy of a day at 10 °C.
+When a cold spell arrives the recent history doesn't contain one, and the forecast comes out short, often by 10 kWh or more over 48 hours.
+
+The heat pump forecast fits a heating curve to your heat pump's own history (energy used each day against the day's mean outdoor temperature) and applies it to the temperature forecast.
+Your heat pump meter is taken out of the house load history, so ML load prediction or `days_previous` forecasts the rest of the house, and the heat pump forecast is added on top.
+
+In testing on several houses, this roughly halved the 48-hour forecast error for the heat pump compared with `days_previous`, and did better still on cold days.
+
+## What you need
+
+- **An energy meter for the heat pump** in Home Assistant: a kWh sensor that counts up (one that resets at midnight is fine), covering the heat pump's electricity.
+  A list of sensors is added together, for example one for each heat pump.
+- **The temperature component** turned on (`temperature_enable: true`, see [Energy supplier and data components](components-energy.md)).
+  It provides the temperature forecast and the location used to look up past temperatures.
+- **History** helps but isn't required. On first start the component reads up to a year of your meter's hourly long-term statistics from Home Assistant, and the past temperatures from the Open-Meteo archive.
+  Without statistics it builds up history from the last 8 days and carries on from there.
+
+A house without a separate heat pump meter isn't supported yet.
+
+## Configuration
+
+Add these to `apps.yaml`:
+
+```yaml
+predbat:
+  temperature_enable: true
+
+  heat_pump_forecast_enable: true
+  heat_pump_energy: sensor.ashp_energy_today
+  # Optional: publish the forecast without changing the plan, to check it first
+  # heat_pump_forecast_shadow: true
+```
+
+| Option | Type | Default | Description |
+| ------ | ---- | ------- | ----------- |
+| `heat_pump_forecast_enable` | Boolean | false | Turns the heat pump forecast on |
+| `heat_pump_energy` | Sensor or list | none | The heat pump's energy meter(s), kWh counting up |
+| `heat_pump_forecast_shadow` | Boolean | false | Read-only mode: publish the forecast and its accuracy, but leave the load and the plan unchanged |
+
+If you already list your heat pump under [`load_exclude_energy`](apps-yaml.md#excluding-other-loads) with the name `heat_pump` (or `heatpump`, or `heat_pump_2` and so on for more than one), you can leave out `heat_pump_energy`: those entries are used as the meter.
+
+## Trying it in read-only mode
+
+With `heat_pump_forecast_shadow: true` the forecast is worked out and published as normal, but your load history and plan stay exactly as they were.
+Each day's forecast is kept and compared with what the heat pump actually used, so you can see how well it does on your house before you rely on it.
+
+1. Turn on `heat_pump_forecast_enable` and `heat_pump_forecast_shadow`, and restart Predbat.
+2. Leave it for a few days, ideally including some change in the weather.
+3. Look at the `forecast_check` attribute of `sensor.predbat_heat_pump_forecast`: each day's forecast against the actual, with the average error in `forecast_check_mae`.
+   The log also has a line each morning such as `HeatPumpForecast: 2026-12-20 forecast 31.2 kWh, actual 29.8 kWh (+1.4)`.
+4. When you're happy, remove `heat_pump_forecast_shadow` (or set it to false) and restart.
+
+If your heat pump is also listed in `load_exclude_energy`, it stays out of the load history in read-only mode too, as it did before.
+
+## How it works
+
+**The heating curve.** Every 30 minutes the component fits:
+
+> energy per day = a + b × D + c × D²
+
+where D is the number of degrees the day's mean outdoor temperature is below a **balance point**.
+The balance point is the daily mean temperature above which the house needs no heating, because sunshine, people and appliances keep it warm. It is typically 12–16 °C, and the fit finds it from your data (between 6 and 18 °C).
+Above the balance point the forecast is the baseline a, which is mostly hot water; below it the energy rises as it gets colder.
+The last 365 days are used, with recent days counting more (weighting halves about every 60 days), so the curve follows changes to your heat pump's settings or your house.
+
+**The daily shape.** Each forecast day's energy is spread across the hours using days in the last 28 that had a similar temperature, so your heating schedule, setbacks and hot water timing are kept.
+
+**Recent changes.** If the last 7 days used more or less than the curve says, for example after you raised the flow temperature, the forecast is scaled by half the difference (between 0.7 and 1.4) until the curve catches up. This is published as `curve_bias`.
+
+**Colder than you've seen.** The curve is followed down to 5 °C below the coldest day in its history, then held flat. A house that has only seen a mild autumn gets a sensible forecast for its first cold snap, and the limit moves down as colder days are recorded.
+
+**Before the curve is ready.** The curve needs at least 14 days of history covering at least 5 °C of temperature, including 5 days cool enough for heating.
+Until then, or if there is no temperature forecast, the forecast is the heat pump's average day over the last 7 days.
+
+**During the day.** Each 30-minute run uses the latest temperature forecast for the hours ahead and the recorded temperatures for the hours already past, so a wrongly forecast cold morning corrects itself through the day.
+
+## Using it with ML load prediction or days_previous
+
+While the heat pump forecast is on (and not read-only), the heat pump meter is taken out of the load history that both ML load prediction and `days_previous` use.
+ML load prediction then learns and forecasts the rest of the house, and its forecast will be lower than before; this is expected, as the heat pump is added back by this forecast.
+Give ML load prediction a day or two to retrain.
+
+The heat pump forecast is added on top of the plan's load in the same way as [additional house loads](apps-yaml-forecasts.md#additional-house-load-forecast), after `load_scaling` and the in-day adjustment, so the rest of the house running high or low doesn't scale the heat pump's forecast.
+
+Don't use it alongside Predheat's forecast in `load_forecast`, or the heat pump will be counted twice.
+
+## Hot water
+
+If your heating and hot water are metered separately, give only the **heating** meter as `heat_pump_energy`.
+Hot water depends far more on how the household uses it (baths or showers, every day or every few days in summer) than on the outdoor temperature, so it is better left in the house load for ML load prediction or `days_previous` to forecast.
+
+If one meter covers both, that's fine: the hot water becomes part of the curve's baseline, and the daily shape keeps its timing.
+
+## The forecast sensor
+
+`sensor.predbat_heat_pump_forecast` has the heat pump's forecast energy for the rest of today as its state, and these attributes:
+
+| Attribute | Description |
+| --------- | ----------- |
+| `results` | Cumulative forecast from now, in the format the load forecast reads |
+| `mode` | `curve`, or `fallback` while the curve is not ready |
+| `applied` | false in read-only mode |
+| `forecast_days_kwh` | Forecast energy for today and the next two days |
+| `forecast_check` | Each recent day's day-ahead forecast against the actual |
+| `forecast_check_mae` | The average error of those days, in kWh |
+| `curve_base`, `curve_a`, `curve_b`, `curve_c` | The fitted balance point (°C) and curve |
+| `curve_days`, `curve_rmse`, `curve_temp_min` | Days used, the fit's typical daily error (kWh) and the coldest day seen |
+| `curve_bias` | The recent-change scaling |
+| `points`, `curve_points` | The last 120 days and the curve, for charting |
+| `days_in_table` | Days of history kept |
+
+## Charting the curve
+
+With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can plot each day against the fitted curve, which shows what the component has learned and makes a bad meter reading easy to spot:
+
+```yaml
+type: custom:apexcharts-card
+header:
+  show: true
+  title: Heat pump energy against temperature
+graph_span: 1d
+apex_config:
+  xaxis:
+    type: numeric
+    title:
+      text: Daily mean temperature (°C)
+  yaxis:
+    title:
+      text: kWh per day
+series:
+  - entity: sensor.predbat_heat_pump_forecast
+    name: Days
+    type: scatter
+    data_generator: |
+      return entity.attributes.points.map(p => [p[1], p[2]]);
+  - entity: sensor.predbat_heat_pump_forecast
+    name: Curve
+    type: line
+    data_generator: |
+      return entity.attributes.curve_points;
+```
+
+## Troubleshooting
+
+- **`mode` stays `fallback`.** The curve needs 14 days covering a 5 °C spread with some heating days. In mild weather this can take a few weeks without long-term statistics.
+- **The log says there are no long-term statistics.** The meter needs a `state_class` of `total` or `total_increasing` for Home Assistant to keep statistics. History then builds up from the last 8 days.
+- **The forecast is well out after a change.** After a big change (a new flow temperature, weather compensation on or off) the 7-day correction covers most of it within a few days, and the curve catches up over the following weeks.
+- **The forecast seems low on a much colder day than any before.** Below 5 °C colder than the coldest day seen, the forecast is held flat until colder days are recorded.

@@ -3209,7 +3209,11 @@ APPS_SCHEMA = {
         "type": "dict",
         "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
-    "heat_pump_forecast_enable": {"type": "boolean", "description": "Forecasts the heat pump's energy from the outdoor temperature forecast and adds it to the load forecast (needs heat_pump_energy and temperature_enable)."},
+    "heat_pump_forecast_enable": {
+        "type": "boolean",
+        "description": "Forecasts the heat pump's energy from the outdoor temperature forecast and adds it to the load forecast (needs heat_pump_energy, or a heat_pump entry in load_exclude_energy, and temperature_enable).",
+    },
+    "heat_pump_forecast_shadow": {"type": "boolean", "description": "Read-only mode for the heat-pump forecast: it is published, with each day's forecast against the actual, but the load history and plan are left unchanged."},
     "heat_pump_energy": {
         "type": "sensor|sensor_list",
         "sensor_type": "float",

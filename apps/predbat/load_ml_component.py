@@ -23,7 +23,7 @@ import asyncio
 import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
-from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split, heat_pump_exclude_ids
+from utils import get_now_from_cumulative, dp2, dp4, minute_data, load_exclude_entity_ids, load_exclude_split, heat_pump_exclude_ids, heat_pump_forecast_applied, heat_pump_meters
 from load_predictor import LoadPredictor, MODEL_VERSION
 from const import TIME_FORMAT, PREDICT_STEP
 import json
@@ -391,7 +391,9 @@ class LoadMLComponent(ComponentBase):
             # Fetch warns about a badly formed setting, so it is read quietly here
             exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
             # heat_pump_energy too while the heat-pump forecast adds it back on top (#6157), as Fetch.load_exclude_entities() does
-            exclude_entities = exclude_entities + heat_pump_exclude_ids(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_energy", None, indirect=False), exclude_entities)
+            heat_pump_applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", False))
+            heat_pump_ids = heat_pump_meters(self.get_arg("heat_pump_energy", None, indirect=False), self.get_arg("load_exclude_energy", None, indirect=False))
+            exclude_entities = exclude_entities + heat_pump_exclude_ids(heat_pump_applied, heat_pump_ids, exclude_entities)
             # A sensor also subtracted as car or iBoost energy is left to that, so it is removed once (Fetch logs it).
             # Decided on the history actually loaded: a car or iBoost list with none is not subtracted, so must not take the sensor
             exclude_entities, _ = load_exclude_split(

@@ -1004,6 +1004,8 @@ Dynamic load adjustment also leaves them out when it checks whether the last fiv
 
 List each sensor in only one place. A sensor also in **car_charging_energy** or **iboost_energy_today** is removed once, through that setting while it is in use, and Predbat logs a note. For a solar diverter, use **iboost_energy_today** instead.
 
+For a heat pump, the [heat pump forecast](heat-pump-forecast.md) can also forecast its energy from the outdoor temperature and add it back to the load forecast.
+
 ### Do I need to set load_exclude_energy?
 
 - **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.

@@ -36,6 +36,7 @@ This document provides a comprehensive overview of all Predbat components, their
     - [Temperature API (temperature)](components-energy.md#temperature-api-temperature)
     - [Kraken Energy (kraken)](components-energy.md#kraken-energy-kraken)
     - [ML Load Prediction (load_ml)](#ml-load-prediction-load_ml)
+    - [Heat Pump Forecast (heat_pump_forecast)](#heat-pump-forecast-heat_pump_forecast)
 - [Managing Components](#managing-components)
     - [Checking Component Status](#checking-component-status)
     - [Restarting Components](#restarting-components)
@@ -456,6 +457,11 @@ See the comprehensive [ML Load Prediction documentation](load-ml.md) for:
 - Advanced configuration options
 
 ---
+
+### Heat Pump Forecast (heat_pump_forecast)
+
+Forecasts the heat pump's energy from the outdoor temperature forecast with a heating curve fitted to its own history, takes its meter out of the load history and adds the forecast on top of the load forecast.
+Turned on by `heat_pump_forecast_enable`, with `heat_pump_energy` and the temperature component. See [Heat pump forecast](heat-pump-forecast.md).
 
 ## Managing Components
 

@@ -44,6 +44,7 @@ nav:
       - 'Energy supplier and data components': components-energy.md
     - 'Discovery catalogue': discovery-catalogue.md
     - 'ML load prediction': load-ml.md
+    - 'Heat pump forecast': heat-pump-forecast.md
     - 'Customisation': customisation.md
     - 'Manual API': manual-api.md
   - 'Using Predbat':
