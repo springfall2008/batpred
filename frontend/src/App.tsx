@@ -13,7 +13,7 @@ import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { resolvePlanData, type PlanDataResponse } from './utils/planData'
+import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
@@ -39,6 +39,18 @@ import type { PowerFlowData } from './types/powerFlow'
 
 import './App.css'
 import { snapshotState } from './utils/dataFreshness'
+
+/*
+ * Under HA ingress, reloading HA's page opens a new ingress session;
+ * reloading only Predbat's frame would reuse the expired one.
+ */
+function reloadHomeAssistant() {
+  try {
+    window.top!.location.reload()
+  } catch {
+    window.location.reload()
+  }
+}
 
 type ApiSource = 'plan' | 'status' | 'powerFlow'
 
@@ -237,7 +249,7 @@ function App() {
    * Fetch the Predbat plan.
    */
   async function fetchPlan() {
-    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data')
+    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data' + planDataQuery(planDataRef.current))
     const data = resolvePlanData(response, planDataRef.current)
 
     if (!data) return null
@@ -409,6 +421,8 @@ function App() {
      * Status is live operational data.
      */
     const statusTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchStatus().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -420,6 +434,8 @@ function App() {
      * The plan changes less frequently.
      */
     const planTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPlan().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -431,6 +447,8 @@ function App() {
      * Power Flow is live data.
      */
     const powerFlowTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPowerFlow().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -438,9 +456,23 @@ function App() {
       })
     }, 5000)
 
+    /*
+     * The timers skip their polls while the tab is hidden, so a forgotten
+     * background tab doesn't keep Predbat busy. Poll at once when the tab
+     * comes back rather than showing stale data until the next tick.
+     */
+    function refreshOnVisible() {
+      if (!document.hidden) {
+        Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      }
+    }
+
+    document.addEventListener('visibilitychange', refreshOnVisible)
+
     return () => {
       cancelled = true
 
+      document.removeEventListener('visibilitychange', refreshOnVisible)
       window.clearInterval(statusTimer)
       window.clearInterval(planTimer)
       window.clearInterval(powerFlowTimer)
@@ -539,7 +571,7 @@ function App() {
     return renderShell(
       <main id="main-content" tabIndex={-1}>
         <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-          {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+          {currentPage === 'theme' ? <ThemePage {...themeSettings} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
         </Suspense>
       </main>
     )
@@ -559,7 +591,15 @@ function App() {
             <button type="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
-        {apiWarning && <div className="api-error-notice" role="alert">{apiWarning}</div>}
+        {apiWarning && (
+          <div className="api-error-notice" role="alert">
+            <span>{apiWarning}</span>
+            {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+            <button type="button" onClick={reloadHomeAssistant}>
+              Reload
+            </button>
+          </div>
+        )}
         {statusData && (
           <>
             {statusCard}
@@ -583,6 +623,8 @@ function App() {
           batteryStale={powerFreshness === 'stale'}
           socBoundaries={themeSettings.draft.socBoundaries}
           yesterday={planData.yesterday}
+          historyDays={planData.history_days ?? []}
+          historyDayEvents={planData.history_day_events ?? {}}
           baseline={planData.baseline}
           overrides={planData.overrides}
           debugEnabled={statusData.debug_enable}
@@ -608,7 +650,11 @@ function App() {
         <>
           {apiWarning && (
             <div className="api-error-notice" role="alert">
-              {apiWarning}
+              <span>{apiWarning}</span>
+              {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+              <button type="button" onClick={reloadHomeAssistant}>
+                Reload
+              </button>
             </div>
           )}
 

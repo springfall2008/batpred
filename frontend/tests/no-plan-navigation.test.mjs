@@ -37,6 +37,7 @@ function mount(respond) {
       setTimeout() {}, clearTimeout() {}
     },
     localStorage: { getItem: () => null, setItem() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     fetch: async url => ({ ok: true, json: async () => respond(url.slice(url.lastIndexOf('/') + 1)) }),
     require(name) {
       if (name === 'react') return react
@@ -45,7 +46,7 @@ function mount(respond) {
       if (name.includes('useStoredState')) return { useStoredState: () => ['horizontal', () => {}] }
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
-      if (name.includes('planData')) return { resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
+      if (name.includes('planData')) return { planDataQuery: () => '', resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
     }
   })

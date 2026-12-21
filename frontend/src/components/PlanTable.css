@@ -361,6 +361,31 @@
 }
 
 /*
+ * Rates that are not the tariff's published price.
+ * Estimated (not published yet): italic, like the legacy plan.
+ * Adjusted (changed by the configuration): upright, with a marker.
+ */
+.plan-rate-value.is-estimated {
+  font-style: italic;
+}
+
+.plan-rate-source {
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.plan-rate-source.is-estimated {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.plan-rate-source.is-adjusted {
+  color: var(--color-current);
+}
+
+/*
  * Column-header tooltips open downwards.
  *
  * Opening upwards causes them to be clipped by the table/card

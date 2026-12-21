@@ -33,7 +33,8 @@ class WebSecurityTests(unittest.TestCase):
                 for name in ("inside.txt", "alias.txt"):
                     response = asyncio.run(WebInterface.html_download_file(stub, SimpleNamespace(query={"file": name})))
                     self.assertEqual(response.status, 200)
-                    self.assertEqual(response.body, b"inside")
+                    # The route streams the resolved file; FileResponse keeps its path only in _path
+                    self.assertEqual(Path(response._path).read_bytes(), b"inside")
                 for query in (
                     {"path": "../root-other", "file": "outside.txt"},
                     {"file": "../root-other/outside.txt"},
