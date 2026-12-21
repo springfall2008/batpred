@@ -116,10 +116,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
       <div className="metrics-section">
         <h3>Cost and savings</h3>
         <div className="metrics-grid metrics-grid-compact">
-          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol)} tone={costTone(metrics.cost_today)} />
-          <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol)} tone={savingTone(metrics.savings_today_pvbat)} />
-          <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol)} tone={savingTone(metrics.savings_today_predbat)} />
-          <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol)} tone={costTone(metrics.savings_today_actual)} />
+          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.cost_today)} />
+          <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_pvbat)} />
+          <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_predbat)} />
+          <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.savings_today_actual)} />
         </div>
       </div>
 
