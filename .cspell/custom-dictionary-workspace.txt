@@ -118,6 +118,7 @@ CHECKCODE
 chg
 Chrg
 citem
+cloudflared
 cloudfront
 cmax
 cmin
@@ -132,6 +133,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -831,6 +833,7 @@ TCWORLD
 tdata
 tdiff
 temperation
+templow
 Teslemetry
 testname
 thirdparty
@@ -900,6 +903,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted

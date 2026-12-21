@@ -227,7 +227,8 @@ actions:
                 {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}
                 {% set a = states('input_number.ss_timed_charge_limit_amps') | float(0) %}
                 {% set v = states('sensor.ss_battery_voltage') | float(0) %}
-                {% set max_a = charge_rate_w / v | float(0) %}
+                {# With no battery voltage reading, apply Predbat's requested current alone #}
+                {% set max_a = (charge_rate_w / v) if v > 0 else a %}
                 {{ [a, max_a] | min | round(0) }}
             action: number.set_value
       - conditions:
@@ -264,9 +265,10 @@ actions:
           entity_id: number.ss_battery_max_charge_current
         data:
           value: >
-            {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}  
-            {% set v = states('sensor.ss_battery_voltage') | float(0) %}  
-            {% set max_a = charge_rate_w / v | float(0) %}
+            {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}
+            {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+            {# With no battery voltage reading, keep the current limit rather than write 0 A, which would stop charging #}
+            {% set max_a = (charge_rate_w / v) if v > 0 else states('number.ss_battery_max_charge_current') | float(0) %}
             {{ max_a | round(0) }}
         action: number.set_value
 mode: restart
