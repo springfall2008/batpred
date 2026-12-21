@@ -337,6 +337,67 @@ def run_power_flow_geometry_tests(my_predbat, web):
     return failed
 
 
+def run_weather_forecast_api_tests(my_predbat, web_interface):
+    """The Overview weather card's forecast endpoint trims the forecast and caches it between requests."""
+    failed = 0
+    print("**** Running Overview weather forecast API tests ****")
+    original_args = my_predbat.args.copy()
+    original_call_service = my_predbat.call_service_wrapper
+    calls = []
+
+    def fake_call_service(service, **kwargs):
+        """Answer weather/get_forecasts like Home Assistant, counting the calls."""
+        calls.append((service, kwargs))
+        if kwargs.get("entity_id") != "weather.card_test":
+            return None
+        hourly = [{"datetime": f"2026-12-16T{hour:02d}:00:00+00:00", "condition": "rainy", "temperature": 8 + hour, "precipitation": 1.6, "precipitation_probability": 70, "humidity": 90} for hour in range(30)]
+        daily = [{"datetime": f"2026-12-{16 + day}T00:00:00+00:00", "condition": "cloudy", "temperature": 10, "templow": 4, "wind_speed": 20} for day in range(10)]
+        return {kwargs["entity_id"]: {"forecast": hourly if kwargs.get("type") == "hourly" else daily}}
+
+    try:
+        my_predbat.call_service_wrapper = fake_call_service
+        my_predbat.args.pop("predheat", None)
+        my_predbat.args["weather"] = "weather.card_test"
+        my_predbat.ha_interface.dummy_items["weather.card_test"] = {"state": "rainy", "temperature": 9, "temperature_unit": "°C", "precipitation_unit": "mm"}
+        web_interface.weather_forecast_cache = None
+
+        data = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+        if len(data.get("hourly", [])) != 24 or len(data.get("daily", [])) != 7:
+            print(f"  ERROR: forecast should keep 24 hours and 7 days, got {len(data.get('hourly', []))} and {len(data.get('daily', []))}")
+            failed += 1
+        if data.get("hourly", [{}])[0] != {"datetime": "2026-12-16T00:00:00+00:00", "condition": "rainy", "temperature": 8, "templow": None, "precipitation": 1.6, "precipitation_probability": 70}:
+            print(f"  ERROR: hourly item not trimmed to the card's fields: {data.get('hourly', [{}])[0]!r}")
+            failed += 1
+        if data.get("precipitation_unit") != "mm":
+            print(f"  ERROR: forecast should carry the weather entity's precipitation unit, got {data.get('precipitation_unit')!r}")
+            failed += 1
+        if data.get("temperature_unit") != "°C":
+            print(f"  ERROR: forecast should carry the weather entity's unit, got {data.get('temperature_unit')!r}")
+            failed += 1
+        if [call[1].get("type") for call in calls] != ["hourly", "daily"]:
+            print(f"  ERROR: expected one hourly and one daily get_forecasts call, got {calls!r}")
+            failed += 1
+
+        asyncio.run(web_interface.html_api_weather_forecast(None))
+        if len(calls) != 2:
+            print("  ERROR: a second request within the cache window should not call Home Assistant again")
+            failed += 1
+
+        # A weather entity with no forecast yet is asked again on the next request rather than cached empty
+        my_predbat.args["weather"] = "weather.missing"
+        empty = json.loads(asyncio.run(web_interface.html_api_weather_forecast(None)).text)
+        asyncio.run(web_interface.html_api_weather_forecast(None))
+        if empty.get("hourly") != [] or empty.get("daily") != [] or len(calls) != 6:
+            print(f"  ERROR: an empty forecast should be returned and retried, got {empty!r} after {len(calls)} calls")
+            failed += 1
+    finally:
+        my_predbat.call_service_wrapper = original_call_service
+        my_predbat.args = original_args
+        my_predbat.ha_interface.dummy_items.pop("weather.card_test", None)
+        web_interface.weather_forecast_cache = None
+    return failed
+
+
 def run_overview_api_tests(my_predbat, web_interface):
     """Check the live API adds complete optional Overview data without changing flow values."""
     failed = 0
@@ -353,6 +414,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         "weather.forecast_home",
         "weather.overview_test",
         "weather.predheat_test",
+        "zone.home",
         "sensor.predbat_pv_today",
         "sensor.configured_pv_forecast_today",
         "sensor.car_status",
@@ -388,7 +450,8 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.ha_interface.dummy_items.update(
             {
                 "weather.forecast_home": {"state": "cloudy", "temperature": 12.0, "temperature_unit": "C"},
-                "weather.overview_test": {"state": "sunny", "temperature": 17.5, "temperature_unit": "C"},
+                "weather.overview_test": {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40, "wind_speed": 12.5, "wind_speed_unit": "mph", "wind_bearing": 225},
+                "zone.home": {"state": "0", "latitude": 51.4778, "longitude": -0.0015},
                 "sensor.predbat_pv_today": {"state": 12.12, "unit_of_measurement": "kWh"},
                 "sensor.configured_pv_forecast_today": {"state": 7.95, "unit_of_measurement": "kWh"},
                 "sensor.car_status": {"state": "EV Connected"},
@@ -427,9 +490,29 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("updated_at") != 1792663200.0 or repeated_data.get("updated_at") != data.get("updated_at"):
             print("  ERROR: API requests must retain the timestamp of the last completed power refresh")
             failed += 1
-        if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C"}:
+        if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C", "cloud_coverage": 40.0, "wind_speed": 12.5, "wind_speed_unit": "mph", "wind_bearing": 225.0}:
             print("  ERROR: weather data was not returned from the standalone Overview weather setting: " f"{data.get('weather')!r}, configured={web_interface.get_arg('weather', default=None, indirect=False)!r}")
             failed += 1
+        if data.get("location") != {"latitude": 51.5, "longitude": -0.0}:
+            print(f"  ERROR: home location should be rounded to one decimal place: {data.get('location')!r}")
+            failed += 1
+        original_carbon = (my_predbat.carbon_enable, my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready)
+        try:
+            my_predbat.carbon_enable, my_predbat.carbon_forecast_ready = True, False
+            if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not False:
+                print("  ERROR: carbon enabled with no forecast should report carbon_available false")
+                failed += 1
+            # Mid-fetch the forecast dict is emptied, but the last completed fetch had one
+            my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready = {}, True
+            if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not True:
+                print("  ERROR: carbon enabled with a forecast should report carbon_available true, even while a fetch has emptied carbon_intensity")
+                failed += 1
+            my_predbat.carbon_enable = False
+            if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text).get("carbon_available") is not None:
+                print("  ERROR: carbon disabled should report carbon_available null")
+                failed += 1
+        finally:
+            my_predbat.carbon_enable, my_predbat.carbon_intensity, my_predbat.carbon_forecast_ready = original_carbon
         if data.get("pv_forecast_today") != 12.12:
             print("  ERROR: today's published PV forecast did not take precedence")
             failed += 1
@@ -607,7 +690,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.ha_interface.dummy_items["weather.predheat_test"] = {"state": "rainy", "temperature": 9.5, "temperature_unit": "C"}
 
         predheat_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
-        if predheat_data.get("weather") != {"state": "rainy", "temperature": 9.5, "temperature_unit": "C"}:
+        if predheat_data.get("weather") != {"state": "rainy", "temperature": 9.5, "temperature_unit": "C", "cloud_coverage": None, "wind_speed": None, "wind_speed_unit": None, "wind_bearing": None}:
             print("  ERROR: Overview did not reuse the PredHeat weather entity")
             failed += 1
         if predheat_data.get("ashp") != {"power": 1250.0, "status": None, "energy_today": 3.25, "internal_temperature": 19.7}:
@@ -949,6 +1032,7 @@ def run_web_power_flow_tests(my_predbat):
     failed += run_battery_icon_tests(my_predbat, web)
     failed += run_power_flow_geometry_tests(my_predbat, web)
     failed += run_overview_api_tests(my_predbat, web)
+    failed += run_weather_forecast_api_tests(my_predbat, web)
 
     my_predbat.args = original_args
     my_predbat.load_power = original_load_power

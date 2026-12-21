@@ -1406,7 +1406,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
+        <span className="plan-timeline-hint-hover">Hover or focus an action for details. </span>
+        <span className="plan-timeline-hint-touch">Tap an action to keep it selected, or tap the SOC chart to read its value.</span>
       </p>
     </section>
   )

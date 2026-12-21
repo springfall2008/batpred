@@ -69,8 +69,8 @@ test('Overview page shows the age of their last successful refresh', () => {
 test('the shared refresh timestamp appears once, outside the cards', () => {
   assert.equal((source.match(/className="overview-updated"/g) ?? []).length, 1)
   const footer = source.slice(source.indexOf('<footer className="overview-footer">'), source.indexOf('</footer>'))
-  assert.ok(footer.includes('className="overview-updated"'))
-  assert.ok(footer.indexOf('className="overview-updated"') < footer.indexOf('className="overview-display-controls"'))
+  assert.ok(footer.includes('<UpdatedAge '))
+  assert.ok(footer.indexOf('<UpdatedAge ') < footer.indexOf('className="overview-display-controls"'))
 })
 
 test('Overview clock refreshes every second and clears its timers', () => {
@@ -104,6 +104,16 @@ test('Overview clock refreshes every second and clears its timers', () => {
   assert.equal(updates, 3)
   cleanup()
   assert.deepEqual(cleared, [1, 2])
+  hookModule.exports.useCurrentTime(60_000)
+  assert.ok(timeoutDelay > 0 && timeoutDelay <= 60_000)
+  startInterval()
+  assert.equal(intervalDelay, 60_000)
+})
+
+test('only the clock and refresh age tick every second', () => {
+  assert.match(source, /function OverviewClock\(\) \{\n  const now = useCurrentTime\(60_000\)/)
+  assert.match(source, /function UpdatedAge\([^)]*\) \{\n  const now = useCurrentTime\(\)/)
+  assert.match(source, /export default function OverviewPage[\s\S]*const now = useCurrentTime\(60_000\)/)
 })
 
 test('successful polling uses the backend snapshot time rather than the request time', async () => {

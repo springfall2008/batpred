@@ -1,5 +1,5 @@
 import Popup from './Popup'
-import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -40,6 +40,7 @@ import {
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  fitTableToWidth,
   type ActionType,
   type SocBoundaries
 } from '../utils/plan'
@@ -52,6 +53,7 @@ import './PlanTable.css'
  * action menu as a bottom sheet. Keep the two in step.
  */
 const ACTION_SHEET_QUERY = '(max-width: 700px)'
+const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -1353,7 +1355,8 @@ export default function PlanTable({
     }
   }
 
-  const [colourStyle, setColourStyle] = useState<'dots' | 'cells'>(() => {
+  // Set on the Theme & UI page (Plan section)
+  const [colourStyle] = useState<'dots' | 'cells'>(() => {
     try {
       return localStorage.getItem('predbat-plan-colour-style') === 'cells' ? 'cells' : 'dots'
     } catch {
@@ -1363,13 +1366,54 @@ export default function PlanTable({
 
   const colourCells = colourStyle === 'cells'
 
-  useEffect(() => {
+  // Phone layout, also set on the Theme & UI page: shrink the whole table to fit (default), show only the key columns, or scroll
+  const [phoneLayout] = useState<'fit' | 'compact' | 'scroll'>(() => {
     try {
-      localStorage.setItem('predbat-plan-colour-style', colourStyle)
+      const stored = localStorage.getItem('predbat-plan-phone-layout')
+      return stored === 'compact' || stored === 'scroll' ? stored : 'fit'
     } catch {
-      // Browsers may disable storage; the in-memory preference still works.
+      return 'fit'
     }
-  }, [colourStyle])
+  })
+  const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
+  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const compact = smallScreen && phoneLayout === 'compact'
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLTableElement>(null)
+
+  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'total'])
+  const compactCss = compact
+    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
+      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
+    ]).join(',\n') + ' { display: none; }'
+    : ''
+
+  // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const table = tableRef.current
+    if (!scroll || !table) return
+    if (!fitToWidth) {
+      table.style.zoom = ''
+      table.style.removeProperty('--plan-fit-zoom')
+      return
+    }
+    const fit = () => fitTableToWidth(scroll, table)
+    fit()
+    let active = true
+    // A theme font that loads after the first fit changes the table's width
+    document.fonts?.ready.then(() => active && fit())
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroll)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count
+  }, [fitToWidth, columnCount, plan.rows, overrides])
 
   useEffect(() => {
     function closeMenu() {
@@ -1454,11 +1498,6 @@ export default function PlanTable({
 
           <p>Forecast actions and energy use for each plan slot.</p>
         </div>
-
-        <div className="plan-colour-style" role="group" aria-label="Plan colour display">
-          <button type="button" className={colourStyle === 'dots' ? 'is-active' : ''} aria-pressed={colourStyle === 'dots'} onClick={() => setColourStyle('dots')}>Dots</button>
-          <button type="button" className={colourStyle === 'cells' ? 'is-active' : ''} aria-pressed={colourStyle === 'cells'} onClick={() => setColourStyle('cells')}>Cells</button>
-        </div>
       </header>
 
       {debugEnabled && (
@@ -1471,11 +1510,13 @@ export default function PlanTable({
         </div>
       )}
 
-      <div className="plan-table-scroll">
-        <table className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : ''].filter(Boolean).join(' ')}>
+      {compactCss && <style>{compactCss}</style>}
+      <div ref={scrollRef} className="plan-table-scroll">
+        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
-            {Array.from({ length: columnCount - 1 }, (_, index) => <col key={index} />)}
+            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: (compact ? compactColumns.size : columnCount) - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>

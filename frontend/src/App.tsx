@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import AppNavigation from './components/AppNavigation'
+import { useThemePreference } from './hooks/useThemePreference'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
 import StatusCard from './components/StatusCard'
@@ -128,6 +129,11 @@ function App() {
     'horizontal',
     ['side', 'horizontal']
   )
+  const [themePreference, setThemePreference, resolvedTheme] = useThemePreference()
+  const [textSize, setTextSize] = useStoredState<'standard' | 'large'>('predbat-text-size', 'standard', ['standard', 'large'])
+  useEffect(() => {
+    document.documentElement.dataset.textSize = textSize
+  }, [textSize])
 
   /*
    * Errors from the three polling APIs.
@@ -569,7 +575,7 @@ function App() {
             collapsed={navigationCollapsed}
             onCollapsedChange={setNavigationCollapsed}
             layout={navigationLayout}
-            onLayoutChange={setNavigationLayout}
+            resolvedTheme={resolvedTheme}
             planStatus={navigationPlanStatus}
             batterySoc={livePowerFlow?.soc_percent ?? null}
             batteryStale={powerFreshness === 'stale'}
@@ -589,7 +595,7 @@ function App() {
     return renderShell(
       <main id="main-content" tabIndex={-1} onClick={navigatePlanPage}>
         <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-          {currentPage === 'theme' ? <ThemePage {...themeSettings} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+          {currentPage === 'theme' ? <ThemePage {...themeSettings} appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
         </Suspense>
       </main>
     )
@@ -657,7 +663,7 @@ function App() {
       ) : currentPage === 'overview' ? (
         livePowerFlow ? (
           <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
-            <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
+            <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} devBuild={statusData?.dev_build === true} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
           </Suspense>
         ) : (
           <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>

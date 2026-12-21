@@ -234,9 +234,8 @@ test('debug mode exposes the diagnostic plan values supplied by Predbat', () => 
   const html = renderPlanTable(true)
 
   assert.match(html, /Debug details are enabled/)
-  assert.match(html, /Plan colour display/)
-  assert.match(html, />Dots</)
-  assert.match(html, />Cells</)
+  // The Dots / Cells choice lives on the Theme & UI page
+  assert.doesNotMatch(html, /Plan colour display/)
   assert.match(html, /PV \(10%\)/)
   assert.match(html, /Clip/)
   assert.match(html, /XLoad/)
@@ -380,9 +379,8 @@ test('normal mode keeps diagnostic plan values hidden', () => {
   const html = renderPlanTable(false)
 
   assert.doesNotMatch(html, /Debug details are enabled/)
-  assert.match(html, /Plan colour display/)
-  assert.match(html, />Dots</)
-  assert.match(html, />Cells</)
+  // The Dots / Cells choice lives on the Theme & UI page
+  assert.doesNotMatch(html, /Plan colour display/)
   assert.doesNotMatch(html, /PV \(10%\)/)
   assert.doesNotMatch(html, /12\.34c with loss/)
   assert.doesNotMatch(html, /0\.10, 0\.05/)
@@ -525,6 +523,48 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
+})
+
+test('the plan scroll box is height-bounded so its sticky column headers stay in view (#6862)', () => {
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const block = css.match(/\.plan-table-scroll \{([^}]*)\}/)?.[1] ?? ''
+  assert.match(block, /max-height:/)
+  assert.match(block, /overflow: auto;/)
+  assert.match(css, /\.plan-table thead th \{[^}]*position: sticky;[^}]*top: 0;/)
+})
+
+test('the Compact phone layout hides every column but Time, Action, Import, Export, SOC, Cost and Total', () => {
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)' || query === '(max-width: 1024px)', addEventListener() {}, removeEventListener() {} }) }
+  const localStorage = { getItem: key => (key === 'predbat-plan-phone-layout' ? 'compact' : null), setItem() {} }
+  const html = renderPlanTable(false, plan, { window, localStorage })
+  assert.match(html, /class="plan-table[^"]*is-compact/)
+  const style = html.match(/<style>([^<]*)<\/style>/)?.[1] ?? ''
+  const hidden = [...style.matchAll(/:is\(thead, tbody\) > tr > :nth-child\((\d+)\)/g)].map(match => Number(match[1]))
+  assert.deepEqual(hidden, [5, 6, 7], 'PV, Load and Target are hidden in the base plan')
+
+  // Fit to width is the default and adds no column rules.
+  assert.doesNotMatch(renderPlanTable(false, plan, { window }), /is-compact|<style>/)
+})
+
+test('Fit to width zooms the table into its scroll box, correcting text that shrinks less than the zoom', () => {
+  const { fitTableToWidth } = loadTypeScriptModule(planUtilityPath)
+  // A fake table 500px wide whose text, like Safari's, shrinks 3px less than the zoom asks for
+  const fake = (naturalWidth, clientWidth, slack) => {
+    const props = {}
+    const table = { style: { zoom: '', setProperty: (name, value) => { props[name] = value } }, get offsetWidth() { return naturalWidth * Number(this.style.zoom || 1) } }
+    const scroll = { clientWidth, get scrollWidth() { const zoom = Number(table.style.zoom || 1); return Math.max(clientWidth, Math.ceil(naturalWidth * zoom + (zoom < 1 ? slack : 0))) } }
+    return { table, scroll, props }
+  }
+
+  const wide = fake(500, 364, 3)
+  const zoom = fitTableToWidth(wide.scroll, wide.table)
+  assert.ok(zoom < 364 / 500, 'the zoom is corrected below the first guess')
+  assert.equal(wide.scroll.scrollWidth, 364, 'nothing overflows after the correction')
+  assert.equal(wide.table.style.zoom, String(zoom))
+  assert.equal(wide.props['--plan-fit-zoom'], String(zoom), 'pop-ups get the zoom to undo')
+
+  const narrow = fake(300, 364, 3)
+  assert.equal(fitTableToWidth(narrow.scroll, narrow.table), 1, 'a table that already fits is never enlarged')
 })
 
 test('a predicted rate tells keyboard and screen-reader users, as its icon cannot take focus', () => {

@@ -2008,6 +2008,8 @@ class Fetch:
         if self.carbon_enable and ("carbon_intensity" in self.args):
             entity_id = self.get_arg("carbon_intensity", None, indirect=False)
             self.carbon_intensity, self.carbon_history = self.fetch_carbon_intensity(entity_id)
+        # Set only once the fetch is done: the reset at the top of this method empties carbon_intensity mid-cycle
+        self.carbon_forecast_ready = bool(self.carbon_intensity)
 
         # SoC history
         soc_kwh_data = self.get_history_wrapper(entity_id=self.prefix + ".soc_kw_h0", days=2, required=False)
