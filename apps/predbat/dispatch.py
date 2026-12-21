@@ -382,7 +382,11 @@ class InverterDispatch:
         the reading taken straight after the press is the one taken before it.
         """
         status = self._dispatch_status()
-        hot = self._status_is_hot(status)
+        # Unknown, unavailable, empty or missing are quiet for an untracked block, but cannot
+        # confirm a tracked stop. Treat them as unconfirmed while active so the stop is pressed
+        # and retried rather than clearing tracking without a write.
+        status_unconfirmed = bool(self._entity("dispatch_status")) and (status is None or status in ("", "unknown", "unavailable", "none"))
+        hot = self._status_is_hot(status) or (self.active and status_unconfirmed)
         if not self.active and not hot:
             return False
         if not self.active and status == self._disabled_status:
@@ -433,7 +437,7 @@ class InverterDispatch:
         # service call does not fail, and a firmware that accepts the press and discards the write
         # leaves the block running. With a status sensor configured, wait for a later cycle to
         # confirm the stop rather than believing the press.
-        if status is not None and hot:
+        if hot:
             self._disable_attempts += 1
             if self._disable_attempts < DISABLE_MAX_ATTEMPTS:
                 self._warn_once(

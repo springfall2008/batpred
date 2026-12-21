@@ -443,7 +443,10 @@ def test_dispatch_failed_power_write_blocks_apply(my_predbat=None):
 
 
 def test_dispatch_disable_ignores_idle_status(my_predbat=None):
-    """An idle status reading ("Disabled", "Stopped", "Demand") must not press Disable every cycle."""
+    """
+    An idle status on an untracked block must not press Disable every cycle. Unknown, unavailable
+    or empty is not a positive idle reading for a tracked block: it must press and keep retrying.
+    """
     failed = False
     print("**** Testing idle dispatch status does not press Disable ****")
 
@@ -459,8 +462,33 @@ def test_dispatch_disable_ignores_idle_status(my_predbat=None):
             print("ERROR: status {!r} was treated as active and pressed Disable".format(status))
             failed = True
 
+    for status in ("unknown", "unavailable", "", None):
+        args = dict(DISPATCH_ARGS)
+        args["dispatch_status"] = "sensor.solax_dispatch_status"
+        args.pop("dispatch_master", None)
+        base = _DispatchBase(args, dict(INITIAL_STATES))
+        if status is None:
+            base.states.pop("sensor.solax_dispatch_status", None)
+        else:
+            base.states["sensor.solax_dispatch_status"] = status
+        stub = _stub_inverter(base)
+        base.inverters = [stub]
+        stub.dispatch.active = True
+
+        result = stub.dispatch.disable_dispatch()
+        if result:
+            print("ERROR: status {!r} confirmed a tracked block stopped".format(status))
+            failed = True
+        if not stub.dispatch.active:
+            print("ERROR: status {!r} cleared tracking without confirming the stop".format(status))
+            failed = True
+        presses = _services(base, "button/press", "button.solax_disable_remote_dispatch")
+        if len(presses) != 1:
+            print("ERROR: status {!r} produced {} disable presses, expected 1".format(status, len(presses)))
+            failed = True
+
     if not failed:
-        print("PASS: idle status readings do not press Disable")
+        print("PASS: idle readings stay quiet, but unreliable readings do not confirm a tracked stop")
     return 1 if failed else 0
 
 

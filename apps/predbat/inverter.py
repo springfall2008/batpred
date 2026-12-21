@@ -2691,7 +2691,9 @@ class Inverter(BatteryCurve):
 
             raw_state = self._poll_after_write(entity_id, switch_matched, refresh=domain != "sensor")
 
-        if switch_matched(raw_state):
+        # With force=True and attempts=0, degraded-write backoff suppressed the write. The matching
+        # read is the stale state force exists to correct, so only a write attempt can claim success.
+        if switch_matched(raw_state) and retry > 0:
             self.base.log("Inverter {} Wrote {} to {} successfully and got {}".format(self.id, name, new_value, self.base.get_state_wrapper(entity_id=entity_id)))
             if domain != "sensor":
                 self.count_register_writes += 1
