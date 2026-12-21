@@ -5258,6 +5258,46 @@ def run_execute_tests(my_predbat):
             reserve=2,
             assert_status="Hold exporting",
         )
+
+        # A manual export is a full-power discharge to the reserve (GH#6858): the near-target cap must not taper it,
+        # nor stop it one SoC step above the reserve - the inverter's own reserve cut-off ends it
+        saved_manual_export_times = my_predbat.manual_export_times
+        my_predbat.manual_export_times = [export_window_best[0]["start"]]
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_manual",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=True,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=0,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+            )
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_without_reserve_headroom_manual",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=True,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.062,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=0,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+            )
+        finally:
+            my_predbat.manual_export_times = saved_manual_export_times
     finally:
         my_predbat.battery_loss_discharge = saved_efficiency
     if failed:
