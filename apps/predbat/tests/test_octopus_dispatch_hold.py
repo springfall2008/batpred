@@ -50,6 +50,15 @@ STATE_FIELDS = (
     "car_charging_soc",
     "car_charging_limit",
     "car_charging_loss",
+    "dynamic_load_car_run",
+    "dynamic_load_car_since",
+    "dynamic_load_car_charge_from",
+    "dynamic_load_car_cancelled",
+    "dynamic_load_car_saved",
+    "update_pending",
+    "car_force_hold_until",
+    "car_cancelled_for_export",
+    "octopus_slots_held_saved",
     "dynamic_load_car_effective",
     "dynamic_load_car_confirmed",
     "dynamic_load_car_confirmed_periods",
@@ -120,6 +129,15 @@ def _reset(my_predbat):
     my_predbat.car_charging_soc = [10.0]
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_loss = 1.0
+    my_predbat.dynamic_load_car_run = {}
+    my_predbat.dynamic_load_car_since = {}
+    my_predbat.dynamic_load_car_cancelled = {}
+    my_predbat.dynamic_load_car_charge_from = {}
+    my_predbat.dynamic_load_car_saved = {}
+    my_predbat.car_force_hold_until = {}
+    my_predbat.car_cancelled_for_export = {}
+    my_predbat.octopus_slots_held_saved = {}
+    my_predbat.update_pending = False
     my_predbat.dynamic_load_car_effective = {}
     my_predbat.dynamic_load_car_confirmed = {}
     my_predbat.dynamic_load_car_confirmed_periods = {}
@@ -192,6 +210,143 @@ def _held(my_predbat):
     The held dispatches in car 0's slots this cycle.
     """
     return [slot for slot in my_predbat.octopus_slots[0] if slot.get("held", False)]
+
+
+def _run_boundary(my_predbat):
+    """
+    A poll can reach the next half hour before the fetch that learns of a withdrawal (GH#6876).
+    Check both the hold and confirmation paths, then reprice again after the withdrawal cycle.
+    """
+    failed = False
+    boundary = my_predbat.midnight_utc + timedelta(minutes=1260)
+    for sensors, seconds in [(("on",), 0.1), (("off", "on"), 0.1), (("on",), 120), (("on",), 0)]:
+        print("Test GH#6876-35: withdrawal before 21:00, sensors {}, poll +{}s".format(sensors, seconds))
+        _reset(my_predbat)
+        my_predbat.num_cars = len(sensors)
+        my_predbat.car_charging_now = [False] * len(sensors)
+        for car_n, state in enumerate(sensors):
+            sensor = CAR_SENSOR + str(car_n)
+            my_predbat.dynamic_load_car_sensors[car_n] = sensor
+            my_predbat.set_state_wrapper(sensor, state)
+        _cycle(my_predbat, 1255, planned=[_dispatch(my_predbat, 1230, 1290)])
+        my_predbat.dynamic_load_car_poll(boundary + timedelta(seconds=seconds))
+        failed |= _check("t35 no stale hold", boundary not in my_predbat.octopus_slots_held.get(0, {}))
+        failed |= _check("t35 no stale confirmation", boundary + timedelta(minutes=30) not in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()))
+        for sensor in my_predbat.dynamic_load_car_sensors.values():
+            my_predbat.set_state_wrapper(sensor, "off")
+        for minute in (1260, 1265):
+            rates = _cycle(my_predbat, minute, seconds=seconds if minute == 1260 else 0)
+            failed |= _check("t35 withdrawn at {}".format(minute), _day(rates, 1260, 1290), "rate {}".format(rates[minute]))
+
+    print("Test GH#6876-36: a fresh start seen on the boundary counts once the new cycle still lists the short dispatch")
+    _reset(my_predbat)
+    my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
+    short = _dispatch(my_predbat, 1260, 1261, kwh=0.1)
+    my_predbat.set_state_wrapper(CAR_SENSOR, "off")
+    _cycle(my_predbat, 1255, planned=[short])
+    my_predbat.dynamic_load_car_poll(boundary - timedelta(seconds=10))
+    my_predbat.set_state_wrapper(CAR_SENSOR, "on")
+    my_predbat.dynamic_load_car_poll(boundary)
+    failed |= _check("t36 sensor edge retained", my_predbat.dynamic_load_car_fresh_start(1260, 1261))
+    failed |= _check("t36 wait for fresh dispatches", boundary not in my_predbat.octopus_slots_held.get(0, {}))
+    _cycle(my_predbat, 1260, planned=[short])
+    my_predbat.dynamic_load_car_poll(boundary + timedelta(seconds=15))
+    failed |= _check("t36 short dispatch confirmed", boundary + timedelta(minutes=30) in my_predbat.dynamic_load_car_confirmed_periods.get(0, set()))
+    my_predbat.set_state_wrapper(CAR_SENSOR, "off")
+    rates = _cycle(my_predbat, 1265)
+    failed |= _check("t36 genuine short dispatch cheap", _low(rates, 1260, 1290))
+
+    print("Test GH#6876-37: a future slot does not mask an unlisted smart charge at the boundary")
+    _reset(my_predbat)
+    my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
+    _cycle(my_predbat, 1255, planned=[_dispatch(my_predbat, 1320, 1350)])
+    _device_state(my_predbat, "SMART_CONTROL_IN_PROGRESS")
+    my_predbat.set_state_wrapper(CAR_SENSOR, "on")
+    my_predbat.dynamic_load_car_poll(boundary)
+    failed |= _check("t37 live unlisted charge held", boundary in my_predbat.octopus_slots_held.get(0, {}))
+
+    # A running entry from the old list must not fall through as an unlisted charge.
+    _reset(my_predbat)
+    my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
+    my_predbat.set_state_wrapper(CAR_SENSOR, "off")
+    _cycle(my_predbat, 1255, planned=[_dispatch(my_predbat, 1260, 1290)])
+    _device_state(my_predbat, "SMART_CONTROL_IN_PROGRESS")
+    my_predbat.set_state_wrapper(CAR_SENSOR, "on")
+    my_predbat.dynamic_load_car_poll(boundary)
+    failed |= _check("stale dispatch not unlisted", boundary not in my_predbat.octopus_slots_held[0])
+    _cycle(my_predbat, 1260)
+    failed |= _check("fresh unlisted charge held", boundary in my_predbat.octopus_slots_held[0])
+    rates = _cycle(my_predbat, 1265)
+    failed |= _check("fresh unlisted charge cheap", _low(rates, 1260, 1290))
+
+    # Only car 0 has a stale entry. Car 1's export hold ends at the boundary.
+    _reset(my_predbat)
+    my_predbat.num_cars = 2
+    my_predbat.car_charging_now = [False, False]
+    _cycle(my_predbat, 1255, planned=[_dispatch(my_predbat, 1230, 1290)])
+    my_predbat.octopus_slots_planned[1] = []
+    my_predbat.car_charging_slots.append([])
+    my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR, 1: CAR_SENSOR + "1"}
+    for sensor in my_predbat.dynamic_load_car_sensors.values():
+        my_predbat.set_state_wrapper(sensor, "off")
+    my_predbat.car_force_hold_until[1] = boundary
+    my_predbat.dynamic_load_car_effective[1] = True
+    my_predbat.dynamic_load_car_cancelled[1] = True
+    failed |= _check("peer still held", not my_predbat.dynamic_load_car_poll(boundary - timedelta(seconds=1)))
+    failed |= _check("peer replan at expiry", my_predbat.dynamic_load_car_poll(boundary) and my_predbat.update_pending)
+    failed |= _check("peer replan without stale hold", boundary not in my_predbat.octopus_slots_held[0])
+    return failed
+
+
+def _run_interrupted(my_predbat):
+    """Missing data cannot withdraw a hold or confirm a dispatch from an older plan."""
+    failed = False
+    boundary = my_predbat.midnight_utc + timedelta(minutes=1260)
+    dispatch = _dispatch(my_predbat, 1230, 1290)
+    for cars in (1, 2):
+        for charged, renewed in ((False, False), (True, False), (False, True)):
+            _reset(my_predbat)
+            my_predbat.num_cars = cars
+            my_predbat.car_charging_now = [False] * cars
+            my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
+            my_predbat.set_state_wrapper(CAR_SENSOR, "on" if charged else "off")
+            _cycle(my_predbat, 1260, planned=[dispatch])
+            failed |= _check("initial hold", boundary in my_predbat.octopus_slots_held[0])
+            my_predbat.set_state_wrapper(CAR_SENSOR, "off")
+            # A 21:05 cycle that stops before retrieving the dispatches.
+            my_predbat.minutes_now = 1265
+            my_predbat.now_utc = boundary + timedelta(minutes=5)
+            my_predbat.car_charging_slots = [[] for _ in range(cars)]
+            my_predbat.octopus_slots_planned = {}
+            my_predbat.dynamic_load_car_poll(my_predbat.now_utc + timedelta(seconds=20))
+            failed |= _check("failed fetch retains hold", boundary in my_predbat.octopus_slots_held[0])
+            failed |= _check("no replan on missing list", not my_predbat.update_pending)
+            rates = _cycle(my_predbat, 1270, planned=[dispatch] if renewed else [])
+            keep = charged or renewed
+            failed |= _check("recovered hold", (boundary in my_predbat.octopus_slots_held[0]) == keep)
+            failed |= _check("recovered price", (_low if keep else _day)(rates, 1260, 1290))
+
+    def failed_save():
+        """Abort the plan after updating the clock but before refreshing either slot list."""
+        raise OSError("configuration write failed")
+
+    _reset(my_predbat)
+    my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
+    my_predbat.set_state_wrapper(CAR_SENSOR, "on")
+    _cycle(my_predbat, 1255, planned=[dispatch])
+    app = copy.copy(my_predbat)
+    app.save_current_config = failed_save
+    try:
+        app.plan_once(plan_at=boundary)
+    except OSError as exc:
+        failed |= _check("failed after clock update", str(exc) == "configuration write failed" and app.minutes_now == 1260)
+    else:
+        failed |= _check("expected configuration failure", False)
+    for seconds in (20, 200):
+        app.dynamic_load_car_poll(boundary + timedelta(seconds=seconds))
+    failed |= _check("pre-fetch failure no hold", boundary not in app.octopus_slots_held[0])
+    failed |= _check("pre-fetch failure no confirmation", boundary + timedelta(minutes=30) not in app.dynamic_load_car_confirmed_periods.get(0, set()))
+    return failed
 
 
 def _run(my_predbat):
@@ -716,6 +871,8 @@ def test_octopus_dispatch_hold(my_predbat):
         my_predbat.args["octopus_slot_low_rate"] = True
         my_predbat.args["octopus_slot_max"] = 48
         failed = _run(my_predbat)
+        failed |= _run_boundary(my_predbat)
+        failed |= _run_interrupted(my_predbat)
     finally:
         for key, value in saved_args.items():
             if value is None:

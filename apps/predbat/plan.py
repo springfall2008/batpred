@@ -1264,9 +1264,16 @@ class Plan:
 
         # Every car's reading first, so a car judged on another car's sensor sees this tick's start
         self.dynamic_load_car_note_readings(now)
+        if self.octopus_slots_planned is None:
+            # The plan failed after advancing the clock but before refreshing the slots.
+            return False
         due = False
         for car_n in range(self.num_cars):
             if car_n not in self.dynamic_load_car_sensors:
+                continue
+            # A poll can cross the half hour before the fetch that sees a withdrawal (#6876).
+            # Keep the sensor edge above, but wait for this half hour's plan before confirming it.
+            if minute // 30 > self.minutes_now // 30 and self.octopus_slots_planned.get(car_n):
                 continue
             if self.dynamic_load_car_target(car_n, minute, now) != self.dynamic_load_car_cancelled.get(car_n, False):
                 due = True

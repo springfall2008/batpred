@@ -5494,13 +5494,18 @@ class Octopus:
                 continue
             planned = self.octopus_slots_planned.get(car_n, [])
             running = self.octopus_planned_running(car_n, planned, minute_exact)
+            # As in dynamic_load_car_poll, an old plan cannot establish a new half hour (#6876).
+            # An unlisted smart charge can still be seen from the live device state.
+            if running is not None and period_minute > self.minutes_now:
+                continue
             source = None
             if running is not None:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
             if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
                 held_charged.add(period_start)
-            if running is None and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
+            # A fetch that never reached this car is not an empty supplier response.
+            if running is None and car_n in self.octopus_slots_planned and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
                 self.log("Octopus Intelligent: car {} dispatch was withdrawn before the car charged in it, no longer keeping the dispatch rate for the half hour from {}".format(car_n, self.time_abs_str(period_minute)))
                 held.pop(period_start, None)
                 held_until.pop(period_start, None)

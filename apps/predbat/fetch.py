@@ -1841,6 +1841,8 @@ class Fetch:
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.octopus_slots = [[] for _ in range(self.num_cars)]
+        # The clock has advanced even if a missing load source aborts this fetch before the car slots.
+        self.octopus_slots_planned = {}
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
         self.import_today = {}
@@ -2812,8 +2814,6 @@ class Fetch:
         # Cars whose charging plan came from Octopus Intelligent dispatch slots this cycle - used
         # below to decide which cars get a model-facing charge limit override (#4967)
         iog_slot_cars = []
-        # The planned dispatches each car's plan used this cycle, for octopus_held_update()
-        self.octopus_slots_planned = {}
         if save:
             # Read below once the dispatches are in; none without Octopus Intelligent slots. A compare.py run (save False)
             # keeps this cycle's, as the record is the same whatever the tariff
