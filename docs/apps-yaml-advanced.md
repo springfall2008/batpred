@@ -501,10 +501,10 @@ In the example above, the 'large' trigger will be set to On for the 1-hour perio
 For clarity the trigger is not set based on actual excess solar generation or export.<BR>
 It should also be recognised that this prediction could be wrong; there could be less solar generation or more house load than was predicted in the plan.
 
-If you wish to trigger activities based on Predbat charging or discharging the battery rather than spare solar energy you can instead use the following binary sensors in Home Assistant:
+You can also trigger Home Assistant automations based on how Predbat is controlling the battery.
 
 - **binary_sensor.predbat_charging** - Will be `On` when the home battery is inside a charge slot (either being charged or being held at a level).
 Note that this does include charge freeze slots where the discharge rate is set to zero without charging the battery.
 
-- **binary_sensor.predbat_exporting** - Will be `On` when the home battery is inside a force discharge slot. This does not include
-discharge freeze slots where the charge rate is set to zero to export excess solar only.
+- **binary_sensor.predbat_exporting** - Will be `On` when Predbat is executing an export, including Freeze Export.
+It is `Off` in read-only mode and during `Hold exporting`. Check battery power to see whether the battery is discharging.
