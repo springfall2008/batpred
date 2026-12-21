@@ -178,7 +178,7 @@ They are written for a Mac, with the Predbat app's configuration folder from Hom
 
 | Script | What it does |
 | --- | --- |
-| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto` and `*.so` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app |
+| `deploy` | Copies your code into the Predbat app's folder on Home Assistant, so Home Assistant runs your version. It copies the `*.py`, `*.proto`, `*.so` and `predbat_ui*` files from `apps/predbat/`, and writes `git_version.txt` containing the short git hash of your checkout (with `-dirty` added if you have uncommitted changes). Predbat notices that its files have changed and restarts itself, so you don't need to restart the app. Each file is copied to a temporary name and then renamed into place, so a restart part way through never finds a half-written file (which Predbat would treat as a broken install and replace with the release) |
 | `standalone` | Runs your code on your own computer, using the app's `apps_direct.yaml` file as its configuration |
 | `standalone_ha` | Runs your code on your own computer, using the app's own `apps.yaml` and `secrets.yaml` files |
 
@@ -490,6 +490,10 @@ VS Code may also offer to create the pull request when you publish the branch. Y
 If you don't see the banner, go to your fork's page, use the branch drop-down to select your branch, then click Contribute and Open pull request.
 Alternatively, go to the Pull requests tab of `springfall2008/batpred`, click New pull request, then "compare across forks" and choose
 your fork and your branch.
+
+By opening a pull request you agree that your contribution is made under clause 8 of the [Predbat licence](https://github.com/springfall2008/batpred/blob/main/License.md):
+the copyright in it passes to the project owner, who may include it in versions of Predbat that are licensed to others.
+Only submit work that you wrote yourself, or that you have the right to submit, and say in the PR if it includes code from another project and under which licence.
 
 The PR should describe the work you've done in a way that
 makes it easy for someone to review your work, and either
@@ -849,7 +853,8 @@ cd coverage
 It lists every config item that differs from its default, recalculates the plan, and writes `plan_orig.html` and
 `plan_final.json` into `coverage/`. Add `--redo` to recompute the rates, load model and Octopus slots instead of reusing the ones in the dump.
 
-Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`.
+Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`, each with `--redo`.
+A dump written since #4853 ships its PV and load step arrays empty, so `--redo` is the only way to replay it; the older cases carry them and give the same plans either way.
 The dumps are recorded data: the saved settings are loaded back in, but not the display attributes of config items (such as their icons).
 There is no need to update them when you change how entities are presented.
 
