@@ -186,6 +186,9 @@ The default options passed in are:
 - target_soc - The SoC to discharge to
 - power - The discharge power Predbat has set for this cycle, in watts: read back from **discharge_rate_percent** or a **discharge_rate** entity. With `output_charge_control: "power"` and neither set (a plain number in **discharge_rate** does not count), it is the rate Predbat last set, provided **discharge_start_service** or **discharge_freeze_service** sends `{power}` (the maximum, after any inverter limit, until Predbat sets one after a restart)
 
+When Predbat changes the start or end time of the export window it waits 30 seconds before calling **discharge_start_service**.
+If your services do their own sequencing you can shorten or remove this wait with [discharge_window_service_write_delay](#discharge_window_service_write_delay).
+
 #### discharge_freeze_service
 
 If defined will be called for Discharge freeze, otherwise, discharge_start_service is used for freeze discharge also.
@@ -353,6 +356,21 @@ Defines the units of the SoC setting (currently not used), it defaults to "%".
 ### write_and_poll_sleep
 
 Sets the number of seconds between polls of inverter settings.
+
+### discharge_window_service_write_delay
+
+Optional, defaults to 30. The number of seconds Predbat waits after it has rewritten the start or end time of the export (discharge) window, before it changes the inverter mode
+and calls **discharge_start_service**. The wait gives GivTCP time to apply the new window, and you will see `Sleeping (workaround) 30 seconds as start/end of discharge window was just adjusted` in the log while it happens.
+
+If you control the inverter through the [Service API](#service-api) with your own scripts, which do their own sequencing and settling, you can set this lower, or to 0 to skip the wait, so that
+**discharge_start_service** is called as soon as the window has been written. Add it to the `inverter:` block in `apps.yaml`, alongside the other options there:
+
+```yaml
+  inverter:
+    discharge_window_service_write_delay: 0
+```
+
+Leave it at the default for GivEnergy inverters controlled through GivTCP.
 
 ### rate_step_percent_of_capacity
 
