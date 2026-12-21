@@ -14,7 +14,7 @@ import pytz
 
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
-from battery_rate_grid import combine_rate_grid, forecast_grid_temperatures, rate_grid_curve
+from battery_rate_grid import combine_rate_grid, forecast_grid_temperatures, learned_grid_from_log, learned_grid_to_log, rate_grid_curve
 from tests.replay_forward import apply_logged_rate_grids, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
 
 SAMPLE_LOG = """2026-10-01 08:30:00.575570: --------------- PredBat - update at 2026-10-01 08:30:00+01:00 with clock skew 0 minutes, minutes now 510
@@ -1450,15 +1450,33 @@ def test_grid_degrees_plan_alike():
 
 
 def test_rate_grids_round_trip(my_predbat):
-    """A learned grid logged live is the one the replay plans with: the engine grid rate_grids() builds from it matches live's."""
+    """
+    A learned grid logged live is the one the replay plans with: the engine grid rate_grids() builds from it matches live's.
+
+    Covers both shapes fit_rate_grid makes: a grid by temperature, and the single row (temp_low None) of an install with
+    no battery temperature history, which grid_row() reads by a different branch.
+    """
+    by_temperature = {"temp_low": 5, "rows": [[1.0] * 80 + [0.4] * 21, [1.0] * 90 + [0.5] * 11], "cells": 40, "days": 5, "segments": 300, "temp_range": [5, 6]}
+    by_temperature["zero_row"] = by_temperature["rows"][-1]
+    single_row = {"temp_low": None, "rows": [[1.0] * 85 + [0.45] * 16], "cells": 20, "days": 3, "segments": 150, "temp_range": None}
+    single_row["zero_row"] = single_row["rows"][0]
+    failed = 0
+    for name, charge in (("by temperature", by_temperature), ("single row", single_row)):
+        if learned_grid_from_log(learned_grid_to_log(charge)) != charge:
+            print("ERROR: the {} learned grid should come back from its log form unchanged".format(name))
+            failed += 1
+        failed += rate_grid_round_trip(my_predbat, name, charge)
+    return failed
+
+
+def rate_grid_round_trip(my_predbat, name, charge):
+    """Log a learned charge grid as live does, replay the line from a yaml with nothing learned, and check the engine grids match live's."""
     missing = object()
     saved = {key: my_predbat.__dict__.get(key, missing) for key in ("battery_rate_grid_learned", "replay_rate_grids_signature", "battery_rate_grid_auto")}
     failed = 0
     try:
         my_predbat.battery_rate_grid_auto = True
         my_predbat.replay_rate_grids_signature = None
-        charge = {"temp_low": 5, "rows": [[1.0] * 80 + [0.4] * 21, [1.0] * 90 + [0.5] * 11], "cells": 40, "days": 5, "segments": 300, "temp_range": [5, 6]}
-        charge["zero_row"] = charge["rows"][-1]
         my_predbat.battery_rate_grid_learned = {"charge": charge, "discharge": None}
         live_grids = my_predbat.rate_grids()
         lines = capture_lines(my_predbat, my_predbat.log_replay_rate_grids)
@@ -1471,11 +1489,11 @@ def test_rate_grids_round_trip(my_predbat):
         # The replay starts from a yaml with nothing learned
         my_predbat.battery_rate_grid_learned = {}
         if my_predbat.rate_grids() == live_grids:
-            print("ERROR: the test needs the learned grid to change the engine grid")
+            print("ERROR: the test needs the {} learned grid to change the engine grid".format(name))
             failed += 1
         apply_logged_rate_grids(my_predbat, run["rate_grids"])
         if my_predbat.rate_grids() != live_grids:
-            print("ERROR: the replayed engine grids should be live's")
+            print("ERROR: the replayed engine grids should be live's for the {} learned grid".format(name))
             failed += 1
     finally:
         for key, value in saved.items():
