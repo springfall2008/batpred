@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import AppNavigation from './components/AppNavigation'
 import PlanSummary from './components/PlanSummary'
@@ -8,13 +9,14 @@ import PowerFlow from './components/PowerFlow'
 import DebugPanel from './components/DebugPanel'
 import MetricsPanel from './components/MetricsPanel'
 import PlanPage from './pages/PlanPage'
-import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { resolvePlanData, type PlanDataResponse } from './utils/planData'
+import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
+import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
+const ChartsPage = lazy(reloadOnChunkError(() => import('./pages/ChartsPage')))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const LogPage = lazy(() => import('./pages/LogPage'))
 const ComponentsPage = lazy(() => import('./pages/ComponentsPage'))
@@ -39,14 +41,43 @@ import type { PowerFlowData } from './types/powerFlow'
 import './App.css'
 import { snapshotState } from './utils/dataFreshness'
 
+/*
+ * Under HA ingress, reloading HA's page opens a new ingress session;
+ * reloading only Predbat's frame would reuse the expired one.
+ */
+function reloadHomeAssistant() {
+  try {
+    window.top!.location.reload()
+  } catch {
+    window.location.reload()
+  }
+}
+
 type ApiSource = 'plan' | 'status' | 'powerFlow'
+
+/** Show a message, not a blank app, when a lazy page still fails after reloadOnChunkError. */
+class PageLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? <div className="page-loading" role="alert">This page could not be loaded. Reload to try again.</div> : this.props.children
+  }
+}
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
   const themeSettings = useThemeSettings()
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const [, setNavigationRevision] = useState(0)
+  useEffect(() => {
+    const update = () => setNavigationRevision((revision) => revision + 1)
+    window.addEventListener('popstate', update)
+    return () => window.removeEventListener('popstate', update)
+  }, [])
+  const currentPage = resolvePage(window.location.pathname, window.location.search)
 
   const API_FAILURE_THRESHOLD = 2
 
@@ -113,7 +144,8 @@ function App() {
    * This is different from the non-blocking warning shown when
    * already-loaded dashboard data becomes temporarily stale.
    */
-  const [initialError, setInitialError] = useState<string | null>(null)
+  const [requestAvailability, setRequestAvailability] = useState<Partial<Record<ApiSource, boolean>>>({})
+  const [initialLoadComplete, setInitialLoadComplete] = useState(false)
 
   /*
    * Control errors are shown immediately.
@@ -125,6 +157,7 @@ function App() {
   const [updateRequested, setUpdateRequested] = useState(false)
   const [configUpdatePending, setConfigUpdatePending] = useState(false)
   const [chartLoading, setChartLoading] = useState(false)
+  const [retrying, setRetrying] = useState(false)
 
   useEffect(() => {
     if (!updateRequested) return
@@ -152,6 +185,7 @@ function App() {
    */
   function recordFetchSuccess(source: ApiSource) {
     failedFetchesRef.current[source] = 0
+    setRequestAvailability((current) => current[source] === true ? current : { ...current, [source]: true })
 
     setApiErrors((current) => {
       if (!current[source]) {
@@ -180,6 +214,9 @@ function App() {
     failedFetchesRef.current[source] += 1
 
     const failureCount = failedFetchesRef.current[source]
+
+    // A source that has loaded before rides out one missed poll, like apiErrors below.
+    setRequestAvailability((current) => current[source] === false || (current[source] === true && failureCount < API_FAILURE_THRESHOLD) ? current : { ...current, [source]: false })
 
     console.error(`Unable to fetch Predbat ${API_SOURCE_NAMES[source]}:`, error)
 
@@ -230,14 +267,10 @@ function App() {
    * Fetch the Predbat plan.
    */
   async function fetchPlan() {
-    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data')
+    const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data' + planDataQuery(planDataRef.current))
     const data = resolvePlanData(response, planDataRef.current)
 
-    if (!data) {
-      const error = new Error('Predbat has not published a plan yet')
-      recordFetchFailure('plan', error)
-      throw error
-    }
+    if (!data) return null
 
     if (data !== planDataRef.current) {
       planDataRef.current = data
@@ -378,20 +411,10 @@ function App() {
    */
   async function retryAll() {
     setControlError(null)
+    setRetrying(true)
 
-    const results = await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
-
-    /*
-     * Plan and Status are the two essential APIs needed to draw
-     * the main dashboard.
-     */
-    const planSucceeded = results[0].status === 'fulfilled'
-
-    const statusSucceeded = results[1].status === 'fulfilled'
-
-    if (planSucceeded && statusSucceeded) {
-      setInitialError(null)
-    }
+    await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+    setRetrying(false)
   }
 
   useEffect(() => {
@@ -405,29 +428,9 @@ function App() {
      * Plan or Status from loading.
      */
     async function initialLoad() {
-      const results = await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
 
-      if (cancelled) {
-        return
-      }
-
-      const planFailed = results[0].status === 'rejected'
-
-      const statusFailed = results[1].status === 'rejected'
-
-      /*
-       * Plan and Status are essential.
-       *
-       * Power Flow is optional, so a failure there should not
-       * prevent the rest of the dashboard appearing.
-       */
-      if (planFailed || statusFailed) {
-        setInitialError(
-          'Predbat dashboard data could not be loaded. Predbat may still be starting.'
-        )
-      } else {
-        setInitialError(null)
-      }
+      if (!cancelled) setInitialLoadComplete(true)
     }
 
     initialLoad()
@@ -436,6 +439,8 @@ function App() {
      * Status is live operational data.
      */
     const statusTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchStatus().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -447,6 +452,8 @@ function App() {
      * The plan changes less frequently.
      */
     const planTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPlan().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -458,6 +465,8 @@ function App() {
      * Power Flow is live data.
      */
     const powerFlowTimer = window.setInterval(() => {
+      if (document.hidden) return
+
       fetchPowerFlow().catch(() => {
         /*
          * Error handling is performed by fetchJson().
@@ -465,9 +474,23 @@ function App() {
       })
     }, 5000)
 
+    /*
+     * The timers skip their polls while the tab is hidden, so a forgotten
+     * background tab doesn't keep Predbat busy. Poll at once when the tab
+     * comes back rather than showing stale data until the next tick.
+     */
+    function refreshOnVisible() {
+      if (!document.hidden) {
+        Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      }
+    }
+
+    document.addEventListener('visibilitychange', refreshOnVisible)
+
     return () => {
       cancelled = true
 
+      document.removeEventListener('visibilitychange', refreshOnVisible)
       window.clearInterval(statusTimer)
       window.clearInterval(planTimer)
       window.clearInterval(powerFlowTimer)
@@ -512,11 +535,31 @@ function App() {
     </div>
   ) : null
 
-  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+  const statusCard = statusData && (
+    <StatusCard
+      status={statusData.status}
+      mode={statusData.mode}
+      version={statusData.version}
+      latestVersion={statusData.latest_version}
+      updateAvailable={statusData.update_available}
+      updating={updating || updateRequested}
+      lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null}
+      configOk={statusData.config_ok}
+      active={statusData.active}
+      readOnly={statusData.read_only}
+      debugEnabled={statusData.debug_enable}
+      onModeChange={(value) => updateControl('mode', value)}
+      onActiveChange={(value) => updateControl('active', value)}
+      onReadOnlyChange={(value) => updateControl('set_read_only', value)}
+      onDebugChange={(value) => updateControl('debug_enable', value)}
+      onUpdate={installLatestUpdate}
+    />
+  )
+
+  function renderShell(content: ReactNode) {
     return (
       <>
         <a className="skip-link" href="#main-content">Skip to main content</a>
-
         <div
           className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`}
           inert={updating}
@@ -535,166 +578,132 @@ function App() {
             pluginPages={pluginPages}
             version={statusData?.version ?? ''}
           />
-          <div className="app-content">
-            <main id="main-content" tabIndex={-1}>
-              <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
-              </Suspense>
-            </main>
-          </div>
+          <div className="app-content">{content}</div>
         </div>
-
         {activityOverlay}
       </>
     )
   }
 
-  /*
-   * If the initial load couldn't obtain the essential data,
-   * show a useful error rather than leaving "Loading..." forever.
-   *
-   * Polling continues in the background, so the dashboard can
-   * recover automatically once Predbat becomes available.
-   */
-  if (initialError && (!planData?.plan || !statusData)) {
-    return (
-      <main id="main-content" className="dashboard-loading">
-        <div className="dashboard-load-error">
-          <strong>Unable to load Predbat</strong>
-
-          <span>{initialError}</span>
-
-          <button type="button" onClick={retryAll}>
-            Retry
-          </button>
-        </div>
+  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+    return renderShell(
+      <main id="main-content" tabIndex={-1} onClick={navigatePlanPage}>
+        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
+          {currentPage === 'theme' ? <ThemePage {...themeSettings} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+        </Suspense>
       </main>
     )
   }
 
-  /*
-   * Normal first-load state.
-   */
+  // Keep navigation and diagnostics available before a plan exists.
   if (!planData?.plan || !statusData) {
-    return <main id="main-content" className="dashboard-loading"><div className="dashboard-loading-status" role="status" aria-live="polite">Loading Predbat dashboard…</div></main>
+    const loadFailed = requestAvailability.plan === false || requestAvailability.status === false
+    return renderShell(
+      <main id="main-content" tabIndex={-1} className="dashboard-main">
+        {!initialLoadComplete ? (
+          <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
+        ) : (
+          <div className="dashboard-load-error" role="status">
+            <h1>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</h1>
+            <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
+            <button type="button" onClick={retryAll} disabled={retrying}>{retrying ? 'Retrying…' : 'Retry'}</button>
+          </div>
+        )}
+        {apiWarning && (
+          <div className="api-error-notice" role="alert">
+            <span>{apiWarning}</span>
+            {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+            <button type="button" onClick={reloadHomeAssistant}>
+              Reload
+            </button>
+          </div>
+        )}
+        {statusData && (
+          <>
+            {statusCard}
+            {livePowerFlow && <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />}
+            {statusData.debug_enable && <DebugPanel planData={planData} statusData={statusData} powerFlowData={powerFlowData} />}
+          </>
+        )}
+      </main>
+    )
   }
 
-  return (
-    <>
-      <a className="skip-link" href="#main-content">Skip to main content</a>
+  return renderShell(
+    <main id="main-content" tabIndex={-1} onClick={navigatePlanPage} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
+      {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
 
-      <div
-        className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`}
-        inert={updating}
-        aria-busy={updating}
-      >
-        <AppNavigation
-          collapsed={navigationCollapsed}
-          onCollapsedChange={setNavigationCollapsed}
-          layout={navigationLayout}
-          onLayoutChange={setNavigationLayout}
-          planStatus={navigationPlanStatus}
+      {currentPage === 'plan' ? (
+        <PlanPage
+          plan={planData.plan}
+          mode={statusData.mode}
           batterySoc={livePowerFlow?.soc_percent ?? null}
           batteryStale={powerFreshness === 'stale'}
           socBoundaries={themeSettings.draft.socBoundaries}
-          chatEnabled={statusData.chat_enabled}
-          pluginPages={pluginPages}
-          version={statusData.version}
+          yesterday={planData.yesterday}
+          historyDays={planData.history_days ?? []}
+          historyDayEvents={planData.history_day_events ?? {}}
+          baseline={planData.baseline}
+          overrides={planData.overrides}
+          debugEnabled={statusData.debug_enable}
+          onOverrideSubmitted={() => {
+            fetchStatus().catch(() => {
+              /*
+               * fetchStatus() already handles its API error.
+               */
+            })
+          }}
         />
+      ) : currentPage === 'overview' ? (
+        livePowerFlow ? (
+          <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
+            <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
+          </Suspense>
+        ) : (
+          <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
+        )
+      ) : currentPage === 'charts' ? (
+        <PageLoadBoundary>
+          <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
+            <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+          </Suspense>
+        </PageLoadBoundary>
+      ) : (
+        <>
+          {apiWarning && (
+            <div className="api-error-notice" role="alert">
+              <span>{apiWarning}</span>
+              {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+              <button type="button" onClick={reloadHomeAssistant}>
+                Reload
+              </button>
+            </div>
+          )}
 
-        <div className="app-content">
-          <main id="main-content" tabIndex={-1} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
-            {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
+          {statusCard}
 
-            {currentPage === 'plan' ? (
-              <PlanPage
-                plan={planData.plan}
-                mode={statusData.mode}
-                batterySoc={livePowerFlow?.soc_percent ?? null}
-                batteryStale={powerFreshness === 'stale'}
-                socBoundaries={themeSettings.draft.socBoundaries}
-                yesterday={planData.yesterday}
-                baseline={planData.baseline}
-                overrides={planData.overrides}
-                debugEnabled={statusData.debug_enable}
-                onOverrideSubmitted={() => {
-                  fetchStatus().catch(() => {
-                    /*
-                     * fetchStatus() already handles its API error.
-                     */
-                  })
-                }}
-              />
-            ) : currentPage === 'overview' ? (
-              livePowerFlow ? (
-                <Suspense fallback={<div className="page-loading">Loading overview…</div>}>
-                  <OverviewPage plan={planData.plan} powerFlow={livePowerFlow} updatedAt={powerFlowUpdatedAt} socBoundaries={themeSettings.draft.socBoundaries} />
-                </Suspense>
-              ) : (
-                <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
-              )
-            ) : currentPage === 'charts' ? (
-              <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
-            ) : (
-              <>
-                {apiWarning && (
-                  <div className="api-error-notice" role="alert">
-                    {apiWarning}
-                  </div>
-                )}
+          <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
-                <StatusCard
-                  status={statusData.status}
-                  mode={statusData.mode}
-                  version={statusData.version}
-                  latestVersion={statusData.latest_version}
-                  updateAvailable={statusData.update_available}
-                  updating={updating || updateRequested}
-                  lastUpdated={planFreshness === 'unavailable' ? null : planData.plan.timestamp ?? null}
-                  configOk={statusData.config_ok}
+          <PlanDescription description={planData.plan?.description} />
 
-                  active={statusData.active}
-                  readOnly={statusData.read_only}
-                  debugEnabled={statusData.debug_enable}
+          {livePowerFlow ? (
+            <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
+          ) : (
+            <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
+          )}
 
-                  onModeChange={(value) => updateControl('mode', value)}
+          <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
 
-                  onActiveChange={(value) => updateControl('active', value)}
-
-                  onReadOnlyChange={(value) => updateControl('set_read_only', value)}
-
-                  onDebugChange={(value) => updateControl('debug_enable', value)}
-
-                  onUpdate={installLatestUpdate}
-                />
-
-                <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
-
-                <PlanDescription description={planData.plan?.description} />
-
-                {livePowerFlow ? (
-                  <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
-                ) : (
-                  <p className="data-freshness">Live power readings are unavailable. Startup defaults are not shown.</p>
-                )}
-
-                <MetricsPanel lastStarted={statusData.last_started} now={freshnessNow} socBoundaries={themeSettings.draft.socBoundaries} />
-
-                {statusData.debug_enable && (
-                  <DebugPanel
-                    planData={planData}
-                    statusData={statusData}
-                    powerFlowData={powerFlowData}
-                  />
-                )}
-              </>
-            )}
-          </main>
-        </div>
-      </div>
-
-      {activityOverlay}
-    </>
+          {statusData.debug_enable && (
+            <DebugPanel
+              planData={planData}
+              statusData={statusData}
+              powerFlowData={powerFlowData}
+            />
+          )}
+        </>
+      )}
+    </main>
   )
 }
 

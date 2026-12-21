@@ -1,4 +1,5 @@
 import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -17,7 +18,7 @@ import {
 import type { SolarChartData } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { combineSolarForecast, getSolarChartWindow, getSolarPowerWindow, peakSolarPower, solarAccuracy, sumDailyCumulative } from '../utils/solarChart'
 
 import './BatteryChart.css'
@@ -104,10 +105,6 @@ function SolarLegend({ item }: { item: SolarLegendItem }) {
   )
 }
 
-function latestValueAt(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
-}
-
 function formatPower(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(2)} kW`
 }
@@ -165,7 +162,7 @@ export default function SolarChart({ data }: SolarChartProps) {
   const [powerDays, setPowerDays] = useStoredState<number>('predbat-chart-solar-power-range', 1, [1, 3, 7])
   const [accuracyDays, setAccuracyDays] = useStoredState<number>('predbat-chart-solar-accuracy-range', 7, [1, 3, 7])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set(['raw', 'range']))
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const days = view === 'power' ? powerDays : accuracyDays
   const generatedAt = Date.parse(data.generated_at)
   const allPoints = useMemo(() => ({
@@ -222,11 +219,6 @@ export default function SolarChart({ data }: SolarChartProps) {
     }
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -248,7 +240,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Forecast energy',
@@ -258,7 +250,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             borderWidth: 3,
             borderDash: [6, 4],
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
       : [
@@ -269,7 +261,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Calibrated forecast',
@@ -278,7 +270,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: forecastColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
 
@@ -291,7 +283,7 @@ export default function SolarChart({ data }: SolarChartProps) {
         borderWidth: 1.5,
         borderDash: [6, 4],
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       })
     }
     if (view === 'power' && comparisons.has('range') && comparisonAvailability.range) {
@@ -304,7 +296,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         },
         {
           label: 'Upper estimate',
@@ -314,7 +306,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         }
       )
     }

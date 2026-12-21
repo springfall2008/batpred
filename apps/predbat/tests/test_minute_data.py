@@ -1302,3 +1302,42 @@ def test_minute_data_held_counter(my_predbat):
 
     print("**** minute_data held counter tests completed ****")
     return failed
+
+
+def test_minute_data_rebased_counter_step(my_predbat):
+    """
+    A lifetime counter re-based once to add another branch (Sigenergy load_lifetime gaining a DC EV charger's
+    ~3500 kWh) steps far beyond max_increment, so the step is dropped and only the real rises around it count,
+    whether it lands between adjacent samples or after a short outage such as the restart that delivers it.
+    """
+    import pytz
+    from datetime import timedelta
+
+    failed = False
+    print("**** Testing minute_data drops a re-based counter's one-off step ****")
+    start = datetime(2026, 12, 1, 0, 0, tzinfo=pytz.UTC)
+    for gap in (0, 5, 60):
+        # 5-minute samples of a counter that rises 1.0 kWh every 10 minutes, then the re-based reading
+        records = []
+        value = 13000.0
+        when = start
+        for index in range(36):
+            if index and index % 2 == 0:
+                value += 1.0
+            records.append((when, value))
+            when += timedelta(minutes=5)
+        when += timedelta(minutes=gap)
+        value += 3508.34
+        for index in range(36):
+            if index and index % 2 == 0:
+                value += 1.0
+            records.append((when, value))
+            when += timedelta(minutes=5)
+        history = [{"state": str(state), "last_updated": stamp.isoformat()} for stamp, state in records]
+        data, _ = minute_data(history, 1, when, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, max_increment=1.2)
+        if abs(data[0] - 34.0) > 0.0001:
+            print("ERROR: With a {} minute gap the re-based step should be dropped, counting 34.0 kWh, got {}".format(gap, data[0]))
+            failed = True
+
+    print("**** minute_data re-based counter step tests completed ****")
+    return failed

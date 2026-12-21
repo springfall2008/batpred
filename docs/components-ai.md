@@ -371,6 +371,12 @@ It is deliberately narrow:
   list back it would carry that mask into the file and overwrite the real key. Writing a
   container whose credential has been replaced by the mask is refused for exactly that reason,
   with an error pointing at the nested path instead.
+- **It refuses a container write that adds, changes or removes a credential or endpoint anywhere
+  inside it**, even when the credential it carries is intact - for example adding a second
+  `chat` provider with its own `api_key`, or dropping an entry that has one from `forecast_solar`.
+  Change the single ordinary setting by its nested path instead, or edit `apps.yaml` directly.
+- **Its reply masks credentials**, so the old and new values it reports back to the model never
+  contain a real key.
 - **It checks the new value's type against `apps.yaml`'s schema** where the key has one, so a
   value that would stop Predbat parsing its own configuration next start-up is refused before it
   is written, not discovered after a restart.

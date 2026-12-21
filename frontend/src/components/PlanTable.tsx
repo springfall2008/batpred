@@ -2,19 +2,13 @@ import Popup from './Popup'
 import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
 import {
-  faArrowRight,
   faArrowDown,
   faArrowUpFromBracket,
   faArrowUp,
-  faArrowTrendUp,
   faBatteryThreeQuarters,
-  faBan,
   faBolt,
   faCar,
   faCircleInfo,
@@ -23,11 +17,9 @@ import {
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
-  faPause,
   faPlay,
   faSolarPanel,
   faSnowflake,
-  faWater,
   faCheck,
   faChevronDown,
   faRotateLeft
@@ -36,17 +28,22 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import NordPoolIcon from './NordPoolIcon'
+import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
 import {
+  getActionLabel,
+  getActionType,
   getEffectivePlanState,
   hasCarHoldBeforeExport,
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  type ActionType,
   type SocBoundaries
 } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
@@ -135,18 +132,6 @@ function cellColour(colour?: string): CSSProperties | undefined {
   return colour ? { '--plan-cell-colour': colour } as CSSProperties : undefined
 }
 
-type ActionType =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
 
 type OverrideAction =
   | 'Manual Demand'
@@ -272,7 +257,13 @@ function RateCell({
 
   const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
 
-  const isPredicted = (type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type) === 'future'
+  const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
+
+  const rateSource = getRateSource(adjustType)
+
+  const isPredicted = adjustType === 'future'
+
+  const rateLabel = `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
 
   const [value, setValue] = useState('')
 
@@ -432,9 +423,15 @@ function RateCell({
           className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
           onClick={openEditor}
           aria-disabled={isPast}
-          // The predicted-rate icon inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
-          aria-label={`${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh${isPredicted ? ', predicted' : ''}${override ? ', manually overridden' : ''}`}
-          aria-describedby={isPredicted ? predictedHelpId : undefined}
+          aria-label={
+            override
+              ? `${rateLabel}, manually overridden`
+              : rateSource
+                ? `${rateLabel}, ${rateSource.label.toLowerCase()}`
+                : rateLabel
+          }
+          // The rate source icon or marker inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
+          aria-describedby={rateSource ? predictedHelpId : undefined}
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
@@ -445,12 +442,12 @@ function RateCell({
                   aria-hidden="true"
                 />
               )}
-              <span>{rate.toFixed(2)}{currencyMinor}</span>
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{rate.toFixed(2)}{currencyMinor}</span>
 
-              {isPredicted && (
+              {isPredicted && rateSource && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
-                  aria-label="Predicted rate"
+                  aria-label={rateSource.label}
                   onPointerDown={(event) => {
                     predictedPointerType.current = event.pointerType
                   }}
@@ -461,7 +458,24 @@ function RateCell({
                   }}
                 >
                   <NordPoolIcon />
-                  <Popup id={predictedHelpId}>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
+                  <Popup id={predictedHelpId}>{rateSource.description}</Popup>
+                </span>
+              )}
+
+              {rateSource?.marker && (
+                <span
+                  className={`plan-rate-source is-${rateSource.kind} plan-tooltip-trigger`}
+                  aria-hidden="true"
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // As for the predicted icon: a tap shows the explanation instead of opening the rate editor.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
+                >
+                  {rateSource.marker}
+                  <Popup id={predictedHelpId}>{`${rateSource.label}: ${rateSource.description}`}</Popup>
                 </span>
               )}
             </span>
@@ -967,51 +981,6 @@ function TargetCell({
   )
 }
 
-/*
- * Convert Predbat's raw state into a UI action type.
- *
- * Keep the detailed states separate here. Unlike the dashboard
- * summary, this view should distinguish Charge from Hold Charge,
- * Freeze Charge, etc.
- */
-function getActionType(state: string): ActionType {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 /*
  * A charge and export plan can share one half-hour slot. Predbat supplies
@@ -1052,101 +1021,7 @@ function getPlannedActions(row: PlanRow): ActionType[] {
   return [getActionType(getEffectivePlanState(row))]
 }
 
-/*
- * Friendly action label.
- */
-function getActionLabel(action: ActionType) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
 
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Unknown'
-  }
-}
-
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: ActionType) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 /*
  * CSS class for the action badge.
@@ -2208,12 +2083,12 @@ export default function PlanTable({
                         )}
                         <span>
                           {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor)}
+                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
                         </span>
                       </span>
                     </td>
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor)}</td>
+                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
 
                     {showCarbon && (
                       <>
@@ -2271,7 +2146,7 @@ export default function PlanTable({
                 <td>—</td>
                 <td>{plan.totals.soc_percent}%</td>
                 <td>—</td>
-                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor)}</td>
+                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
                 {showCarbon && (
                   <>
                     <td>—</td>

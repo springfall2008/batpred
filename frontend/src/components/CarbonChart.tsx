@@ -1,5 +1,6 @@
 import Popup from './Popup'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -9,15 +10,15 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { CarbonChartData, TimestampSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
-import { getCostChartWindow, latestCostValue } from '../utils/costChart'
+import { latestValueAt as latestCostValue, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { getCostChartWindow } from '../utils/costChart'
+import { chartNowMarker } from '../utils/chartNowMarker'
 
 import './BatteryChart.css'
 
@@ -38,39 +39,12 @@ function formatKg(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(2)} kg`
 }
 
-function nowMarker(now: number, colour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-carbon-now',
-    beforeDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, x - chartArea.left, chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = scales.x.getPixelForValue(now)
-      ctx.save()
-      ctx.strokeStyle = colour
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(x, chartArea.top)
-      ctx.lineTo(x, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = colour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', x + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
 
 /** Show actual and forecast household CO₂ alongside forecast grid intensity. */
 export default function CarbonChart({ data }: { data: CarbonChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-carbon-range', 24, [12, 24, 48])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const now = Date.parse(data.generated_at)
   const actual = useMemo(() => inKg(data.series.actual), [data.series.actual])
   const window = useMemo(() => getCostChartWindow(actual, data.generated_at, forecastHours), [actual, data.generated_at, forecastHours])
@@ -81,11 +55,6 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
     intensity: pointsInWindow(toChartPoints(data.series.intensity), window)
   }), [actual, data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -106,13 +75,13 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
       borderWidth: key === 'actual' || key === 'optimized' ? 3 : 2,
       borderDash: key === 'base' ? [6, 4] : undefined,
       pointRadius: 0,
-      tension: 0.15,
+      cubicInterpolationMode: 'monotone',
       yAxisID: key === 'intensity' ? 'yIntensity' : 'y'
     }))
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [nowMarker(now, styles.getPropertyValue('--color-warning').trim() || '#f59e0b')],
+      plugins: [chartNowMarker('predbat-carbon-now', now, styles.getPropertyValue('--color-warning').trim() || '#f59e0b')],
       options: {
         animation: false,
         responsive: true,
