@@ -50,7 +50,10 @@ const groups = [
     title: 'Indicators',
     entries: [
       [<span key="warning" className="plan-warning-flag">{icon(faFlag)}</span>, 'Warning / error', 'A problem was recorded during this slot. Hover or focus the action for details.'],
-      [<NordPoolIcon key="nord-pool" />, 'Predicted rate', 'Nord Pool data is being used until the tariff publishes its rate.'],
+      [<NordPoolIcon key="nord-pool" />, 'Predicted rate (italic)', 'Nord Pool data is being used until the tariff publishes its rate.'],
+      [<span key="estimated" className="plan-key-rate-estimated">?</span>, 'Estimated rate (italic)', 'Not published yet: estimated from earlier rates, normally the same time the day before, plus the future rate offset if one is set.'],
+      [<span key="rate-override" className="plan-key-rate-adjusted">=</span>, 'Rate override', 'Replaced by a rate override from the configuration.'],
+      [<span key="rate-increment" className="plan-key-rate-adjusted">±</span>, 'Rate increment', 'The tariff rate plus an increment from a rate override in the configuration.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],
       [icon(faCircleInfo), 'Help', 'Hover or focus for an explanation of the column.']
     ]
