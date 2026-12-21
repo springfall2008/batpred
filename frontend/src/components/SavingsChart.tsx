@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
 import {
@@ -82,7 +83,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }

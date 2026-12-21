@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
 import {
@@ -134,7 +135,7 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
         {legends.map(([key, label, colour, description]) => (
           <span className={`battery-chart-legend-item is-line ${key === 'base' ? 'is-hollow' : ''}`} tabIndex={0} key={key}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" />
-            <span>{label}</span><span className="battery-chart-help-popup" role="tooltip">{description}</span>
+            <span>{label}</span><Popup className="battery-chart-help-popup">{description}</Popup>
           </span>
         ))}
       </div>

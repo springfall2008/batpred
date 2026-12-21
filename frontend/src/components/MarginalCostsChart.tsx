@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef } from 'react'
 import {
@@ -151,7 +152,7 @@ export default function MarginalCostsChart({ data }: { data: MarginalCostsChartD
           <span className="battery-chart-legend-item is-line" tabIndex={0} key={level.id}>
             <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colours[index] } as React.CSSProperties} aria-hidden="true" />
             <span>{level.label} (+{level.kwh} kWh)</span>
-            <span className="battery-chart-help-popup" role="tooltip">The effective cost per kWh if an extra {level.kwh} kWh is used during this time window.</span>
+            <Popup className="battery-chart-help-popup">The effective cost per kWh if an extra {level.kwh} kWh is used during this time window.</Popup>
           </span>
         ))}
         <span className="battery-chart-legend-item power-chart-legend-item is-line is-hollow"><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': '#2563eb' } as React.CSSProperties} /><span>Import rate</span></span>
