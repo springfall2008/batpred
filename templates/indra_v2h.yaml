@@ -32,6 +32,9 @@ pred_bat:
   # ─── Daily energy sensors (from your own meter / solar inverter) ──────────
   # The Indra has no daily energy totals, so point these at the kWh-today sensors
   # from your smart meter, energy monitor or solar inverter integration.
+  # load_today must be house consumption without the car's charging and discharging
+  # (solar + car discharge - car charge + import - export), not the meter's consumption
+  # or import, or Predbat forecasts yesterday's car charge as house load again.
   load_today:
     - sensor.YOUR_HOUSE_LOAD_TODAY
   import_today:
@@ -117,7 +120,8 @@ pred_bat:
   soc_max:
     - 20  # usable kWh of the car battery - e.g. ~20 for a 24kWh Leaf with some degradation
   battery_min_soc:
-    - 20  # lowest car SoC % Predbat will discharge to - keep some range for driving.
+    - 20  # lowest car SoC % Predbat plans to discharge to. Predbat can't enforce it on the
+          # Indra, so also set a minimum charge level in the Indra app or car to keep range.
           # You can raise it further with input_number.predbat_set_reserve_min.
   inverter_limit:
     - 6000

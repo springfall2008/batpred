@@ -634,10 +634,13 @@ No helpers, scripts or automations are needed.
 - Install the ha-indrav2h integration (copy `custom_components/indrav2h` into your Home Assistant config folder and restart) and log in with your Indra account.
  Check that `select.indra_v2h_operating_mode` and the `sensor.indra_v2h_*` entities appear.
 - Copy the template [indra_v2h.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/indra_v2h.yaml) over your `apps.yaml`.
-- The Indra has no daily energy totals or solar data, so set **load_today**, **import_today**, **export_today**, **pv_today** and **pv_power** to your own energy meter and solar inverter sensors.
+- The Indra has no daily energy totals or solar data, so set **import_today**, **export_today**, **pv_today** and **pv_power** to your own energy meter and solar inverter sensors.
+- Set **load_today** to the house's own consumption, leaving out the car's charging and discharging. Don't use your smart meter's consumption or import sensor: it counts the car's charging as house load, so Predbat would forecast yesterday's car charge as load again on top of the charge it plans.
+ Build it as solar + car discharge - car charge + import - export, as in [Data from Home Assistant](apps-yaml.md#data-from-home-assistant), with the car's charge and discharge energy integrated from `sensor.indra_v2h_power_to_ev` (positive is charging).
 - Set **soc_max** to the usable size of the car battery in kWh (allow for battery degradation on older cars).
 - Set **inverter_limit**, **inverter_limit_charge**, **inverter_limit_discharge** and **battery_rate_max** to your Indra's rating in watts.
-- Set **battery_min_soc** to the lowest car SoC % you want Predbat to discharge to, so you always have some range for driving.
+- Set **battery_min_soc** to the lowest car SoC % you want Predbat to plan to discharge to.
+ Predbat can't enforce it: the Indra has no reserve or discharge rate control, so in Demand (`LOAD_MATCH`) the car keeps covering the house load down to the Indra's or the car's own limit. Set the minimum charge level in the Indra app or the car to protect your driving range.
 - Delete the `template: True` line and restart Predbat.
 
 Predbat maps each of its actions to one Indra operating mode:
