@@ -39,11 +39,14 @@ def run_octopus_slot_max_default_tests(my_predbat):
     Test for get_octopus_slot_max — an explicit apps.yaml octopus_slot_max always wins;
     otherwise IOG-SMB tariffs (which Octopus enforces a 6-hour daily cap on) default to
     12 slots, and every other tariff (including the older INTELLI-VAR) stays uncapped at 48.
+    The tariff code comes from the Octopus Direct component, else from the metric_octopus_import
+    entity's tariff / tariff_code attribute (#6478).
     """
     failed = False
     print("**** Running Test: octopus_slot_max_default ****")
 
     saved_args = my_predbat.args.pop("octopus_slot_max", "__unset__")
+    saved_import = my_predbat.args.pop("metric_octopus_import", "__unset__")
     saved_components = getattr(my_predbat, "components", None)
 
     try:
@@ -70,17 +73,93 @@ def run_octopus_slot_max_default_tests(my_predbat):
             print("ERROR: Unset octopus_slot_max on an INTELLI-VAR tariff should default to 48, got {}".format(result))
             failed = True
 
-        # Unset + no octopus component registered -> stays uncapped at 48
+        # Unset + no octopus component and no metric_octopus_import entity -> stays uncapped at 48
         my_predbat.components = None
+        my_predbat.args.pop("metric_octopus_import", None)
         result = my_predbat.get_octopus_slot_max()
         if result != 48:
-            print("ERROR: Unset octopus_slot_max with no octopus component should default to 48, got {}".format(result))
+            print("ERROR: Unset octopus_slot_max with no octopus component or import entity should default to 48, got {}".format(result))
+            failed = True
+
+        # Unset + no octopus component, rates from the Octopus Energy integration (#6478): the tariff
+        # code is read from the metric_octopus_import entity's tariff attribute
+        import_entity = "sensor.octopus_energy_electricity_test_current_rate"
+        my_predbat.args["metric_octopus_import"] = import_entity
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-IOG-SMB-VAR-24-10-29-A", "is_export": False})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: Unset octopus_slot_max with an IOG-SMB tariff attribute on metric_octopus_import should default to 12, got {}".format(result))
+            failed = True
+
+        # Same, with the code only under the tariff_code attribute
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff_code": "E-1R-IOG-SMB-VAR-24-10-29-A"})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: Unset octopus_slot_max with an IOG-SMB tariff_code attribute on metric_octopus_import should default to 12, got {}".format(result))
+            failed = True
+
+        # An INTELLI-VAR tariff on the entity stays uncapped
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-INTELLI-VAR-22-10-14-A"})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with an INTELLI-VAR tariff on metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+
+        # The Direct component's tariff code wins over the entity's
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={"tariff": "E-1R-IOG-SMB-VAR-24-10-29-A"})
+        my_predbat.components = _MockComponents(_MockOctopusComponent("E-1R-INTELLI-VAR-25-01-01-H"))
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: The Octopus Direct component's tariff code should win over metric_octopus_import's, expected 48 got {}".format(result))
+            failed = True
+
+        # A Direct component that has not loaded its tariffs yet falls back to the entity
+        my_predbat.components = _MockComponents(_MockOctopusComponent(None))
+        result = my_predbat.get_octopus_slot_max()
+        if result != 12:
+            print("ERROR: An Octopus Direct component with no tariff code should fall back to metric_octopus_import, expected 12 got {}".format(result))
+            failed = True
+
+        # An entity with no tariff attributes stays uncapped
+        my_predbat.components = None
+        my_predbat.ha_interface.set_state(import_entity, 0.07, attributes={})
+        result = my_predbat.get_octopus_slot_max()
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with no tariff attribute on metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+
+        # A literal in place of an entity is not looked up, and stays uncapped. The state wrapper must not be
+        # consulted at all: PredBat.get_state_wrapper() would log a "fixed value, not an entity id" warning on
+        # every call, and octopus_cap_poll() reaches this every 15 seconds
+        my_predbat.args["metric_octopus_import"] = 24.5
+        state_lookups = []
+        real_get_state_wrapper = my_predbat.get_state_wrapper
+
+        def spy_get_state_wrapper(entity_id=None, *args, **kwargs):
+            """Record every state lookup, then delegate to the real wrapper."""
+            state_lookups.append(entity_id)
+            return real_get_state_wrapper(entity_id, *args, **kwargs)
+
+        my_predbat.get_state_wrapper = spy_get_state_wrapper
+        try:
+            result = my_predbat.get_octopus_slot_max()
+        finally:
+            del my_predbat.get_state_wrapper
+        if result != 48:
+            print("ERROR: Unset octopus_slot_max with a literal metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+        if state_lookups:
+            print("ERROR: A literal metric_octopus_import should not be looked up as an entity, got state lookups {}".format(state_lookups))
             failed = True
     finally:
         if saved_args == "__unset__":
             my_predbat.args.pop("octopus_slot_max", None)
         else:
             my_predbat.args["octopus_slot_max"] = saved_args
+        if saved_import == "__unset__":
+            my_predbat.args.pop("metric_octopus_import", None)
+        else:
+            my_predbat.args["metric_octopus_import"] = saved_import
         my_predbat.components = saved_components
 
     if failed:
@@ -260,7 +339,212 @@ def run_charger_schedule_reprice_tests(my_predbat, slot, slot_iog):
     return failed
 
 
+def run_boost_slot_tests(my_predbat, now_utc, time_format):
+    """
+    A BOOST or bump-charge dispatch is billed at the tariff, not the off-peak rate
+    (dispatch_billed_off_peak() returns False for both, #6048): load_octopus_slots()
+    splits it wherever the import rate changes, like a charger schedule, and marks it
+    tariff_rate so reprice_charger_schedule_slots() keeps it in step when rates refresh.
+    Before the fix the whole slot was priced at the rate its start minute landed on,
+    so a boost begun in a free or off-peak band kept a 0.00p car rate past the boundary.
+    """
+    failed = False
+    minutes_now = my_predbat.minutes_now
+    save_rate_import = my_predbat.rate_import.copy()
+    save_io_adjusted = my_predbat.io_adjusted
+
+    # A two band tariff under a two hour slot: 0.00p for the first 55 minutes, 28.38p after
+    for minute in range(minutes_now, minutes_now + 240):
+        my_predbat.rate_import[minute] = 0.0 if minute < minutes_now + 55 else 28.38
+    start = now_utc
+    end = now_utc + timedelta(minutes=120)
+
+    def boost_slot(source):
+        """A raw two hour BOOST-style dispatch starting now."""
+        return [{"start": start.strftime(time_format), "end": end.strftime(time_format), "energy": -12.0, "source": source, "location": "AT_HOME"}]
+
+    expected = [
+        {"start": minutes_now, "end": minutes_now + 55, "kwh": 5.5, "average": 0.0, "cost": 0.0, "soc": 0.0, "octopus": True, "tariff_rate": True},
+        {"start": minutes_now + 55, "end": minutes_now + 120, "kwh": 6.5, "average": 28.38, "cost": 184.47, "soc": 0.0, "octopus": True, "tariff_rate": True},
+    ]
+    failed |= run_load_octopus_slot_test("boost_split_by_rate", my_predbat, boost_slot("BOOST"), expected, False, 0.0, 0.0, 1.0)
+    failed |= run_load_octopus_slot_test("bump_charge_split_by_rate", my_predbat, boost_slot("bump-charge"), expected, False, 0.0, 0.0, 1.0)
+
+    # The car pays the house rate in every part of the slot, so the prediction adds no premium for it
+    for minute in range(minutes_now, minutes_now + 120, 5):
+        car_rate = in_car_slot(minute, 1, [expected])[1][0]
+        if car_rate != my_predbat.rate_import[minute]:
+            print("ERROR: BOOST car rate at minute {} should be the tariff rate {} got {}".format(minute, my_predbat.rate_import[minute], car_rate))
+            failed = True
+
+    # The same slot from Octopus Intelligent (smart-charge) is still one slot at the dispatch rate
+    slot_iog = [{"start": start.strftime(time_format), "end": end.strftime(time_format), "energy": -12.0, "source": "smart-charge", "location": "AT_HOME"}]
+    expected_iog = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 4, "cost": 48.0, "soc": 0.0, "octopus": True}]
+    failed |= run_load_octopus_slot_test("boost_vs_smart_charge", my_predbat, slot_iog, expected_iog, False, 0.0, 0.0, 1.0)
+
+    # A BOOST that stays inside one rate band is still one slot, marked tariff_rate
+    for minute in range(minutes_now, minutes_now + 240):
+        my_predbat.rate_import[minute] = 28.38
+    expected_flat = [{"start": minutes_now, "end": minutes_now + 120, "kwh": 12.0, "average": 28.38, "cost": 340.56, "soc": 0.0, "octopus": True, "tariff_rate": True}]
+    failed |= run_load_octopus_slot_test("boost_single_band", my_predbat, boost_slot("BOOST"), expected_flat, False, 0.0, 0.0, 1.0)
+    for minute in range(minutes_now, minutes_now + 240):
+        my_predbat.rate_import[minute] = 0.0 if minute < minutes_now + 55 else 28.38
+
+    # rate_add_io_slots: a BOOST changes no rate and marks nothing as a dispatch, planned or completed
+    my_predbat.io_adjusted = {}
+    rates_before = my_predbat.rate_import.copy()
+    rates = my_predbat.rate_add_io_slots(0, my_predbat.rate_import.copy(), boost_slot("BOOST"))
+    if rates != rates_before:
+        changed = sorted(minute for minute in rates if rates[minute] != rates_before.get(minute))
+        print("ERROR: BOOST slots should not change import rates, changed minutes {}".format(changed[:10]))
+        failed = True
+    if my_predbat.io_adjusted:
+        print("ERROR: BOOST slots should not be marked io_adjusted, got {}".format(sorted(my_predbat.io_adjusted)[:10]))
+        failed = True
+
+    failed |= run_boost_reprice_tests(my_predbat, boost_slot("BOOST"), slot_iog)
+
+    my_predbat.rate_import = save_rate_import
+    my_predbat.io_adjusted = save_io_adjusted
+    return failed
+
+
+def run_boost_reprice_tests(my_predbat, slot, slot_iog):
+    """
+    A BOOST slot built before the rates exist is re-priced once they arrive, like a
+    charger schedule, without touching an Intelligent dispatch priced at the dispatch rate.
+    """
+    failed = False
+    minutes_now = my_predbat.minutes_now
+    save_slots = my_predbat.car_charging_slots
+    save_soc = my_predbat.car_charging_soc[0]
+    save_limit = my_predbat.car_charging_limit[0]
+    current_rates = my_predbat.rate_import.copy()
+    my_predbat.car_charging_soc[0] = 10.0
+    my_predbat.car_charging_limit[0] = 100.0
+    my_predbat.car_charging_loss = 1.0
+
+    def check(name, expected):
+        """Compare car 0's slots with what is expected."""
+        result = my_predbat.car_charging_slots[0]
+        if json.dumps(result) != json.dumps(expected):
+            print("ERROR: reprice BOOST {}: slots should be:\n{}\ngot:\n{}".format(name, expected, result))
+            return True
+        return False
+
+    def tariff_slot(start, end, kwh, average, soc, **extra):
+        """One expected BOOST slot, starting and ending relative to now."""
+        expected = {"start": minutes_now + start, "end": minutes_now + end, "kwh": kwh, "average": average, "cost": dp2(average * kwh), "soc": soc, "octopus": True, "tariff_rate": True}
+        expected.update(extra)
+        return expected
+
+    # The first cycle after a restart: no rates yet, so the slot is built unpriced as one piece...
+    print("**** Running Test: reprice BOOST ****")
+    my_predbat.rate_import = {}
+    my_predbat.car_charging_slots = [my_predbat.load_octopus_slots(0, slot, False)]
+    failed |= check("built with no rates", [tariff_slot(0, 120, 12.0, 4, 22.0)])
+    # ...and is split and priced on the tariff as soon as the rates exist, the car filling up across the parts
+    my_predbat.rate_import = current_rates.copy()
+    my_predbat.reprice_charger_schedule_slots()
+    priced = [tariff_slot(0, 55, 5.5, 0.0, 15.5), tariff_slot(55, 120, 6.5, 28.38, 22.0)]
+    failed |= check("priced once rates exist", priced)
+    # Nothing moves when it is priced again on the same rates
+    my_predbat.reprice_charger_schedule_slots()
+    failed |= check("priced twice", priced)
+
+    # An Intelligent dispatch is priced at the dispatch rate and is not touched
+    my_predbat.car_charging_slots = [my_predbat.load_octopus_slots(0, slot_iog, False)]
+    expected_iog = [dict(slot_dict) for slot_dict in my_predbat.car_charging_slots[0]]
+    my_predbat.reprice_charger_schedule_slots()
+    failed |= check("Intelligent dispatch", expected_iog)
+    if len(expected_iog) != 1 or expected_iog[0]["average"] != 4 or "tariff_rate" in expected_iog[0]:
+        print("ERROR: reprice: Intelligent dispatch should be one unmarked slot at the low rate, got {}".format(expected_iog))
+        failed = True
+
+    my_predbat.car_charging_slots = save_slots
+    my_predbat.car_charging_soc[0] = save_soc
+    my_predbat.car_charging_limit[0] = save_limit
+    return failed
+
+
+def run_short_dispatch_slot_tests(my_predbat, midnight_utc, time_format):
+    """
+    load_octopus_slots() prices a dispatch shorter than OCTOPUS_SLOT_MIN_MINUTES at the tariff, not the
+    low rate, unless dynamic load saw the car charging in its half hour - judged on the dispatch's own
+    length, so the last few minutes of a long dispatch in progress keep the low rate.
+    """
+    failed = False
+    print("**** Checking short dispatches in load_octopus_slots ****")
+    saved = (my_predbat.minutes_now, my_predbat.rate_import, my_predbat.dynamic_load_car_confirmed_periods, my_predbat.args.get("octopus_slot_max"), my_predbat.args.get("octopus_slot_low_rate"))
+    try:
+        my_predbat.minutes_now = 845  # 14:05
+        my_predbat.rate_import = {minute: 10.0 for minute in range(0, 2 * 24 * 60)}
+        my_predbat.args["octopus_slot_low_rate"] = True
+        my_predbat.args["octopus_slot_max"] = 12
+        my_predbat.car_charging_soc[0] = 0.0
+        my_predbat.car_charging_limit[0] = 100.0
+        my_predbat.car_charging_loss = 1.0
+
+        def dispatch(start_minute, end_minute, kwh=0.1):
+            """A raw AT_HOME smart-charge dispatch from start_minute to end_minute past midnight."""
+            start = midnight_utc + timedelta(minutes=start_minute)
+            end = midnight_utc + timedelta(minutes=end_minute)
+            return {"start": start.strftime(time_format), "end": end.strftime(time_format), "charge_in_kwh": kwh, "source": "smart-charge", "location": "AT_HOME"}
+
+        def averages(slots):
+            """Each emitted slot's start and rate."""
+            return [(slot["start"], slot["average"]) for slot in my_predbat.load_octopus_slots(0, slots, False)]
+
+        # 15:13-15:14, unconfirmed: still a car slot, but at the tariff rate
+        my_predbat.dynamic_load_car_confirmed_periods = {}
+        result = averages([dispatch(913, 914)])
+        if result != [(913, 10.0)]:
+            print("ERROR: unconfirmed one-minute dispatch should be priced at the tariff 10.0, got {}".format(result))
+            failed = True
+
+        # Seen charging in its half hour (15:00-15:30): the low rate
+        my_predbat.dynamic_load_car_confirmed_periods = {0: {midnight_utc + timedelta(minutes=930)}}
+        result = averages([dispatch(913, 914)])
+        if result != [(913, my_predbat.rate_min_base)]:
+            print("ERROR: confirmed one-minute dispatch should be priced at {}, got {}".format(my_predbat.rate_min_base, result))
+            failed = True
+
+        # A long dispatch 13:00-14:08 whose kWh Octopus has zeroed: trimmed to 3 minutes from now, still low rate
+        my_predbat.dynamic_load_car_confirmed_periods = {}
+        result = averages([dispatch(780, 848, kwh=0)])
+        if result != [(845, my_predbat.rate_min_base)]:
+            print("ERROR: the tail of a long dispatch should keep the low rate {}, got {}".format(my_predbat.rate_min_base, result))
+            failed = True
+
+        # An unconfirmed short dispatch does not spend the one block left for the day
+        my_predbat.args["octopus_slot_max"] = 1
+        result = averages([dispatch(883, 884), dispatch(900, 930)])
+        if result != [(883, 10.0), (900, my_predbat.rate_min_base)]:
+            print("ERROR: unconfirmed short dispatch should not spend the cap, got {}".format(result))
+            failed = True
+    finally:
+        my_predbat.minutes_now, my_predbat.rate_import, my_predbat.dynamic_load_car_confirmed_periods, saved_slot_max, saved_low_rate = saved
+        for key, value in (("octopus_slot_max", saved_slot_max), ("octopus_slot_low_rate", saved_low_rate)):
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
+    return failed
+
+
 def run_load_octopus_slots_tests(my_predbat):
+    """
+    Run the load octopus slots cases, putting octopus_slots back afterwards: the cases set it to a single
+    car's flat slot list, and the daily cap now reads every car's entry in it (#5215).
+    """
+    saved_octopus_slots = my_predbat.octopus_slots
+    try:
+        return run_load_octopus_slots_cases(my_predbat)
+    finally:
+        my_predbat.octopus_slots = saved_octopus_slots
+
+
+def run_load_octopus_slots_cases(my_predbat):
     """
     Test for load octopus slots
 
@@ -441,6 +725,7 @@ def run_load_octopus_slots_tests(my_predbat):
     failed |= run_load_octopus_slot_test("zero_kwh_future", my_predbat, slot_future_zero, [], False, 0.0, 0.0, 1.0)
 
     failed |= run_charger_schedule_slot_tests(my_predbat, now_utc, TIME_FORMAT)
+    failed |= run_boost_slot_tests(my_predbat, now_utc, TIME_FORMAT)
 
     # --- containment overlap: completed dispatch inside a longer planned dispatch (#4497) ---
     # The HA Octopus Energy integration's completed_dispatches are merged ahead of
@@ -534,6 +819,8 @@ def run_load_octopus_slots_tests(my_predbat):
         my_predbat.args.pop("octopus_slot_max", None)
     else:
         my_predbat.args["octopus_slot_max"] = saved_octopus_slot_max
+
+    failed |= run_short_dispatch_slot_tests(my_predbat, midnight_utc, TIME_FORMAT)
 
     if failed:
         return failed

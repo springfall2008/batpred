@@ -81,6 +81,7 @@ def run_inverter_config_checks(my_predbat):
     my_predbat.inverter_limit = 6000 / MINUTE_WATT
     my_predbat.export_limit = 5000 / MINUTE_WATT
     my_predbat.pv_ac_limit = 3600 / MINUTE_WATT
+    my_predbat.site_import_limit = 17250 / MINUTE_WATT
     my_predbat.battery_rate_max_charge = 2500 / MINUTE_WATT
     my_predbat.battery_rate_max_charge_dc = 4000 / MINUTE_WATT
     my_predbat.battery_rate_max_discharge = 2600 / MINUTE_WATT
@@ -122,6 +123,7 @@ def run_inverter_config_checks(my_predbat):
         "inverter_limit": 6.0,
         "export_limit": 5.0,
         "pv_ac_limit": 3.6,
+        "site_import_limit": 17.25,
         "battery_rate_max_charge": 2.5,
         "battery_rate_max_charge_dc": 4.0,
         "battery_rate_max_discharge": 2.6,
@@ -152,19 +154,17 @@ def run_inverter_config_checks(my_predbat):
 
     print("Test: a zero limit still publishes rather than being dropped")
     my_predbat.pv_ac_limit = 0
+    my_predbat.site_import_limit = 0
     my_predbat.publish_inverter_config()
     item = my_predbat.ha_interface.dummy_items.get(entity_id)
-    if item.get("pv_ac_limit", None) != 0:
-        print("ERROR: {} attribute pv_ac_limit is {} expected 0".format(entity_id, item.get("pv_ac_limit", None)))
-        failed = True
+    for key in ["pv_ac_limit", "site_import_limit"]:
+        if item.get(key, None) != 0:
+            print("ERROR: {} attribute {} is {} expected 0".format(entity_id, key, item.get(key, None)))
+            failed = True
 
     print("Test: a normal inverter fetch publishes the sensor with the fleet totals")
     my_predbat.args["num_inverters"] = 2
     my_predbat.inverters = [make_stub_inverter(0, 3000), make_stub_inverter(1, 3000)]
-    my_predbat.computed_charge_curve = True
-    my_predbat.computed_discharge_curve = True
-    my_predbat.battery_charge_power_curve_auto = False
-    my_predbat.battery_discharge_power_curve_auto = False
     my_predbat.ha_interface.dummy_items.pop(entity_id, None)
 
     my_predbat.fetch_inverter_data()

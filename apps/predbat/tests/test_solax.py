@@ -9,6 +9,7 @@
 # pylint: disable=attribute-defined-outside-init
 
 import asyncio
+import copy
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, AsyncMock
 import json
@@ -24,6 +25,8 @@ from solax import (
     SOLAX_INFO_RETRY_MINUTES,
 )
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session
+from inverter import Inverter
+from const import MINUTE_WATT
 
 
 class MockSolaxAPI(SolaxAPI):
@@ -138,6 +141,394 @@ class MockSolaxAPI(SolaxAPI):
     # Don't override these - let tests call real methods from SolaxAPI and mock send_command_and_wait
 
 
+# Discovery catalogue reporter
+
+DISCOVERY_PLANT = "1618699116555534337"
+DISCOVERY_INVERTER = "H1231231932123"
+DISCOVERY_BATTERY = "TP123456123123"
+
+
+def _discovery_solax(plants=1):
+    """A SolaxAPI holding `plants` battery plants, each with one hybrid inverter and one battery."""
+    api = MockSolaxAPI()
+    api.initialize(client_id="test", client_secret="test", region="eu")
+    api.automatic = True
+    for index in range(plants):
+        plant = str(int(DISCOVERY_PLANT) + index)
+        inverter = DISCOVERY_INVERTER[:-1] + str(index)
+        battery = DISCOVERY_BATTERY[:-1] + str(index)
+        api.plant_info.append({"plantId": plant, "plantName": "Smith Family Home", "batteryCapacity": 15.0, "pvCapacity": 8.5})
+        api.plant_inverters[plant] = [inverter]
+        api.plant_batteries[plant] = [battery]
+        api.device_info[inverter] = {"deviceSn": inverter, "deviceType": 1, "plantId": plant, "deviceModel": 14, "ratedPower": 10.0, "armVersion": "1.51", "dspVersion": "1.55", "registerNo": "SY1231321312", "onlineStatus": 1}
+        api.device_info[battery] = {"deviceSn": battery, "deviceType": 2, "plantId": plant, "deviceModel": 1, "ratedPower": 5.0, "softwareVersion": "3.16", "onlineStatus": 1}
+    return api
+
+
+def _solax_discovery_tests():
+    """Discovery reporter tests; raise AssertionError on failure."""
+    import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
+    from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+    from coordinator import Coordinator
+    from mock_base import MockBase as SharedMockBase
+    from solax import SolaxAPI
+
+    print("\n=== Testing SolaX discovery reporter ===")
+
+    # test_solax_catalogue_none_without_a_battery_plant
+    api = MockSolaxAPI()
+    api.initialize(client_id="test", client_secret="test", region="eu")
+    assert api.build_discovery() is None
+    api.plant_inverters["p1"] = ["INV001"]
+    api.device_info["INV001"] = {"deviceSn": "INV001", "deviceType": 1, "plantId": "p1", "ratedPower": 10.0}
+    assert api.build_discovery() is None, "a plant with no battery is not configured, so not reported"
+    print("✓ no record without a battery plant")
+
+    # test_solax_record_shape
+    report = _discovery_solax().build_discovery()
+    record = report["inverters"][0]
+    inverter = DISCOVERY_INVERTER[:-1] + "0"
+    assert report["automatic"] is True
+    assert record["device_id"] == "solax:" + inverter, record
+    assert record["inverter_type"] == "SolaxCloud" and record["composition"] == "direct" and record["functions"] == ["solar", "battery"]
+    assert record["hardware_ids"] == {"serial": inverter} and record["account_ids"] == {"plant_id": DISCOVERY_PLANT}
+    assert record["info"] == {"vendor": "SolaX", "model": "X3-Hybrid-G4", "firmware": "ARM 1.51 DSP 1.55"}, record["info"]
+    assert record["ratings"] == {"inverter_limit": 10000.0, "soc_max": 15.0, "battery_rate_max": 5000.0}, record["ratings"]
+    assert record["entities"]["battery_min_soc"] == {"value": SOLAX_MIN_RESERVE_PERCENT, "access": "r"}
+    assert record["entities"]["battery_power"]["invert"] is True
+    assert "Smith" not in str(report) and "SY1231321312" not in str(report), "plant name and dongle serial are not reported"
+    print("✓ record shape")
+
+    # test_solax_record_rebuilds_its_inverter_def_row
+    assert_definition_complete(validated_inverters(_discovery_solax().build_discovery())[0], SolaxAPI.WRITE_AND_POLL_SLEEP)
+    print("✓ record rebuilds the SolaxCloud row")
+
+    # test_solax_record_agrees_with_automatic_config / test_solax_two_plants_two_records
+    for plants in (1, 2):
+        api = _discovery_solax(plants)
+        records = validated_inverters(api.build_discovery())
+        assert len(records) == plants
+        captured = api._legacy_bindings()
+        for index, record in enumerate(records):
+            assert_record_agrees(record, captured, index=index)
+            assert_record_binds_nothing_extra(record, captured, index=index)
+        assert ("battery_temperature_history" in records[0]["entities"]) and all("battery_temperature_history" not in record["entities"] for record in records[1:])
+    print("✓ records agree with the legacy bindings, one per plant")
+
+    # test_solax_round_trip_keeps_plant_id_readable
+    logs = []
+    coordinator = Coordinator(SharedMockBase())
+    coordinator.log = logs.append
+    coordinator.report("solax", _discovery_solax().build_discovery())
+    catalogue = str(coordinator.catalogue())
+    assert "sensor.predbat_solax_{}_battery_soc".format(DISCOVERY_PLANT) in catalogue, "the plant id is not secret, and stays readable inside entity ids"
+    assert inverter in catalogue
+    assert not [line for line in logs if line.startswith("Warn")], logs
+    print("✓ round trip keeps the plant id readable")
+
+    # test_solax_record_reports_hybrid_from_the_model_code
+    # Each inverter in the plant states its own model's verdict and the plant record combines them as the site rule
+    # does: any AC-coupled unit -> False, else any hybrid -> True, else absent. A PV-only or unnamed model says nothing.
+    second = DISCOVERY_INVERTER[:-1] + "9"
+    cases = [
+        ("X3-Hybrid-G4", [14], None, True),
+        ("X-Hybrid", [2], None, True),
+        ("X1-Hybrid-G3", [3], None, True),
+        ("X3-Hybrid-G1/G2", [5], None, True),
+        ("A1-Hybrid", [10], None, True),
+        ("X1-Hybrid-G4", [15], None, True),
+        ("A1-HYB-G2", [19], None, True),
+        ("X3-HYB-G4 PRO", [32], None, True),
+        ("A1-HYB-G3", [47], None, True),
+        ("X1-Hybrid-LV", [102], None, True),
+        ("X1-AC", [9], None, False),
+        ("A1-AC-G2", [20], None, False),
+        ("X3-ULT names no coupling", [25], None, "absent"),
+        ("X1-IES names no coupling", [23], None, "absent"),
+        ("no model code", [None], None, "absent"),
+        ("an unlisted code", [999], None, "absent"),
+        ("a commercial code is not the residential table", [14], 4, "absent"),
+        ("hybrid beside an AC-coupled unit", [14, 9], None, False),
+        ("AC-coupled unit listed first", [9, 14], None, False),
+        ("hybrid beside a PV-only string inverter", [4, 14], None, True),
+        ("hybrid beside a model that names no coupling", [14, 25], None, True),
+    ]
+    for label, codes, business_type, expected in cases:
+        api = _discovery_solax()
+        plant = DISCOVERY_PLANT
+        serials = [inverter, second][: len(codes)]
+        api.plant_inverters[plant] = list(serials)
+        for sn, code in zip(serials, codes):
+            device = dict(api.device_info[inverter], deviceSn=sn)
+            if code is None:
+                device.pop("deviceModel", None)
+            else:
+                device["deviceModel"] = code
+            if business_type is not None:
+                device["businessType"] = business_type
+            api.device_info[sn] = device
+        record = validated_inverters(api.build_discovery())[0]
+        actual = record.get("hybrid", "absent")
+        assert actual == expected and type(actual) is type(expected), "{}: expected hybrid {!r}, got {!r}".format(label, expected, actual)
+    print("✓ hybrid follows the model code table")
+
+    # test_solax_catalogue_filed_before_automatic_config
+    api = _discovery_solax()
+    filed = []
+    api.report_discovery = filed.append
+    seen = []
+
+    async def recording_automatic_config():
+        """Stand in for automatic_config(): note how many reports were filed when it was asked."""
+        seen.append(len(filed))
+        return True
+
+    api.automatic_config = recording_automatic_config
+    result, _, _ = asyncio.run(run_one_cycle(api, 0, True))
+    assert result is True
+    assert seen == [1] and filed[0]["inverters"][0]["device_id"] == "solax:" + inverter, (seen, filed)
+    print("✓ report filed before automatic_config() is asked")
+
+
+def _apply_legacy(api):
+    """Write api._legacy_bindings() with set_arg, as the previous automatic_config() did; return the bindings."""
+    bindings = api._legacy_bindings()
+    for setting, value in bindings.items():
+        api.set_arg(setting, value)
+    return bindings
+
+
+def _recording_opt_in(api, answer=True):
+    """Replace api's coordinator calls and setters with recorders: (opt-in keyword dicts, refresh count list, set_arg calls)."""
+    opt_ins, refreshes, writes = [], [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = lambda: refreshes.append(1)
+    api.set_arg = lambda *args, **kwargs: writes.append(args)
+    api.set_arg_auto = lambda *args, **kwargs: writes.append(args)
+    return opt_ins, refreshes, writes
+
+
+def _solax_site(plants=1, apps_yaml=None, gecloud_records=None):
+    """
+    A real SolaxAPI on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, api, log lines).
+
+    plants battery plants as _discovery_solax() builds them. apps_yaml is the snapshot (and the starting args);
+    gecloud_records, when given, are filed first as an opted-in gecloud report.
+    """
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    if gecloud_records is not None:
+        harness.coordinator.allow_automatic("gecloud")
+        harness.coordinator.report("gecloud", {"automatic": True, "inverters": gecloud_records})
+    api = SolaxAPI(base, client_id="c", client_secret="s", region="eu", automatic=True)
+    api.component_name = "solax"
+    harness.register("solax", api)
+    source = _discovery_solax(plants)
+    api.plant_info = source.plant_info
+    api.plant_inverters = source.plant_inverters
+    api.plant_batteries = source.plant_batteries
+    api.device_info = source.device_info
+    assert asyncio.run(api.automatic_config()) is True
+    return base, api, harness.log_lines
+
+
+def _assert_solax_matches_legacy(base, api, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, SolaX's slots starting at offset.
+
+    Summed settings are compared by what they count, battery_power_invert as a bool, inverter_type and num_inverters
+    after the offset manual slots, and the scalar site setting directly.
+    """
+    from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        elif not isinstance(value, list):
+            assert live == value, (setting, live, value)
+        elif setting in INVERT_SETTINGS:
+            assert [str(entry).lower() == "true" for entry in value] == [str(slot_value(live, offset + index)).lower() == "true" for index in range(len(value))], (setting, live, value)
+        else:
+            assert [slot_value(live, offset + index) for index in range(len(value))] == value, (setting, live, value)
+
+
+def _solax_automatic_tests():
+    """Automatic configuration through the discovery coordinator; raise AssertionError on failure."""
+    from tests.test_discovery_automatic import _checker_warnings, _ge_record, _ro
+
+    print("\n=== Testing SolaX automatic configuration through discovery ===")
+
+    # test_solax_legacy_bindings_one_and_two_plants
+    for plants in (1, 2):
+        api = _discovery_solax(plants)
+        legacy = api._legacy_bindings()
+        first = DISCOVERY_PLANT
+        assert legacy["inverter_type"] == ["SolaxCloud"] * plants and legacy["num_inverters"] == plants, legacy
+        assert legacy["battery_power_invert"] == ["True"] * plants, legacy["battery_power_invert"]
+        assert legacy["battery_min_soc"] == [SOLAX_MIN_RESERVE_PERCENT] * plants, legacy["battery_min_soc"]
+        assert legacy["battery_temperature_history"] == "sensor.predbat_solax_{}_battery_temperature".format(first), legacy["battery_temperature_history"]
+        assert legacy["reserve"][0] == "number.predbat_solax_{}_setting_reserve".format(first), legacy["reserve"]
+        assert not api.args, "pure: nothing written"
+    empty = MockSolaxAPI()
+    empty.initialize(client_id="test", client_secret="test", region="eu")
+    empty.plant_inverters["p1"] = ["INV001"]
+    empty.device_info["INV001"] = {"deviceSn": "INV001", "deviceType": 1, "plantId": "p1"}
+    assert empty._legacy_bindings() == {}, "no plant with both an inverter and a battery binds nothing"
+    print("✓ legacy bindings")
+
+    # test_solax_automatic_config_opts_in
+    api = _discovery_solax()
+    opt_ins, refreshes, writes = _recording_opt_in(api)
+    assert asyncio.run(api.automatic_config()) is True
+    # The plant id names SolaX's entities (predbat_solax_<plant>_...), so a hand-written copy of them is taken over by it
+    assert opt_ins == [{"match_account_ids": True}], opt_ins
+    assert refreshes == [1], refreshes
+    assert writes == [], writes
+    print("✓ opts in with the defaults and writes nothing itself")
+
+    # test_solax_automatic_config_no_battery_plant
+    api = MockSolaxAPI()
+    api.initialize(client_id="test", client_secret="test", region="eu")
+    api.automatic = True
+    api.plant_inverters["p1"] = ["INV001"]
+    api.device_info["INV001"] = {"deviceSn": "INV001", "deviceType": 1, "plantId": "p1"}
+    opt_ins, _, _ = _recording_opt_in(api)
+    assert asyncio.run(api.automatic_config()) is False
+    assert asyncio.run(api.automatic_config()) is False
+    no_plant = [line for line in api.log_messages if line.startswith("Warn: SolaX API: No plants with inverters and batteries found")]
+    assert len(no_plant) == 1, api.log_messages
+    assert opt_ins == [], "nothing to configure: no opt-in"
+    print("✓ no battery plant: False, one Warn, never raises")
+
+    # test_solax_run_without_a_battery_plant_is_an_error
+    api = MockSolaxAPI()
+    api.initialize(client_id="test", client_secret="test", region="eu")
+    api.automatic = True
+    api.plant_inverters["p1"] = ["INV001"]
+    api.device_info["INV001"] = {"deviceSn": "INV001", "deviceType": 1, "plantId": "p1"}
+    _recording_opt_in(api)
+    filed, stamped = [], []
+    api.refresh_discovery = lambda: filed.append(1)
+    api.update_success_timestamp = lambda: stamped.append(1)
+    result, _, _ = asyncio.run(run_one_cycle(api, 0, True))
+    assert result is False, "no plant Predbat can drive is an error"
+    assert filed == [1] and stamped == [], (filed, stamped)
+    print("✓ run() without a battery plant: report filed, returns False")
+
+    # test_solax_no_coordinator_warns_once
+    api = _discovery_solax()
+    _recording_opt_in(api, answer=False)
+    assert asyncio.run(api.automatic_config()) is False
+    assert asyncio.run(api.automatic_config()) is False
+    unavailable = [line for line in api.log_messages if line == "Warn: SolaX API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"]
+    assert len(unavailable) == 1, api.log_messages
+    print("✓ no coordinator: one Warn")
+
+    # test_solax_run_asks_until_opted_in
+    api = _discovery_solax()
+    api.plant_list = []
+    _recording_opt_in(api)
+    api.automatic_config = AsyncMock(side_effect=[False, True])
+    for cycle in range(3):
+        result, _, _ = asyncio.run(run_one_cycle(api, cycle * 60, cycle == 0))
+        assert result is True, cycle
+    assert api.automatic_config.await_count == 2, api.automatic_config.await_count
+    print("✓ run() asks until opted in")
+
+    # test_accept_solax_one_plant / two plants
+    for plants in (1, 2):
+        base, api, lines = _solax_site(plants)
+        assert base.args["inverter_type"] == ["SolaxCloud"] * plants and base.args["num_inverters"] == plants, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+        _assert_solax_matches_legacy(base, api)
+        assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+        assert "SolaX API: discovery configuration matches the previous automatic configuration" in lines, lines
+    print("✓ accept one and two plants")
+
+    # test_accept_solax_manual_slot_kept
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, lines = _solax_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GE", "SolaxCloud"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_solax_matches_legacy(base, api, offset=1)
+    assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+    assert not [line for line in lines if "configured by hand" in line], lines
+    print("✓ accept a manual slot kept")
+
+    # test_accept_solax_leftover_modbus_slot_warns
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["SX4"], "charge_rate": ["number.solax_charge_rate"]}
+    base, api, lines = _solax_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["SX4", "SolaxCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: SolaX API: inverter slot 0 is configured by hand as SX4")]) == 1, lines
+    assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+    print("✓ accept a leftover Modbus slot: one Warn")
+
+    # test_accept_solax_hand_written_cloud_slot_taken_over
+    # The hand configuration docs/apps-yaml-inverter.md describes names the plant id, never the serial: discovery matches the slot by
+    # the record's plant id (account_ids) and takes it over, as the previous configuration overwrote it
+    stem = "predbat_solax_{}".format(DISCOVERY_PLANT)
+    apps_yaml = {
+        "num_inverters": 1,
+        "inverter_type": ["SolaxCloud"],
+        "reserve": ["number.{}_setting_reserve".format(stem)],
+        "charge_rate": ["number.{}_battery_schedule_charge_rate".format(stem)],
+        "soc_kw": ["sensor.{}_battery_soc".format(stem)],
+    }
+    base, api, lines = _solax_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["SolaxCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    takeover = "Warn: Coordinator: Inverter slot 0: solax account id {} is also configured manually in apps.yaml - discovery is taking over this slot".format(DISCOVERY_PLANT)
+    assert lines.count(takeover) == 1, lines
+    assert not [line for line in lines if "configured by hand" in line], lines
+    _assert_solax_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+    print("✓ accept a hand-written SolaxCloud slot: taken over by plant id")
+
+    # test_accept_solax_after_gecloud_checker_quiet
+    record = _ge_record("GE00001")
+    record["entities"]["battery_temperature_history"] = _ro("sensor.ge_battery_temperature")
+    base, api, lines = _solax_site(gecloud_records=[record])
+    assert base.args["inverter_type"] == ["GEC", "SolaxCloud"], base.args.get("inverter_type")
+    assert base.args["battery_temperature_history"] == "sensor.ge_battery_temperature", base.args.get("battery_temperature_history")
+    assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+    print("✓ accept after a GE Cloud slot: the site setting is not compared")
+
+    # test_solax_checker_warns_on_difference
+    base, api, lines = _solax_site()
+    base.args["reserve"] = ["number.somewhere_else"]
+    warnings = api.check_automatic_config([0])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0] and warnings[0].startswith("Warn: SolaX API: discovery"), warnings
+    print("✓ checker warns on a difference")
+
+    # test_solax_checker_never_raises
+    base, api, lines = _solax_site()
+
+    def broken():
+        """Stand in for a _legacy_bindings() that fails."""
+        raise KeyError("boom")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([0]) == []
+    assert [line for line in lines if line.startswith("Info: SolaX API: could not compare")], lines
+    print("✓ checker never raises")
+
+
 def run_solax_tests(my_predbat):
     """
     Run all SolaX API tests
@@ -173,6 +564,8 @@ def run_solax_tests(my_predbat):
             assert not failed
         failed |= asyncio.run(test_publish_device_realtime_data_main())
         failed |= asyncio.run(test_helper_methods_main())
+        failed |= asyncio.run(test_battery_power_models_main())
+        failed |= asyncio.run(test_battery_power_config_main(my_predbat))
         failed |= asyncio.run(test_automatic_config_main())
         failed |= asyncio.run(test_publish_controls_main())
         if failed:
@@ -189,6 +582,7 @@ def run_solax_tests(my_predbat):
         if failed:
             assert not failed
         failed |= asyncio.run(test_write_setting_from_event(my_predbat))
+        failed |= asyncio.run(test_write_battery_schedule_event_guards(my_predbat))
         failed |= asyncio.run(test_fetch_controls_main(my_predbat))
         failed |= asyncio.run(test_apply_controls_main(my_predbat))
         failed |= asyncio.run(test_apply_controls_min_soc_main(my_predbat))
@@ -199,6 +593,9 @@ def run_solax_tests(my_predbat):
         failed |= asyncio.run(test_realtime_publish_gating_main(my_predbat))
         failed |= asyncio.run(test_plant_pv_yield_main(my_predbat))
         failed |= asyncio.run(test_counter_dip_main(my_predbat))
+
+        _solax_discovery_tests()
+        _solax_automatic_tests()
 
         if not failed:
             print("**** SolaX API tests: All tests passed ****")
@@ -2125,6 +2522,115 @@ async def test_write_setting_from_event(my_predbat):
         failed = True
     else:
         print(f"✓ Export enable toggled off")
+
+    return failed
+
+
+async def test_write_battery_schedule_event_guards(my_predbat):
+    """
+    Test write_battery_schedule_event's guard branches - every way an entity id or a value can be
+    refused before the controls dictionary is touched, each with a named log line and the controls
+    left exactly as they were.
+    """
+    failed = False
+    solax_api = MockSolaxAPI(prefix="predbat")
+
+    # Set up test plant and controls
+    test_plant_id = "1618699116555534337"
+    solax_api.controls = {
+        test_plant_id: {
+            "reserve": 10,
+            "charge": {"start_time": "00:00:00", "end_time": "06:00:00", "enable": False, "target_soc": 100, "rate": 5000},
+            "export": {"start_time": "00:00:00", "end_time": "00:00:00", "enable": False, "target_soc": 10, "rate": 5000},
+        }
+    }
+
+    def logged(fragment):
+        """Whether any captured log line contains fragment."""
+        return any(fragment in message for message in solax_api.log_messages)
+
+    # Guard 1: an entity id carrying no direction part at all is refused before the controls move.
+    entity_id = f"select.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_reserve"
+    await solax_api.write_battery_schedule_event(entity_id, 20)
+    if solax_api.controls[test_plant_id]["reserve"] != 10:
+        print("**** ERROR: A direction-less entity id changed the reserve control ****")
+        failed = True
+    if not logged("Unable to parse direction"):
+        print("**** ERROR: The unparseable direction was not logged ****")
+        failed = True
+    else:
+        print(f"✓ Direction-less entity id refused: {entity_id}")
+
+    # Guard 2: an entity id that cannot be split into a plant at all is refused by the parse
+    # exception - both shapes that reach it, a missing "solax" part (ValueError) and "solax" as
+    # the final part (IndexError on the part after it).
+    await solax_api.write_battery_schedule_event("number.invalid_format", 30)
+    await solax_api.write_battery_schedule_event(f"select.{solax_api.prefix}_solax", 30)
+    if solax_api.controls[test_plant_id]["charge"]["rate"] != 5000:
+        print("**** ERROR: An unparseable entity id changed the controls ****")
+        failed = True
+    parse_logs = [message for message in solax_api.log_messages if "Unable to parse entity_id" in message]
+    if len(parse_logs) != 2:
+        print(f"**** ERROR: Both unparseable entity ids should have been logged, got {len(parse_logs)} ****")
+        failed = True
+    else:
+        print("✓ Unparseable entity ids refused (ValueError and IndexError shapes)")
+
+    # Guard 3: a plant that is not in controls is refused, and the plant is not invented.
+    missing_plant_id = "9999999999999999999"
+    result = await solax_api.write_battery_schedule_event(f"number.{solax_api.prefix}_solax_{missing_plant_id}_battery_schedule_charge_rate", 100)
+    if result is not False:
+        print(f"**** ERROR: A missing plant should refuse with False, got {result!r} ****")
+        failed = True
+    if missing_plant_id in solax_api.controls:
+        print("**** ERROR: The missing plant was incorrectly added to controls ****")
+        failed = True
+    if not logged(f"No controls found for plant {missing_plant_id}"):
+        print("**** ERROR: The missing plant was not logged ****")
+        failed = True
+    else:
+        print("✓ Missing plant refused")
+
+    # Guard 4: a plant that IS in controls but has no entry for the direction is refused. The plant
+    # id carries no underscore so the split yields it whole.
+    other_plant_id = "9999999999999999998"
+    solax_api.controls[other_plant_id] = {"reserve": 10}
+    result = await solax_api.write_battery_schedule_event(f"number.{solax_api.prefix}_solax_{other_plant_id}_battery_schedule_charge_rate", 100)
+    if result is not False:
+        print(f"**** ERROR: A missing direction should refuse with False, got {result!r} ****")
+        failed = True
+    if set(solax_api.controls[other_plant_id]) != {"reserve"}:
+        print(f"**** ERROR: The missing direction was incorrectly added: {solax_api.controls[other_plant_id]} ****")
+        failed = True
+    if not logged(f"No controls found for plant {other_plant_id} direction charge"):
+        print("**** ERROR: The missing direction was not logged ****")
+        failed = True
+    else:
+        print("✓ Missing direction refused")
+
+    # Guard 5: a time value that is not a real time of day is refused, leaving the control as it was.
+    entity_id = f"select.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_charge_start_time"
+    await solax_api.write_battery_schedule_event(entity_id, "25:00:00")
+    if solax_api.controls[test_plant_id]["charge"]["start_time"] != "00:00:00":
+        print(f"**** ERROR: An invalid time changed the control: {solax_api.controls[test_plant_id]['charge']['start_time']} ****")
+        failed = True
+    if not logged("Invalid time value"):
+        print("**** ERROR: The invalid time was not logged ****")
+        failed = True
+    else:
+        print("✓ Invalid time refused")
+
+    # Guard 6: a number field whose value will not convert is refused, leaving the control as it was.
+    entity_id = f"number.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_charge_rate"
+    await solax_api.write_battery_schedule_event(entity_id, "invalid")
+    if solax_api.controls[test_plant_id]["charge"]["rate"] != 5000:
+        print(f"**** ERROR: An invalid number changed the control: {solax_api.controls[test_plant_id]['charge']['rate']} ****")
+        failed = True
+    if not logged("Invalid number value"):
+        print("**** ERROR: The invalid number was not logged ****")
+        failed = True
+    else:
+        print("✓ Invalid number refused")
 
     return failed
 
@@ -6702,6 +7208,143 @@ async def test_publish_device_realtime_data_main():
     return failed
 
 
+def battery_power_fixture():
+    """A residential hybrid and a separate PV inverter, with no battery ratedPower."""
+    api = MockSolaxAPI()
+    api.plant_info = [{"plantId": "plant1", "batteryCapacity": 12.0}]
+    api.plant_inverters = {"plant1": ["HYBRID", "PV"]}
+    api.plant_batteries = {"plant1": ["BATTERY"]}
+    api.device_info = {
+        "HYBRID": {"deviceSn": "HYBRID", "plantId": "plant1", "deviceType": 1, "deviceModel": 15, "ratedPower": 3.68},
+        "PV": {"deviceSn": "PV", "plantId": "plant1", "deviceType": 1, "deviceModel": 4, "ratedPower": 3.68},
+        "BATTERY": {"deviceSn": "BATTERY", "plantId": "plant1", "deviceType": 2, "ratedCapacity": 12.0},
+    }
+    api.realtime_device_data["BATTERY"] = {"batterySOC": 50, "batteryRemainings": 6.0}
+    return api
+
+
+async def test_battery_power_models_main():
+    """Exclude known PV-only models without losing explicit ratings or multiple battery inverters."""
+    print("Test: SolaX battery capability on mixed plants")
+    api = battery_power_fixture()
+    assert api.get_max_power_battery("plant1") == 3680, "PV-only inverter must not increase battery capability"
+    assert api.get_max_power_inverter("plant1") == 7360, "Aggregate inverter capability must still include PV"
+
+    for rating in (0, "0", None, "invalid", -1, float("nan"), float("inf")):
+        api.device_info["BATTERY"]["ratedPower"] = rating
+        assert api.get_max_power_battery("plant1") == 3680, f"Unusable battery rating {rating} must use the filtered fallback"
+    for model in (4, 16, 18, 22, 26, 27, 28, 29, 44, "4"):
+        api.device_info["PV"]["deviceModel"] = model
+        assert api.get_max_power_battery("plant1") == 3680, f"Residential PV-only model {model} must be excluded"
+
+    # Device model numbers are scoped to businessType, so commercial model 4 must not be excluded.
+    api.device_info["PV"].update(deviceModel=4, businessType=4)
+    assert api.get_max_power_battery("plant1") == 7360, "Residential model classification must not apply to commercial devices"
+    api.device_info["PV"].pop("businessType")
+    for model in (None, 999, "unknown"):
+        api.device_info["PV"]["deviceModel"] = model
+        assert api.get_max_power_battery("plant1") == 7360, "Unknown models retain the existing inverter fallback"
+    api.device_info["PV"].pop("deviceModel")
+    assert api.get_max_power_battery("plant1") == 7360, "Missing model metadata retains the existing inverter fallback"
+
+    api = battery_power_fixture()
+    for model in (14, 9):  # Another hybrid, or an AC-coupled battery inverter.
+        api.device_info["SECOND"] = {"deviceModel": model, "ratedPower": 5.0}
+        api.plant_inverters["plant1"] = ["HYBRID", "SECOND", "PV"]
+        assert api.get_max_power_battery("plant1") == 8680, "Multiple battery inverters must retain their aggregate capability"
+        assert api.get_max_power_inverter("plant1") == 12360
+
+    api.device_info["BATTERY"]["ratedPower"] = "2.5"
+    api.device_info["BATTERY2"] = {"ratedPower": 4.0}
+    api.plant_batteries["plant1"].append("BATTERY2")
+    assert api.get_max_power_battery("plant1") == 6500, "Explicit battery ratings take precedence over inverter ratings"
+    api.device_info["BATTERY2"]["ratedPower"] = None
+    assert api.get_max_power_battery("plant1") == 2500, "A valid battery rating must survive another battery's missing rating"
+    api.device_info["BATTERY"]["ratedPower"] = 15
+    assert api.get_max_power_battery("plant1") == 15000
+    assert api.control_info("plant1", "charge", "rate")[7] == 12360, "AC controls must retain the aggregate inverter ceiling"
+
+    api = battery_power_fixture()
+    api.plant_inverters["plant1"] = ["HYBRID"]
+    api.device_info["HYBRID"].pop("deviceModel")
+    assert api.get_max_power_battery("plant1") == 3680, "Single inverter fallback must still work without model metadata"
+    for rating in (None, 0, "invalid", -1, float("nan"), float("inf")):
+        api.device_info["HYBRID"]["ratedPower"] = rating
+        assert api.get_max_power_battery("plant1") == 0, f"Unusable inverter rating {rating} must not create battery capability"
+    api.plant_inverters["plant1"] = ["PV"]
+    assert api.get_max_power_battery("plant1") == 0, "PV-only plant must not create battery capability"
+    assert api.get_max_power_battery("missing") == 0
+    return False
+
+
+async def test_battery_power_config_main(my_predbat):
+    """Carry corrected watts through discovery, sensors, automatic configuration and control defaults."""
+    print("Test: SolaX battery capability reaches automatic configuration and controls")
+    api = battery_power_fixture()
+    inverters = [api.device_info[sn] for sn in api.plant_inverters["plant1"]]
+    batteries = [api.device_info["BATTERY"]]
+    with patch.object(api, "fetch_paginated_data", new=AsyncMock(side_effect=[inverters, batteries])):
+        await api.query_device_info("plant1", 1)
+        await api.query_device_info("plant1", 2)
+    assert api.device_info["PV"]["businessType"] == 1, "Discovery must retain the model namespace"
+
+    await api.publish_plant_info()
+    _apply_legacy(api)
+    battery_sensor = "sensor.predbat_solax_plant1_battery_max_power"
+    inverter_sensor = "sensor.predbat_solax_plant1_inverter_max_power"
+    assert api.args["battery_rate_max"] == [battery_sensor]
+    assert api.args["inverter_limit"] == [inverter_sensor]
+    assert api.dashboard_items[battery_sensor]["state"] == 3680
+    assert api.dashboard_items[inverter_sensor]["state"] == 7360
+    assert api.dashboard_items[battery_sensor]["attributes"]["unit_of_measurement"] == "W"
+
+    saved_args = copy.deepcopy(my_predbat.args)
+    saved_items = copy.deepcopy(my_predbat.ha_interface.dummy_items)
+    try:
+        for key in ("inverter_limit_charge", "inverter_limit_charge_dc", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override"):
+            my_predbat.args.pop(key, None)
+        my_predbat.args.update(api.args)
+        for entity_id, item in api.dashboard_items.items():
+            my_predbat.ha_interface.dummy_items[entity_id] = {"state": item["state"], **item["attributes"]}
+        inv = Inverter(my_predbat, 0, quiet=True)
+        assert inv.battery_rate_max_raw == 3680
+        for rate in (inv.battery_rate_max_charge, inv.battery_rate_max_charge_dc, inv.battery_rate_max_discharge, inv.battery_rate_max_export):
+            assert round(rate * MINUTE_WATT) == 3680, "The model must use 3.68 kW battery limits"
+        assert round(inv.inverter_limit * MINUTE_WATT) == 7360
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.ha_interface.dummy_items.clear()
+        my_predbat.ha_interface.dummy_items.update(saved_items)
+
+    # Fetching controls on a new installation must use the battery ceiling, not the PV total.
+    await api.fetch_controls("plant1")
+    for direction in ("charge", "export"):
+        info = api.control_info("plant1", direction, "rate")
+        assert info[4] == "W" and info[5] == 3680 and info[7] == 3680
+        assert api.controls["plant1"][direction]["rate"] == 3680
+
+    # A saved rate from before the correction is also clamped when controls are refreshed.
+    api.dashboard_items["number.predbat_solax_plant1_battery_schedule_charge_rate"] = {"state": 7360, "attributes": {}}
+    await api.fetch_controls("plant1")
+    assert api.controls["plant1"]["charge"]["rate"] == 3680
+
+    for direction, target, expected_power in (("charge", 100, 3680), ("export", 10, -3680)):
+        api.controls["plant1"]["charge"]["enable"] = False
+        api.controls["plant1"]["export"]["enable"] = False
+        api.controls["plant1"][direction].update(enable=True, start_time="00:00:00", end_time="00:00:00", target_soc=target)
+        with patch.object(api, "set_default_work_mode", new=AsyncMock(return_value=True)), patch.object(api, "soc_target_control_mode", new=AsyncMock(return_value=True)) as command:
+            await api.apply_controls("plant1")
+        assert command.call_args.kwargs["charge_discharge_power"] == expected_power
+
+    # Commercial discovery uses another model namespace, even when a response omits businessType.
+    with patch.object(api, "fetch_paginated_data", new=AsyncMock(return_value=[{"deviceSn": "COMMERCIAL", "deviceModel": 4, "ratedPower": 50}])):
+        await api.query_device_info("commercial", 1, business_type=4)
+    assert api.device_info["COMMERCIAL"]["businessType"] == 4
+    assert api.get_max_power_battery("commercial") == 50000
+    return False
+
+
 async def test_helper_methods_main():
     """
     Test helper methods: get_max_power_*(), get_current_soc_*(), get_battery_temperature()
@@ -6939,6 +7582,65 @@ async def test_helper_methods_main():
     else:
         print(f"✓ Multiple battery charge/discharge power sum correct (-500W)")
 
+    # Test 16: get_charge_discharge_power_battery - one battery reports null power
+    print("Test 16: get_charge_discharge_power_battery - one battery reports null power")
+    api16 = MockSolaxAPI()
+    api16.initialize(client_id="test", client_secret="test", region="eu")
+
+    api16.plant_batteries["plant16"] = ["BAT001", "BAT002"]
+    api16.realtime_device_data["BAT001"] = {"chargeDischargePower": 1500}
+    api16.realtime_device_data["BAT002"] = {"chargeDischargePower": None}  # SolaX returns an explicit null
+
+    try:
+        result16 = api16.get_charge_discharge_power_battery("plant16")
+    except TypeError as e:
+        result16 = f"TypeError: {e}"
+    if result16 != 1500:
+        print(f"**** ERROR: Expected 1500W with a null battery treated as 0, got {result16} ****")
+        failed = True
+    else:
+        print(f"✓ Null battery charge/discharge power treated as 0 (1500W)")
+
+    # Test 17: get_current_soc_battery_kwh - null SOC/remainings behave like missing fields
+    print("Test 17: get_current_soc_battery_kwh - null SOC/remainings behave like missing fields")
+    api17 = MockSolaxAPI()
+    api17.initialize(client_id="test", client_secret="test", region="eu")
+
+    api17.plant_batteries["plant17"] = ["BAT001", "BAT002"]
+    api17.realtime_device_data["BAT001"] = {"batterySOC": 80, "batteryRemainings": 8.0}
+    api17.realtime_device_data["BAT002"] = {}
+    expected17 = api17.get_current_soc_battery_kwh("plant17")
+    api17.realtime_device_data["BAT002"] = {"batterySOC": None, "batteryRemainings": None}
+
+    try:
+        result17 = api17.get_current_soc_battery_kwh("plant17")
+    except TypeError as e:
+        result17 = f"TypeError: {e}"
+    if result17 != expected17:
+        print(f"**** ERROR: Expected {expected17} with null SOC/remainings, got {result17} ****")
+        failed = True
+    else:
+        print(f"✓ Null SOC/remainings match the missing-field result {expected17}")
+
+    # Test 18: get_battery_temperature - null temperature behaves like a missing field
+    print("Test 18: get_battery_temperature - null temperature behaves like a missing field")
+    api18 = MockSolaxAPI()
+    api18.initialize(client_id="test", client_secret="test", region="eu")
+
+    api18.plant_batteries["plant18"] = ["BAT001", "BAT002"]
+    api18.realtime_device_data["BAT001"] = {"batteryTemperature": 20.0}
+    api18.realtime_device_data["BAT002"] = {"batteryTemperature": None}
+
+    try:
+        result18 = api18.get_battery_temperature("plant18")
+    except TypeError as e:
+        result18 = f"TypeError: {e}"
+    if result18 != 20.0:
+        print(f"**** ERROR: Expected 20.0°C with a null battery temperature, got {result18} ****")
+        failed = True
+    else:
+        print(f"✓ Null battery temperature skipped (20.0°C)")
+
     if not failed:
         print("✓ helper methods tests passed")
 
@@ -6963,7 +7665,7 @@ async def test_automatic_config_main():
     api.device_info["BAT001"] = {"deviceSn": "BAT001", "deviceType": 2, "plantId": "plant1", "ratedPower": 5.0}
     api.plant_batteries["plant1"] = ["BAT001"]
 
-    await api.automatic_config()
+    _apply_legacy(api)
 
     # Verify configuration
     if api.get_arg("num_inverters") != 1:
@@ -7009,7 +7711,7 @@ async def test_automatic_config_main():
     api2.plant_batteries["plant_a"] = ["BAT_A1"]
     api2.plant_batteries["plant_b"] = ["BAT_B1"]
 
-    await api2.automatic_config()
+    _apply_legacy(api2)
 
     if api2.get_arg("num_inverters") != 2:
         print(f"**** ERROR: Expected num_inverters=2, got {api2.get_arg('num_inverters')} ****")
@@ -7037,7 +7739,7 @@ async def test_automatic_config_main():
     api3.device_info["BAT002"] = {"deviceSn": "BAT002", "deviceType": 2, "plantId": "plant_with_bat"}
     api3.plant_batteries["plant_with_bat"] = ["BAT002"]
 
-    await api3.automatic_config()
+    _apply_legacy(api3)
 
     # Should only configure the plant with battery
     if api3.get_arg("num_inverters") != 1:
@@ -7046,24 +7748,19 @@ async def test_automatic_config_main():
     else:
         print(f"✓ Plant without battery correctly skipped")
 
-    # Test 4: No plants with both inverter and battery (should raise error)
-    print("Test 4: No plants with both inverter and battery (should raise error)")
+    # Test 4: No plants with both inverter and battery (nothing to bind)
+    print("Test 4: No plants with both inverter and battery (nothing to bind)")
     api4 = MockSolaxAPI()
     api4.initialize(client_id="test", client_secret="test", region="eu")
 
     api4.plant_inverters["plant_only_inv"] = ["INV001"]
     api4.device_info["INV001"] = {"deviceSn": "INV001", "deviceType": 1, "plantId": "plant_only_inv"}
 
-    try:
-        await api4.automatic_config()
-        print(f"**** ERROR: Expected ValueError for no valid plants ****")
+    if api4._legacy_bindings() != {}:
+        print(f"**** ERROR: Expected no bindings for no valid plants, got {api4._legacy_bindings()} ****")
         failed = True
-    except ValueError as e:
-        if "No plants with inverters and batteries found" in str(e):
-            print(f"✓ Correctly raised ValueError for no valid plants")
-        else:
-            print(f"**** ERROR: Wrong error message: {e} ****")
-            failed = True
+    else:
+        print(f"✓ No bindings for no valid plants")
 
     # Test 5: Verify entity name generation
     print("Test 5: Verify entity name generation")
@@ -7075,7 +7772,7 @@ async def test_automatic_config_main():
     api5.device_info["BAT_ABC"] = {"deviceSn": "BAT_ABC", "deviceType": 2, "plantId": "Test_Plant_123"}
     api5.plant_batteries["Test_Plant_123"] = ["BAT_ABC"]
 
-    await api5.automatic_config()
+    _apply_legacy(api5)
 
     # Entity names should use plant ID directly
     battery_power_entity = api5.get_arg("battery_power")
@@ -7331,6 +8028,8 @@ async def test_run_main():
     api3.initialize(client_id="test", client_secret="test", region="eu")
     api3.plant_info = [{"plantId": "plant1"}]
     api3.plant_list = ["plant1"]
+    # Read just now, so run() does not re-read it from the live API with the fake credentials
+    api3.plant_info_updated = datetime.now(timezone.utc)
 
     with patch.object(api3, "query_plant_realtime_data", new_callable=AsyncMock) as mock_realtime:
         with patch.object(api3, "query_device_realtime_data_all", new_callable=AsyncMock) as mock_device_realtime:
@@ -7362,6 +8061,8 @@ async def test_run_main():
     api4.initialize(client_id="test", client_secret="test", region="eu")
     api4.plant_info = [{"plantId": "plant1"}]
     api4.plant_list = ["plant1"]
+    # Read just now, so run() does not re-read it from the live API with the fake credentials
+    api4.plant_info_updated = datetime.now(timezone.utc)
 
     with patch.object(api4, "query_device_info", new_callable=AsyncMock) as mock_device:
         with patch.object(api4, "query_plant_realtime_data", new_callable=AsyncMock):
@@ -7390,6 +8091,9 @@ async def test_run_main():
     api5.initialize(client_id="test", client_secret="test", region="eu")
     api5.plant_info = [{"plantId": "plant1"}]
     api5.plant_list = ["plant1"]
+    # Read just now, so run() does not re-read it from the live API with the fake credentials
+    api5.plant_info_updated = datetime.now(timezone.utc)
+    api5.device_info_updated = datetime.now(timezone.utc)
     api5.enable_controls = True  # Controls enabled in config
 
     # Set read-only mode

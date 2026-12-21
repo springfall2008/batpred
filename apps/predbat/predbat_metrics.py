@@ -69,6 +69,7 @@ class PredbatMetrics:
     def __init__(self):
         # -- Currency (plain string, not a Prometheus metric) ------------------
         self.currency_symbol = "\u00A3"  # default £, overridden by PredBat at runtime
+        self.currency_code = None  # ISO 4217 code, set by PredBat at runtime when known
 
         # -- Application health ------------------------------------------------
         self.up = _gauge("predbat_up", "Application is running", ["version"])
@@ -76,6 +77,7 @@ class PredbatMetrics:
         self.last_update_timestamp = _gauge("predbat_last_update_timestamp", "Timestamp of last update")
         self.config_valid = _gauge("predbat_config_valid", "Configuration is valid (1) or has errors (0)")
         self.config_warnings = _gauge("predbat_config_warnings", "Number of configuration warnings")
+        self.config_errors = {}
 
         # -- Plan --------------------------------------------------------------
         self.plan_valid = _gauge("predbat_plan_valid", "Whether the current plan is valid")
@@ -116,6 +118,7 @@ class PredbatMetrics:
         self.savings_today_pvbat = _gauge("predbat_savings_today_pvbat", "PV/Battery system savings yesterday")
         self.savings_today_actual = _gauge("predbat_savings_today_actual", "Actual cost yesterday")
         self.savings_today_predbat = _gauge("predbat_savings_today_predbat", "PredBat savings yesterday")
+        self.savings_today_predbat_adjusted = _gauge("predbat_savings_today_predbat_adjusted", "PredBat savings yesterday, adjusted for the change in battery charge")
 
         # -- IOG (Intelligent Octopus Go) --------------------------------------
         self.iog_action_latency_seconds = _histogram(
@@ -140,6 +143,12 @@ class PredbatMetrics:
         # names, not just a count, and Prometheus gauges cannot carry that shape.
         self.control_conflicts_events = []
         self.control_conflicts_sustained_controls = []
+
+        # -- Inverter balancing -----------------------------------------------------
+        self.balance_held = _gauge("predbat_balance_held", "Inverters balancing is holding now")
+        self.balance_holds_24h = _gauge("predbat_balance_holds_24h", "Balancing holds taken in the last 24h")
+        self.balance_cross_charges_24h = _gauge("predbat_balance_cross_charges_24h", "Inverters caught cross-charging and held in the last 24h")
+        self.balance_ceilings_learned_24h = _gauge("predbat_balance_ceilings_learned_24h", "Rate ceilings balancing learned in the last 24h")
 
         # -- Control failure monitor ----------------------------------------------
         self.control_failures_24h = _gauge("predbat_control_failures_24h", "Slots where the battery did not follow Predbat's command in the last 24h")
@@ -208,6 +217,7 @@ class PredbatMetrics:
             "last_update_timestamp": _val(self.last_update_timestamp),
             "config_valid": _val(self.config_valid),
             "config_warnings": _val(self.config_warnings),
+            "config_errors": dict(self.config_errors),
             # Plan
             "plan_valid": _val(self.plan_valid),
             "plan_age_minutes": _val(self.plan_age_minutes),
@@ -230,11 +240,13 @@ class PredbatMetrics:
             "data_age_required_days": _val(self.data_age_required_days),
             # Currency symbol
             "currency_symbol": self.currency_symbol,
+            "currency_code": self.currency_code,
             # Cost
             "cost_today": _val(self.cost_today),
             "savings_today_pvbat": _val(self.savings_today_pvbat),
             "savings_today_actual": _val(self.savings_today_actual),
             "savings_today_predbat": _val(self.savings_today_predbat),
+            "savings_today_predbat_adjusted": _val(self.savings_today_predbat_adjusted),
             # API (pre-aggregated per service - avoids JS key-parsing complexity)
             "api_services": _api_services(self),
             # Solar
@@ -249,6 +261,11 @@ class PredbatMetrics:
             "control_conflicts_sustained_total": _val(self.control_conflicts_sustained_total),
             "control_conflicts_events": self.control_conflicts_events,
             "control_conflicts_sustained_controls": self.control_conflicts_sustained_controls,
+            # Inverter balancing
+            "balance_held": _val(self.balance_held),
+            "balance_holds_24h": _val(self.balance_holds_24h),
+            "balance_cross_charges_24h": _val(self.balance_cross_charges_24h),
+            "balance_ceilings_learned_24h": _val(self.balance_ceilings_learned_24h),
             # Control failure monitor
             "control_failures_24h": _val(self.control_failures_24h),
             "control_failures_total": _val(self.control_failures_total),

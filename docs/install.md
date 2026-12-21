@@ -13,7 +13,7 @@ There are plenty of "Home Assistant basics" tutorials on YouTube, but here are a
 
 - [What is Home Assistant from Smart Home Junkie](https://www.youtube.com/watch?v=Frd-C7ZeZAo)
 - [YAML Basics from This Smart Home](https://www.youtube.com/watch?v=nETF43QJebA)
-- [Installing HACS from Speak to the Geek](https://www.youtube.com/watch?v=TL2eqsjhmTE)
+- [Installing HACS from Speak to the Geek](https://www.youtube.com/watch?v=TL2eqsjhmTE) (Home Assistant 2026.10 or older only, see [HACS and the Marketplace](#hacs-and-the-marketplace))
 - [Setting up the Energy dashboard for GivEnergy inverters from Speak to the Geek](https://www.youtube.com/watch?v=YPPpwTKIz7M)
 - [Power Flow Card Plus from Speak to the Geek](https://www.youtube.com/watch?v=C4Zh35E9wJE)
 
@@ -22,6 +22,22 @@ If you get stuck, please read the [FAQs](faq.md) and if necessary raise a [GitHu
 ## Home Assistant Pre-requisites
 
 Ensure that the computer (or VM) that is running your Home Assistant has sufficient memory. Predbat (and in particular LoadML if you are using it) can be quite resource intensive and it's recommended that your HA computer has at least 3 GB of memory allocated. If Predbat doesn't have sufficient memory then it can crash with few diagnostics.
+
+## HACS and the Marketplace
+
+Several of the integrations and dashboard cards used with Predbat are community projects that aren't part of Home Assistant itself.
+Where you get them from depends on your Home Assistant version:
+
+- **Home Assistant 2026.11 or newer** - community projects come from the built-in **Marketplace**, under **Settings** → **Marketplace**. There is nothing extra to install.
+  Search for a project by name, open its page, select **Install**, check the version and select **Install** again.
+  To add a project that isn't in the catalogue (a custom repository), select **Add from link** in the upper-right corner, enter the GitHub link, and select **Add**.
+- **Home Assistant 2026.10 or older** - the same projects come from HACS (the Home Assistant Community Store), which you need to install first (see the Speak to the Geek video above).
+
+The Marketplace replaced HACS in Home Assistant 2026.11 and uses the same catalogue, so anything you downloaded with HACS stays installed and keeps getting updates after you upgrade.
+HACS can't be installed on Home Assistant 2026.11 or newer. See [HACS and the Marketplace](https://hacs.xyz/docs/marketplace/) and the
+[Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/) for details.
+
+Where these docs say to install something "from the Marketplace", use HACS instead if you are on Home Assistant 2026.10 or older.
 
 ## Inverter Control install
 
@@ -44,12 +60,11 @@ If you have a [different inverter](inverter-setup.md) then you will need to use 
 You will need a method of editing configuration files within your Home Assistant environment.
 
 There are several ways to achieve this in Home Assistant, but two of the simplest are to use either the File Editor or Studio Code Server apps.
-Whichever you use is a personal preference. File Editor is a bit simpler, Studio Code Server is more powerful
-but does require HACS (the Home Assistant Community Store) to be installed first.
+Whichever you use is a personal preference. File Editor is a bit simpler, Studio Code Server is more powerful.
+Both are apps installed from **Settings** → **Apps**, so neither needs HACS or the Marketplace.
 
 If you do not have one of these file editors already installed in Home Assistant:
 
-- For Studio Code Server you will need to install HACS first (see Speak To The Geek video linked above)
 - Go to Settings / Apps / Install app (bottom right)
 - Scroll down the app list, to find either 'File editor' or 'Studio Code Server' as appropriate, click on the app, click 'INSTALL'
 - Once the editor has been installed, ensure that the 'Start on boot' option is turned on, and click 'START' to start the app
@@ -99,6 +114,9 @@ Installation instructions can be found at [https://github.com/nipar4/predbat_add
 
 Installing HACS, Appdaemon and then Predbat within Appdaemon has been deprecated, please swap to either the Predbat app or Docker installation methods.
 
+From Home Assistant 2026.11 HACS has been replaced by the built-in [Marketplace](#hacs-and-the-marketplace), which no longer manages AppDaemon apps:
+an existing Predbat install inside AppDaemon keeps running, but it stops receiving updates through the Marketplace and Home Assistant raises a repair for it.
+
 The process to [upgrade from Predbat within Appdaemon to Predbat App](#upgrading-from-appdaemon-to-predbat-app) is described below.
 
 ## Solar Forecast Install
@@ -128,7 +146,7 @@ You will need your API key for the next steps:
 
 Predbat can obtain the solar forecast directly from Solcast and the Solcast integration described below is not required.
 
-First, get your API key from the Solcast website, then as described in the [Solcast apps.yaml documentation](apps-yaml.md#solcast-solar-forecast),
+First, get your API key from the Solcast website, then as described in the [Solcast apps.yaml documentation](apps-yaml-forecasts.md#solcast-solar-forecast),
 uncomment the Solcast cloud interface settings in `apps.yaml` and set the API key correctly:
 
 ```yaml
@@ -175,7 +193,7 @@ source and fall back to Forecast.solar only if Open-Meteo returns no data. Your 
 `forecast_solar` per-array settings (postcode, latitude, longitude, azimuth, declination, kwp,
 efficiency) are reused unchanged, but `forecast_solar_max_age` is not — the refresh interval instead
 comes from `open_meteo_forecast_max_age` while this flag is set. See the
-[Using Open-Meteo as the primary source](apps-yaml.md#using-open-meteo-as-the-primary-source) section
+[Using Open-Meteo as the primary source](apps-yaml-forecasts.md#using-open-meteo-as-the-primary-source) section
 of the apps.yaml documentation for details.
 
 or you can set longitude and latitude if you are not in the UK or postcode does not work:
@@ -302,12 +320,12 @@ Predbat needs to know what your electricity import and export rates are to optim
 These rates are configured in Predbat's `apps.yaml` configuration file. Follow the instructions in the [Energy Rates](energy-rates.md) document.
 
 **Note:** that if you are using the Octopus integration the 'sensor.octopus_xxx' and 'event.octopus_xxx' entities must have a similar pattern of
-names for Predbat to work correctly - see the [FAQ's](faq.md#error---metric_octopus_import-not-set-correctly-or-no-energy-rates-can-be-read) if they are not.
+names for Predbat to work correctly - see the [FAQ's](faq.md#error-metric_octopus_import-not-set-correctly-in-appsyaml-or-no-energy-rates-can-be-read) if they are not.
 
 ## Configuring Predbat
 
 You will need to use a file editor (either the File editor or Studio Code Server app) to edit the `apps.yaml` file in Home Assistant
-to configure Predbat - see [Configuring apps.yaml](apps-yaml.md#Basics).
+to configure Predbat - see [Configuring apps.yaml](apps-yaml.md#basics).
 
 When Predbat starts up initially it will perform a sanity check of itself and the configuration and confirm the right files are present.
 You will see this check in the log, should it fail a warning will be issued and **predbat.status** will also reflect the warning.
@@ -327,7 +345,7 @@ and another page to display Predbat's charging and discharging plan for your bat
 
 The [Output Data](output-data.md) section describes these points in more detail including using the auto-generated `predbat_dashboard.yaml` dashboard file.
 
-The Home Assistant entity **predbat.status** contains details of what status Predbat is currently in (e.g. Idle, Charging, Error).
+The Home Assistant entity **predbat.status** contains details of what status Predbat is currently in (e.g. Demand, Charging, Exporting, Error).
 Detailed progress messages and error logging are written to the [Predbat logfile](output-data.md#predbat-logfile) which you can view within Home Assistant using a [file editor](#editing-configuration-files-in-home-assistant).
 
 The [Predbat Configuration Guide](configuration-guide.md) gives an overview of the main Predbat configuration items and
@@ -347,7 +365,7 @@ By now you should have successfully installed and configured Predbat and the oth
 
 You have checked the [Predbat log file](output-data.md#predbat-logfile) doesn't have any errors (there is a lot of output in the logfile, this is normal).
 
-You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#appsyaml-view), created some [dashboard pages to control and monitor Predbat](output-data.md#displaying-output-data),
+You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#apps-view),
 and are ready to start Predbat generating your plan.
 
 You may initially want to set **select.predbat_mode** to *Monitor* to see how Predbat operates, e.g. by studying the [Predbat Plan](predbat-plan-card.md).
@@ -356,6 +374,9 @@ NB: In *Monitor* mode Predbat will *NOT* plan any battery charge or discharge ac
 it will report on the predicted battery charge level based on the current inverter charge & discharge settings, predicted house load and predicted solar generation.
 
 In order to enable Predbat to start generating your plan you must delete the 'template: True' line in `apps.yaml` once you are happy with your configuration.
+Until you do, Predbat does not produce a plan and **predbat.status** shows 'Error: Template Configuration'.
+Dashboards, the [Predbat Plan card](predbat-plan-card.md) and [charts](creating-charts.md) stay empty until then, so create your
+[dashboard pages to control and monitor Predbat](output-data.md#displaying-output-data) once the line is removed.
 
 Predbat will automatically run, analyse your house load, battery status, solar prediction, etc and produce a plan based on the current battery settings.
 
@@ -392,9 +413,10 @@ Click on the update and select Install:
 
 ![image](https://github.com/springfall2008/batpred/assets/48591903/e708899d-a4aa-4bd4-b7d1-1c6687dd7e23)
 
-Note that clicking the 'Skip' button gives an error about auto-update being enabled for Predbat and that the update cannot be skipped.  This warning appears because of Predbat's built-in auto-update feature and can be safely ignored.
-If you wish to skip or ignore a Predbat update then you don't need to do anything; Predbat will not auto-update (despite what HA says) unless you turn on Predbat's auto-update (see below) or choose a version to install.
-Predbat will remain running on the current version until you choose to update.
+If you don't want this release, click 'Skip' and the update is removed from the list until a newer Predbat release is published. Predbat remembers the skipped release across restarts.
+To undo a skip, run the `update.clear_skipped` action on `update.predbat_version` (for example from Developer tools → Actions).
+Skip is only offered while **switch.predbat_auto_update** is off: with auto-update on, Home Assistant says the update cannot be skipped, because Predbat would install it anyway.
+Predbat will remain running on the current version until you choose to update, or until auto-update installs a new release.
 
 ## Predbat built-in update
 
@@ -405,17 +427,8 @@ the latest version will be at the top of the list. Predbat will update itself an
 
 Alternatively, if you turn On **switch.predbat_auto_update**, Predbat will automatically update itself as new releases are published on GitHub.
 
-For testing against a fork, you can override the repository used when updating to **main** by setting this under your Predbat app in `apps.yaml`:
-
-```yaml
-pred_bat:
-  # ... existing Predbat config ...
-  predbat_repository: your-github-user/batpred
-```
-
-Only the `main` update path uses this override; release tags in **select.predbat_update** are still read from the official upstream repository.
-
-You can also set environment variable `PREDBAT_REPOSITORY` (same `owner/repo` format).
+For testing against a fork or a branch, you can change where **main** is downloaded from, and add branches to the update drop-down, using the `predbat_repository` and `predbat_branch` settings in `apps.yaml`,
+see [predbat_repository](apps-yaml.md#predbat_repository) and [predbat_branch](apps-yaml.md#predbat_branch).
 
 ![image](https://github.com/springfall2008/batpred/assets/48591903/56bca491-1069-4abb-be29-a50b0a67a6b9)
 
@@ -501,7 +514,7 @@ select all the contents of the template `apps.yaml` file, and paste in the conte
     - Click START, and tick 'Start on boot'
 
 11. If you are using the [Predbat automatic monitor](output-data.md#predbat-error-monitor) then you will need to enable the predbat_running binary sensor and change the automation,
-replacing the AppDaemon app id (a0d7b954_appdaemon) with 'a06adb4f0d_predbat', and 'binary_sensor.appdaemon_running' with 'binary_sensor.predbat_running'.
+replacing the AppDaemon app id (a0d7b954_appdaemon) with '6adb4f0d_predbat', and 'binary_sensor.appdaemon_running' with 'binary_sensor.predbat_running'.
 
 And that's it.
 

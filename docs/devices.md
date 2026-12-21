@@ -14,11 +14,13 @@ If more than one car uses the same charger, see [One charger shared by more than
 
 ## Hypervolt
 
+Predbat can talk to a Hypervolt directly, without Home Assistant or the automation below: see [Hypervolt direct integration](ev-chargers.md#hypervolt-car-charger-direct-integration). This section is for the Home Assistant integration.
+
 <https://github.com/gndean/home-assistant-hypervolt-charger>
 
 Can be used both for the Car Charging Hold feature (to filter out previous car charging) and to determine if the car is plugged in (only V3 models).
 
-For plugged-in detection on V2 models, see guidance <https://springfall2008.github.io/batpred/car-charging/#example-ev-and-charger-setup>.
+For plugged-in detection on V2 models, see guidance <https://springfall2008.github.io/batpred/car-charging-examples/#example-ev-and-charger-setup>.
 
 ```yaml
   car_charging_energy: 're:(sensor.hypervolt_session_energy_total_increasing)'
@@ -55,6 +57,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 
 ```yaml
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'
+  octopus_intelligent_smart_control: 're:(switch.octopus_energy([0-9a-z_]+|)_intelligent_smart_charge)'
   octopus_ready_time: 're:((select|time).octopus_energy_([0-9a-z_]+|)_intelligent_target_time)'
   octopus_charge_limit: 're:(number.octopus_energy([0-9a-z_]+|)_intelligent_charge_target)'
 ```
@@ -62,7 +65,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 **For Octopus Saving Sessions**
 
 ```yaml
-  octopus_saving_session: 're:(event.octopus_energy([0-9a-z_]+|)_saving_session_event(s|)'
+  octopus_saving_session: 're:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))'
   octopus_saving_session_octopoints_per_penny: 8
 ```
 
@@ -70,7 +73,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 
 Predbat can talk direct to the Ohme cloud service to control your Ohme EV charger.
 
-See [Ohme Direct](car-charging.md#ohme-car-charger-direct-integration)
+See [Ohme Direct](ev-chargers.md#ohme-car-charger-direct-integration)
 
 ## Ohme HA In-Built Integration
 
@@ -124,7 +127,7 @@ The status sensor reads `charging` while the car draws power, which the default 
     - "sensor.ohme_{ohme_name}_status"
 ```
 
-If you use [Ohme Direct](car-charging.md#ohme-car-charger-direct-integration) instead (`ohme_automatic`), leave this entry out: Predbat then uses its own Ohme power sensor, but an entry you have set yourself takes its place.
+If you use [Ohme Direct](ev-chargers.md#ohme-car-charger-direct-integration) instead (`ohme_automatic`), leave this entry out: Predbat then uses its own Ohme power sensor, but an entry you have set yourself takes its place.
 
 **Octopus Intelligent GO**
 
@@ -141,6 +144,8 @@ then selecting your Device from the drop down menu. Then click on 'Go to YAML mo
 ```
 
 Note: You should turn on **switch.predbat_octopus_intelligent_ignore_unplugged** as the Ohme charger does not clear its schedule when unplugged.
+
+Also comment out **octopus_intelligent_smart_control** in `apps.yaml`, otherwise the Ohme slots are ignored whenever Octopus Smart Control is off.
 
 **Using Ohme car charging plans on other tariff e.g. Agile**
 
@@ -176,6 +181,8 @@ If you are on the Octopus Intelligent GO tariff the integration can be used to m
 
 Note: You should turn on **switch.predbat_octopus_intelligent_ignore_unplugged** as the Ohme charger does not clear its schedule when unplugged.
 
+Also comment out **octopus_intelligent_smart_control** in `apps.yaml`, otherwise the Ohme slots are ignored whenever Octopus Smart Control is off.
+
 **Using Ohme car charging plans on other tariff e.g. Agile**
 
 ```yaml
@@ -209,8 +216,10 @@ This is built into Predbat, see the [apps.yaml configuration guide](car-charging
 Can be linked to Predbat to provide energy rates in your region e.g:
 
 ```yaml
-  metric_octopus_import: 'sensor.nordpool_kwh_oslo_eur_3_10_025'
+  metric_spot_import: 'sensor.nordpool_kwh_oslo_eur_3_10_025'
 ```
+
+If you have configured `metric_octopus_import` to your nordpool sensor then this configuration will continue to work, with a one-time warning issued in the Predbat logfile. `metric_octopus_import` is deprecated for spot energy rates and its recommended to swap the configuration to the dedicated `metric_spot_import` configuration in `apps.yaml`.
 
 ## PodPoint
 
@@ -320,7 +329,7 @@ Gate the resume step on `binary_sensor.your_v2c_device_connected` so a charging 
 
 ## Wallbox Pulsar
 
-Predbat can talk to Wallbox directly, with no Home Assistant integration needed: see [Wallbox Charger](components.md#wallbox-charger-wallbox). The configuration below is for the Home Assistant Wallbox integration instead.
+Predbat can talk to Wallbox directly, with no Home Assistant integration needed: see [Wallbox Charger](components-chargers.md#wallbox-charger-wallbox). The configuration below is for the Home Assistant Wallbox integration instead.
 
 <https://www.home-assistant.io/integrations/wallbox/>
 
@@ -334,7 +343,7 @@ Can be used both for the Car Charging Hold feature (to filter out previous car c
     - 're:sensor.wallbox_portal_charging_power'
 ```
 
-Wallbox has no "charging" sensor, so **car_charging_now** uses its charging power instead: 200W or more counts as charging, and Predbat holds the house battery for the car while it does.
+Wallbox has no "charging" sensor, so **car_charging_now** uses its charging power instead: 500W or more counts as charging, and Predbat holds the house battery for the car while it does.
 
 Wallbox works with Octopus Intelligent GO and can be triggered via Octopus themselves or an HA automation linked to the Predbat slot sensor
 
@@ -352,10 +361,10 @@ Can be used both for the Car Charging Hold feature (to filter out previous car c
     - 're:(sensor.myenergi_zappi_[0-9a-z]+_plug_status)'
 ```
 
-The plug status reads `Charging` while the car draws power, which the default **car_charging_now_response** accepts. (Predbat's own myenergi integration uses the Zappi's charging power instead, where 200W or more counts as charging.)
+The plug status reads `Charging` while the car draws power, which the default **car_charging_now_response** accepts. (Predbat's own myenergi integration uses the Zappi's charging power instead, where 500W or more counts as charging.)
 Make sure your **car_charging_planned_response** list includes `ev ready to charge` (plugged in but paused): most inverter templates list it, but the default `apps.yaml` does not.
 A `re:` expression resolves to a single matching entity, and which one is not predictable, so with more than one Zappi give each car the full entity name of its own Zappi's sensor instead, and list every Zappi's session sensor under **car_charging_energy** (their energy is added together).
-If you use Predbat's own [myenergi integration](components.md#myenergi-myenergi) with `myenergi_automatic` on (the default), it sets these for you, so remove these lines - a **car_charging_now** you leave set is used in place of the integration's own power sensor.
+If you use Predbat's own [myenergi integration](components-chargers.md#myenergi-myenergi) with `myenergi_automatic` on (the default), it sets these for you, so remove these lines - a **car_charging_now** you leave set is used in place of the integration's own power sensor.
 
 _TIP:_ The Zappi must be set to Eco+ mode for IOG to control it.
 If Predbat starts exporting your battery (e.g. prior to the IOG cheap overnight period) then the Zappi can treat the exported energy as excess solar and start charging the EV battery with it!<BR>

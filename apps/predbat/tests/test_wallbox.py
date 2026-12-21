@@ -21,10 +21,12 @@ from tests.test_infra import run_async
 from mock_base import MockBase
 
 from wallbox import (
+    CHARGER_LIST_SECONDS,
     MAX_POLL_SECONDS,
     MIN_POLL_SECONDS,
     WALLBOX_API_URL,
     WALLBOX_AUTH_URL,
+    WALLBOX_OCPP_CONNECTED,
     WALLBOX_STATUS,
     WallboxAPI,
     WallboxApiError,
@@ -35,6 +37,7 @@ from wallbox import (
     WallboxTransport,
     basic_auth_header,
     normalise_charger,
+    plugged_state,
 )
 
 
@@ -516,6 +519,7 @@ class _StubTransport:
         self.statuses = statuses if statuses is not None else {101: _status()}
         self.calls = []
         self.errors = {}
+        self.ocpp = {}
 
     def _record(self, *call):
         """Record a call, raising the queued error for it if there is one."""
@@ -558,6 +562,18 @@ class _StubTransport:
     async def set_eco_smart(self, charger_id, mode):
         """Record an Eco-Smart change."""
         return self._record("set_eco_smart", charger_id, mode)
+
+    async def get_ocpp_configuration(self, charger_id):
+        """Return the OCPP configuration held for a charger."""
+        self._record("get_ocpp_configuration", charger_id)
+        return self.ocpp.setdefault(charger_id, {"type": "ocpp", "address": "wss://ocpp.example", "chargePointIdentity": "id-1", "password": "pw", "connectionStatus": 4})
+
+    async def set_ocpp_mode(self, charger_id, ocpp):
+        """Record an OCPP switch and move the stub's configuration to match."""
+        reply = self._record("set_ocpp_mode", charger_id, ocpp)
+        configuration = self.ocpp.setdefault(charger_id, {"type": "ocpp", "address": "wss://ocpp.example", "chargePointIdentity": "id-1", "password": "pw", "connectionStatus": 4})
+        configuration["type"] = "ocpp" if ocpp else "wallbox"
+        return reply or configuration
 
     def count(self, name):
         """How many times a call of this name was made."""
@@ -629,8 +645,8 @@ def test_component_publishes_one_charger():
     wallbox_entities = {name for name in entities if "_wallbox_" in name}
     assert wallbox_entities == {
         "sensor.{}_status".format(prefix), "sensor.{}_power".format(prefix), "sensor.{}_session_energy".format(prefix),
-        "binary_sensor.{}_connected".format(prefix), "binary_sensor.{}_charging".format(prefix),
-        "switch.{}_charging".format(prefix), "switch.{}_locked".format(prefix), "number.{}_max_charging_current".format(prefix),
+        "binary_sensor.{}_connected".format(prefix), "binary_sensor.{}_plugged".format(prefix), "binary_sensor.{}_charging".format(prefix),
+        "switch.{}_charging".format(prefix), "switch.{}_locked".format(prefix), "switch.{}_ocpp".format(prefix), "number.{}_max_charging_current".format(prefix),
     }, wallbox_entities
     assert entities["sensor.{}_status".format(prefix)]["state"] == "Charging"
     status_attributes = entities["sensor.{}_status".format(prefix)]["attributes"]
@@ -639,6 +655,7 @@ def test_component_publishes_one_charger():
     assert entities["sensor.{}_power".format(prefix)]["attributes"]["unit_of_measurement"] == "W"
     assert entities["sensor.{}_session_energy".format(prefix)]["state"] == 4.5
     assert entities["binary_sensor.{}_connected".format(prefix)]["state"] == "on"
+    assert entities["binary_sensor.{}_plugged".format(prefix)]["state"] == "on"
     assert entities["binary_sensor.{}_charging".format(prefix)]["state"] == "on"
     assert entities["switch.{}_charging".format(prefix)]["state"] == "on"
     assert entities["switch.{}_locked".format(prefix)]["state"] == "off"
@@ -656,6 +673,7 @@ def test_component_publishes_two_chargers_and_eco_smart():
     entities = component.base.entities
     assert entities["sensor.predbat_wallbox_202_status"]["state"] == "Ready"
     assert entities["binary_sensor.predbat_wallbox_202_connected"]["state"] == "off"
+    assert entities["binary_sensor.predbat_wallbox_202_plugged"]["state"] == "off"
     assert entities["switch.predbat_wallbox_202_charging"]["state"] == "off"
     select = entities["select.predbat_wallbox_101_eco_smart"]
     assert select["state"] == "full_solar" and select["attributes"]["options"] == ["off", "eco_mode", "full_solar"]
@@ -896,6 +914,18 @@ def test_charger_for_entity_requires_a_whole_id():
     print("  ✓ Entities resolve to a whole charger id")
 
 
+def test_plugged_state():
+    """binary_sensor.<prefix>_plugged is off only when the status positively says no car - Disconnected is no reading."""
+    for status_id, expected in [(193, "on"), (180, "on"), (210, "on"), (161, "off"), (162, "off"), (165, "off"), (209, "off"), (0, "unavailable"), (163, "unavailable"), (14, "unavailable"), (166, "unavailable"), (999, "unavailable")]:
+        state = plugged_state(normalise_charger(101, _status(status_id=status_id)))
+        assert state == expected, (status_id, state)
+    # A charger that reported no status at all
+    payload = _status()
+    payload.pop("status_id")
+    assert plugged_state(normalise_charger(101, payload)) == "unavailable"
+    print("  ✓ The plugged sensor reads unavailable rather than unplugged when the status says nothing about the cable")
+
+
 def test_automatic_config_two_chargers():
     """Each argument is a per-car list in charger id order, and num_cars is raised to match."""
     component = _make_component({202: _status(), 101: _status()})
@@ -903,6 +933,7 @@ def test_automatic_config_two_chargers():
     args = component.base.args
     assert args["car_charging_energy"] == ["sensor.predbat_wallbox_101_session_energy", "sensor.predbat_wallbox_202_session_energy"]
     assert args["car_charging_planned"] == ["binary_sensor.predbat_wallbox_101_connected", "binary_sensor.predbat_wallbox_202_connected"]
+    assert args["car_charging_plugged"] == ["binary_sensor.predbat_wallbox_101_plugged", "binary_sensor.predbat_wallbox_202_plugged"]
     assert args["car_charging_power"] == ["sensor.predbat_wallbox_101_power", "sensor.predbat_wallbox_202_power"]
     assert args["car_charging_now"] == ["sensor.predbat_wallbox_101_power", "sensor.predbat_wallbox_202_power"]
     assert args["num_cars"] == 2
@@ -1009,10 +1040,15 @@ def _control_component(plans, statuses=None, storage=None, **overrides):
     for car_n, windows in plans.items():
         postfix = "" if car_n == 0 else "_{}".format(car_n)
         component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot" + postfix, "off", {"planned": windows})
-    run_async(component.load_control_state())
+    run_async(component.charger_control_load_enabled())
     component.enable_control()
     _load_chargers(component)
     return component
+
+
+def _held_stops(component):
+    """The chargers Predbat holds stopped (paused) - the shared loop's record of what it owes a release."""
+    return {key for key, charge in component.charger_control_state.items() if charge is False}
 
 
 def _load_chargers(component):
@@ -1026,10 +1062,10 @@ def _load_chargers(component):
 
 def test_control_needs_automatic():
     """Control stays off, with a warning, unless automatic configuration is on."""
-    assert _control_component({}).control_active is True
+    assert _control_component({}).charger_control_active is True
     without_auto = _control_component({}, automatic=False)
-    assert without_auto.control_active is False and _logged(without_auto, "needs wallbox_automatic")
-    assert _control_component({}, wallbox_control=False).control_active is False
+    assert without_auto.charger_control_active is False and _logged(without_auto, "needs wallbox_automatic")
+    assert _control_component({}, wallbox_control=False).charger_control_active is False
     print("  ✓ Control needs wallbox_control and wallbox_automatic")
 
 
@@ -1046,7 +1082,7 @@ def test_control_pauses_outside_a_window():
     component = _control_component({0: PLAN_OUTSIDE})
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.calls == [("pause", 101)]
-    assert component.paused_by_predbat == {"101"}
+    assert _held_stops(component) == {"101"}
     print("  ✓ A charging charger outside a window is paused")
 
 
@@ -1104,11 +1140,11 @@ def test_control_forgets_an_unplugged_charger():
     """Once the car is unplugged, Predbat no longer counts the charger as one it paused."""
     component = _control_component({0: PLAN_OUTSIDE})
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.paused_by_predbat == {"101"}
+    assert _held_stops(component) == {"101"}
     component.transport.statuses[101] = _status(status_id=161, power=0)
     _load_chargers(component)
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.paused_by_predbat == set() and component.transport.calls == []
+    assert _held_stops(component) == set() and component.transport.calls == []
     print("  ✓ An unplugged charger is forgotten")
 
 
@@ -1124,10 +1160,10 @@ def test_control_releases_on_read_only_and_switch_off():
             component.base.args["set_read_only"] = True
         else:
             run_async(component.switch_event_handler("switch.predbat_wallbox_control", "turn_off"))
-            assert component.control_enabled is False
+            assert component.charger_control_enabled is False
         run_async(component.control_tick(CONTROL_NOW))
         assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)], (release, component.transport.calls)
-        assert component.paused_by_predbat == set()
+        assert _held_stops(component) == set()
 
         component.transport.calls = []
         run_async(component.control_tick(CONTROL_NOW))
@@ -1149,13 +1185,13 @@ def test_control_state_survives_a_restart():
     storage = _Storage()
     component = _control_component({0: PLAN_OUTSIDE}, storage=storage)
     run_async(component.control_tick(CONTROL_NOW))
-    assert storage.data[("wallbox", "control_state")] == {"control_enabled": True, "paused": ["101"], "schedule": []}
+    assert storage.data[("wallbox", "control_state")] == {"control_enabled": True, "held": {"101": False}, "paused": ["101"], "schedule": []}
 
     restarted = _control_component({0: PLAN_OUTSIDE}, {101: _status(status_id=178, power=0)}, storage=storage, wallbox_control=False)
-    assert restarted.control_active is False and restarted.paused_by_predbat == {"101"}
+    assert restarted.charger_control_active is False and _held_stops(restarted) == {"101"}
     run_async(restarted.control_tick(CONTROL_NOW))
     assert restarted.transport.calls == [("resume", 101), ("resume_schedule", 101)]
-    assert storage.data[("wallbox", "control_state")]["paused"] == []
+    assert storage.data[("wallbox", "control_state")]["held"] == {}
     print("  ✓ A restart with control off still releases the charger")
 
 
@@ -1168,7 +1204,7 @@ def test_control_switch_state_survives_a_restart():
     restarted = _make_component(wallbox_control=True)
     restarted.base.components = _Components(storage)
     run_async(restarted.run(0, True))
-    assert restarted.control_enabled is False
+    assert restarted.charger_control_enabled is False
     assert restarted.base.entities["switch.predbat_wallbox_control"]["state"] == "off"
     print("  ✓ The control switch state survives a restart")
 
@@ -1202,10 +1238,10 @@ def test_control_failure_does_not_fail_the_cycle():
     component.transport.errors[("pause", 101)] = WallboxApiError("HTTP 500")
     assert run_async(component.run(0, True)) is True
     # The pause is recorded before it is sent, in case it was applied and only the reply was lost
-    assert _logged(component, "charge control failed") and component.paused_by_predbat == {"101"}
+    assert _logged(component, "charge control failed") and _held_stops(component) == {"101"}
     assert component.transport.count("pause") == 1
     run_async(component.run(120, False))
-    assert component.transport.count("pause") == 2 and component.paused_by_predbat == {"101"}
+    assert component.transport.count("pause") == 2 and _held_stops(component) == {"101"}
     print("  ✓ A refused control is a warning and is retried")
 
 
@@ -1263,7 +1299,7 @@ def test_control_records_a_pause_whose_response_was_lost():
     component = _control_component({0: PLAN_OUTSIDE})
     component.transport.errors[("pause", 101)] = WallboxApiError("timed out")
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.paused_by_predbat == {"101"} and _logged(component, "charge control failed")
+    assert _held_stops(component) == {"101"} and _logged(component, "charge control failed")
 
     component.transport.statuses[101] = _status(status_id=178, power=0)
     _load_chargers(component)
@@ -1281,7 +1317,7 @@ def test_control_keeps_its_record_through_a_transient_status():
         component.transport.statuses[101] = _status(status_id=transient, power=0)
         _load_chargers(component)
         run_async(component.control_tick(CONTROL_NOW))
-        assert component.paused_by_predbat == {"101"}, transient
+        assert _held_stops(component) == {"101"}, transient
 
         component.transport.statuses[101] = _status(status_id=178, power=0)
         _load_chargers(component)
@@ -1307,11 +1343,132 @@ def test_control_state_load_is_retried():
     storage.load = flaky_load
     component = _make_component({101: _status(status_id=178, power=0)}, wallbox_control=False)
     component.base.components = _Components(storage)
+    # The run's own read fails; the control tick in the same poll reads it again and releases at once
     run_async(component.run(0, True))
-    assert component.paused_by_predbat == set() and component.transport.count("resume") == 0
-    run_async(component.run(120, False))
     assert component.transport.count("resume") == 1, "The stored charger was released once the state could be read"
+    run_async(component.run(120, False))
+    assert component.transport.count("resume") == 1 and _held_stops(component) == set(), "Released once, not again"
     print("  ✓ A failed control state read is retried")
+
+
+DISPATCH = "binary_sensor.octopus_energy_intelligent_dispatching"
+# CONTROL_NOW (23:30 BST) is inside this dispatch
+DISPATCH_NOW = [{"start": "2026-10-05T22:00:00+0000", "end": "2026-10-05T23:00:00+0000", "charge_in_kwh": 7.0}]
+
+
+def _octopus_control_component(is_charger, plans, statuses=None, dispatches=None, follows_car=False):
+    """A control component whose car 0 is on Octopus Intelligent, with a dispatch sensor saying whether Octopus drives the charger."""
+    component = _control_component(plans, statuses)
+    component.base.args["octopus_intelligent_slot"] = [DISPATCH]
+    component.base.args["octopus_intelligent_charger_follows_car"] = follows_car
+    attributes = {"planned_dispatches": dispatches or []}
+    if is_charger is not None:
+        attributes["is_charger"] = is_charger
+    component.base.set_state_wrapper(DISPATCH, "on" if dispatches else "off", attributes)
+    return component
+
+
+def test_octopus_drives_car_leaves_wallbox_alone():
+    """Octopus drives the car: by default a charging Wallbox outside a window is left alone, with one Info line naming the switch."""
+    component = _octopus_control_component(False, {0: PLAN_OUTSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [], component.transport.calls
+    assert len([message for message in component.log_messages if "drives car 0 itself" in message and "charger_follows_car" in message]) == 1
+    print("  ✓ Octopus drives the car: Wallbox left alone")
+
+
+def test_octopus_drives_car_wallbox_follows_dispatches():
+    """With octopus_intelligent_charger_follows_car on, the Wallbox is paused outside a dispatch and resumed inside one."""
+    component = _octopus_control_component(False, {0: []}, follows_car=True)
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("pause", 101)], component.transport.calls
+    component.transport.statuses[101] = _status(status_id=178, power=0)
+    _load_chargers(component)
+    component.base.set_state_wrapper(DISPATCH, "on", {"is_charger": False, "planned_dispatches": DISPATCH_NOW})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("resume", 101)], component.transport.calls
+    print("  ✓ Octopus drives the car: Wallbox follows the dispatches when asked")
+
+
+def test_wallbox_guest_charging_releases():
+    """The guest switch is published with control, and turning it on resumes a Wallbox Predbat paused and hands back its schedule."""
+    component = _control_component({0: PLAN_OUTSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("pause", 101)]
+    run_async(component.publish_data())
+    assert component.base.entities["switch.predbat_wallbox_guest_charging"]["state"] == "off"
+    component.transport.statuses[101] = _status(status_id=178, power=0)
+    _load_chargers(component)
+    run_async(component.switch_event_handler("switch.predbat_wallbox_guest_charging", "turn_on"))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)], component.transport.calls
+    assert _held_stops(component) == set()
+    print("  ✓ Guest charging releases the Wallbox")
+
+
+def test_wallbox_unplug_forgets_a_paused_charger():
+    """A charger Predbat paused that then says positively there is no car is forgotten without a command; Disconnected is not enough."""
+    component = _control_component({0: PLAN_OUTSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    component.transport.statuses[101] = _status(status_id=0, power=0)
+    _load_chargers(component)
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [] and _held_stops(component) == {"101"}, "Disconnected says nothing about the cable"
+    component.transport.statuses[101] = _status(status_id=161, power=0)
+    _load_chargers(component)
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [] and _held_stops(component) == set(), component.transport.calls
+    print("  ✓ An unplugged Wallbox is forgotten")
+
+
+def test_wallbox_restart_does_not_read_as_read_only():
+    """reset() leaves the base read only attribute True until the first update_pred(): a restart must not release a paused Wallbox."""
+    component = _restarted_with_control_off(_storage_with_paused("101"), {101: _status(status_id=178, power=0)})
+    component.charger_control_active = True
+    component.base.set_read_only = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": PLAN_OUTSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert ("resume", 101) not in component.transport.calls, component.transport.calls
+    print("  ✓ A restart does not read as read only")
+
+
+def test_wallbox_failed_resume_is_retried():
+    """A resume that fails on release leaves the charger owed and paused, so the next cycle resumes it again."""
+    component = _restarted_with_control_off(_storage_with_paused("101"), {101: _status(status_id=178, power=0)})
+    component.transport.errors[("resume", 101)] = WallboxApiError("HTTP 500")
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("resume", 101)] and "101" in component.paused_by_predbat
+    # The stub transport raises a configured error once
+    component.transport.calls = []
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)], component.transport.calls
+    assert component.paused_by_predbat == set() and _held_stops(component) == set()
+    print("  ✓ A failed resume is retried")
+
+
+def test_wallbox_user_pause_is_not_resumed():
+    """A charger the user paused, held outside a window with nothing sent, is not resumed when control is released."""
+    component = _control_component({0: PLAN_OUTSIDE}, {101: _status(status_id=178, power=0)})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [] and component.paused_by_predbat == set()
+    component.base.args["set_read_only"] = True
+    run_async(component.control_tick(CONTROL_NOW))
+    assert ("resume", 101) not in component.transport.calls, component.transport.calls
+    print("  ✓ A charger the user paused is not resumed on release")
+
+
+def test_wallbox_rate_limit_stops_the_control_loop():
+    """A rate limit on one charger stops the loop at once and reaches run(), even after another charger's ordinary error."""
+    component = _control_component({0: PLAN_OUTSIDE, 1: PLAN_OUTSIDE}, {101: _status(), 202: _status()})
+    component.transport.errors[("pause", 101)] = WallboxApiError("HTTP 500")
+    component.transport.errors[("pause", 202)] = WallboxRateLimitError("HTTP 429")
+    try:
+        run_async(component.control_tick(CONTROL_NOW))
+        raise AssertionError("Expected the rate limit to reach the caller")
+    except WallboxRateLimitError:
+        pass
+    print("  ✓ A rate limit stops the control loop")
 
 
 def test_normalise_real_locked_capture():
@@ -1384,21 +1541,21 @@ def test_release_waits_for_a_locked_charger():
     """A charger Predbat paused that is now locked cannot be resumed; the record is kept until it is unlocked."""
     component = _control_component({0: PLAN_OUTSIDE})
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.paused_by_predbat == {"101"}
+    assert _held_stops(component) == {"101"}
 
     component.transport.statuses[101] = _status(status_id=178, power=0, locked=1)
     _load_chargers(component)
     component.base.args["set_read_only"] = True
     run_async(component.control_tick(CONTROL_NOW))
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.transport.calls == [] and component.paused_by_predbat == {"101"}
+    assert component.transport.calls == [] and _held_stops(component) == {"101"}
     assert len([message for message in component.log_messages if "is locked" in message]) == 1
 
     component.transport.statuses[101] = _status(status_id=178, power=0)
     _load_chargers(component)
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)]
-    assert component.paused_by_predbat == set()
+    assert _held_stops(component) == set()
     print("  ✓ Release waits for a locked charger to be unlocked")
 
 
@@ -1410,6 +1567,74 @@ def test_transport_get_reads_any_path():
     assert reply == {"ocpp": "enabled"}
     assert (calls[0]["method"], calls[0]["url"], calls[0]["json"]) == ("GET", WALLBOX_API_URL + "v3/chargers/101/something", None)
     print("  ✓ The read-only probe sends an authenticated GET")
+
+
+def test_transport_ocpp_requests():
+    """The OCPP configuration is read, then written back with only its type changed."""
+    configuration = {"address": "wss://ocpp.octopus.energy", "chargePointIdentity": "id-1", "password": "pw", "type": "ocpp", "connectionStatus": 4, "hasSslCertificate": False}
+    url = WALLBOX_API_URL + "v3/chargers/101/ocpp-configuration"
+    for ocpp, expected_type in ((False, "wallbox"), (True, "ocpp")):
+        session, calls = _session([_response(dict(configuration)), _response(dict(configuration, type=expected_type))])
+        with patch("aiohttp.ClientSession", return_value=session), patch("wallbox.record_api_call"):
+            run_async(_signed_in_transport().set_ocpp_mode(101, ocpp))
+        assert len(calls) == 2, calls
+        assert (calls[0]["method"], calls[0]["url"], calls[0]["json"]) == ("GET", url, None)
+        body = {"address": "wss://ocpp.octopus.energy", "chargePointIdentity": "id-1", "password": "pw", "type": expected_type}
+        assert (calls[1]["method"], calls[1]["url"], calls[1]["json"]) == ("POST", url, body), calls[1]
+    session, calls = _session([_response(dict(configuration))])
+    with patch("aiohttp.ClientSession", return_value=session), patch("wallbox.record_api_call"):
+        assert run_async(_signed_in_transport().get_ocpp_configuration(101))["connectionStatus"] == WALLBOX_OCPP_CONNECTED
+    assert [(call["method"], call["url"]) for call in calls] == [("GET", url)]
+    print("  ✓ The OCPP configuration is read and written back with only its type changed")
+
+
+def test_transport_ocpp_error_hides_the_password():
+    """A failed OCPP switch raises without the password in the message or in anything logged."""
+    configuration = {"address": "wss://ocpp.octopus.energy", "chargePointIdentity": "id-1", "password": "pw", "type": "ocpp"}
+    session, _ = _session([_response(dict(configuration)), _response({"password": "pw"}, status=502)])
+    logged = []
+    transport = _signed_in_transport()
+    transport.log = logged.append
+    with patch("aiohttp.ClientSession", return_value=session), patch("wallbox.record_api_call"):
+        try:
+            run_async(transport.set_ocpp_mode(101, False))
+            raise AssertionError("Expected WallboxApiError")
+        except WallboxApiError as exc:
+            assert "502" in str(exc) and "pw" not in str(exc), str(exc)
+    assert not [line for line in logged if "pw" in str(line)], logged
+    print("  ✓ A failed OCPP switch does not leak the password")
+
+
+def test_transport_ocpp_incomplete_configuration_sends_nothing():
+    """A configuration missing a field is never written back, which would blank the stored backend settings."""
+    for broken, missing in (({"address": "wss://x", "chargePointIdentity": "id-1"}, "password"), ({"address": "wss://x", "chargePointIdentity": "", "password": "pw"}, "chargePointIdentity"), ({}, "address")):
+        session, calls = _session([_response(dict(broken)), _response({})])
+        with patch("aiohttp.ClientSession", return_value=session), patch("wallbox.record_api_call"):
+            try:
+                run_async(_signed_in_transport().set_ocpp_mode(101, False))
+                raise AssertionError("Expected WallboxApiError")
+            except WallboxApiError as exc:
+                assert missing in str(exc) and "pw" not in str(exc), str(exc)
+        assert [call["method"] for call in calls] == ["GET"], calls
+    print("  ✓ An incomplete OCPP configuration is not written back")
+
+
+def test_ocpp_switch_published_and_controls():
+    """The OCPP switch is on for an OCPP charger, off otherwise, and its controls are queued."""
+    component = _started_component({101: _status(mode="ocpp"), 202: _status()})
+    entities = component.base.entities
+    assert entities["switch.predbat_wallbox_101_ocpp"]["state"] == "on"
+    assert entities["switch.predbat_wallbox_202_ocpp"]["state"] == "off"
+    attributes = entities["switch.predbat_wallbox_101_ocpp"]["attributes"]
+    assert attributes["friendly_name"] == "Wallbox Garage OCPP Connection" and attributes["icon"] == "mdi:lan-connect"
+
+    run_async(component.switch_event("switch.predbat_wallbox_101_ocpp", "turn_off"))
+    assert component.transport.calls == [] and len(component.queued_events) == 1
+    run_async(component.run(60, False))
+    assert component.transport.calls[0] == ("set_ocpp_mode", 101, False), component.transport.calls
+    run_async(component.switch_event_handler("switch.predbat_wallbox_101_ocpp", "turn_on"))
+    assert component.transport.calls[-1] == ("set_ocpp_mode", 101, True) and component.transport.count("set_ocpp_mode") == 2, component.transport.calls
+    print("  ✓ The OCPP switch is published and controls the connection")
 
 
 def test_friendly_names_carry_the_charger_name():
@@ -1463,7 +1688,7 @@ def test_control_is_disabled_for_an_ocpp_charger():
     run_async(component.control_tick(CONTROL_NOW))
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.count("pause") == 2 and ("pause", 101) not in component.transport.calls, component.transport.calls
-    assert component.paused_by_predbat == {"202"}
+    assert _held_stops(component) == {"202"}
     assert len([message for message in component.log_messages if "OCPP" in message and "Garage" in message]) == 1, component.log_messages
 
     paused = _control_component({0: PLAN_INSIDE}, {101: _status(status_id=178, power=0, mode="ocpp")})
@@ -1554,26 +1779,30 @@ def test_release_keeps_a_charger_it_could_not_read():
     component = _restarted_with_control_off(storage, {202: _status(status_id=161, power=0)})
     component.update_car_order([101, 202])
     run_async(component.control_tick(CONTROL_NOW))
-    assert component.transport.calls == [] and component.paused_by_predbat == {"101"}
+    assert component.transport.calls == [] and _held_stops(component) == {"101"}
 
     component.transport.statuses[101] = _status(status_id=178, power=0)
     _load_chargers(component)
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)]
-    assert component.paused_by_predbat == set()
+    assert _held_stops(component) == set()
     print("  ✓ Release keeps a charger it could not read")
 
 
 def test_release_keeps_an_indeterminate_charger_and_forgets_a_settled_one():
-    """Updating, Error, Unknown and locked-with-car stay pending on release; charging, waiting and unplugged are forgotten."""
-    for status_id, locked in ((166, False), (14, False), (999, False), (210, 1)):
+    """Updating, Error, Unknown, Disconnected and locked-with-car stay pending on release; charging, waiting and a positive no-car are forgotten.
+
+    Disconnected (0) is kept: it is also what a charger reads while it has dropped off Wallbox's cloud, which is
+    seen mid-charge, so it says nothing about the cable and forgetting the pause then could strand the car.
+    """
+    for status_id, locked in ((166, False), (14, False), (999, False), (210, 1), (0, False)):
         component = _restarted_with_control_off(_storage_with_paused("101"), {101: _status(status_id=status_id, power=0, locked=locked)})
         run_async(component.control_tick(CONTROL_NOW))
-        assert component.transport.calls == [] and component.paused_by_predbat == {"101"}, status_id
-    for status_id in (193, 177, 180, 161, 0):
+        assert component.transport.calls == [] and _held_stops(component) == {"101"}, status_id
+    for status_id in (193, 177, 180, 161):
         component = _restarted_with_control_off(_storage_with_paused("101"), {101: _status(status_id=status_id, power=0)})
         run_async(component.control_tick(CONTROL_NOW))
-        assert component.transport.calls == [] and component.paused_by_predbat == set(), status_id
+        assert component.transport.calls == [] and _held_stops(component) == set(), status_id
     print("  ✓ Release keeps an indeterminate charger and forgets a settled one")
 
 
@@ -1591,7 +1820,7 @@ def test_one_chargers_failure_does_not_block_the_next():
     component.transport.errors[("resume", 101)] = WallboxApiError("HTTP 500")
     run_async(component.control_tick(CONTROL_NOW))
     assert ("resume", 202) in component.transport.calls and ("resume_schedule", 202) in component.transport.calls
-    assert component.paused_by_predbat == {"101"}, "The charger whose resume failed is still owed a release"
+    assert _held_stops(component) == {"101"}, "The charger whose resume failed is still owed a release"
     print("  ✓ One charger's failure does not block the next")
 
 
@@ -1616,7 +1845,8 @@ def test_pause_is_persisted_before_it_is_sent():
 
     async def recording_pause(charger_id):
         """Note what storage held at the moment the pause was sent."""
-        seen.append(list((storage.data.get(("wallbox", "control_state")) or {}).get("paused", [])))
+        held = (storage.data.get(("wallbox", "control_state")) or {}).get("held", {})
+        seen.append(sorted(key for key, charge in held.items() if charge is False))
         return await real_pause(charger_id)
 
     component.transport.pause = recording_pause
@@ -1645,7 +1875,7 @@ def test_failed_control_state_save_is_retried():
     component.transport.statuses[101] = _status(status_id=178, power=0)
     _load_chargers(component)
     run_async(component.control_tick(CONTROL_NOW))
-    assert storage.data[("wallbox", "control_state")]["paused"] == ["101"]
+    assert storage.data[("wallbox", "control_state")]["held"] == {"101": False}
     print("  ✓ A failed control state save is retried")
 
 
@@ -1675,7 +1905,8 @@ def test_schedule_restoration_is_retried_after_a_failure():
     component.transport.errors[("resume_schedule", 101)] = WallboxApiError("HTTP 500")
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.calls == [("resume", 101), ("resume_schedule", 101)]
-    assert component.paused_by_predbat == set() and component.schedule_pending == {"101"}
+    # Still held until the hand-back goes through, with the resume recorded as done
+    assert component.schedule_pending == {"101"}
     assert storage.data[("wallbox", "control_state")]["schedule"] == ["101"], "The pending step survives a restart"
 
     component.transport.statuses[101] = _status(status_id=193)
@@ -1683,7 +1914,478 @@ def test_schedule_restoration_is_retried_after_a_failure():
     run_async(component.control_tick(CONTROL_NOW))
     assert component.transport.calls == [("resume_schedule", 101)], component.transport.calls
     assert component.schedule_pending == set() and storage.data[("wallbox", "control_state")]["schedule"] == []
+    assert _held_stops(component) == set()
     print("  ✓ Schedule restoration is retried after a failure")
+
+
+# A slot cancelled for an export starting FORCE_HOLD_LEAD_MINUTES after CONTROL_NOW, so a hold starts at CONTROL_NOW
+FORCE_WINDOW = [_plan_window(datetime.datetime(2026, 10, 5, 23, 35), datetime.datetime(2026, 10, 6, 0, 30))]
+FORCE_END = CONTROL_TZ.localize(datetime.datetime(2026, 10, 6, 0, 30))
+# Minutes from CONTROL_NOW to the end of FORCE_WINDOW
+FORCE_END_MINUTES = 60
+
+
+def _force_component(statuses=None, storage=None, cancelled=None, enabled=True, **overrides):
+    """A component with Predbat-led control off, car 0's slot cancelled for an export, and the switch on unless enabled is False."""
+    component = _control_component({}, statuses, storage=storage, wallbox_control=False, **overrides)
+    if enabled:
+        component.base.args["car_charging_cancel_for_export"] = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": FORCE_WINDOW if cancelled is None else cancelled})
+    return component
+
+
+def _force_tick(component, minutes, status=None):
+    """Load a fresh read of charger 101 - this status if given - run one control cycle minutes after CONTROL_NOW, and return its calls."""
+    if status is not None:
+        component.transport.statuses[101] = status
+    _load_chargers(component)
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=minutes)))
+    return list(component.transport.calls)
+
+
+def _writes(calls):
+    """The calls that change something - every one but the reads."""
+    return [call for call in calls if call[0] not in ("get_status", "get_ocpp_configuration", "list_chargers")]
+
+
+def test_wallbox_force_hold_turns_ocpp_off_then_pauses():
+    """An OCPP charger is taken out of OCPP mode first, paused once a read shows it out, and the hold confirmed once it stops."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    # The first cycle only records that OCPP was on, so it is saved before anything is sent
+    calls = _force_tick(component, 0)
+    assert _writes(calls) == [], calls
+    hold = component.charger_control_force_holds["101"]
+    assert hold["saved"] == {"ocpp": True} and hold["stopped"] is False, hold
+    calls = _force_tick(component, 1)
+    assert _writes(calls) == [("set_ocpp_mode", 101, False)], calls
+    assert "pw" not in str(component.charger_control_force_holds["101"])
+
+    # The status still reads OCPP for a cycle: the switch has been made, so it is not made again, and no pause goes out yet
+    calls = _force_tick(component, 2)
+    assert _writes(calls) == [], calls
+
+    calls = _force_tick(component, 3, _status(status_id=193, mode="wallbox"))
+    assert calls == [("pause", 101)], calls
+    calls = _force_tick(component, 4, _status(status_id=182, power=0, mode="wallbox"))
+    assert calls == [], calls
+    assert component.charger_control_force_holds["101"]["stopped"] is True
+    assert component.base.car_force_hold_until == {0: FORCE_END.astimezone(datetime.timezone.utc)}, component.base.car_force_hold_until
+    print("  ✓ A force hold switches OCPP off, then pauses, then confirms the stop")
+
+
+def test_wallbox_force_hold_refused_pause_is_retried():
+    """A pause refused for the charger's state - a stale Charging on one already paused - is logged once and tried again."""
+    component = _force_component({101: _status(status_id=193, mode="wallbox")})
+    component.transport.errors[("pause", 101)] = WallboxStateError("Wallbox answered 409")
+    calls = _force_tick(component, 0)
+    assert calls == [], calls
+    calls = _force_tick(component, 1)
+    assert calls == [("pause", 101)], calls
+    component.transport.errors[("pause", 101)] = WallboxStateError("Wallbox answered 409")
+    calls = _force_tick(component, 2)
+    assert calls == [("pause", 101)], calls
+    refusals = [message for message in component.log_messages if "refused the pause" in message]
+    assert len(refusals) == 1 and refusals[0].startswith("Info:"), component.log_messages
+    assert not any(message.startswith("Warn:") for message in component.log_messages), component.log_messages
+    calls = _force_tick(component, 3)
+    assert calls == [("pause", 101)], calls
+    assert "101" in component.charger_control_force_holds
+    print("  ✓ A refused force pause is logged once and retried")
+
+
+def test_wallbox_force_hold_hands_back_by_ocpp_only():
+    """At the end the OCPP connection is switched back on, retried after a 502, and the hold kept until it reconnects - no resume is sent."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    seen = _force_tick(component, 0)
+    seen += _force_tick(component, 1)
+    seen += _force_tick(component, 2, _status(status_id=182, power=0, mode="wallbox"))
+    assert component.charger_control_force_holds["101"]["stopped"] is True
+
+    component.transport.ocpp[101]["connectionStatus"] = 2
+    component.transport.errors[("set_ocpp_mode", 101, True)] = WallboxApiError("Wallbox API error HTTP 502")
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    seen += calls
+    assert ("set_ocpp_mode", 101, True) in calls and "101" in component.charger_control_force_holds, calls
+    assert component.base.car_force_hold_until.get(0) is not None
+
+    calls = _force_tick(component, FORCE_END_MINUTES + 1)
+    seen += calls
+    assert _writes(calls) == [("set_ocpp_mode", 101, True)], calls
+    assert "101" in component.charger_control_force_holds
+
+    # Reconnecting: the switch is made, so it is not made again
+    calls = _force_tick(component, FORCE_END_MINUTES + 2, _status(status_id=182, power=0, mode="ocpp"))
+    seen += calls
+    assert _writes(calls) == [] and "101" in component.charger_control_force_holds, calls
+
+    component.transport.ocpp[101]["connectionStatus"] = WALLBOX_OCPP_CONNECTED
+    seen += _force_tick(component, FORCE_END_MINUTES + 3)
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    assert component.base.car_force_hold_until == {}, component.base.car_force_hold_until
+    assert ("resume", 101) not in seen and ("resume_schedule", 101) not in seen, seen
+    print("  ✓ An OCPP charger is handed back by reconnecting it, and the hold kept until it has")
+
+
+def test_wallbox_force_hold_leaves_a_user_ocpp_off_alone():
+    """A charger not in OCPP mode when the hold starts is paused, then resumed and handed back to its schedule, and its OCPP connection never touched."""
+    storage = _Storage()
+    component = _force_component({101: _status(status_id=193, mode="wallbox")}, storage=storage)
+    # The first cycle only records that the hold is pausing it, so that is saved before the pause goes out
+    seen = _force_tick(component, 0)
+    assert seen == [], seen
+    assert component.charger_control_force_holds["101"]["saved"] == {"ocpp": False, "paused_by_hold": True}, component.charger_control_force_holds
+    assert storage.data[("wallbox", "control_state")]["force_holds"]["101"]["saved"] == {"ocpp": False, "paused_by_hold": True}, storage.data
+    calls = _force_tick(component, 1)
+    seen += calls
+    assert calls == [("pause", 101)], calls
+    seen += _force_tick(component, 2, _status(status_id=182, power=0, mode="wallbox"))
+    assert component.charger_control_force_holds["101"]["stopped"] is True
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    seen += calls
+    assert calls == [("resume", 101), ("resume_schedule", 101)], calls
+    # Still read as paused before the resume lands, so not yet handed back
+    assert "101" in component.charger_control_force_holds
+    seen += _force_tick(component, FORCE_END_MINUTES + 1, _status(status_id=193, mode="wallbox"))
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    assert not any(call[0] in ("set_ocpp_mode", "get_ocpp_configuration") for call in seen), seen
+    print("  ✓ A charger already out of OCPP mode is paused, then resumed and handed back to its schedule")
+
+
+def test_wallbox_force_hold_leaves_a_user_pause_alone():
+    """A charger the user had paused before the hold is not paused by it, so it is not resumed at the hand-back."""
+    component = _force_component({101: _status(status_id=182, power=0, mode="wallbox")})
+    seen = _force_tick(component, 0)
+    seen += _force_tick(component, 1)
+    hold = component.charger_control_force_holds["101"]
+    assert hold["saved"] == {"ocpp": False} and hold["stopped"] is True, hold
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    seen += calls
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    assert _writes(seen) == [], seen
+    print("  ✓ A charger the user paused before the hold stays paused after it")
+
+
+def test_wallbox_force_resume_with_nothing_saved_resumes_nothing():
+    """A hold that ended before any pause call returned (saved {}) resumes nothing, and is handed back on a definite read."""
+    component = _force_component({101: _status(status_id=182, power=0, mode="wallbox")})
+    charger = component.chargers["101"]
+    run_async(component.charger_control_force_resume(charger, {}))
+    assert _writes(component.transport.calls) == [], component.transport.calls
+    assert run_async(component.charger_control_force_handed_back(charger, {})) is True
+    component.stale_ids = {"101"}
+    assert run_async(component.charger_control_force_handed_back(charger, {})) is False
+    print("  ✓ A force resume with nothing saved resumes nothing")
+
+
+def test_wallbox_force_hold_schedule_hand_back_is_retried():
+    """A schedule hand-back that fails after the resume is tried again next cycle, and the hold kept until it goes through."""
+    storage = _Storage()
+    component = _force_component({101: _status(status_id=193, mode="wallbox")}, storage=storage)
+    _force_tick(component, 0)
+    _force_tick(component, 1)
+    _force_tick(component, 2, _status(status_id=182, power=0, mode="wallbox"))
+    component.transport.errors[("resume_schedule", 101)] = WallboxApiError("Wallbox API error HTTP 500")
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    assert calls == [("resume", 101), ("resume_schedule", 101)], calls
+    assert "101" in component.charger_control_force_holds and component.force_schedule_pending == {"101"}
+    assert storage.data[("wallbox", "control_state")]["force_schedule"] == ["101"], storage.data
+    # The resume landed: only the schedule step is owed, and the hold is kept while it is
+    calls = _force_tick(component, FORCE_END_MINUTES + 1, _status(status_id=193, mode="wallbox"))
+    assert calls == [("resume_schedule", 101)], calls
+    assert component.charger_control_force_holds == {} and component.force_schedule_pending == set(), component.charger_control_force_holds
+    assert "force_schedule" not in storage.data[("wallbox", "control_state")], storage.data
+    print("  ✓ A failed schedule hand-back after a force hold is retried")
+
+
+def test_wallbox_force_hold_needs_automatic_configuration():
+    """Without wallbox_automatic charger N is not known to be car N, so a cancelled slot holds nothing."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")}, automatic=False)
+    seen = []
+    for minute in (0, 1, 2, FORCE_END_MINUTES):
+        seen += _force_tick(component, minute)
+    assert seen == [], seen
+    assert component.charger_control_force_holds == {}
+    assert component.charger_control_force_hold_busy(CONTROL_NOW) is False
+    print("  ✓ A force hold needs wallbox_automatic")
+
+
+def test_wallbox_force_hold_restores_ocpp_after_unplug():
+    """A car unplugged mid-hold does not lose the OCPP connection: it is still switched back on at the end."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    _force_tick(component, 0)
+    _force_tick(component, 1)
+    _force_tick(component, 2, _status(status_id=182, power=0, mode="wallbox"))
+    calls = _force_tick(component, 10, _status(status_id=161, power=0, mode="wallbox"))
+    assert calls == [] and "101" in component.charger_control_force_holds, calls
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    assert ("set_ocpp_mode", 101, True) in calls, calls
+    print("  ✓ OCPP is switched back on at the end of a hold even after an unplug")
+
+
+def test_wallbox_force_hold_restart_with_ocpp_off():
+    """A hold an earlier session left behind, its end passed, switches the OCPP connection back on in the first cycle."""
+    storage = _Storage()
+    end = (CONTROL_NOW - datetime.timedelta(minutes=10)).astimezone(datetime.timezone.utc).isoformat()
+    storage.data[("wallbox", "control_state")] = {"control_enabled": True, "held": {}, "paused": [], "schedule": [], "force_holds": {"101": {"car": 0, "end": end, "saved": {"ocpp": True}, "stopped": True, "warned": False}}}
+    component = _force_component({101: _status(status_id=182, power=0, mode="wallbox")}, storage=storage, cancelled=[])
+    component.transport.ocpp[101] = {"type": "wallbox", "address": "wss://ocpp.example", "chargePointIdentity": "id-1", "password": "pw", "connectionStatus": 1}
+    calls = _force_tick(component, 0)
+    assert _writes(calls) == [("set_ocpp_mode", 101, True)], calls
+    assert "101" in component.charger_control_force_holds
+    assert "pw" not in str(storage.data[("wallbox", "control_state")]), storage.data
+    print("  ✓ A restart with a charger left out of OCPP mode switches it back on")
+
+
+def test_wallbox_ocpp_switch_on_ends_the_hold():
+    """The user turning the OCPP switch back on mid-hold sends the switch and ends the hold, with no further pause."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    _force_tick(component, 0)
+    assert "101" in component.charger_control_force_holds
+    component.transport.calls = []
+    run_async(component.switch_event_handler("switch.predbat_wallbox_101_ocpp", "turn_on"))
+    assert _writes(component.transport.calls) == [("set_ocpp_mode", 101, True)], component.transport.calls
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    assert _logged(component, "the OCPP switch was turned on")
+    calls = _force_tick(component, 2, _status(status_id=193, mode="ocpp"))
+    assert _writes(calls) == [], calls
+
+    # Turning it off leaves the hold alone
+    other = _force_component({101: _status(status_id=193, mode="ocpp")})
+    _force_tick(other, 0)
+    run_async(other.switch_event_handler("switch.predbat_wallbox_101_ocpp", "turn_off"))
+    assert "101" in other.charger_control_force_holds
+    print("  ✓ Turning the OCPP switch on ends a force hold")
+
+
+def test_wallbox_force_hold_waits_for_a_fresh_read():
+    """A charger that could not be read, or reads Disconnected, is neither sent anything nor taken as stopped."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    _load_chargers(component)
+    component.stale_ids = {"101"}
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.transport.calls == [], component.transport.calls
+    assert component.charger_control_force_holds["101"]["saved"] is None, component.charger_control_force_holds
+    assert not any(message.startswith("Warn:") for message in component.log_messages), component.log_messages
+
+    calls = _force_tick(component, 1)
+    assert _writes(calls) == [] and component.charger_control_force_holds["101"]["saved"] == {"ocpp": True}, calls
+    calls = _force_tick(component, 2)
+    assert _writes(calls) == [("set_ocpp_mode", 101, False)], calls
+    # Dropped off Wallbox's cloud mid-charge: not a stop
+    calls = _force_tick(component, 3, _status(status_id=0, power=0, mode="wallbox"))
+    assert calls == [] and component.charger_control_force_holds["101"]["stopped"] is False, calls
+    calls = _force_tick(component, 4, _status(status_id=193, mode="wallbox"))
+    assert calls == [("pause", 101)], calls
+    print("  ✓ A force hold waits for a fresh, definite read")
+
+
+def test_wallbox_force_hold_pauses_a_charge_that_starts_mid_hold():
+    """A charger idle when the hold starts counts as stopped, and is paused as soon as a charge starts mid-hold."""
+    # (a) Waiting for car demand under OCPP: out of OCPP mode, idle, then the car asks for a charge
+    component = _force_component({101: _status(status_id=181, power=0, mode="ocpp")})
+    _force_tick(component, 0)
+    assert _writes(_force_tick(component, 1)) == [("set_ocpp_mode", 101, False)]
+    calls = _force_tick(component, 2, _status(status_id=181, power=0, mode="wallbox"))
+    assert calls == [] and component.charger_control_force_holds["101"]["stopped"] is True, calls
+    calls = _force_tick(component, 10, _status(status_id=194, mode="wallbox"))
+    assert calls == [("pause", 101)], calls
+    assert component.charger_control_force_holds["101"]["stopped"] is False
+    calls = _force_tick(component, 11, _status(status_id=182, power=0, mode="wallbox"))
+    assert calls == [] and component.charger_control_force_holds["101"]["stopped"] is True, calls
+
+    # (b) Scheduled, then the charger's own schedule starts a charge: the pause is recorded first, then sent
+    component = _force_component({101: _status(status_id=179, power=0, mode="wallbox")})
+    calls = _force_tick(component, 0)
+    assert calls == [] and component.charger_control_force_holds["101"]["stopped"] is True, calls
+    assert component.charger_control_force_holds["101"]["saved"] == {"ocpp": False}
+    calls = _force_tick(component, 10, _status(status_id=193, mode="wallbox"))
+    assert calls == [] and component.charger_control_force_holds["101"]["saved"] == {"ocpp": False, "paused_by_hold": True}, calls
+    calls = _force_tick(component, 11)
+    assert calls == [("pause", 101)], calls
+    print("  ✓ A charge that starts mid-hold is paused")
+
+
+def test_wallbox_force_hold_lost_ocpp_off_reply_still_hands_back():
+    """An OCPP switch that is applied but whose reply is lost still leaves the charger reconnected at the end."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")})
+    switch = component.transport.set_ocpp_mode
+    lost = []
+
+    async def applied_then_lost(charger_id, ocpp):
+        """Apply the switch, then lose the reply the first time an OCPP-off is sent."""
+        reply = await switch(charger_id, ocpp)
+        if not ocpp and not lost:
+            lost.append(charger_id)
+            raise WallboxApiError("Wallbox API error HTTP 502")
+        return reply
+
+    component.transport.set_ocpp_mode = applied_then_lost
+    _force_tick(component, 0)
+    calls = _force_tick(component, 1)
+    assert ("set_ocpp_mode", 101, False) in calls and lost == [101], calls
+    assert component.charger_control_force_holds["101"]["saved"] == {"ocpp": True}, component.charger_control_force_holds
+    _force_tick(component, 2, _status(status_id=193, mode="wallbox"))
+    _force_tick(component, 3, _status(status_id=182, power=0, mode="wallbox"))
+    assert component.charger_control_force_holds["101"]["stopped"] is True
+
+    component.transport.ocpp[101]["connectionStatus"] = 2
+    calls = _force_tick(component, FORCE_END_MINUTES)
+    assert _writes(calls) == [("set_ocpp_mode", 101, True)] and "101" in component.charger_control_force_holds, calls
+    _force_tick(component, FORCE_END_MINUTES + 1, _status(status_id=182, power=0, mode="ocpp"))
+    assert "101" in component.charger_control_force_holds
+    component.transport.ocpp[101]["connectionStatus"] = WALLBOX_OCPP_CONNECTED
+    _force_tick(component, FORCE_END_MINUTES + 2)
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    print("  ✓ A lost OCPP-off reply still has OCPP switched back on at the end")
+
+
+def test_wallbox_force_hold_hand_back_waits_for_a_definite_read():
+    """A charger reading Disconnected at the end of a hold is not taken as handed back; the resume goes out once it reads Paused."""
+    component = _force_component({101: _status(status_id=193, mode="wallbox")})
+    _force_tick(component, 0)
+    _force_tick(component, 1)
+    _force_tick(component, 2, _status(status_id=182, power=0, mode="wallbox"))
+    calls = _force_tick(component, FORCE_END_MINUTES, _status(status_id=0, power=0, mode="wallbox"))
+    assert calls == [] and "101" in component.charger_control_force_holds, calls
+    _load_chargers(component)
+    component.stale_ids = {"101"}
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=FORCE_END_MINUTES + 1)))
+    assert component.transport.calls == [] and "101" in component.charger_control_force_holds, component.transport.calls
+    calls = _force_tick(component, FORCE_END_MINUTES + 2, _status(status_id=182, power=0, mode="wallbox"))
+    assert calls == [("resume", 101), ("resume_schedule", 101)] and "101" in component.charger_control_force_holds, calls
+    _force_tick(component, FORCE_END_MINUTES + 3, _status(status_id=193, mode="wallbox"))
+    assert component.charger_control_force_holds == {}, component.charger_control_force_holds
+    print("  ✓ A hand-back waits for a definite read")
+
+
+def test_wallbox_force_hold_polls_every_cycle():
+    """While a force hold is under way the chargers are read every cycle, not every poll_seconds."""
+    component = _make_component()
+    run_async(component.run(0, True))
+    component.transport.calls = []
+    run_async(component.run(60, False))
+    assert component.transport.count("get_status") == 0, component.transport.calls
+    component.base.args["car_charging_cancel_for_export"] = True
+    end = (component.now_utc_exact + datetime.timedelta(hours=1)).astimezone(datetime.timezone.utc).isoformat()
+    component.charger_control_force_holds["101"] = {"car": 0, "end": end, "saved": {"ocpp": False}, "stopped": True, "warned": False}
+    run_async(component.run(180, False))
+    assert component.transport.count("get_status") == 1, component.transport.calls
+    print("  ✓ A force hold polls every cycle")
+
+
+def test_wallbox_force_hold_off_by_default():
+    """With car_charging_cancel_for_export off, a cancelled slot sends nothing and does not speed up polling."""
+    component = _force_component({101: _status(status_id=193, mode="ocpp")}, enabled=False)
+    assert _force_tick(component, 0) == []
+    assert _force_tick(component, 10) == []
+    assert component.charger_control_force_holds == {}
+    assert component.charger_control_force_hold_busy(CONTROL_NOW) is False
+    component.base.args["car_charging_cancel_for_export"] = True
+    assert component.charger_control_force_hold_busy(CONTROL_NOW) is True
+    print("  ✓ No force hold, and no extra calls, with the switch off")
+
+
+# Discovery catalogue reporter
+
+
+def _private_status():
+    """A status carrying every private field a Wallbox payload can hold, each with a value to look for."""
+    status = _status(name="Garage")
+    status["config_data"].update({"timezone": "Europe/Madrid", "country": {"iso2": "ES", "code": "ESP"}, "zipcode": "08019"})
+    status.update({"car_plate": "AB12CDE", "user_name": "Jane Smith", "user_id": 556677})
+    return status
+
+
+def _capture_reports(component):
+    """Capture every report this component files, in order."""
+    component.filed_reports = []
+    component.report_discovery = component.filed_reports.append
+    return component.filed_reports
+
+
+def test_discovery_record():
+    """A charger keyed by its hardware serial, its Wallbox charger id alongside, with a stub car and the bound entities."""
+    component = _started_component()
+    report = component.build_discovery()
+    assert report["automatic"] is True
+    charger, car = report["chargers"][0], report["cars"][0]
+    assert charger["device_id"] == "wallbox:900001", charger
+    assert charger["hardware_ids"] == {"serial": "900001", "charger_id": "101"}, charger
+    assert "account_ids" not in charger, charger
+    assert charger["info"] == {"vendor": "Wallbox", "model": "PLP1-0-2-4-9-002-E", "firmware": "5.5.10"}, charger
+    assert set(charger["entities"]) == {"car_charging_planned", "car_charging_plugged", "car_charging_energy", "car_charging_power"}, charger["entities"]
+    assert charger["entities"]["car_charging_planned"]["entity_id"] == "binary_sensor.predbat_wallbox_101_connected"
+    assert car == {"device_id": "wallbox:900001:car", "charged_by": "wallbox:900001", "flags": ["stub"]}, car
+    print("  ✓ Discovery reports a Wallbox charger with a stub car")
+
+
+def test_discovery_private_fields_never_reported():
+    """The charger nickname, location, number plate and account user never reach the report."""
+    component = _started_component({101: _private_status()})
+    text = str(component.build_discovery())
+    for private in ("Garage", "Europe/Madrid", "ES", "08019", "AB12CDE", "Jane Smith", "556677"):
+        assert private not in text, "{} leaked into {}".format(private, text)
+    print("  ✓ Discovery never reports private Wallbox fields")
+
+
+def test_discovery_no_serial_fallback():
+    """A charger whose status has no serial is still reported, under its cloud id."""
+    status = _status()
+    del status["config_data"]["serial_number"]
+    component = _started_component({101: status})
+    charger = component.build_discovery()["chargers"][0]
+    assert charger["device_id"] == "wallbox:charger:101", charger
+    assert charger["hardware_ids"] == {"charger_id": "101"}, charger
+    print("  ✓ Discovery falls back to the cloud id when there is no serial")
+
+
+def test_discovery_second_charger_refiles():
+    """A charger added to the account later is reported as soon as it is listed, after the first."""
+    second = _status()
+    second["config_data"]["serial_number"] = "900002"
+    component = _make_component({101: _status()})
+    reports = _capture_reports(component)
+    assert run_async(component.run(0, True)) is True
+    component.transport.statuses[102] = second
+    assert run_async(component.run(CHARGER_LIST_SECONDS, False)) is True
+    assert len(reports) == 2, reports
+    assert [charger["device_id"] for charger in reports[-1]["chargers"]] == ["wallbox:900001", "wallbox:900002"], reports[-1]
+    print("  ✓ Discovery re-files when a second charger appears")
+
+
+def test_discovery_refreshed_between_polls():
+    """A report not yet filed is retried on the next run(), not only on the next poll."""
+    component = _make_component()
+    reports = _capture_reports(component)
+    assert run_async(component.run(0, True)) is True
+    reports.clear()
+    component._discovery_report = None
+    assert run_async(component.run(60, False)) is True
+    assert len(reports) == 1, "a cycle between polls still refreshes the report"
+    print("  ✓ Discovery is refreshed between polls")
+
+
+def test_discovery_round_trip():
+    """Through the real Coordinator and Redactor: entities, the stub flag and the charger id all survive, readable."""
+    from coordinator import Coordinator
+
+    component = _started_component({4417302: _status()})
+    logs = []
+    coordinator = Coordinator(MockBase())
+    coordinator.log = logs.append
+    coordinator.report("wallbox", component.build_discovery())
+    cleaned = coordinator.reports["wallbox"]
+    assert len(cleaned["chargers"][0]["entities"]) == 4, cleaned
+    assert cleaned["cars"][0]["flags"] == ["stub"], cleaned
+    assert not [line for line in logs if line.startswith("Warn")], logs
+    coordinator.assemble()
+    catalogue = str(coordinator.catalogue())
+    assert "4417302" in catalogue, "the Wallbox charger id is not secret, and stays readable"
+    assert "900001" in catalogue, "the hardware serial stays readable"
+    redacted = coordinator.catalogue()["chargers"][0]
+    assert redacted["entities"]["car_charging_power"]["entity_id"] == "sensor.predbat_wallbox_4417302_power", redacted["entities"]
+    assert not [line for line in logs if line.startswith("Warn")], logs
+    print("  ✓ Discovery report round-trips through the Coordinator and Redactor")
 
 
 def test_wallbox(my_predbat=None):
@@ -1764,11 +2466,23 @@ def test_wallbox(my_predbat=None):
     test_control_leaves_a_locked_charger_alone_and_warns_once()
     test_release_waits_for_a_locked_charger()
     test_transport_get_reads_any_path()
+    test_transport_ocpp_requests()
+    test_transport_ocpp_error_hides_the_password()
+    test_transport_ocpp_incomplete_configuration_sends_nothing()
+    test_ocpp_switch_published_and_controls()
     test_friendly_names_carry_the_charger_name()
     test_friendly_names_without_a_usable_charger_name()
     test_operation_mode_is_read_and_published()
     test_control_is_disabled_for_an_ocpp_charger()
     test_control_resumes_once_ocpp_is_turned_off()
+    test_octopus_drives_car_leaves_wallbox_alone()
+    test_octopus_drives_car_wallbox_follows_dispatches()
+    test_wallbox_guest_charging_releases()
+    test_wallbox_unplug_forgets_a_paused_charger()
+    test_wallbox_restart_does_not_read_as_read_only()
+    test_wallbox_failed_resume_is_retried()
+    test_wallbox_user_pause_is_not_resumed()
+    test_wallbox_rate_limit_stops_the_control_loop()
     test_lock_warning_names_ocpp_when_it_holds_the_lock()
     test_location_and_timezone_are_read_and_published()
     test_software_versions_are_read_and_published()
@@ -1780,5 +2494,29 @@ def test_wallbox(my_predbat=None):
     test_failed_control_state_save_is_retried()
     test_control_state_with_nothing_saved_is_read_once()
     test_schedule_restoration_is_retried_after_a_failure()
+    test_plugged_state()
+    test_wallbox_force_hold_turns_ocpp_off_then_pauses()
+    test_wallbox_force_hold_refused_pause_is_retried()
+    test_wallbox_force_hold_hands_back_by_ocpp_only()
+    test_wallbox_force_hold_leaves_a_user_ocpp_off_alone()
+    test_wallbox_force_hold_leaves_a_user_pause_alone()
+    test_wallbox_force_resume_with_nothing_saved_resumes_nothing()
+    test_wallbox_force_hold_schedule_hand_back_is_retried()
+    test_wallbox_force_hold_needs_automatic_configuration()
+    test_wallbox_force_hold_restores_ocpp_after_unplug()
+    test_wallbox_force_hold_restart_with_ocpp_off()
+    test_wallbox_ocpp_switch_on_ends_the_hold()
+    test_wallbox_force_hold_waits_for_a_fresh_read()
+    test_wallbox_force_hold_pauses_a_charge_that_starts_mid_hold()
+    test_wallbox_force_hold_lost_ocpp_off_reply_still_hands_back()
+    test_wallbox_force_hold_hand_back_waits_for_a_definite_read()
+    test_wallbox_force_hold_polls_every_cycle()
+    test_wallbox_force_hold_off_by_default()
+    test_discovery_record()
+    test_discovery_private_fields_never_reported()
+    test_discovery_no_serial_fallback()
+    test_discovery_second_charger_refiles()
+    test_discovery_refreshed_between_polls()
+    test_discovery_round_trip()
     print("=" * 70)
     return False

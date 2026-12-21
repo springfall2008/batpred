@@ -16,7 +16,9 @@ The expensive failure here is a false alarm, so judgement is deliberately conser
 period after entering a mode, a shortfall measured against the rate the battery can actually
 deliver (the rate written, capped by the charge/discharge curve and battery temperature, and when
 exporting by the AC and export headroom left after solar - so low-power, tapering, cold and
-solar-limited batteries are not failures; the caller works that rate out and passes it in), no
+solar-limited batteries are not failures; the caller works that rate out and passes it in; deep in
+the charge taper as the battery fills, where that rate is only the curve's estimate, a charge fails
+only if it stops), no
 judgement once the slot has ended, and several consecutive failing readings before anything is
 reported. Each failed slot is reported, and counted, once.
 
@@ -24,7 +26,6 @@ This module has no engine dependencies so it can be tested standalone.
 """
 
 from datetime import datetime
-
 
 MODE_CHARGING = "Charging"
 MODE_EXPORTING = "Exporting"
@@ -42,6 +43,16 @@ FAIL_FRACTION = 0.25
 # Below this requested rate there is too little power to judge; also the wrong-way flow a Freeze
 # mode tolerates before it counts as failing.
 FLOOR_W = 200
+# Charging is in the battery's taper when the charge curve's value at this SoC is this fraction or
+# less of the same curve's peak for the battery's temperature. The ratio is taken from the curve
+# alone, not from the rate written, so it holds whatever the written rate. The curve there is only
+# an estimate (often the learned rate grid), so falling short of it is not evidence the command was
+# ignored (#6817). A cap from a cold battery alone is not a taper: it applies at every SoC, so the
+# ratio stays at 1 and the reading is judged at FAIL_FRACTION.
+TAPER_FRACTION = 0.5
+# In the taper only a battery that has stopped charging fails: below this, the shortfall that would
+# fail the smallest request still judged (FLOOR_W).
+TAPER_STALL_W = FAIL_FRACTION * FLOOR_W
 # Cap on the failed time credited between two readings, so a long gap in polling is not counted.
 MAX_GAP_S = 120
 # A reading closer than this to the previous one is ignored - a plan-cycle fetch and the 60s poll
@@ -77,11 +88,16 @@ def is_valid_event(event):
     return all(_is_number(event.get(field)) for field in ("slot_start", "slot_end", "at", "failed_minutes"))
 
 
-def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percent):
+def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percent, taper_fraction=None):
     """
     Judge one reading against the mode Predbat commanded.
 
     Battery power follows Predbat's convention: negative is charging, positive is discharging.
+
+    requested_w is the rate the battery can be expected to deliver at this SoC. taper_fraction, when
+    given, is the charge curve's value at this SoC as a fraction of its peak for this temperature,
+    independent of the rate written. At TAPER_FRACTION or less the charge is deep in the battery's
+    taper, where only a stalled battery fails.
 
     Returns:
         True if the reading is failing, False if it is passing, None if it cannot be judged (the
@@ -90,6 +106,8 @@ def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percen
     if mode == MODE_CHARGING:
         if requested_w is None or requested_w < FLOOR_W or target_percent is None or soc_percent >= target_percent:
             return None
+        if taper_fraction is not None and taper_fraction <= TAPER_FRACTION:
+            return -battery_power_w < TAPER_STALL_W
         return -battery_power_w < FAIL_FRACTION * requested_w
     if mode == MODE_EXPORTING:
         if requested_w is None or requested_w < FLOOR_W or target_percent is None or soc_percent <= target_percent:
@@ -137,6 +155,7 @@ class ControlMonitor:
         self.events = []  # oldest first; also the durable store published in the sensor attributes
         self.total = 0  # lifetime count of failed slots
         self.restored = False  # True once the total has been read back from its entity, or first written
+        self.restored_added = 0  # how much restore() added to total, so a reader can tell it from new failures
         self.restore_attempts = 0  # restore reads made while unresolved, for the history cadence
 
     def _find_event(self, inverter_id, mode, slot_start):
@@ -165,7 +184,7 @@ class ControlMonitor:
         track["slot_end"] = slot_end
         event["slot_end"] = slot_end
 
-    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now):
+    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now, grace_s=GRACE_S):
         """
         Record what this inverter should be doing until the next plan run.
 
@@ -178,6 +197,9 @@ class ControlMonitor:
         events are matched and de-duplicated on. deadline is the end most recently commanded, which
         is what judgement stops at: a replan can shorten the active window, and the inverter then
         rightly leaves the mode at the new end even if the next plan run is skipped.
+
+        grace_s is how long after entering the mode before readings are judged: GRACE_S, or longer for an inverter
+        whose readings arrive less often, so a reading taken before the command is not judged as its failure.
         """
         current = self.tracking.get(inverter_id)
         if current and current["mode"] == mode and current["slot_start"] <= slot_start <= current["slot_end"]:
@@ -202,6 +224,7 @@ class ControlMonitor:
             "deadline": deadline,
             "target_percent": target_percent,
             "entered_at": now,
+            "grace_s": grace_s,
             "consecutive": 0,
             "pending_s": 0.0,
             "last_observed_at": None,
@@ -215,13 +238,15 @@ class ControlMonitor:
         else:
             self.tracking.pop(inverter_id, None)
 
-    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now):
+    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now, charge_taper_fraction=None):
         """
         Judge one reading for one inverter.
 
         The requested rates are passed per reading rather than fixed when the expectation is set,
         because the 60s balancer can change them between plan runs. Charging is judged against the
         charge rate, Exporting against the discharge rate; the Freeze modes ignore both.
+        charge_taper_fraction is the charge curve's value at this SoC as a fraction of its peak for
+        this temperature, which tells judge_reading() when a charge is deep in the battery's taper.
 
         Nothing is judged once the commanded end (the deadline) has passed: the 60s poll keeps
         observing when a plan run is skipped, and the battery has rightly left the mode by then.
@@ -237,18 +262,20 @@ class ControlMonitor:
         if last is not None and now - last < MIN_GAP_S:
             return None
         track["last_observed_at"] = now
-        grace_end = track["entered_at"] + GRACE_S
+        grace_end = track["entered_at"] + track["grace_s"]
         if now < grace_end:
             return None
 
         mode = track["mode"]
+        taper_fraction = None
         if mode == MODE_CHARGING:
             requested_w = requested_charge_w
+            taper_fraction = charge_taper_fraction
         elif mode == MODE_EXPORTING:
             requested_w = requested_discharge_w
         else:
             requested_w = None
-        if not judge_reading(mode, requested_w, track["target_percent"], battery_power_w, soc_percent):
+        if not judge_reading(mode, requested_w, track["target_percent"], battery_power_w, soc_percent, taper_fraction=taper_fraction):
             track["consecutive"] = 0
             track["pending_s"] = 0.0
             return None
@@ -260,6 +287,8 @@ class ControlMonitor:
         event = track["event"]
         if event is not None:
             event["failed_minutes"] += credited / 60.0
+            # Already counted; kept up so failing() can tell a slot still failing from one that cleared
+            track["consecutive"] += 1
             return None
 
         track["consecutive"] += 1
@@ -281,6 +310,23 @@ class ControlMonitor:
         track["event"] = event
         self.total += 1
         return event
+
+    def failing(self, now):
+        """
+        Whether any inverter's slot is confirmed failed and its latest judged reading is still failing.
+
+        A passing reading, or one that cannot be judged (the target reached), clears it, as does the
+        commanded end passing or the expectation being cleared.
+
+        Called from component threads while the plan thread adds and removes tracking, so it iterates a copy.
+
+        Args:
+            now (float): epoch seconds
+        """
+        for track in list(self.tracking.values()):
+            if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
+                return True
+        return False
 
     def recent_events(self, now, window_s=DEFAULT_WINDOW_S):
         """Return the events confirmed within the last window_s seconds, oldest first."""
@@ -338,6 +384,7 @@ class ControlMonitor:
         if restored_total < 0:
             return False
         self.total += restored_total
+        self.restored_added += restored_total
         self.restored = True
         return True
 

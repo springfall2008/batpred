@@ -387,7 +387,13 @@ def run_test_plan_why_reason(my_predbat):
     # --- Test 1: Chrg ---
     print("Test Chrg reason")
     my_predbat.predict_soc_best = _flat_soc(my_predbat, 2.0)  # 20%, well below the 80% target
+    my_predbat.args["currency_code"] = "EUR"
     _, raw_plan = render()
+    my_predbat.args.pop("currency_code", None)
+    my_predbat.get_currency_code()
+    if raw_plan.get("currency_code") != "EUR":
+        print("ERROR: plan JSON should carry the ISO currency code, got {}".format(raw_plan.get("currency_code")))
+        failed = True
     templates = raw_plan["reason_templates"]
     row = _get_row(raw_plan, minutes_now)
     expected_charge_rate_kw = "{:.2f}".format(my_predbat.battery_rate_max_charge * 60)
@@ -473,6 +479,30 @@ def run_test_plan_why_reason(my_predbat):
     my_predbat.charge_window_best = window
     my_predbat.charge_limit_best = [8.0]
 
+    # --- Test 4c: Chrg rate capped at the inverter limit (GH#5394) - a battery that can take more
+    # than the inverter can pass is charged at inverter_limit x inverter_loss by the prediction, plus
+    # any DC-coupled PV on a hybrid, so the reason must not show the battery's own max rate ---
+    print("Test Chrg reason shows the inverter-limited rate_kw, not battery_rate_max_charge")
+    saved = (my_predbat.inverter_hybrid, my_predbat.inverter_limit, my_predbat.inverter_loss, my_predbat.battery_rate_max_charge)
+    try:
+        my_predbat.inverter_limit = 1.0 / 60.0
+        my_predbat.inverter_loss = 0.96
+        my_predbat.battery_rate_max_charge = 2.0 / 60.0
+        my_predbat.predict_soc_best = _flat_soc(my_predbat, 2.0)
+        pv_half_kw = {minute: 0.5 / 60.0 * 5 for minute in pv_step}
+        for hybrid, pv, expected_rate_kw in [(True, pv_step, "0.96"), (True, pv_half_kw, "1.46"), (False, pv_half_kw, "0.96")]:
+            my_predbat.inverter_hybrid = hybrid
+            _, raw_plan = my_predbat.publish_html_plan(pv, pv, load_step, load_step, my_predbat.end_record, publish=False)
+            row = _get_row(raw_plan, minutes_now)
+            if row is None or _codes(row) != ["charge_low_rate"]:
+                print("ERROR: Chrg inverter-limited reasons unexpected (hybrid {}): {}".format(hybrid, row and _codes(row)))
+                failed = True
+            elif row["reasons"][0]["params"].get("rate_kw") != expected_rate_kw:
+                print("ERROR: Chrg rate_kw not capped at the inverter limit (hybrid {}, pv {} kW): expected {}, got {}".format(hybrid, pv[0] * 12, expected_rate_kw, row["reasons"][0]["params"].get("rate_kw")))
+                failed = True
+    finally:
+        my_predbat.inverter_hybrid, my_predbat.inverter_limit, my_predbat.inverter_loss, my_predbat.battery_rate_max_charge = saved
+
     # --- Test 5: Exp ---
     print("Test Exp reason")
     my_predbat.charge_window_best = []
@@ -506,6 +536,76 @@ def run_test_plan_why_reason(my_predbat):
         print("ERROR: Exp slow rate_kw unexpected: expected {}, got {}".format(expected_slow_export_rate_kw, row["reasons"][0]["params"].get("rate_kw")))
         failed = True
     my_predbat.export_limits_best = [50.0]
+
+    # --- Test 5c: Exp under a grid export limit below the discharge rate (#6844) ---
+    print("Test Exp reason names the grid export limit when it binds")
+    saved_export_limit = my_predbat.export_limit
+    my_predbat.export_limit = my_predbat.battery_rate_max_export / 2  # a DNO limit at half the discharge rate, in kWh per minute
+    expected_limit_kw = "{:.2f}".format(my_predbat.export_limit * 60)
+    try:
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        if row is None or _codes(row) != ["export_high_rate_limited"]:
+            print("ERROR: Exp limited reasons unexpected: {}".format(row and _codes(row)))
+            failed = True
+        elif row["reasons"][0]["params"] != {"target_percent": 50.0, "rate": "{:.2f}".format(row["export_rate"]), "rate_kw": expected_export_rate_kw, "export_limit_kw": expected_limit_kw}:
+            print("ERROR: Exp limited params unexpected: {}".format(row["reasons"][0]["params"]))
+            failed = True
+        elif "discharging at up to {}kW (grid export limited to {}kW)".format(expected_export_rate_kw, expected_limit_kw) not in _render(row, templates):
+            print("ERROR: Exp limited rendered text unexpected: {}".format(_render(row, templates)))
+            failed = True
+    finally:
+        my_predbat.export_limit = saved_export_limit
+
+    # --- Test 5d: plan rows carry each slot's grid export kWh and the plan the battery cycle cost (#6844) ---
+    print("Test plan rows publish per-slot export_kwh")
+    saved_export_best = my_predbat.predict_export_best
+    saved_cycle = my_predbat.metric_battery_cycle
+    # Cumulative export of 0.1 kWh per 5-minute step from the start of the plan
+    my_predbat.predict_export_best = {minute: round(minute / 5 * 0.1, 3) for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes + 5, 5)}
+    my_predbat.metric_battery_cycle = 2.5
+    try:
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        expected_slot_kwh = round(my_predbat.plan_interval_minutes / 5 * 0.1, 3)
+        if row is None or row.get("export_kwh") != expected_slot_kwh:
+            print("ERROR: export_kwh unexpected: expected {}, got {}".format(expected_slot_kwh, row and row.get("export_kwh")))
+            failed = True
+        if raw_plan.get("metric_battery_cycle") != 2.5:
+            print("ERROR: metric_battery_cycle not published: {}".format(raw_plan.get("metric_battery_cycle")))
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+        my_predbat.metric_battery_cycle = saved_cycle
+
+    # --- Test 5e: a real save="best" run fills predict_export_best, so the rows carry its export ---
+    print("Test a real best-plan prediction publishes the export it models")
+    saved_export_best = my_predbat.predict_export_best
+    try:
+        my_predbat.run_prediction([], [], window, [0.0], False, end_record=my_predbat.end_record, save="best")
+        export_series = my_predbat.predict_export_best
+        _, raw_plan = render()
+        row = _get_row(raw_plan, minutes_now)
+        if not export_series or export_series.get(30, 0) <= 0:
+            print("ERROR: best-plan prediction recorded no export over the export window: {}".format(export_series.get(30)))
+            failed = True
+        elif row is None or row.get("export_kwh", 0) <= 0:
+            print("ERROR: export slot carries no export_kwh after a real prediction: {}".format(row and row.get("export_kwh")))
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
+
+    # --- Test 5f: a plan with no export series (a replayed history day) leaves export_kwh out ---
+    print("Test plan rows omit export_kwh when there is no export series")
+    saved_export_best = my_predbat.predict_export_best
+    my_predbat.predict_export_best = {}
+    try:
+        _, raw_plan = render()
+        if any("export_kwh" in row for row in raw_plan["rows"]):
+            print("ERROR: export_kwh published with no export series")
+            failed = True
+    finally:
+        my_predbat.predict_export_best = saved_export_best
 
     # --- Test 6: HoldExp ---
     print("Test HoldExp reason")
@@ -852,7 +952,21 @@ def run_test_plan_why_reason(my_predbat):
         print("ERROR: expected toggleForceDropdown to null-guard document.getElementById(id) before using it")
         failed = True
 
-    # --- Test 17: a History slot that ran alongside a warning is flagged, keeping its own reason ---
+    # --- Test 17: shared reason templates use the configured currency unit ---
+    print("Test reason templates use the configured minor currency symbol")
+    original_currency_symbols = my_predbat.currency_symbols
+    try:
+        my_predbat.currency_symbols = "€c"
+        _, currency_plan = render()
+        currency_templates = currency_plan["reason_templates"]
+        currency_text = " ".join(currency_templates.values())
+        if "c/kWh" not in currency_text or "p/kWh" in currency_text:
+            print("ERROR: reason templates did not replace pence with the configured cents unit: {}".format(currency_templates))
+            failed = True
+    finally:
+        my_predbat.currency_symbols = original_currency_symbols
+
+    # --- Test 18: a History slot that ran alongside a warning is flagged, keeping its own reason ---
     print("Test status warning flag")
     my_predbat.charge_window_best = []
     my_predbat.charge_limit_best = []
@@ -875,6 +989,140 @@ def run_test_plan_why_reason(my_predbat):
     elif next_row is None or "status_warning" in _codes(next_row) or "&#128681;" in next_row["state_text"]:
         print("ERROR: a slot without a warning should not be flagged, got {}".format(next_row and _codes(next_row)))
         failed = True
+
+    # --- Test 18: a window that charges to its target and then holds there is split (#5990) ---
+    print("Test charge-then-hold window splits into Chrg and HoldChrg spans")
+    interval = my_predbat.plan_interval_minutes
+    my_predbat.charge_window_best = [{"start": minutes_now, "end": minutes_now + 4 * interval, "average": 10.0}]
+    my_predbat.charge_limit_best = [10.0]
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+    # 90% rising to 100% by the end of the first slot, then held there for the rest of the window
+    my_predbat.predict_soc_best = {minute: min(9.0 + minute * (1.0 / interval), 10.0) for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    charge_row = _get_row(raw_plan, minutes_now)
+    hold_row = _get_row(raw_plan, minutes_now + interval)
+    if charge_row is None or charge_row["state"] != "Chrg" or charge_row["rowspan_state"] != 0:
+        print("ERROR: the charging part should be a single Chrg row, got {}".format(charge_row and (charge_row["state"], charge_row["rowspan_state"])))
+        failed = True
+    elif hold_row is None or hold_row["state"] != "HoldChrg" or hold_row["rowspan_state"] != 3 or hold_row["skip_state_cell"]:
+        print("ERROR: the held part should start its own HoldChrg span of 3, got {}".format(hold_row and (hold_row["state"], hold_row["rowspan_state"], hold_row["skip_state_cell"])))
+        failed = True
+
+    # A window that is already at its target throughout stays one HoldChrg span
+    my_predbat.predict_soc_best = _flat_soc(my_predbat, 10.0)
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 4:
+        print("ERROR: a window held throughout should be one HoldChrg span of 4, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+
+    # A window that never reaches its target stays one Chrg span
+    my_predbat.predict_soc_best = {minute: min(5.0 + minute * 0.01, 9.0) for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "Chrg" or row["rowspan_state"] != 4:
+        print("ERROR: a window that never reaches its target should be one Chrg span of 4, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+
+    # A window held at its target until an export that starts inside it: the span stops at the export,
+    # so the SoC falling during the export must not turn the held part into Chrg
+    my_predbat.export_window_best = [{"start": minutes_now + 3 * interval, "end": minutes_now + 4 * interval, "average": 30.0}]
+    my_predbat.export_limits_best = [30.0]
+    my_predbat.predict_soc_best = {minute: 10.0 if minute <= 3 * interval else max(10.0 - (minute - 3 * interval) * 0.1, 3.0) for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 3:
+        print("ERROR: a window held until an export should be one HoldChrg span of 3, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    # Part way through a slot, a span's label must not look past the window's end at what follows it
+    aligned = minutes_now
+    my_predbat.minutes_now = aligned + 10
+    after_window = 3 * interval - 10  # the window's end, relative to the new minutes_now
+    my_predbat.charge_window_best = [{"start": aligned, "end": aligned + 3 * interval, "average": 10.0}]
+    my_predbat.predict_soc_best = {minute: 10.0 if minute <= after_window else 9.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, aligned)
+    if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 3:
+        print("ERROR: a charge window held to its end should be one HoldChrg span of 3 mid-slot, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+
+    my_predbat.charge_window_best = []
+    my_predbat.charge_limit_best = []
+    my_predbat.export_window_best = [{"start": aligned, "end": aligned + 3 * interval, "average": 30.0}]
+    my_predbat.export_limits_best = [50.0]
+    # Below the 50% export target for the whole window, then charged above it straight after
+    my_predbat.predict_soc_best = {minute: 4.0 if minute <= after_window else 9.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, aligned)
+    if row is None or row["state"] != "HoldExp" or row["rowspan_state"] != 3:
+        print("ERROR: an export window that never reaches its target should be one HoldExp span of 3 mid-slot, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+    my_predbat.minutes_now = aligned
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    # Reaching the target and then dipping below it is not a hold: the split comes at the first boundary
+    # from which SoC stays at the target, not at the first one that touches it
+    my_predbat.charge_window_best = [{"start": minutes_now, "end": minutes_now + 4 * interval, "average": 10.0}]
+    my_predbat.charge_limit_best = [10.0]
+    my_predbat.predict_soc_best = {minute: 9.8 if 2 * interval < minute <= 2 * interval + 15 else min(9.0 + minute * (1.0 / interval), 10.0) for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    charge_row = _get_row(raw_plan, minutes_now)
+    hold_row = _get_row(raw_plan, minutes_now + 3 * interval)
+    if charge_row is None or charge_row["state"] != "Chrg" or charge_row["rowspan_state"] != 3:
+        print("ERROR: a dip after reaching the target should keep the Chrg span to 3, got {}".format(charge_row and (charge_row["state"], charge_row["rowspan_state"])))
+        failed = True
+    elif hold_row is None or hold_row["state"] != "HoldChrg" or hold_row["skip_state_cell"]:
+        print("ERROR: the slot held after the dip should be HoldChrg, got {}".format(hold_row and (hold_row["state"], hold_row["skip_state_cell"])))
+        failed = True
+
+    # Starting at the target, dipping below it and recovering is held only from the recovery
+    my_predbat.predict_soc_best = {minute: 9.5 if 0 < minute < interval else 10.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    charge_row = _get_row(raw_plan, minutes_now)
+    hold_row = _get_row(raw_plan, minutes_now + interval)
+    if charge_row is None or charge_row["state"] != "Chrg" or charge_row["rowspan_state"] != 0:
+        print("ERROR: the slot that dips below the target should be a single Chrg row, got {}".format(charge_row and (charge_row["state"], charge_row["rowspan_state"])))
+        failed = True
+    elif hold_row is None or hold_row["state"] != "HoldChrg" or hold_row["rowspan_state"] != 3:
+        print("ERROR: the recovered part should be a HoldChrg span of 3, got {}".format(hold_row and (hold_row["state"], hold_row["rowspan_state"])))
+        failed = True
+
+    # A window ending part way through a row is labelled on its whole rows; the part row is drawn and labelled on its own
+    my_predbat.charge_window_best = [{"start": minutes_now, "end": minutes_now + 2 * interval + 15, "average": 10.0}]
+    my_predbat.predict_soc_best = {minute: 9.0 if 2 * interval < minute <= 2 * interval + 15 else 10.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 2:
+        print("ERROR: a held window ending mid-row should be a HoldChrg span of 2, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+    my_predbat.charge_window_best = [{"start": minutes_now, "end": minutes_now + 4 * interval, "average": 10.0}]
+
+    # A span cut short by the end of the plan is labelled on the part drawn, not on SoC past the table
+    my_predbat.predict_soc_best = {minute: 10.0 if minute <= 2 * interval else 9.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    end_record = my_predbat.end_record
+    my_predbat.end_record = 2 * interval
+    _, raw_plan = render()
+    my_predbat.end_record = end_record
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "HoldChrg" or row["rowspan_state"] != 2:
+        print("ERROR: a held span cut by the end of the plan should be one HoldChrg span of 2, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+
+    # A freeze window is never split: SoC below the reserve in its first row and above it after (solar during
+    # a daytime freeze) would otherwise read as charge-then-hold, because the freeze target is the reserve
+    my_predbat.charge_limit_best = [my_predbat.reserve]
+    my_predbat.predict_soc_best = {minute: 0.3 if minute < interval else 5.0 for minute in range(0, my_predbat.forecast_minutes + interval + 5, 5)}
+    _, raw_plan = render()
+    row = _get_row(raw_plan, minutes_now)
+    if row is None or row["state"] != "FrzChrg" or row["rowspan_state"] != 4:
+        print("ERROR: a freeze window with SoC rising above the reserve should be one FrzChrg span of 4, got {}".format(row and (row["state"], row["rowspan_state"])))
+        failed = True
+    my_predbat.charge_limit_best = [10.0]
 
     if not failed:
         print("All plan why-reason tests passed")
