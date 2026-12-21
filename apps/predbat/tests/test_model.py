@@ -2355,8 +2355,10 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         my_predbat,
         0.25,
         0,
-        # A car outside the CT clamp is not costed as house import, but it still uses the site's import limit
-        assert_final_metric=import_rate * (6 + 6),
+        # A car outside the CT clamp is billed by its own sensor at its slot's rate - for a plain slot that is
+        # the import rate via max(import_rate, car_rate_slot) - and it still uses the site's import headroom, so
+        # it costs the same 6 kWh as the on-clamp car above (#6601)
+        assert_final_metric=import_rate * (6 + 6 + 6),
         assert_final_soc=6,
         with_battery=True,
         charge=20,
@@ -2377,13 +2379,14 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("site_import_limit_eco_house", my_predbat, 0.5, 0, assert_final_metric=0, assert_final_soc=10 - 0.5 * 20, with_battery=True, battery_soc=10, battery_size=20, site_import_limit=0.25, end_record=20 * 60)
 
     # ECO mode charging from spare PV is the inverter's own choice and it only sees its own CT clamp, so a car outside it
-    # does not stop the battery taking the 0.75 kW of PV the house does not use
+    # does not stop the battery taking the 0.75 kW of PV the house does not use. The battery takes that surplus so the
+    # clamp exports nothing, and the bypassed car's full 12 kWh is billed at its slot's (here import) rate (#6601)
     failed |= simple_scenario(
         "site_import_limit_eco_pv_car_bypass",
         my_predbat,
         0.25,
         1.0,
-        assert_final_metric=0,
+        assert_final_metric=import_rate * 12,
         assert_final_soc=0.75 * 24,
         with_battery=True,
         battery_size=100,

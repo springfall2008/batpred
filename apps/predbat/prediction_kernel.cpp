@@ -97,7 +97,8 @@
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-#define PK_PARITY_REVISION 28
+// Parity 29: a car outside the CT clamp is costed in the prediction baselines at its slot's own rate (#6601).
+#define PK_PARITY_REVISION 29
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY

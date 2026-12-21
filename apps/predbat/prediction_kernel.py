@@ -44,7 +44,8 @@ KERNEL_ABI_VERSION = 16
 # Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 # Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-KERNEL_PARITY_REVISION = 28
+# Parity 29: a car outside the CT clamp is costed in the prediction baselines at its slot's own rate (#6601).
+KERNEL_PARITY_REVISION = 29
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
