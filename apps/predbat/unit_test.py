@@ -1476,6 +1476,12 @@ def main():
             print("**** Coverage floor met ****")
         sys.exit(0)
 
+    if os.environ.get("PREDBAT_COVERAGE") == "1" and not args.worker:
+        # The gate only runs when --jobs hands the tests to workers that measure themselves; a serial run
+        # would check nothing and exit 0, so fail loudly instead of letting the flag do nothing
+        print("**** ERROR: PREDBAT_COVERAGE needs --jobs 2 or more, as only workers measure themselves ****")
+        sys.exit(1)
+
     print("**** Starting Predbat tests ****")
     # Used by the debug-file, random-scenario and profiling paths below. The registry test
     # loop does not share this one - it builds a fresh instance per test (see GH#5079).

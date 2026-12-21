@@ -312,6 +312,13 @@ def test_run_parallel(my_predbat):
         check("--jobs prints its progress while it runs, not all at the end", first_at is not None and last_at - first_at > 0.3, True)
         check("--jobs --timings-out merges the run times the workers wrote", list(load_timings(jobs_timings)), ["select_tests"])
 
+        # PREDBAT_COVERAGE through unit_test.py itself, not just its helpers: a one-test run can't meet the
+        # floor, so the gate must fail it - proving the worker data file, combine, checker and exit code are
+        # wired together, and that a later edit can't silently drop the check
+        gated = subprocess.run([sys.executable, script, "--jobs", "2", "--test", "select_tests"], capture_output=True, text=True, timeout=120, env=dict(nested_env, PREDBAT_COVERAGE="1"))
+        check("PREDBAT_COVERAGE gates a run whose tests can't meet the floor", gated.returncode != 0, True)
+        check("PREDBAT_COVERAGE says the coverage floor was not met", "**** ERROR: coverage floor not met ****" in gated.stdout.splitlines(), True)
+
         # --timings-out: each worker writes its own file and --jobs merges them
         first, second, merged = (os.path.join(log_dir, name) for name in ("first.json", "second.json", "merged.json"))
         write_timings({"b": 2.04, "a": 1.0}, first)
