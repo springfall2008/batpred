@@ -553,7 +553,7 @@ class ConversationStore:
         """Record a write awaiting the user's answer."""
         if not cid or not card:
             return
-        entry = {"call_id": card.get("call_id"), "name": card.get("name"), "arguments": card.get("arguments"), "status": APPROVAL_PENDING, "asked_at": datetime.now(timezone.utc).isoformat()}
+        entry = {"call_id": card.get("call_id"), "tool_call_id": card.get("tool_call_id"), "name": card.get("name"), "arguments": card.get("arguments"), "status": APPROVAL_PENDING, "asked_at": datetime.now(timezone.utc).isoformat()}
         with self.lock:
             self.approvals.setdefault(cid, []).append(entry)
             self.dirty.add(cid)
