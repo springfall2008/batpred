@@ -73,9 +73,10 @@ DISPATCH_REQUIRED_ARGS = ("dispatch_power", "dispatch_apply_button", "dispatch_c
 # plain string. Both inverters then resolve to the same entity, both pass enabled(), and the
 # first window to end force-turns the shared master off - stopping the other inverter's live
 # dispatch. That is the same "two inverters driving one block" outcome the guard refuses, so a
-# shared stop control has to be refused as well. Status/failsafe are reads or per-block hints,
-# not a control this code turns off on one inverter's behalf.
-DISPATCH_BLOCK_ARGS = DISPATCH_REQUIRED_ARGS + ("dispatch_master", "dispatch_disable_button")
+# shared stop control has to be refused as well. SOC bounds are per-inverter planned depths: sharing
+# either entity makes the last writer set the other inverter's depth. Status/failsafe are reads or
+# per-block hints, not a control this code turns off on one inverter's behalf.
+DISPATCH_BLOCK_ARGS = DISPATCH_REQUIRED_ARGS + ("dispatch_master", "dispatch_disable_button", "dispatch_soc_min", "dispatch_soc_max")
 
 
 class InverterDispatch:
@@ -410,6 +411,7 @@ class InverterDispatch:
             self.log("Inverter {} dispatch: disabled".format(self.inv.id))
             return True
 
+        give_up = False
         pressed = False
         if disable_entity:
             pressed = self._press_button("dispatch disable", disable_entity)
@@ -442,9 +444,12 @@ class InverterDispatch:
             # A reading that never changes cannot confirm anything; leave it to the failsafe rather
             # than pressing the button every cycle for the rest of the day.
             self.log("Warn: Inverter {} dispatch: disable still unconfirmed after {} attempts, leaving it to the failsafe".format(self.inv.id, self._disable_attempts))
+            give_up = True
         self.active = False
         self._disabled_status = status
         self._disable_attempts = 0
+        if give_up:
+            return False
         self.log("Inverter {} dispatch: disabled".format(self.inv.id))
         return True
 

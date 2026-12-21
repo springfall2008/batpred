@@ -372,8 +372,8 @@ def test_dispatch_needs_a_way_to_stop(my_predbat=None):
 
 def test_dispatch_refuses_a_shared_block(my_predbat=None):
     """
-    Two inverters cannot drive one dispatch block: each would overwrite the other's power, so a
-    single-value apps.yaml arg is refused for both rather than half-working.
+    Two inverters cannot drive one dispatch block: each would overwrite the other's power or SOC
+    depth, so a single-value apps.yaml arg is refused for both rather than half-working.
     """
     failed = False
     print("**** Testing dispatch refuses a dispatch block shared by two inverters ****")
@@ -387,8 +387,25 @@ def test_dispatch_refuses_a_shared_block(my_predbat=None):
         print("ERROR: dispatch reported enabled for a block shared by two inverters")
         failed = True
 
+    # Isolate the SOC bounds: every other entity, including the stop control, is per inverter.
+    for arg, entity in (("dispatch_soc_min", "number.solax_shared_soc_min"), ("dispatch_soc_max", "number.solax_shared_soc_max")):
+        args = {
+            "dispatch_power": ["number.solax_dispatch_power", "number.solax_dispatch_power_2"],
+            "dispatch_apply_button": ["button.solax_apply_remote_dispatch", "button.solax_apply_remote_dispatch_2"],
+            "dispatch_control_mode": ["select.solax_dispatch_control_mode", "select.solax_dispatch_control_mode_2"],
+            "dispatch_master": ["switch.solax_dispatch_master", "switch.solax_dispatch_master_2"],
+            arg: entity,
+        }
+        base = _DispatchBase(args, dict(INITIAL_STATES))
+        stub0 = _stub_inverter(base, 0)
+        stub1 = _stub_inverter(base, 1)
+        base.inverters = [stub0, stub1]
+        if stub0.dispatch.enabled() or stub1.dispatch.enabled():
+            print("ERROR: dispatch enabled with a shared {} - the last SOC writer would win".format(arg))
+            failed = True
+
     if not failed:
-        print("PASS: a shared dispatch block is refused for both inverters")
+        print("PASS: a shared dispatch block or SOC control is refused for both inverters")
     return 1 if failed else 0
 
 
@@ -1055,15 +1072,22 @@ def test_dispatch_retries_a_discarded_disable(my_predbat=None):
 
     # Keep trying while the reading never changes, but not forever. Each attempt is a new cycle:
     # within one cycle the second call site is deliberately a no-op.
+    results = []
     for _ in range(10):
         base.now_utc += datetime.timedelta(minutes=5)
-        stub.dispatch.disable_dispatch()
+        results.append(stub.dispatch.disable_dispatch())
     presses = _services(base, "button/press", "button.solax_disable_remote_dispatch")
     if len(presses) != DISABLE_MAX_ATTEMPTS:
         print("ERROR: expected {} disable presses before giving up, got {}".format(DISABLE_MAX_ATTEMPTS, len(presses)))
         failed = True
     if stub.dispatch.active:
         print("ERROR: dispatch still marked active after the retries were exhausted")
+        failed = True
+    if any(results):
+        print("ERROR: the failsafe give-up path reported an unconfirmed stop as successful")
+        failed = True
+    if any("dispatch: disabled" in message for message in base.logs):
+        print("ERROR: the failsafe give-up path logged the block as disabled")
         failed = True
 
     if not failed:
