@@ -70,6 +70,20 @@
   background: var(--color-text);
 }
 
+.plan-key-rate-estimated,
+.plan-key-rate-adjusted {
+  font-weight: 700;
+}
+
+.plan-key-rate-estimated {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.plan-key-rate-adjusted {
+  color: var(--color-current);
+}
+
 .plan-page-header {
   display: flex;
   align-items: center;
