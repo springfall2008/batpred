@@ -225,7 +225,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -234,7 +234,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       }
     ]
 
@@ -251,7 +251,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15
+        cubicInterpolationMode: 'monotone'
       })
     })
 
@@ -289,7 +289,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
             ticks: {
               color: textColour,
               callback(value) {
-                return `${value}${data.currency_unit}`
+                return formatMinorCurrency(Number(value), data.currency_symbol, data.currency_code)
               }
             }
           }
@@ -308,7 +308,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
                 }).format(Number(items[0]?.parsed.x))
               },
               label(item) {
-                return `${item.dataset.label}: ${formatMinorCurrency(Number(item.parsed.y), data.currency_symbol)}`
+                return `${item.dataset.label}: ${formatMinorCurrency(Number(item.parsed.y), data.currency_symbol, data.currency_code)}`
               },
               footer(items) {
                 const action = actionAtTime(plan.rows, Number(items[0]?.parsed.x))
@@ -360,10 +360,10 @@ export default function CostChart({ data, plan }: CostChartProps) {
       </div>
 
       <div className="battery-chart-summary">
-        <div><span>Cost so far</span><strong>{formatMinorCurrency(current, data.currency_symbol)}</strong></div>
-        <div><span>Forecast total</span><strong>{formatMinorCurrency(optimizedEnd, data.currency_symbol)}</strong></div>
-        <div><span>Base total</span><strong>{formatMinorCurrency(baseEnd, data.currency_symbol)}</strong></div>
-        <div><span>Planned saving</span><strong>{formatMinorCurrency(saving, data.currency_symbol)}</strong></div>
+        <div><span>Cost so far</span><strong>{formatMinorCurrency(current, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Forecast total</span><strong>{formatMinorCurrency(optimizedEnd, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Base total</span><strong>{formatMinorCurrency(baseEnd, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Planned saving</span><strong>{formatMinorCurrency(saving, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
       <div className="battery-chart-legend" aria-label="Chart series">

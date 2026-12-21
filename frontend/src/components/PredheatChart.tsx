@@ -45,7 +45,7 @@ export default function PredheatChart({ data }: { data: PredheatChartData }) {
           borderDash: forecast ? [6, 4] : undefined,
           stepped: key === 'target' || key === 'heat_to',
           pointRadius: 0,
-          tension: 0.15
+          cubicInterpolationMode: 'monotone'
         }))
       },
       options: {

@@ -20,7 +20,7 @@ import type { PowerFlowData } from '../types/powerFlow'
 import './DebugPanel.css'
 
 type DebugPanelProps = {
-  planData: PlanData
+  planData: PlanData | null
   statusData: PredbatStatus
   powerFlowData: PowerFlowData | null
 }

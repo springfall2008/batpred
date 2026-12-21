@@ -239,7 +239,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Forecast energy',
@@ -249,7 +249,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             borderWidth: 3,
             borderDash: [6, 4],
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
       : [
@@ -260,7 +260,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Calibrated forecast',
@@ -269,7 +269,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: forecastColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
 
@@ -282,7 +282,7 @@ export default function SolarChart({ data }: SolarChartProps) {
         borderWidth: 1.5,
         borderDash: [6, 4],
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       })
     }
     if (view === 'power' && comparisons.has('range') && comparisonAvailability.range) {
@@ -295,7 +295,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         },
         {
           label: 'Upper estimate',
@@ -305,7 +305,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         }
       )
     }

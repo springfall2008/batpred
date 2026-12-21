@@ -97,7 +97,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
         borderWidth: label === 'Actual load' || label === 'Actual load, excluding car' || label === 'Current ML forecast' ? 3 : 2,
         borderDash: label.includes('predicted') || label === 'PV forecast' ? [6, 4] : undefined,
         pointRadius: 0,
-        tension: 0.2,
+        cubicInterpolationMode: 'monotone',
         yAxisID: label === 'Temperature' ? 'temperature' : 'y'
       }))
     const text = styles.getPropertyValue('--color-text-secondary').trim() || '#4b5563'

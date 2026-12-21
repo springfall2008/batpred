@@ -74,7 +74,7 @@ export default function CarbonChart({ data }: { data: CarbonChartData }) {
       borderWidth: key === 'actual' || key === 'optimized' ? 3 : 2,
       borderDash: key === 'base' ? [6, 4] : undefined,
       pointRadius: 0,
-      tension: 0.15,
+      cubicInterpolationMode: 'monotone',
       yAxisID: key === 'intensity' ? 'yIntensity' : 'y'
     }))
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
