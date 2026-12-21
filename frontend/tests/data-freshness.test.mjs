@@ -66,33 +66,42 @@ test('a missing or invalid plan timestamp has unavailable status', () => {
   }
 })
 
+const metricsSource = fs.readFileSync(new URL('../src/components/MetricsPanel.tsx', import.meta.url), 'utf8')
+const helpers = { exports: {} }
+vm.runInNewContext(compile(fs.readFileSync(new URL('../src/utils/metrics.ts', import.meta.url), 'utf8')), { module: helpers, exports: helpers.exports })
+function renderMetrics(timestamp, time, failed, fields = {}) {
+  const data = new Proxy({ last_update_timestamp: timestamp, up: {}, errors_total: {}, api_services: {}, control_conflicts_events: [], control_conflicts_sustained_controls: [], config_errors: {}, ...fields }, {
+    get: (target, key) => key in target ? target[key] : 0
+  })
+  let slot = 0
+  const component = { exports: {} }
+  vm.runInNewContext(compile(metricsSource), {
+    module: component, exports: component.exports,
+    require(specifier) {
+      if (specifier === 'react') return { useState: () => [[data, failed][slot++], () => {}], useEffect: () => {} }
+      if (specifier.endsWith('.css')) return {}
+      if (specifier === './MetricsCharts') return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/metrics')) return helpers.exports
+      if (specifier.endsWith('/currency')) return { formatMajorCurrency: value => String(value) }
+      return require(specifier)
+    }
+  })
+  return renderToStaticMarkup(React.createElement(component.exports.default, { lastStarted: null, now: time }))
+}
+
 test('metrics startup defaults are hidden and retained snapshots keep ageing after errors', () => {
-  const metricsSource = fs.readFileSync(new URL('../src/components/MetricsPanel.tsx', import.meta.url), 'utf8')
-  const helpers = { exports: {} }
-  vm.runInNewContext(compile(fs.readFileSync(new URL('../src/utils/metrics.ts', import.meta.url), 'utf8')), { module: helpers, exports: helpers.exports })
-  function render(timestamp, time, failed) {
-    const data = new Proxy({ last_update_timestamp: timestamp, up: {}, errors_total: {}, api_services: {}, control_conflicts_events: [], control_conflicts_sustained_controls: [], config_errors: {} }, {
-      get: (target, key) => key in target ? target[key] : 0
-    })
-    let slot = 0
-    const component = { exports: {} }
-    vm.runInNewContext(compile(metricsSource), {
-      module: component, exports: component.exports,
-      require(specifier) {
-        if (specifier === 'react') return { useState: () => [[data, failed][slot++], () => {}], useEffect: () => {} }
-        if (specifier.endsWith('.css')) return {}
-        if (specifier === './MetricsCharts') return { __esModule: true, default: () => null }
-        if (specifier.endsWith('/metrics')) return helpers.exports
-        if (specifier.endsWith('/currency')) return { formatMajorCurrency: value => String(value) }
-        return require(specifier)
-      }
-    })
-    return renderToStaticMarkup(React.createElement(component.exports.default, { lastStarted: null, now: time }))
-  }
-  const startup = render(0, now, false)
+  const startup = renderMetrics(0, now, false)
   assert.match(startup, /Awaiting the first completed Predbat update/)
   assert.doesNotMatch(startup, /Stopped|Running|Stale|0\.00/)
-  const old = render(now / 1000, now + 120_000, true)
+  const old = renderMetrics(now / 1000, now + 120_000, true)
   assert.match(old, /Refresh failed.*previous metrics.*2m ago/)
-  assert.match(render(now / 1000, now + 300_000, true), /5m ago/)
+  assert.match(renderMetrics(now / 1000, now + 300_000, true), /5m ago/)
+})
+
+test('dashboard cost and savings cards are coloured by sign and labelled as yesterday', () => {
+  const html = renderMetrics(now / 1000, now, false, { cost_today: -50, savings_today_pvbat: 125, savings_today_predbat: -125, savings_today_actual: 50 })
+  assert.match(html, /<span>Cost today<\/span><strong class="is-good">/)
+  assert.match(html, /<span>Solar and battery saving yesterday<\/span><strong class="is-good">/)
+  assert.match(html, /<span>Predbat saving yesterday<\/span><strong class="">/)
+  assert.match(html, /<span>Actual cost yesterday<\/span><strong class="">/)
 })
