@@ -5086,27 +5086,67 @@ class ForceArgumentTests(DaemonPathsTestCase):
         self.assertIn("force=true", mock_run.call_args[0][0][2])
 
 
-class RestartForUpdateTests(DaemonPathsTestCase):
-    """restart_for_update(): exit for the supervisor when main has a different triage_daemon.py."""
+MAIN_CYCLE_FETCHES = ("fetch_new_issues", "fetch_bot_pr_issues", "fetch_waiting_for_user_issues", "fetch_bot_review_issues", "fetch_bot_review_prs", "fetch_bot_cleanup_prs")
+
+
+def stub_main_cycle(case, **overrides):
+    """Patch everything main() touches for one empty poll cycle; `overrides` replace any stub, and the mocks are returned.
+
+    subprocess.run raises: a flow added to main() later and not stubbed here would otherwise
+    reach the real gh and git from a unit test, as promote_quiet_pending_reviews() and
+    ensure_review_labels() did while these tests were being written.
+    """
+    (Path(case.tmp_dir.name) / "batpred").mkdir(exist_ok=True)
+    mocks = {name: MagicMock(return_value=[]) for name in MAIN_CYCLE_FETCHES}
+    mocks.update(
+        parse_args=MagicMock(return_value=MagicMock(ollama=None, ollama_review=None, memory_env=None)),
+        write_mcp_config=MagicMock(),
+        ensure_review_labels=MagicMock(),
+        load_state=MagicMock(return_value={"last_processed": 3}),
+        process_me_too_comments=MagicMock(),
+        promote_quiet_pending_reviews=MagicMock(),
+        should_flush_journal=MagicMock(return_value=False),
+        check_for_update=MagicMock(),
+    )
+    mocks.update(overrides)
+    patchers = [patch.object(triage_daemon, name, mock) for name, mock in mocks.items()]
+    patchers.append(patch("triage_daemon.subprocess.run", side_effect=AssertionError("main() reached a real subprocess - stub the new flow in stub_main_cycle()")))
+    patchers.append(patch.object(triage_daemon.time, "sleep", side_effect=AssertionError("slept instead of exiting")))
+    for patcher in patchers:
+        patcher.start()
+        case.addCleanup(patcher.stop)
+    return mocks
+
+
+class SelfUpdateTestCase(DaemonPathsTestCase):
+    """Base for the self-update tests: the running code is blob LOADED, under the supervisor, from the clone."""
 
     LOADED = "a" * 40
     NEWER = "b" * 40
     SUPERVISOR = "c" * 40
 
     def setUp(self):
-        """Run every case as the code with blob LOADED, under the supervisor, from the clone, with a quiet reminder table."""
+        """Pin the loaded blob, the environment markers and runs_from_clone(), and clear the reminder table."""
         super().setUp()
         self._patch("LOADED_DAEMON_BLOB", self.LOADED)
         self._patch("_UPDATE_REMINDED", {})
         env = patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: "1", triage_daemon.SUPERVISOR_BLOB_ENV: self.SUPERVISOR})
         env.start()
         self.addCleanup(env.stop)
-        from_clone = patch.object(triage_daemon, "runs_from_clone", return_value=True)
-        from_clone.start()
-        self.addCleanup(from_clone.stop)
-        self.sync = patch.object(triage_daemon, "sync_repo")
-        self.mock_sync = self.sync.start()
-        self.addCleanup(self.sync.stop)
+        self.from_clone = patch.object(triage_daemon, "runs_from_clone", return_value=True)
+        self.from_clone.start()
+        self.addCleanup(self.from_clone.stop)
+
+
+class CheckForUpdateTests(SelfUpdateTestCase):
+    """check_for_update(): the end-of-cycle look at main, so an idle daemon updates too."""
+
+    def setUp(self):
+        """Stub sync_repo(), which is where the restart would actually be raised."""
+        super().setUp()
+        sync = patch.object(triage_daemon, "sync_repo")
+        self.mock_sync = sync.start()
+        self.addCleanup(sync.stop)
 
     def git(self, daemon_blob, supervisor_blob=None, fetch_status=0):
         """Patch subprocess.run to answer the fetch and the two rev-parse calls, and return the mock."""
@@ -5115,8 +5155,7 @@ class RestartForUpdateTests(DaemonPathsTestCase):
         def run(cmd, **kwargs):
             if "fetch" in cmd:
                 return subprocess.CompletedProcess(cmd, fetch_status, "", "network down" if fetch_status else "")
-            spec = cmd[-1]
-            blob = daemon_blob if spec.endswith(triage_daemon.DAEMON_RELPATH) else supervisor_blob
+            blob = daemon_blob if cmd[-1].endswith(triage_daemon.DAEMON_RELPATH) else supervisor_blob
             return subprocess.CompletedProcess(cmd, 0 if blob else 128, blob + "\n" if blob else "", "")
 
         patcher = patch("triage_daemon.subprocess.run", side_effect=run)
@@ -5124,35 +5163,35 @@ class RestartForUpdateTests(DaemonPathsTestCase):
         self.addCleanup(patcher.stop)
         return mock_run
 
-    def test_same_code_on_main_carries_on(self):
-        """Main's daemon is the one running: no restart and no sync."""
+    def test_same_code_on_main_does_nothing(self):
+        """Main's daemon is the one running: no sync."""
         self.git(self.LOADED)
-        self.assertFalse(triage_daemon.restart_for_update({"last_processed": 1}))
+        triage_daemon.check_for_update()
         self.mock_sync.assert_not_called()
 
-    def test_newer_code_on_main_syncs_saves_and_asks_for_restart(self):
-        """A different daemon on main: the clone is reset so the restart loads it, and state is saved first."""
+    def test_newer_code_on_main_syncs(self):
+        """A different daemon on main: sync, which brings it in and raises the restart."""
         self.git(self.NEWER)
-        with patch("builtins.print"):
-            self.assertTrue(triage_daemon.restart_for_update({"last_processed": 7}))
+        self.mock_sync.side_effect = triage_daemon.RestartRequested(self.NEWER)
+        with self.assertRaises(triage_daemon.RestartRequested):
+            triage_daemon.check_for_update()
         self.mock_sync.assert_called_once_with()
-        self.assertEqual(triage_daemon.load_state(), {"last_processed": 7})
 
     def test_unsupervised_daemon_only_reminds_once_per_change(self):
-        """Run without the supervisor, exiting would just stop the bot: remind once, never restart."""
+        """Run without the supervisor, exiting would just stop the bot: remind once, and leave the clone alone."""
         self.git(self.NEWER)
         with patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: ""}), patch("builtins.print") as mock_print:
-            self.assertFalse(triage_daemon.restart_for_update({}))
-            self.assertFalse(triage_daemon.restart_for_update({}))
+            triage_daemon.check_for_update()
+            triage_daemon.check_for_update()
         self.mock_sync.assert_not_called()
         reminders = [c for c in mock_print.call_args_list if "restart the daemon" in c[0][0]]
         self.assertEqual(len(reminders), 1)
 
-    def test_daemon_outside_the_clone_never_restarts(self):
+    def test_daemon_outside_the_clone_never_syncs(self):
         """A restart of a copy sync_repo() never updates would find main still different, every poll."""
         self.git(self.NEWER)
         with patch.object(triage_daemon, "runs_from_clone", return_value=False), patch("builtins.print") as mock_print:
-            self.assertFalse(triage_daemon.restart_for_update({}))
+            triage_daemon.check_for_update()
         self.mock_sync.assert_not_called()
         self.assertIn("not " + str(triage_daemon.CLONE_DIR), mock_print.call_args[0][0])
 
@@ -5160,31 +5199,94 @@ class RestartForUpdateTests(DaemonPathsTestCase):
         """No answer from GitHub: keep running the code we have and look again next cycle."""
         mock_run = self.git(self.NEWER, fetch_status=1)
         with patch("builtins.print"):
-            self.assertFalse(triage_daemon.restart_for_update({}))
+            triage_daemon.check_for_update()
         self.assertEqual(mock_run.call_count, 1)
         self.mock_sync.assert_not_called()
 
     def test_unreadable_blob_on_main_carries_on(self):
         """rev-parse failing (file renamed on main, say) is no reason to restart."""
         self.git("")
-        self.assertFalse(triage_daemon.restart_for_update({}))
+        triage_daemon.check_for_update()
         self.mock_sync.assert_not_called()
 
     def test_failed_sync_carries_on(self):
-        """If the clone cannot be reset, a restart would load the old file again: stay up instead."""
+        """If the clone cannot be reset, log it and stay up on the code we have."""
         self.git(self.NEWER)
         self.mock_sync.side_effect = subprocess.CalledProcessError(1, ["git", "reset"])
         with patch("builtins.print"):
-            self.assertFalse(triage_daemon.restart_for_update({}))
+            triage_daemon.check_for_update()
 
     def test_new_supervisor_on_main_is_reported_once(self):
         """The supervisor cannot refresh itself, so a change to it is announced - once."""
         self.git(self.LOADED, supervisor_blob="d" * 40)
         with patch("builtins.print") as mock_print:
-            triage_daemon.restart_for_update({})
-            triage_daemon.restart_for_update({})
+            triage_daemon.check_for_update()
+            triage_daemon.check_for_update()
         reminders = [c for c in mock_print.call_args_list if "restart the supervisor" in c[0][0]]
         self.assertEqual(len(reminders), 1)
+
+
+class RaiseIfDaemonChangedTests(SelfUpdateTestCase):
+    """raise_if_daemon_changed(): no flow runs new skills against old daemon code."""
+
+    def write_daemon(self, data):
+        """Put a triage_daemon.py with these bytes in the test clone, and return its blob id."""
+        path = triage_daemon.CLONE_DIR / triage_daemon.DAEMON_RELPATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return triage_daemon.git_blob_id(data)
+
+    def test_unchanged_file_passes(self):
+        """The clone holds the code this process runs: nothing to do."""
+        self._patch("LOADED_DAEMON_BLOB", self.write_daemon(b"same\n"))
+        triage_daemon.raise_if_daemon_changed()
+
+    def test_changed_file_raises_with_the_new_blob(self):
+        """The sync brought in new daemon code: restart before the flow runs."""
+        blob = self.write_daemon(b"new\n")
+        with self.assertRaises(triage_daemon.RestartRequested) as raised:
+            triage_daemon.raise_if_daemon_changed()
+        self.assertEqual(str(raised.exception), blob)
+
+    def test_changed_file_unsupervised_reminds_and_carries_on(self):
+        """Without the supervisor the flow goes ahead on the old daemon, with one reminder."""
+        self.write_daemon(b"new\n")
+        with patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: ""}), patch("builtins.print") as mock_print:
+            triage_daemon.raise_if_daemon_changed()
+            triage_daemon.raise_if_daemon_changed()
+        self.assertEqual(mock_print.call_count, 1)
+
+    def test_missing_file_passes(self):
+        """No daemon file in the clone (a broken checkout) is not a reason to restart into nothing."""
+        triage_daemon.raise_if_daemon_changed()
+
+    def test_restart_requested_is_not_an_exception(self):
+        """It must pass through any `except Exception` a flow grows, the way SystemExit does."""
+        self.assertFalse(issubclass(triage_daemon.RestartRequested, Exception))
+
+    @staticmethod
+    def restart_after(calls):
+        """Return a stand-in for raise_if_daemon_changed() that records the call and asks for a restart."""
+
+        def check():
+            calls.append("check")
+            raise triage_daemon.RestartRequested("x")
+
+        return check
+
+    def test_sync_repo_raises_before_the_index_refresh(self):
+        """sync_repo() checks once the clone is on main, and skips the slow index refresh the new process redoes."""
+        calls = []
+        with (
+            patch("triage_daemon.subprocess.run"),
+            patch.object(triage_daemon, "set_aside_leftovers"),
+            patch.object(triage_daemon, "install_push_guard"),
+            patch.object(triage_daemon, "raise_if_daemon_changed", side_effect=self.restart_after(calls)),
+            patch.object(triage_daemon, "refresh_gitnexus_index", side_effect=lambda: calls.append("index")),
+        ):
+            with self.assertRaises(triage_daemon.RestartRequested):
+                triage_daemon.sync_repo()
+        self.assertEqual(calls, ["check"])
 
 
 class SelfUpdateHelperTests(DaemonPathsTestCase):
@@ -5207,24 +5309,58 @@ class SelfUpdateHelperTests(DaemonPathsTestCase):
         self._patch("CLONE_DIR", Path(triage_daemon.__file__).resolve().parent.parent)
         self.assertTrue(triage_daemon.runs_from_clone())
 
-    def test_main_loop_exits_with_the_restart_code(self):
-        """When restart_for_update() says so, main() exits with RESTART_EXIT_CODE instead of sleeping."""
-        (Path(self.tmp_dir.name) / "batpred").mkdir()
-        empty = {name: patch.object(triage_daemon, name, return_value=[]) for name in ("fetch_new_issues", "fetch_bot_pr_issues", "fetch_waiting_for_user_issues", "fetch_bot_review_issues", "fetch_bot_review_prs", "fetch_bot_cleanup_prs")}
-        others = [
-            patch.object(triage_daemon, "parse_args", return_value=MagicMock(ollama=None, ollama_review=None, memory_env=None)),
-            patch.object(triage_daemon, "write_mcp_config"),
-            patch.object(triage_daemon, "process_me_too_comments"),
-            patch.object(triage_daemon, "should_flush_journal", return_value=False),
-            patch.object(triage_daemon, "restart_for_update", return_value=True),
-            patch.object(triage_daemon.time, "sleep", side_effect=AssertionError("slept instead of exiting")),
-        ]
-        for patcher in list(empty.values()) + others:
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        with self.assertRaises(SystemExit) as raised:
+    def start_main(self, **overrides):
+        """Run main() over one stubbed poll cycle and return its exit code."""
+        stub_main_cycle(self, **overrides)
+        with patch("builtins.print"), self.assertRaises(SystemExit) as raised:
             triage_daemon.main()
-        self.assertEqual(raised.exception.code, triage_daemon.RESTART_EXIT_CODE)
+        return raised.exception.code
+
+    def test_end_of_cycle_check_exits_with_the_restart_code(self):
+        """An idle cycle whose update check brings in new code exits with RESTART_EXIT_CODE, state saved."""
+        code = self.start_main(check_for_update=MagicMock(side_effect=triage_daemon.RestartRequested("b" * 40)))
+        self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
+        self.assertEqual(json.loads(self.state_file.read_text()), {"last_processed": 3})
+
+    def test_mid_cycle_sync_exits_before_the_flow(self):
+        """A sync inside a flow that brings in new code exits at once - the rest of the cycle and the end check do not run."""
+        later = MagicMock(return_value=[])
+        check = MagicMock()
+        code = self.start_main(fetch_new_issues=MagicMock(return_value=[{"number": 9, "title": "t"}]), process_new_issue=MagicMock(side_effect=triage_daemon.RestartRequested("b" * 40)), fetch_bot_pr_issues=later, check_for_update=check)
+        self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
+        later.assert_not_called()
+        check.assert_not_called()
+
+
+class RestartSafeOrderingTests(DaemonPathsTestCase):
+    """State that records work is written after sync_repo(), so a restart it raises loses nothing."""
+
+    def test_me_too_comment_is_not_marked_checked_when_the_sync_restarts(self):
+        """The restarted daemon must still look at the comment."""
+        state = {"me_too_since": "2026-12-01T00:00:00Z", "me_too_checked": []}
+        with (
+            patch.object(triage_daemon, "fetch_recently_updated_triaged_issues", return_value=[{"number": 5, "author": {"login": "r"}}]),
+            patch.object(triage_daemon, "find_me_too_comments", return_value=["https://example/c1"]),
+            patch.object(triage_daemon, "sync_repo", side_effect=triage_daemon.RestartRequested("b")),
+            patch.object(triage_daemon, "me_too_check") as check,
+        ):
+            with self.assertRaises(triage_daemon.RestartRequested):
+                triage_daemon.process_me_too_comments(state)
+        self.assertEqual(state["me_too_checked"], [])
+        check.assert_not_called()
+
+    def test_journal_flush_is_not_stamped_when_the_sync_restarts(self):
+        """The restarted daemon must still run today's flush."""
+        mocks = stub_main_cycle(
+            self,
+            should_flush_journal=MagicMock(return_value=True),
+            sync_repo=MagicMock(side_effect=triage_daemon.RestartRequested("b")),
+            flush_journal=MagicMock(),
+        )
+        with patch("builtins.print"), self.assertRaises(SystemExit):
+            triage_daemon.main()
+        self.assertNotIn("last_journal_flush", json.loads(self.state_file.read_text()))
+        mocks["flush_journal"].assert_not_called()
 
 
 if __name__ == "__main__":
