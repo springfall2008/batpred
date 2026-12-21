@@ -5298,6 +5298,54 @@ def run_execute_tests(my_predbat):
             )
         finally:
             my_predbat.manual_export_times = saved_manual_export_times
+
+        # Before the window opens: a planned export near the reserve is left unarmed until the active cycle can cap it,
+        # but a manual export is armed whenever the SoC is above its target, matching the uncapped active cycle
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_near_reserve_prewindow",
+            export_window_best=export_window_best3,
+            export_limits_best=export_limits_best,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.75,
+            reserve=2,
+            battery_max_rate=6300,
+            assert_discharge_rate=6300,
+            assert_force_export=False,
+        )
+        my_predbat.manual_export_times = [export_window_best3[0]["start"]]
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_prewindow_manual",
+                export_window_best=export_window_best3,
+                export_limits_best=export_limits_best,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+                assert_force_export=True,
+                assert_discharge_start_time_minutes=my_predbat.minutes_now + 30,
+                assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
+            )
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_at_reserve_prewindow_manual",
+                export_window_best=export_window_best3,
+                export_limits_best=export_limits_best,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2,
+                reserve=2,
+                battery_max_rate=6300,
+                assert_discharge_rate=6300,
+                assert_force_export=False,
+            )
+        finally:
+            my_predbat.manual_export_times = saved_manual_export_times
     finally:
         my_predbat.battery_loss_discharge = saved_efficiency
     if failed:

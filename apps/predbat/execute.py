@@ -1255,11 +1255,11 @@ class Execute:
                 discharge_end_time = self.midnight_utc + timedelta(minutes=(minutes_end + export_adjust))  # Add in 1 minute margin to allow Predbat to restore demand mode
                 discharge_soc = max((export_target_percent_or_zero(self.export_limits_best[0]) * self.soc_max) / 100.0, self.reserve, self.best_soc_min)
                 self.log("Next export window will be: {} - {} at reserve {}".format(discharge_start_time, discharge_end_time, self.export_limits_best[0]))
+                # A manual export asks for a full-power discharge to the reserve (GH#6858): leave the stop to the inverter's
+                # own reserve cut-off rather than tapering it, which ended the export one SoC step above the reserve
+                manual_export = window["start"] in self.manual_export_times
                 if (self.minutes_now >= minutes_start) and (self.minutes_now < minutes_end) and (export_mode_of(self.export_limits_best[0]) != EXPORT_MODE_IDLE):
                     target_export = not self.set_export_freeze_only and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET and self.soc_kw > discharge_soc
-                    # A manual export asks for a full-power discharge to the reserve (GH#6858): leave the stop to the inverter's
-                    # own reserve cut-off rather than tapering it, which ended the export one SoC step above the reserve
-                    manual_export = window["start"] in self.manual_export_times
                     if target_export:
                         export_rate = export_rate_alloc[inverter.id]
                         safe_rate = export_rate if manual_export else self.export_reserve_rate(inverter, discharge_soc)
@@ -1333,8 +1333,13 @@ class Execute:
                         # Don't turn off ECO mode for GE inverters except when we are within the export window as it will stop the battery being used
                         ge_inverters = inverter.inv_has_ge_eco_toggle or inverter.inv_has_ge_inverter_mode
                         # A pre-armed window can start before the plan writes its export rate.
-                        # Near the target, leave it disabled until the active cycle can cap it.
-                        can_prearm = inverter.inv_has_discharge_enable_time and not ge_inverters and self.export_reserve_rate(inverter, discharge_soc) >= inverter.battery_rate_max_discharge * MINUTE_WATT
+                        # Near the target, leave it disabled until the active cycle can cap it. A manual export is not
+                        # capped there, so arm it as the active cycle would run it: whenever the SoC is above its target.
+                        if manual_export:
+                            has_headroom = self.soc_kw > discharge_soc
+                        else:
+                            has_headroom = self.export_reserve_rate(inverter, discharge_soc) >= inverter.battery_rate_max_discharge * MINUTE_WATT
+                        can_prearm = inverter.inv_has_discharge_enable_time and not ge_inverters and has_headroom
                         inverter.adjust_force_export(can_prearm, discharge_start_time, discharge_end_time)
                     else:
                         self.log("Not setting export as we are not yet within the export window - next time is {} - {}".format(self.time_abs_str(minutes_start), self.time_abs_str(minutes_end)))

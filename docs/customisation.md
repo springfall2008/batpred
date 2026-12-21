@@ -1001,6 +1001,8 @@ This might be easier to use than the selector controls.
 _CAUTION: If you leave Predbat turned off for a long period of time then the override timeslots could end up repeating when you restart_
 
 The **select.predbat_manual_export** selector can be used to manually force Predbat to export within a slot. If you set a force export then this takes priority over force charging.
+A manual export discharges at full power all the way down to the battery reserve: unlike a planned export it is not slowed down as it nears its target.
+It is ended by the inverter's own reserve cut-off where the integration sets one, otherwise by Predbat's next update once the reserve is reached, so it can briefly go slightly below the reserve.
 
 The **select.predbat_manual_demand** selector is used to force Predbat to demand mode for a slot, this implies no forced grid charging or exporting of the battery.
 House load will be supplied from solar, or the battery if there is insufficient solar, or grid import if there is insufficient battery charge.
