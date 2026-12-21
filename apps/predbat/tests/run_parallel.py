@@ -239,9 +239,8 @@ def usable_cpus(quota_cpus):
         return max(1, int(quota_cpus))  # No affinity mask to read (macOS, Windows)
 
 
-# How many workers --jobs auto runs at most. 4 is what the timings were measured with (CI passes --jobs 6
-# explicitly); more workers each hold their own Predbat and numpy, for a smaller saving once the longest tests
-# set the run time
+# How many workers --jobs auto runs at most. 4 is what CI runs and what the timings were measured with; more
+# workers each hold their own Predbat and numpy, for a smaller saving once the longest tests set the run time
 AUTO_JOBS = 4
 
 
