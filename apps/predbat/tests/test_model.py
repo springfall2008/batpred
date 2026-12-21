@@ -1488,6 +1488,10 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("battery_discharge_freeze2", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=99, battery_soc=10, set_export_freeze_only=True)
     failed |= simple_scenario("battery_discharge_freeze_only", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=0, battery_soc=10, set_export_freeze_only=True)
 
+    # The scenarios below run at the default config, so they pass with or without the switch; this pins its removal.
+    if "calculate_export_on_pv" in {item.get("name") for item in my_predbat.CONFIG_ITEMS}:
+        print("ERROR: calculate_export_on_pv is still in CONFIG_ITEMS, it was removed (GH#6841)")
+        failed = True
     # Force discharge with PV: scored like any other export, nothing is added to metric_keep. The removed
     # calculate_export_on_pv switch used to add 24 * 0.5 * export_rate * 5 here when Off (GH#6841).
     failed |= simple_scenario(

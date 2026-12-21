@@ -392,6 +392,7 @@ It only plans one when it is worth more than letting the solar export on its own
 Turning the switch Off used to add a penalty of five times the export rate on all the solar generated during a forced export. That stopped the battery exporting through paid export events and ahead of clipping, so the switch and its penalty have been removed.
 If you want a more cautious plan around solar, use [input_number.predbat_pv_metric10_weight](#solar-pv-adjustment-options) to give more weight to the pessimistic solar forecast,
 [input_number.predbat_metric_min_improvement_export](#battery-margins-and-metrics-options) to require a larger gain before a forced export, or [input_number.predbat_metric_battery_cycle](#battery-loss-options) to put a cost on battery cycling.
+If the old `switch.predbat_calculate_export_on_pv` entity is still shown in Home Assistant, Predbat no longer reads or updates it, so whatever state it shows has no effect. It disappears the next time Home Assistant restarts.
 
 **switch.predbat_set_discharge_during_charge** - When turned On the battery may discharge to cover the house during a charge slot while it is above the slot's target. When turned Off, discharge is disabled during charge slots, which is useful for multi-inverter setups to avoid cross-charging when batteries are out of balance. Default is On.
 
