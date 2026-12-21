@@ -1,3 +1,4 @@
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -168,7 +169,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-rates-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
     () => getChartWindow(data.generated_at, forecastHours),
@@ -191,11 +192,6 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     actual_today: hasSeriesData(data.series.actual_today, window)
   }), [data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {

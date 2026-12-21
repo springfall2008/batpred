@@ -20,6 +20,7 @@ function load(path, stubs = {}) {
     localStorage: { getItem: () => 'light' },
     require(specifier) {
       if (specifier in stubs) return stubs[specifier]
+      if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
       if (/\.(css|png)$/.test(specifier)) return {}
       return require(specifier)
     }

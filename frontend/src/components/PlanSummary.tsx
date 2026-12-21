@@ -1,6 +1,7 @@
 import type { Plan } from '../types/plan'
 import { formatRate, resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getActionLabel, getActionType, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 import './PlanSummary.css'
 
 import {
@@ -13,13 +14,7 @@ import {
   faArrowTrendDown,
   faArrowRight,
   faCircleInfo,
-  faBolt,
-  faSnowflake,
-  faHouse,
-  faPause,
-  faCar,
-  faWater,
-  faBan
+  faBolt
 } from '@fortawesome/free-solid-svg-icons'
 
 /**
@@ -36,71 +31,7 @@ type PlanSummaryProps = {
   showPlanLink?: boolean
 }
 
-/**
- * Normalised action types used by the React UI.
- *
- * Predbat uses short/raw state names such as "Chrg" and "HoldChrg".
- * Converting those to our own semantic action types means the rest of the
- * UI does not need to know about Predbat's internal abbreviations.
- */
-type ActionType =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-car-export'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
 
-/**
- * Convert a raw Predbat plan state into a semantic UI action type.
- *
- * These labels are also interpreted by PlanTable and PlanVisual; keep their
- * mappings aligned when adding a new backend state.
- */
-function getActionType(state: string): ActionType {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 function getActionTypeForRow(row: Plan['rows'][number]): ActionType {
   return hasCarHoldBeforeExport(row)
@@ -108,105 +39,6 @@ function getActionTypeForRow(row: Plan['rows'][number]): ActionType {
     : getActionType(getEffectivePlanState(row))
 }
 
-/**
- * Human-readable label for each semantic action type.
- */
-function getActionLabel(action: ActionType) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
-
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-car-export':
-      return 'Hold for Car → Export'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Unknown'
-  }
-}
-
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: ActionType) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-    case 'hold-car-export':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 /**
  * Convert a raw Predbat state into a readable label.

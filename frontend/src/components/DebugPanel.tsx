@@ -21,7 +21,7 @@ import RestartDialog from './RestartDialog'
 import './DebugPanel.css'
 
 type DebugPanelProps = {
-  planData: PlanData
+  planData: PlanData | null
   statusData: PredbatStatus
   powerFlowData: PowerFlowData | null
 }
