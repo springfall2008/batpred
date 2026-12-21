@@ -1555,7 +1555,20 @@ class Inverter(BatteryCurve):
         self.charge_rate_now = max(self.charge_rate_now * self.base.battery_rate_max_scaling, self.battery_rate_min)
         self.discharge_rate_now = max(self.discharge_rate_now * self.base.battery_rate_max_scaling_discharge, self.battery_rate_min)
 
-        if "soc_percent" in self.base.args:
+        # A configured SoC that reads unknown, unavailable or has no state (an integration reconnecting, say) keeps the last
+        # reading rather than becoming 0%, which would plan a forced charge. fetch_inverter_data() skips the run when there
+        # is no last reading.
+        soc_arg = "soc_percent" if "soc_percent" in self.base.args else "soc_kw"
+        soc_state = self.base.get_arg(soc_arg, index=self.id) if soc_arg in self.base.args else 0
+        try:
+            float(soc_state)
+            soc_unreadable = False
+        except (TypeError, ValueError):
+            soc_unreadable = True
+        if soc_unreadable and self.soc_kw is not None:
+            self.base.log("Warn: Inverter {} battery SoC reads {}, keeping the last reading of {} kWh".format(self.id, soc_state, self.soc_kw))
+            self.base.record_status("Warn: Inverter {} battery SoC reads {}, keeping the last reading".format(self.id, soc_state), had_errors=True)
+        elif soc_arg == "soc_percent":
             self.soc_kw = dp3(self.base.get_arg("soc_percent", default=0.0, index=self.id, required_unit="%") * self.soc_max / 100.0)
         else:
             self.soc_kw = dp3(self.base.get_arg("soc_kw", default=0.0, index=self.id, required_unit="kWh") * self.battery_scaling)

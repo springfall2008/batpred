@@ -1120,11 +1120,23 @@ keep the curves they have rather than learn from the first inverter alone.
 
 #### Battery SoC
 
-- **soc_kw** - Entity name of the battery SoC in kWh, should be the inverter one not an individual battery. While this sensor does not report a number Predbat skips the run and logs `Warn: Inverter 0 battery SoC reads unknown, not using the inverter data this run`
+- **soc_kw** - Entity name of the battery SoC in kWh, should be the inverter one not an individual battery.
+If this sensor stops reporting a number (it reads unknown or unavailable while the inverter integration reconnects, say), Predbat keeps using the last
+reading and **predbat.status** shows `Warn: Inverter 0 battery SoC reads unknown, keeping the last reading`.
+If there is no last reading yet, because Predbat has just started, Predbat neither plans nor controls the inverter that run:
+**predbat.status** shows `Error: Failed to fetch inverter data, not able to compute a plan` and the log has
+`Warn: Inverter 0 battery SoC reads unknown and there is no last reading, not using the inverter data this run`.
+An entity name that is wrong never reports a number, so Predbat does not plan at all until it is corrected.
 
 or
 
-- **soc_percent** Entity name of the battery SoC in percent of the maximum battery size, should be the inverter one not an individual battery. While this sensor does not report a number Predbat skips the run and logs `Warn: Inverter 0 battery SoC reads unknown, not using the inverter data this run`
+- **soc_percent** Entity name of the battery SoC in percent of the maximum battery size, should be the inverter one not an individual battery.
+If this sensor stops reporting a number (it reads unknown or unavailable while the inverter integration reconnects, say), Predbat keeps using the last
+reading and **predbat.status** shows `Warn: Inverter 0 battery SoC reads unknown, keeping the last reading`.
+If there is no last reading yet, because Predbat has just started, Predbat neither plans nor controls the inverter that run:
+**predbat.status** shows `Error: Failed to fetch inverter data, not able to compute a plan` and the log has
+`Warn: Inverter 0 battery SoC reads unknown and there is no last reading, not using the inverter data this run`.
+An entity name that is wrong never reports a number, so Predbat does not plan at all until it is corrected.
 
 #### Inverter Info  
 
