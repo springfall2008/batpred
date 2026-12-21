@@ -22,6 +22,6 @@ test('the page height follows each navigation layout', () => {
   assert.match(app, /\.app-shell \{\n {4}--page-height: calc\(100dvh - var\(--mobile-app-header-height\)\);/)
   // A page's top margin must not collapse out of the content area and lengthen short pages.
   assert.match(app, /\.app-content \{\n(?: {2}[^\n]*\n)*? {2}display: flow-root;/)
-  // A border would make the mobile bar 1px taller than the height pages subtract.
-  assert.doesNotMatch(css('components/AppNavigation.css').match(/\.mobile-app-header \{[^}]*\}/)[0], /border/)
+  // The mobile bar must be exactly the height pages subtract, whatever its border, padding or text size.
+  assert.match(css('components/AppNavigation.css'), /\.mobile-app-header \{[^}]*\n {4}height: var\(--mobile-app-header-height\);/)
 })

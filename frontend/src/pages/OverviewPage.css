@@ -9,7 +9,7 @@
   isolation: isolate;
   box-sizing: border-box;
   overflow: hidden;
-  min-height: var(--page-height);
+  flex: 1;
   padding: clamp(0.75rem, 1.5vw, 1.5rem);
   padding-bottom: 3rem;
   color: var(--color-text);

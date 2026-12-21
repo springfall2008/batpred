@@ -539,7 +539,7 @@
     display: flex;
     align-items: center;
     gap: 1.625rem;
-    min-height: var(--mobile-app-header-height);
+    height: var(--mobile-app-header-height);
     padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(1rem, env(safe-area-inset-left));
     background: var(--color-surface);
     /* Draw the bottom border as a shadow so the bar stays exactly --mobile-app-header-height tall. */
