@@ -794,7 +794,8 @@ workers all finish at about the same time.
     ```
 
 3. Still in `unit_test.py`, register the test in the `TEST_REGISTRY` list in `main()`. Each entry is
-   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`:
+   `(name, function, description, slow)`. Set `slow` to `True` only for tests that take a long time, as they are skipped by `--quick`.
+   Marking a test slow also takes its coverage out of the PR coverage gate, which runs `--quick` only (the nightly gate still counts it), so if it is the only cover for a module, add fast coverage for that module first or the PR gate will fail:
 
     ```python
     ("my_feature", test_my_feature, "Description of what is tested", False),
