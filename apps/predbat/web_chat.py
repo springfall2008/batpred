@@ -3251,7 +3251,7 @@ function resolveConfirmCard(data) {
     outcome.className = 'chat-confirm-outcome';
     outcome.textContent = data.approved ? 'Approved.' : 'Rejected.';
     card.appendChild(outcome);
-    markToolApproval(data.call_id, data.approved ? 'approved' : 'rejected');
+    markToolApproval(data.tool_call_id || data.call_id, data.approved ? 'approved' : 'rejected');
     delete confirmCards[data.call_id];
     // Answered, so the model is working again - unless another approval is still outstanding, in
     // which case showThinkingBubble() declines on its own.
@@ -3969,7 +3969,7 @@ function loadConversationData(id) {
                     // record of its own or the transcript simply loses the question.
                     appendApprovalRecord(entry);
                 } else {
-                    markToolApproval(entry.call_id, entry.status);
+                    markToolApproval(entry.tool_call_id || entry.call_id, entry.status);
                 }
             });
             if (payload.last_error) {
