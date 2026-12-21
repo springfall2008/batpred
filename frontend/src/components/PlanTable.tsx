@@ -1538,7 +1538,7 @@ export default function PlanTable({
           <colgroup>
             <col className="plan-time-column" />
             {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
-            {Array.from({ length: (compact ? compactColumns.size : columnCount) - 1 }, (_, index) => <col key={index} />)}
+            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
