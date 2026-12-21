@@ -118,11 +118,15 @@
 }
 
 .app-shell {
+  /* Height left for a page under the top navigation; full-height pages size themselves with it. */
+  --page-height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
 }
 
 .app-content {
+  /* Stop a page's top margin collapsing out of the content area, which made short pages scroll. */
+  display: flow-root;
   margin-left: 240px;
   width: calc(100% - 240px);
   min-width: 0;
@@ -137,6 +141,10 @@
 }
 
 @media (min-width: 1080px) {
+  .app-shell.navigation-horizontal {
+    --page-height: calc(100dvh - 56px);
+  }
+
   .app-shell.navigation-horizontal .app-content {
     width: 100%;
     margin-left: 0;
@@ -145,6 +153,10 @@
 }
 
 @media (width < 1080px) {
+  .app-shell {
+    --page-height: calc(100dvh - var(--mobile-app-header-height));
+  }
+
   .app-content,
   .app-shell.navigation-collapsed .app-content {
     margin-left: 0;
