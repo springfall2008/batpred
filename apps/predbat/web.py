@@ -8323,7 +8323,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     content_type = "text/markdown"
 
                 # Stream from disk: Browse sends files too large to preview here, so don't read them into memory
-                # (aiohttp answers 403 itself if the file can't be opened)
+                # (aiohttp answers 403 on a permission error and 404 if the file has gone)
                 return BrowseFileResponse(file_abs_path, headers={"Content-Type": content_type, "Content-Disposition": f'attachment; filename="{download_file}"'})
             else:
                 return web.Response(text="File not found", status=404)
