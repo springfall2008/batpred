@@ -27,6 +27,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
+import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
 import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
@@ -117,9 +118,9 @@ function formatEnergy(value: number | null): string {
   return value === null ? 'Unavailable' : `${value.toFixed(2)} kWh`
 }
 
-function formatActionTime(value: string | null): string {
+function formatActionTime(value: string | null, timezone?: string): string {
   if (!value) return ''
-  return new Date(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
 }
 
 function formatTemperature(value: number, unit: string): string {
@@ -256,10 +257,12 @@ function useCurrentTime(stepMs = 1000) {
 }
 
 // The clock and refresh age tick in their own components, so the rest of the Overview re-renders once a minute, not every second.
-function OverviewClock() {
+function OverviewClock({ timezone }: { timezone?: string }) {
   const now = useCurrentTime(60_000)
-  const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(now)
-  const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(now)
+  // Predbat's clock, not the browser's, so it agrees with the plan times shown beside it.
+  const timeZone = resolvePlanTimeZone(timezone)
+  const time = new Intl.DateTimeFormat(undefined, { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(now)
+  const date = new Intl.DateTimeFormat(undefined, { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(now)
   return (
     <time dateTime={now.toISOString()}>
       <strong className="date">{date}</strong>
@@ -457,8 +460,8 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   // Without a carbon forecast the plan's carbon figures are zeros, so hide them and flag it instead
   const carbonMissing = Boolean(plan.carbon_enable) && powerFlow.carbon_available === false
   const carbon = getOverviewCarbonValues(Boolean(plan.carbon_enable) && !carbonMissing, currentRow)
-  const nextStartTime = formatActionTime(actions.next.startsAt)
-  const nextEndTime = formatActionTime(actions.next.endsAt)
+  const nextStartTime = formatActionTime(actions.next.startsAt, plan.timezone)
+  const nextEndTime = formatActionTime(actions.next.endsAt, plan.timezone)
   const currentActionDetail = actions.current.limit !== null && ['Charge', 'Hold Charge', 'Freeze Charge'].includes(actions.current.label)
     ? `Target ${actions.current.limit}%`
     : null
@@ -600,7 +603,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
           <h1>Overview</h1>
         </div>
         <div className="date-time-display">
-          <OverviewClock />
+          <OverviewClock timezone={plan.timezone} />
         </div>
       </header>
 

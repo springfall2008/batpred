@@ -99,7 +99,8 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
-              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
+              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
             }
           },
           y: {
@@ -132,7 +133,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x)),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC'),
               label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)}${item.dataset.yAxisID === 'y1' ? '%' : ' kWh'}`
             }
           }

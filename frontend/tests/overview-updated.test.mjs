@@ -111,7 +111,7 @@ test('Overview clock refreshes every second and clears its timers', () => {
 })
 
 test('only the clock and refresh age tick every second', () => {
-  assert.match(source, /function OverviewClock\(\) \{\n  const now = useCurrentTime\(60_000\)/)
+  assert.match(source, /function OverviewClock\([^)]*\) \{\n  const now = useCurrentTime\(60_000\)/)
   assert.match(source, /function UpdatedAge\([^)]*\) \{\n  const now = useCurrentTime\(\)/)
   assert.match(source, /export default function OverviewPage[\s\S]*const now = useCurrentTime\(60_000\)/)
 })
@@ -145,6 +145,11 @@ test('successful polling uses the backend snapshot time rather than the request 
   response = {}
   await appModule.exports.fetchPowerFlow()
   assert.equal(updatedAt, null)
+})
+
+test('overview passes the plan time zone to both next action times', () => {
+  assert.match(source, /formatActionTime\(actions.next.startsAt, plan.timezone\)/)
+  assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
 })
 
 test('the overview polls its CSS alignment controls only in development', () => {

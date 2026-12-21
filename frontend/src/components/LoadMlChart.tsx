@@ -43,7 +43,7 @@ const descriptions: Record<string, string> = {
 
 
 /** Show Predbat's machine-learned load history and forecast. */
-export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
+export default function LoadMlChart({ data, timezone }: { data: LoadMlChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [view, setView] = useStoredState<View>('predbat-chart-load-ml-view', 'energy', ['energy', 'power'])
   const [days, setDays] = useStoredState<number>('predbat-chart-load-ml-range', 7, [1, 3, 7])
@@ -111,14 +111,14 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
         animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
         interaction: { intersect: false, mode: 'nearest' },
         scales: {
-          x: { type: 'linear', min: window.start, max: window.end, grid: { color: grid }, ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, days === 1 ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', hour: '2-digit' }) } },
+          x: { type: 'linear', min: window.start, max: window.end, grid: { color: grid }, ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, days === 1 ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone) } },
           y: { beginAtZero: true, grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} ${view === 'energy' ? 'kWh' : 'kW'}` } },
           temperature: { display: view === 'power', position: 'right', grid: { drawOnChartArea: false }, ticks: { color: colours.temperature, callback: (value) => `${value} °C` } }
         },
         plugins: {
           legend: { display: false },
           tooltip: { callbacks: {
-            title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(Number(items[0]?.parsed.x)),
+            title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }, timezone),
             label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(2)} ${item.dataset.yAxisID === 'temperature' ? '°C' : view === 'energy' ? 'kWh' : 'kW'}`
           } }
         }
@@ -126,7 +126,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
     }
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [days, history, now, points, showCar, themeRevision, useAdjustedLoad, view, window])
+  }, [days, history, now, points, showCar, themeRevision, useAdjustedLoad, view, window, timezone])
 
   const legendItems = view === 'energy'
     ? [['Actual load', 'var(--color-current)'], ['Prediction made 1 hour earlier', '#d97706'], ['Prediction made 8 hours earlier', '#7c3aed'], ['Current ML forecast', '#dc2626']]

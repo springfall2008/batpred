@@ -331,6 +331,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             ticks: {
               color: textColour,
               maxTicksLimit: days === 1 ? 9 : 8,
+              // shortcut: browser time zone, because utils/solarChart.ts cuts days at browser midnight; move both to the plan zone together.
               callback(value) {
                 return formatChartTimestamp(value, days === 1
                   ? { hour: '2-digit', minute: '2-digit' }
@@ -349,13 +350,13 @@ export default function SolarChart({ data }: SolarChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                })
               },
               label(item) {
                 return `${item.dataset.label}: ${Number(item.parsed.y).toFixed(2)} ${view === 'accuracy' ? 'kWh' : 'kW'}`

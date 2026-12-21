@@ -13,6 +13,7 @@ import {
   faCar,
   faCircleInfo,
   faClock,
+  faCloudBolt,
   faCrosshairs,
   faGaugeSimpleHigh,
   faFlag,
@@ -32,6 +33,7 @@ import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
+import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import {
   getActionLabel,
   getActionType,
@@ -203,20 +205,20 @@ function getManualOverride(slotMinute: number, overrides: PlanOverrides): Overri
   return null
 }
 
-function formatOverrideTime(value: string) {
-  const date = new Date(value)
+function formatOverrideTime(value: string, timezone?: string) {
+  // Predbat parses overrides as local wall time. Preserve the row's clock when Intl cannot resolve its zone.
+  if (!resolvePlanTimeZone(timezone)) {
+    value = value.replace(/[+-]\d{2}:?\d{2}$/, 'Z')
+    timezone = 'UTC'
+  }
+  return `${formatPlanTime(value, timezone, { weekday: 'short' })} ${formatTime(value, timezone)}`
+}
 
-  const day = date.toLocaleDateString('en-GB', {
-    weekday: 'short'
-  })
-
-  const time = date.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  })
-
-  return `${day} ${time}`
+export function buildOverrideForm(time: string, timezone: string | undefined, action: string) {
+  const formData = new FormData()
+  formData.append('time', formatOverrideTime(time, timezone))
+  formData.append('action', action)
+  return formData
 }
 
 type RateType = 'import' | 'export'
@@ -229,6 +231,7 @@ function getManualRateOverride(slotMinute: number, type: RateType, overrides: Pl
 
 type RateCellProps = {
   row: PlanRow
+  timezone?: string
   type: RateType
   overrides: PlanOverrides
   isPast: boolean
@@ -242,6 +245,7 @@ type RateCellProps = {
 
 function RateCell({
   row,
+  timezone,
   type,
   overrides,
   isPast,
@@ -339,11 +343,7 @@ function RateCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
 
     formData.append('rate', String(overrideRate))
 
@@ -501,7 +501,7 @@ function RateCell({
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setRate}>
             <div className="plan-cell-popover-title">
-              {formatTime(row.time)} {type} rate override
+              {formatTime(row.time, timezone)} {type} rate override
             </div>
 
             <label>
@@ -553,6 +553,7 @@ function RateCell({
 
 type LoadCellProps = {
   row: PlanRow
+  timezone?: string
   overrides: PlanOverrides
   isPast: boolean
   debugEnabled: boolean
@@ -564,6 +565,7 @@ type LoadCellProps = {
 
 function LoadCell({
   row,
+  timezone,
   overrides,
   isPast,
   debugEnabled,
@@ -628,9 +630,7 @@ function LoadCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-    formData.append('time', formatOverrideTime(row.time))
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
     formData.append('rate', String(adjustment))
 
     try {
@@ -695,7 +695,7 @@ function LoadCell({
 
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setLoad}>
-            <div className="plan-cell-popover-title">{formatTime(row.time)} load override</div>
+            <div className="plan-cell-popover-title">{formatTime(row.time, timezone)} load override</div>
 
             <label>
               <span>Load forecast</span>
@@ -733,6 +733,7 @@ function LoadCell({
 
 type TargetCellProps = {
   row: PlanRow
+  timezone?: string
   overrides: PlanOverrides
   debugEnabled: boolean
   isPast: boolean
@@ -744,6 +745,7 @@ type TargetCellProps = {
 
 function TargetCell({
   row,
+  timezone,
   overrides,
   debugEnabled,
   isPast,
@@ -806,11 +808,7 @@ function TargetCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
 
     /*
      * Predbat calls this field "rate" even for
@@ -931,7 +929,7 @@ function TargetCell({
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setTarget}>
             <div className="plan-cell-popover-title">
-              {formatTime(row.time)} target override
+              {formatTime(row.time, timezone)} target override
             </div>
 
             <label>
@@ -1072,43 +1070,22 @@ function getTargetClass(action: ActionType) {
 /*
  * Format a plan timestamp as local time.
  */
-function formatTime(value: string) {
-  return new Date(value).toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
-
-/*
- * A stable local date key used to determine when a new day begins.
- */
-function getDateKey(value: string) {
-  const date = new Date(value)
-
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0')
-  ].join('-')
+function formatTime(value: string, timezone?: string) {
+  return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
 }
 
 /*
  * Friendly heading displayed between days.
  */
-function formatDateHeading(value: string) {
-  const date = new Date(value)
-
-  const today = new Date()
-
-  const todayKey = getDateKey(today.toISOString())
-
-  const rowKey = getDateKey(value)
+function formatDateHeading(value: string, timezone?: string) {
+  const todayKey = planDateKey(new Date(), timezone)
+  const rowKey = planDateKey(value, timezone)
 
   const prefix = rowKey === todayKey ? 'Today · ' : ''
 
   return (
     prefix +
-    date.toLocaleDateString('en-GB', {
+    formatPlanTime(value, timezone, {
       weekday: 'long',
       day: 'numeric',
       month: 'short'
@@ -1239,7 +1216,7 @@ export default function PlanTable({
   const dailyCosts = (() => {
     let offset = 0
     return rows.map((row, index) => {
-      if (index > 0 && getDateKey(rows[index - 1].time) !== getDateKey(row.time)) offset = row.total_cost
+      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
       return row.total_cost - offset
     })
   })()
@@ -1452,11 +1429,7 @@ export default function PlanTable({
 
     setOverrideError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, plan.timezone, action)
 
     try {
       const response = await fetch('../plan_override', {
@@ -1689,7 +1662,7 @@ export default function PlanTable({
             {rows.map((row, index) => {
               const previousRow = index > 0 ? rows[index - 1] : undefined
 
-              const newDay = !previousRow || getDateKey(previousRow.time) !== getDateKey(row.time)
+              const newDay = !previousRow || planDateKey(previousRow.time, plan.timezone) !== planDateKey(row.time, plan.timezone)
 
               const actions = getPlannedActions(row)
 
@@ -1732,7 +1705,7 @@ export default function PlanTable({
                 <Fragment key={row.time}>
                   {newDay && (
                     <tr className="plan-day-row">
-                      <td colSpan={columnCount}>{formatDateHeading(row.time)}</td>
+                      <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
                     </tr>
                   )}
 
@@ -1742,7 +1715,7 @@ export default function PlanTable({
                       .join(' ')}
                   >
                     <td className="plan-time">
-                      {formatTime(row.time)}
+                      {formatTime(row.time, plan.timezone)}
 
                       {isCurrent && <span className="plan-now-label">Now</span>}
                     </td>
@@ -1855,7 +1828,7 @@ export default function PlanTable({
                             ref={constrainActionMenu}
                             className="plan-action-menu"
                             role={isPast ? 'dialog' : 'menu'}
-                            aria-label={isPast ? `${formatDateHeading(row.time)}, ${formatTime(row.time)} explanation` : undefined}
+                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
                           >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
@@ -1864,7 +1837,7 @@ export default function PlanTable({
                                 <div className="plan-action-menu-divider" />
 
                                 <div className="plan-action-menu-title">
-                                  {new Date(row.time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} override
+                                  {formatTime(row.time, plan.timezone)} override
                                 </div>
 
                                 {OVERRIDE_OPTIONS.map((option) => {
@@ -1936,6 +1909,7 @@ export default function PlanTable({
 
                     <RateCell
                       row={row}
+                      timezone={plan.timezone}
                       type="import"
                       overrides={overrides}
                       isPast={isPast}
@@ -1955,6 +1929,7 @@ export default function PlanTable({
 
                     <RateCell
                       row={row}
+                      timezone={plan.timezone}
                       type="export"
                       overrides={overrides}
                       isPast={isPast}
@@ -1989,6 +1964,7 @@ export default function PlanTable({
 
                     <LoadCell
                       row={row}
+                      timezone={plan.timezone}
                       overrides={overrides}
                       isPast={isPast}
                       debugEnabled={debugEnabled}
@@ -2081,6 +2057,7 @@ export default function PlanTable({
 
                     <TargetCell
                       row={row}
+                      timezone={plan.timezone}
                       overrides={overrides}
                       debugEnabled={debugEnabled}
                       isPast={isPast}
@@ -2107,6 +2084,7 @@ export default function PlanTable({
                           aria-hidden="true"
                         />
                         <span>{row.soc_percent}%</span>
+                        {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
 
