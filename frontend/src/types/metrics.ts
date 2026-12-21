@@ -37,6 +37,7 @@ export type DashboardMetrics = {
   data_age_days: number
   data_age_required_days: number
   currency_symbol: string
+  currency_code?: string | null
   cost_today: number
   savings_today_pvbat: number
   savings_today_actual: number
