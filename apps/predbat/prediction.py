@@ -158,9 +158,9 @@ class Prediction(PredictionBatch):
             self.reserve = base.reserve
             self.metric_standing_charge = base.metric_standing_charge
             # Net settlement window in minutes (0 = off), see the import/export accounting in run_prediction
-            self.metric_net_settlement_window_minutes = getattr(base, "metric_net_settlement_window_minutes", 0)
+            self.metric_net_settlement_window_minutes = base.metric_net_settlement_window_minutes
             # Import/export already metered in the current window, from today_cost() in output.py
-            self.net_settlement_seed = net_settlement_seed_from(getattr(base, "net_settlement_seed", None))
+            self.net_settlement_seed = net_settlement_seed_from(base.net_settlement_seed)
             self.set_charge_freeze = base.set_charge_freeze
             self.set_reserve_enable = base.set_reserve_enable
             self.set_export_freeze = base.set_export_freeze

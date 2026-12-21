@@ -19,6 +19,7 @@ import io
 
 import yaml
 
+from prediction import Prediction
 from utils import net_settlement_window_from_arg, net_settlement_seed_from, NetSettlementSeed
 from userinterface import dump_debug_yaml
 
@@ -185,12 +186,47 @@ def run_net_settlement_seed_tests():
     return failed
 
 
+def run_net_settlement_apps_yaml_tests(my_predbat):
+    """The apps.yaml key reaches the engines through the real fetch_config_options() path, returns True on failure.
+
+    The other tests set metric_net_settlement_window_minutes directly or call fetch_net_settlement_config(),
+    so they would stay green if fetch_config_options() stopped calling it and the setting silently did nothing.
+    """
+    failed = False
+    had_arg = "metric_net_settlement_window_minutes" in my_predbat.args
+    saved_arg = my_predbat.args.get("metric_net_settlement_window_minutes")
+    zero_step = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
+    try:
+        for value, expected in ((60, 60), (15, 15), (None, 0)):
+            if value is None:
+                my_predbat.args.pop("metric_net_settlement_window_minutes", None)
+            else:
+                my_predbat.args["metric_net_settlement_window_minutes"] = value
+            my_predbat.fetch_config_options()
+            if my_predbat.metric_net_settlement_window_minutes != expected:
+                print("ERROR: apps.yaml metric_net_settlement_window_minutes {} gave window {} after fetch_config_options(), expected {}".format(value, my_predbat.metric_net_settlement_window_minutes, expected))
+                failed = True
+            # The window the engines run with is the one Prediction copies from Predbat
+            prediction = Prediction(my_predbat, zero_step, zero_step, zero_step, zero_step)
+            if prediction.metric_net_settlement_window_minutes != expected:
+                print("ERROR: apps.yaml metric_net_settlement_window_minutes {} gave the prediction window {}, expected {}".format(value, prediction.metric_net_settlement_window_minutes, expected))
+                failed = True
+    finally:
+        if had_arg:
+            my_predbat.args["metric_net_settlement_window_minutes"] = saved_arg
+        else:
+            my_predbat.args.pop("metric_net_settlement_window_minutes", None)
+        my_predbat.fetch_config_options()
+    return failed
+
+
 def run_net_settlement_config_tests(my_predbat):
     """Run the net settlement configuration tests, returns True on failure"""
     print("**** Running net settlement config tests ****")
     failed = False
     failed |= run_net_settlement_window_arg_tests()
     failed |= run_net_settlement_fetch_config_tests(my_predbat)
+    failed |= run_net_settlement_apps_yaml_tests(my_predbat)
     failed |= run_net_settlement_seed_tests()
     if not failed:
         print("PASS")

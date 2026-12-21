@@ -945,9 +945,9 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
-        ctx.metric_net_settlement_window = int(getattr(pred, "metric_net_settlement_window_minutes", 0) or 0)
+        ctx.metric_net_settlement_window = int(pred.metric_net_settlement_window_minutes or 0)
         # Current window's already-metered totals (today_cost); the kernel applies the same window check as Python
-        net_seed = net_settlement_seed_from(getattr(pred, "net_settlement_seed", None))
+        net_seed = net_settlement_seed_from(pred.net_settlement_seed)
         if net_seed:
             ctx.net_seed_window = net_seed.window
             ctx.net_seed_import_kwh = net_seed.import_kwh
