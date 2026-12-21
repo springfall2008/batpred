@@ -6,6 +6,7 @@ import {
   LineController,
   LineElement,
   PointElement,
+  Ticks,
   Tooltip,
   type ChartConfiguration,
   type ChartDataset
@@ -107,14 +108,26 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
           y: {
             beginAtZero: false,
             grid: { color: gridColour },
-            ticks: { color: textColour, callback: (value) => `${Number(value).toFixed(1)} kWh` },
+            ticks: {
+              color: textColour,
+              format: { minimumFractionDigits: 0, useGrouping: false },
+              callback(value, index, ticks) {
+                return `${Ticks.formatters.numeric.call(this, Number(value), index, ticks)} kWh`
+              }
+            },
             title: { display: true, text: 'Capacity', color: textColour }
           },
           y1: {
             position: 'right',
             beginAtZero: true,
             grid: { drawOnChartArea: false },
-            ticks: { color: textColour, callback: (value) => `${Number(value).toFixed(1)}%` },
+            ticks: {
+              color: textColour,
+              format: { minimumFractionDigits: 0, useGrouping: false },
+              callback(value, index, ticks) {
+                return `${Ticks.formatters.numeric.call(this, Number(value), index, ticks)}%`
+              }
+            },
             title: { display: true, text: 'Degradation', color: textColour }
           }
         },

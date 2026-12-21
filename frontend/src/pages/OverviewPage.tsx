@@ -437,7 +437,8 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
     observer.observe(sceneImageElement)
     stage.querySelectorAll<HTMLElement>('[data-overview-connector]').forEach((card) => observer.observe(card))
     updatePaths()
-    const cssControlTimer = window.setInterval(updatePaths, 250)
+    // Live DevTools edits of the CSS alignment controls fire no event, so poll for them in development only.
+    const cssControlTimer = import.meta.env.DEV ? window.setInterval(updatePaths, 250) : undefined
     return () => {
       observer.disconnect()
       window.clearInterval(cssControlTimer)
@@ -586,7 +587,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
               value={currentRate === undefined ? 'Unavailable' : formatRate(currentRate, currencyMinor)}
               tone={gridExporting ? 'is-export' : ''}
             />
-            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor)} />
+            <Detail label="Cost today" value={formatMajorCurrency(powerFlow.totals.cost_today / 100, currencyMajor, powerFlow.currency_code ?? plan.currency_code)} />
             <Detail label="Imported today" value={formatEnergy(powerFlow.totals.import_today)} subvalue={carbon.total} />
             <Detail label="Exported today" value={formatEnergy(powerFlow.totals.export_today)} tone="is-export" />
           </OverviewCard>

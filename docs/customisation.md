@@ -381,6 +381,9 @@ See the Predbat mode setting above for basic calculation options
 
 **input_number.predbat_forecast_plan_hours** is the minimum length of the Predbat charge plan, and is the number of hours _after_ the first charge slot to include in the plan.
 The default of 24 hours is the recommended value (to match energy rate cycles). Note that the actual length of the Predbat plan will vary depending upon when the first charge slot is.
+The plan stops just before the next repeat of the cheapest charge slot, which is left outside the plan and not scored, so every charge slot inside the plan is weighed against the load it has to cover.
+While the cheapest charge slot is running, the plan already runs to the slot after the next one, so it is the same length just before that slot ends as just after it.
+The plan never runs past the end of the forecast ([forecast_hours](apps-yaml.md#forecast_hours) in `apps.yaml`, 48 by default).
 
 **switch.predbat_calculate_export_oncharge** (_expert mode_) When turned On, calculated export slots will disable or move charge slots, allowing them to intermix in the plan. When Off (the default) export slots will never be placed into charge slots.
 

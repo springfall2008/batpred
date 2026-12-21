@@ -220,7 +220,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
       backgroundColor: colours[item.key],
       borderWidth: item.key === 'solar' || item.key === 'load' ? 3 : 2,
       pointRadius: 0,
-      tension: 0.2
+      cubicInterpolationMode: 'monotone'
     }))
 
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
