@@ -2072,7 +2072,7 @@ class EnphaseAPI(ComponentBase):
 
         Builds the request URL from BASE_URL + path and attaches family-appropriate headers
         via get_headers(). Handles failure modes as follows:
-        - A 401/403 status, or an HTML login-wall body on what should be a JSON endpoint, is
+        - A 401/403 status, or an HTML login-wall body on any other non-429, non-5xx status, is
           treated as an auth failure: for the "battery_config" family this first tries the
           "cookie_eauth" header variant fallback (without consuming the single re-login
           attempt); otherwise it performs one login() and retries once.
@@ -2112,6 +2112,22 @@ class EnphaseAPI(ComponentBase):
 
             self.requests_today += 1
             self._log_api_call(method, path, params, status, json_data, text)
+
+            # Rate limits and server errors are decided before the auth check: their body is often an
+            # HTML page, which _is_login_wall() would otherwise mistake for an expired session.
+            if status == 429:
+                record_api_call("enphase", False, "rate_limit")
+                self._start_endpoint_cooldown(method, path, status, context)
+                self.last_error_status = status
+                self.failures_total += 1
+                return None
+
+            if status >= 500:
+                record_api_call("enphase", False, "server_error")
+                last_status = status
+                await self.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
+                continue
+
             auth_failed = status in (401, 403) or self._is_login_wall(json_data, text)
             if auth_failed:
                 record_api_call("enphase", False, "auth_error")
@@ -2126,19 +2142,6 @@ class EnphaseAPI(ComponentBase):
                     self.failures_total += 1
                     return None
                 relogin_done = True
-                continue
-
-            if status == 429:
-                record_api_call("enphase", False, "rate_limit")
-                self._start_endpoint_cooldown(method, path, status, context)
-                self.last_error_status = status
-                self.failures_total += 1
-                return None
-
-            if status >= 500:
-                record_api_call("enphase", False, "server_error")
-                last_status = status
-                await self.sleep(min(30, (retry + 1) * (2 + random.random() * 3)))
                 continue
 
             if status != 200 and not (allow_empty and status == 204):

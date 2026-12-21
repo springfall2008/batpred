@@ -3287,6 +3287,32 @@ def test_write_endpoint_paused_separately_from_its_read():
     assert ("PUT", path) in api.endpoint_cooldown
 
 
+def test_html_429_and_5xx_pause_the_endpoint_not_relogin():
+    """A 429 or 5xx whose body is an HTML page is a rate limit or server error, not a login wall: no login(), and the endpoint is paused."""
+    from enphase import ENPHASE_RETRIES
+
+    html = "<!DOCTYPE html><html>Too many requests</html>"
+    for status, expected_requests in ((429, 1), (503, ENPHASE_RETRIES)):
+        path = "/pv/settings/12345/battery_status.json"
+        api = MockEnphaseAPI()
+        clock = InstantClock()
+        logins = []
+
+        async def counting_login():
+            logins.append(1)
+            return True
+
+        api.login = counting_login
+        api.set_http_response(path, status, None, text_data=html)
+        with _api_clock(api, clock):
+            assert run_async(api.request_json("GET", path)) is None
+            assert run_async(api.request_json("GET", path)) is None
+        assert logins == [], "an HTML {} is not an auth failure, login() called {} times".format(status, len(logins))
+        assert len(api.request_log) == expected_requests, "HTML {}: expected {} requests, got {}".format(status, expected_requests, len(api.request_log))
+        assert api.endpoint_cooldown[("GET", path)]["status"] == status
+        assert api.last_error_status == status
+
+
 def test_endpoint_cooldown_is_capped():
     """The doubling pause stops growing at the cap."""
     api = MockEnphaseAPI()
@@ -3474,6 +3500,7 @@ def run_enphase_api_tests(my_predbat):
     test_request_5xx_pauses_the_endpoint_after_the_retries()
     test_request_connection_failure_pauses_the_endpoint()
     test_write_endpoint_paused_separately_from_its_read()
+    test_html_429_and_5xx_pause_the_endpoint_not_relogin()
     test_endpoint_cooldown_is_capped()
     test_reconcile_backoff_sleeps_on_the_clock()
     print("**** Enphase API tests passed ****")
