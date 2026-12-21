@@ -349,6 +349,104 @@ def _run_interrupted(my_predbat):
     return failed
 
 
+def _run_missing_dispatches(my_predbat):
+    """Fetch through the real sensor and action paths. Check the price built from the slots separately from the hold kept for the next poll."""
+    failed = False
+    app = copy.copy(my_predbat)
+    app.args = my_predbat.args.copy()
+    app.ha_interface = copy.copy(my_predbat.ha_interface)
+    app.ha_interface.base = app
+    app.ha_interface.dummy_items = my_predbat.ha_interface.dummy_items.copy()
+    peer = DISPATCH_SENSOR + "_peer"
+    charger = DISPATCH_SENSOR + "_charger"
+    period = app.midnight_utc + timedelta(minutes=1260)
+    dispatch = _dispatch(app, 1230, 1290, kwh=3.45)
+
+    def fetch(minute):
+        """Use a fresh snapshot on each fetch, as fetch_sensor_data does before reading the cars."""
+        app.minutes_now = minute
+        app.now_utc = app.now_utc_real = app.midnight_utc + timedelta(minutes=minute)
+        app.octopus_slots = [[], []]
+        app.octopus_slots_planned = {}
+        app.car_charging_slots = [[], []]
+        app.dispatch_timeline_pending = []
+        app.fetch_sensor_data_cars()
+        app.dynamic_load_car_check(read_at=app.now_utc)
+        app.octopus_held_update()
+        app.io_adjusted = {}
+        rates = app.rate_add_io_slots(0, {m: RATE_DAY for m in range(1440)}, app.octopus_slots[0])
+        app.dynamic_load_car_poll(app.now_utc + timedelta(seconds=20))
+        return rates
+
+    responses = {"action": None, "missing slots": {}, "invalid slots": {"slots": "invalid"}, "malformed slot": {"slots": [{}]}, "action empty": {"slots": []}}
+    for case in ("absent", "missing", "unavailable", "alternate", "empty", "camel empty", "alternate empty", *responses):
+        _reset(app)
+        app.num_cars = 2
+        app.args.update(octopus_intelligent_slot=[DISPATCH_SENSOR, peer], car_charging_loss=0.0, car_charging_soc=[50, 50])
+        app.args.pop("octopus_intelligent_planned_slot", None)
+        app.args.pop("octopus_intelligent_slot_action_config", None)
+        app.octopus_intelligent_charging = True
+        app.octopus_intelligent_ignore_unplugged = False
+        app.octopus_intelligent_consider_full = False
+        app.car_charging_battery_size = [100.0, 100.0]
+        app.car_charging_limit = [100.0, 100.0]
+        app.car_charging_rate = [7.4, 7.4]
+        app.car_charging_plan_time = ["07:00:00"] * 2
+        app.car_charging_manual_soc = [False, False]
+        app.car_charging_now = [False, False]
+        app.car_charging_planned = [True, True]
+        app.dynamic_load_car_sensors = {0: CAR_SENSOR, 1: CAR_SENSOR + "_peer"}
+        for sensor in app.dynamic_load_car_sensors.values():
+            app.set_state_wrapper(sensor, "off")
+        app.set_state_wrapper(DISPATCH_SENSOR, "on", attributes={"plannedDispatches": [dispatch]})
+        app.set_state_wrapper(peer, "on", attributes={"planned_dispatches": [dispatch]})
+        fetch(1260)
+        failed |= _check(case + " holds established", all(period in app.octopus_slots_held[n] for n in (0, 1)))
+
+        # Car 1 really has lost its dispatch. Only car 0's response varies.
+        app.set_state_wrapper(peer, "off", attributes={"planned_dispatches": []})
+        if case in responses:
+            app.args["octopus_intelligent_slot_action_config"] = "test"
+            app.call_service_wrapper = lambda service, result=responses[case], **kwargs: result if service == DISPATCH_SENSOR.replace(".", "/") else {"slots": []}
+        elif case.startswith("alternate"):
+            app.args["octopus_intelligent_planned_slot"] = [charger]
+            app.set_state_wrapper(charger, "off", attributes={"planned_dispatches": []} if case == "alternate empty" else {})
+        elif case == "absent":
+            app.ha_interface.dummy_items.pop(DISPATCH_SENSOR)
+        elif case == "unavailable":
+            app.set_state_wrapper(DISPATCH_SENSOR, "unavailable", attributes={"planned_dispatches": []})
+        elif case == "empty":
+            # A genuine empty list must win even if the other spelling still reports the old dispatch.
+            app.set_state_wrapper(DISPATCH_SENSOR, "off", attributes={"planned_dispatches": [], "plannedDispatches": [dispatch]})
+        elif case == "camel empty":
+            app.set_state_wrapper(DISPATCH_SENSOR, "off", attributes={"plannedDispatches": []})
+        else:
+            app.set_state_wrapper(DISPATCH_SENSOR, "off", attributes={"completed_dispatches": []})
+        keep = not case.endswith("empty")
+        rates = fetch(1265)
+        failed |= _check(case + " current price", rates[1265] == (RATE_LOW if keep else RATE_DAY))
+        failed |= _check(case + " held after poll", (period in app.octopus_slots_held[0]) == keep)
+        failed |= _check(case + " peer released", period not in app.octopus_slots_held[1])
+        failed |= _check(case + " no future plan", not app.car_charging_slots[0] and rates[1290] == RATE_DAY)
+        if keep:
+            failed |= _check(case + " next cycle", fetch(1270)[1270] == RATE_LOW)
+            if case in responses:
+                app.call_service_wrapper = lambda service, **kwargs: {"slots": []}
+            else:
+                app.set_state_wrapper(charger if case == "alternate" else DISPATCH_SENSOR, "off", attributes={"planned_dispatches": []})
+            failed |= _check(case + " withdrawal on recovery", fetch(1275)[1275] == RATE_DAY and period not in app.octopus_slots_held[0])
+
+    # A live smart charge can still be unlisted. Attributes left on an unavailable sensor are stale.
+    app.args.pop("octopus_intelligent_slot_action_config", None)
+    app.set_state_wrapper(CAR_SENSOR, "on")
+    app.set_state_wrapper(DISPATCH_SENSOR, "unavailable", attributes={"planned_dispatches": [_dispatch(app, 1290, 1320)], "current_state": "SMART_CONTROL_IN_PROGRESS"})
+    failed |= _check("unavailable cannot create a discount", fetch(1290)[1290] == RATE_DAY and not app.octopus_slots_held[0])
+    _device_state(app, "SMART_CONTROL_IN_PROGRESS")
+    fetch(1295)
+    failed |= _check("live unlisted charge without a list", fetch(1300)[1300] == RATE_LOW)
+    return failed
+
+
 def _run(my_predbat):
     """
     Run the scenarios, returning True when any check failed.
@@ -873,6 +971,7 @@ def test_octopus_dispatch_hold(my_predbat):
         failed = _run(my_predbat)
         failed |= _run_boundary(my_predbat)
         failed |= _run_interrupted(my_predbat)
+        failed |= _run_missing_dispatches(my_predbat)
     finally:
         for key, value in saved_args.items():
             if value is None:

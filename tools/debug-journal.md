@@ -806,6 +806,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 ### Car charging and Intelligent dispatch
 
 - **A withdrawn dispatch goes cheap again one cycle later (#6876)** — run the 15-second poll just after the half hour with `minutes_now` still on the previous fetch. Check both `octopus_slots_held_charged` and `dynamic_load_car_confirmed_periods`, then price twice with an empty list. The withdrawal cycle alone can show the correct day rate.
+- **A held rate disappears when the dispatch sensor goes missing** — compare the list passed to `octopus_held_dispatches()` with the one seen by `octopus_held_update()`. The former builds this cycle’s price before the latter reconciles the hold. An empty list is valid evidence even if the other attribute spelling is absent.
 
 - **Replays, even `--redo`, reuse the dump's `rate_import`/`io_adjusted`** — settle an IOG pricing question by overlaying `rate_import_no_io`.
 - **IOG: the battery charges at the back of a long, equally cheap dispatch, or the limit flaps** — placement is metric-neutral; `io_confirmed_credit_update()` adds a small score-only early credit in a confirmed run (PR #5635), and PV10's dispatch-gone hedge is skipped there (PR #5896). (GH#5330, GH#5344)

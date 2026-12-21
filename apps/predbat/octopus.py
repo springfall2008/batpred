@@ -5413,7 +5413,7 @@ class Octopus:
         """
         if minute_exact is None:
             minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, location = self.decode_octopus_slot(car_n, slot, raw=True)
             if start_minutes == end_minutes or not self.dispatch_billed_off_peak(car_n, source, location, start_minutes, end_minutes):
                 continue
@@ -5549,6 +5549,9 @@ class Octopus:
         minute_exact is the minute to judge it at on the exact clock, from the 15 second poll; None for this cycle's.
         Reads state only, so octopus_held_dispatches() can leave the half hour out in the same cycle.
         """
+        # Both the fetch and the monitor ask this. Only a readable plan can show that a dispatch disappeared.
+        if planned is None:
+            return False
         poll = minute_exact is not None
         until = self.octopus_slots_held_until.get(car_n, {}).get(period_start)
         if until is None or period_start not in self.octopus_slots_held.get(car_n, {}):
@@ -5650,7 +5653,7 @@ class Octopus:
         entity_id = self.get_arg("octopus_intelligent_slot", None, index=car_n, indirect=False)
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return False
-        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS
+        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS and self.get_state_wrapper(entity_id=entity_id) not in ("unavailable", "unknown")
 
     def octopus_held_state(self):
         """
@@ -5828,7 +5831,7 @@ class Octopus:
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 covered.append(round_out_to_period(start_minutes, end_minutes))
         planned_spans = []
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 planned_spans.append((start_minutes, end_minutes))
