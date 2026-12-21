@@ -110,6 +110,7 @@ Or the custom method where you can define all the parameter values passed to the
       charge_start_time: "{charge_start_time}"
       charge_end_time: "{charge_end_time}"
 ```
+Service parameters that resolve to `None` (for example, an unresolved placeholder) are omitted. All other resolved values, including `false`, `0` and empty strings, are passed to the service.
 
 You can also call more than one service e.g:
 
@@ -270,7 +271,7 @@ export limit as charging the battery rather than being clipped and lost.
 Optional and defaults to False, because most inverters implement Freeze Export by simply disabling
 charging, so that surplus really is clipped - modelling recapture on those would credit the battery
 with energy it never receives. Only set it True for hardware where Freeze Export selects an
-export-first work mode: FoxESS and FoxCloud, and the SolisCloud ("Feed-in priority"), SolaxCloud
+export-first work mode: FoxESS and FoxCloud, Solis FB00 local Modbus (`GS_fb00`), and the SolisCloud ("Feed-in priority"), SolaxCloud
 ("Feed-in"), SunsynkCloud and DeyeCloud ("Selling First") integrations.
 
 Recapture is additionally gated on the `apps.yaml` setting

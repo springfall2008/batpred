@@ -3576,8 +3576,8 @@ class Inverter(BatteryCurve):
                         use_index = None
                         if isinstance(value, list):
                             use_index = self.id
-                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default="", extra_args=full_data)
-                        if value:
+                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default=None, extra_args=full_data)
+                        if value is not None:
                             service_data[key] = value
 
             if service_name and service_repeat and not service_always:
