@@ -54,7 +54,7 @@ test('dashboard chart descriptions contain the values and units shown in each ch
   const require = createRequire(import.meta.url)
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText, {
     module, exports: module.exports,
-    require: name => name === 'chart.js' ? { Chart: { register() {} } } : name.endsWith('/metrics') ? loadUtilities() : require(name)
+    require: name => name === 'chart.js' ? { Chart: { register() {} } } : name.endsWith('/metrics') ? loadUtilities() : name.endsWith('/useThemeRevision') ? { useThemeRevision: () => 0 } : require(name)
   })
   const metrics = { battery_soc_percent: 42, battery_soc_kwh: 4.2, battery_max_kwh: 10, battery_power: -2.5, grid_power: 1.25, load_power: 0.8, pv_power: 3.1, load_today_kwh: 9.2, pv_today_kwh: 12.4, import_today_kwh: 2.3, export_today_kwh: 4.7 }
   const html = renderToStaticMarkup(React.createElement(module.exports.default, { metrics, socBoundaries: { low: 20, medium: 50 } }))

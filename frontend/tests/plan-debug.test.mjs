@@ -60,6 +60,14 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath)
       }
 
+      if (specifier === './planActionIcon') {
+        const iconSource = fs.readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
+        const iconModule = { exports: {} }
+        const iconCode = ts.transpileModule(iconSource, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
+        vm.runInNewContext(iconCode, { module: iconModule, exports: iconModule.exports, require })
+        return iconModule.exports
+      }
+
       if (specifier === './rateSource') {
         return loadTypeScriptModule(rateSourcePath)
       }

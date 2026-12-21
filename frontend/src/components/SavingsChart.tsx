@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   BarController,
   BarElement,
@@ -90,7 +91,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
 export default function SavingsChart({ data }: { data: SavingsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => ({
     start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
     end: Date.parse(data.generated_at)
@@ -99,11 +100,6 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
     Object.entries(data.series).map(([key, series]) => [key, pointsInWindow(toChartPoints(series), window)])
   ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {

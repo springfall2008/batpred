@@ -27,14 +27,14 @@ function mount(respond) {
     },
     useRef(initial) { const index = refIndex++; return refs[index] ??= { current: initial } },
     useEffect(effect) { effects.push(effect) },
-    lazy: () => component('Lazy'), Suspense: component('Suspense')
+    lazy: () => component('Lazy'), Suspense: component('Suspense'), Component: class {}
   }
   vm.runInNewContext(compiled, {
     module, exports: module.exports, URLSearchParams, console: { error() {} },
     window: {
       location: { pathname: '/ui/', search: '' },
       setInterval(callback, delay) { timers.set(delay, [...(timers.get(delay) ?? []), callback]); return delay }, clearInterval() {},
-      setTimeout() {}, clearTimeout() {}
+      setTimeout() {}, clearTimeout() {}, addEventListener() {}, removeEventListener() {}
     },
     localStorage: { getItem: () => null, setItem() {} },
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
@@ -46,6 +46,7 @@ function mount(respond) {
       if (name.includes('useStoredState')) return { useStoredState: () => ['horizontal', () => {}] }
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
+      if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => 'dash' }
       if (name.includes('planData')) return { planDataQuery: () => '', resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
     }

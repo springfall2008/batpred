@@ -30,7 +30,8 @@ function powerDatasets() {
       }
       if (name === 'chart.js') return { Chart }
       if (name.endsWith('/useStoredState')) return { useStoredState: () => [24] }
-      if (name.endsWith('/batteryChart')) return { pointsInWindow: () => [], toChartPoints: () => [] }
+      if (name.endsWith('/useThemeRevision')) return { useThemeRevision: () => 0 }
+      if (name.endsWith('/batteryChart')) return { formatPlanAction: () => '', pointsInWindow: () => [], toChartPoints: () => [] }
       if (name.endsWith('/powerChart')) return {
         cumulativeEnergyToPower: () => [], getPowerChartWindow: () => ({}), gridPowerPeaks: () => ({ import: 0, export: 0 })
       }
