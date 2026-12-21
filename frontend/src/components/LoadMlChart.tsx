@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -8,14 +10,14 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import { useStoredState } from '../hooks/useStoredState'
 import type { LoadMlChartData } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt as latest, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { chartNowMarker } from '../utils/chartNowMarker'
 
 import './BatteryChart.css'
 
@@ -38,37 +40,7 @@ const descriptions: Record<string, string> = {
   'History predicted 8 hours earlier': 'The load model’s estimate made eight hours before each historical point.'
 }
 
-function marker(now: number, colour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-load-ml-now',
-    beforeDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, x - chartArea.left, chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw({ ctx, chartArea, scales }) {
-      const x = scales.x.getPixelForValue(now)
-      ctx.save()
-      ctx.strokeStyle = colour
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(x, chartArea.top)
-      ctx.lineTo(x, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = colour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', x + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
 
-function latest(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((value, point) => point.x <= at ? point.y : value, null)
-}
 
 /** Show Predbat's machine-learned load history and forecast. */
 export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
@@ -76,7 +48,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
   const [view, setView] = useStoredState<View>('predbat-chart-load-ml-view', 'energy', ['energy', 'power'])
   const [days, setDays] = useStoredState<number>('predbat-chart-load-ml-range', 7, [1, 3, 7])
   const [history, setHistory] = useStoredState<'show' | 'hide'>('predbat-chart-load-ml-history', 'hide', ['show', 'hide'])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const now = Date.parse(data.generated_at)
   const window = useMemo(() => ({ start: now - days * 86400000, end: now + 48 * 3600000 }), [days, now])
   const points = useMemo(() => Object.fromEntries(
@@ -85,11 +57,6 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
   const useAdjustedLoad = data.car_configured && points.power_actual_less_car.length > 0
   const showCar = data.car_configured && points.car_power.length > 0
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -131,7 +98,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
         borderWidth: label === 'Actual load' || label === 'Actual load, excluding car' || label === 'Current ML forecast' ? 3 : 2,
         borderDash: label.includes('predicted') || label === 'PV forecast' ? [6, 4] : undefined,
         pointRadius: 0,
-        tension: 0.2,
+        cubicInterpolationMode: 'monotone',
         yAxisID: label === 'Temperature' ? 'temperature' : 'y'
       }))
     const text = styles.getPropertyValue('--color-text-secondary').trim() || '#4b5563'
@@ -139,7 +106,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [marker(now, styles.getPropertyValue('--color-warning').trim() || '#f59e0b')],
+      plugins: [chartNowMarker('predbat-load-ml-now', now, styles.getPropertyValue('--color-warning').trim() || '#f59e0b')],
       options: {
         animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
         interaction: { intersect: false, mode: 'nearest' },
@@ -186,7 +153,7 @@ export default function LoadMlChart({ data }: { data: LoadMlChartData }) {
         {summary.map(([label, value, unit]) => <div key={String(label)}><span>{label}</span><strong>{value === null ? '—' : `${Number(value).toFixed(2)} ${unit}`}</strong></div>)}
       </div>
       <div className="battery-chart-legend" aria-label="Chart series">
-        {legendItems.map(([label, colour]) => <span className="battery-chart-legend-item is-line" tabIndex={0} key={label}><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" /><span>{label}</span><span className="battery-chart-help-popup" role="tooltip">{descriptions[label]}</span></span>)}
+        {legendItems.map(([label, colour]) => <span className="battery-chart-legend-item is-line" tabIndex={0} key={label}><span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colour } as React.CSSProperties} aria-hidden="true" /><span>{label}</span><Popup className="battery-chart-help-popup">{descriptions[label]}</Popup></span>)}
       </div>
       <div className="battery-chart-canvas"><canvas ref={canvasRef} role="img" aria-label="Machine-learned load history and forecast" /></div>
       {view === 'power' && <details className="battery-chart-comparisons"><summary>Compare earlier predictions</summary><div><label><input type="checkbox" checked={history === 'show'} onChange={() => setHistory(history === 'show' ? 'hide' : 'show')} /><span>Show predictions recorded at the time</span></label></div></details>}

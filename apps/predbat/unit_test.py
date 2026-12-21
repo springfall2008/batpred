@@ -124,6 +124,7 @@ from tests.test_plugin_pages_modern import run_plugin_pages_modern_tests
 from tests.test_replay_manual_times import run_replay_manual_times_tests
 from tests.test_plan_version_replace import run_plan_version_replace_tests
 from tests.test_plan_charge_keep import run_plan_charge_keep_tests
+from tests.test_record_length import run_record_length_tests
 from tests.test_charge_soc_step import run_charge_soc_step_tests
 from tests.test_pv_calibration import run_pv_calibration_tests
 from tests.test_pv_calibration_clipping import run_pv_calibration_clipping_tests
@@ -213,7 +214,7 @@ from tests.test_plan_totals_js import test_plan_totals_js
 from tests.test_plan_sticky_header import test_plan_sticky_header
 from tests.test_metrics_dashboard_soc_refresh import test_soc_chart_center_text_reads_live_data
 from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cost_colours, test_plan_page_uses_shared_money_helper, test_metrics_publish_adjusted_predbat_saving
-from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests
+from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests, run_web_page_refresh_tests
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
@@ -311,6 +312,7 @@ from tests.test_octopus_day_night_rates import test_octopus_day_night_rates_wrap
 from tests.test_octopus_tou_windows import test_octopus_tou_windows_wrapper
 from tests.test_basic_rates_utc import test_basic_rates_utc
 from tests.test_fetch_octopus_rates import test_fetch_octopus_rates
+from tests.test_fetch_spot_rates import test_fetch_spot_rates, test_octopus_auto_rates, test_rate_sources, test_fetch_rate_sources, test_auto_config_precedence
 from tests.test_fetch_tariffs import test_fetch_tariffs
 from tests.test_fetch_url_cached import test_fetch_url_cached
 from tests.test_load_free_slot import test_load_free_slot
@@ -463,6 +465,7 @@ from tests.test_mock_base import test_mock_base_all
 from tests.test_solis import run_solis_tests
 from tests.test_load_ml import test_load_ml
 from tests.test_load_ml_component import test_load_ml_component
+from tests.test_load_ml_component_quick import test_load_ml_component_quick
 from tests.test_load_predictor_quick import test_load_predictor_quick
 from tests.test_annual_quick import test_annual_quick
 from tests.test_load_ml_rollout import run_load_ml_rollout_tests
@@ -534,7 +537,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, gate_worker_coverage, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -862,6 +865,11 @@ def main():
         ("basic_rates_utc", test_basic_rates_utc, "basic_rates utc option tests", False),
         ("download_octopus_rates", test_octopus_download_rates_wrapper, "Test download octopus rates", False),
         ("fetch_octopus_rates", test_fetch_octopus_rates, "Fetch Octopus rates tests", False),
+        ("fetch_spot_rates", test_fetch_spot_rates, "Fetch generic spot rates tests", False),
+        ("octopus_auto_rates", test_octopus_auto_rates, "Octopus auto-config keeps user-chosen rate sources", False),
+        ("rate_sources", test_rate_sources, "Rate source precedence list", False),
+        ("fetch_rate_sources", test_fetch_rate_sources, "Import and export rate source selection", False),
+        ("auto_config_precedence", test_auto_config_precedence, "Octopus auto-config keeps the user's rate source", False),
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
@@ -950,6 +958,7 @@ def main():
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
         ("web_logo_image", run_web_logo_image_tests, "Local logo image route tests (issue #4562)", False),
         ("web_dark_mode_preference", run_web_dark_mode_preference_tests, "Dark mode follows OS prefers-color-scheme when unset (issue #4800)", False),
+        ("web_page_refresh", run_web_page_refresh_tests, "Classic page refresh waits for a visible, reachable page (issue #6713)", False),
         ("web_internals_css", run_web_internals_css_tests, "Internals Browser thread rows stay inside their box on narrow windows (issue #5967)", False),
         ("web_annual", test_web_annual, "Annual web tab prefill tests", False),
         ("web_annual_form", test_web_annual_form, "Annual web tab form tests", False),
@@ -1247,6 +1256,7 @@ def main():
         ("replay_manual_times", run_replay_manual_times_tests, "manual_all_times is derived from the manual time lists, including in a debug replay", False),
         ("plan_version_replace", run_plan_version_replace_tests, "A plan made by another Predbat version is always replaced", False),
         ("plan_charge_keep", run_plan_charge_keep_tests, "calculate_plan works out the running charge once for optimise_charge_limit to keep", False),
+        ("record_length", run_record_length_tests, "The plan record ends just before the repeat of the cheap charge, also while a window is running", False),
         ("charge_soc_step", run_charge_soc_step_tests, "Charge optimiser SoC step grows with the battery to at most CHARGE_SOC_STEPS_MAX levels (#6454)", False),
         ("pv_calibration", run_pv_calibration_tests, "PV calibration: shrunk fit, band, evidence merge", False),
         ("pv_calibration_scan", run_pv_calibration_scan_tests, "PV calibration: history scanned into per-slot day evidence", False),
@@ -1309,6 +1319,7 @@ def main():
         ("annual_integration", run_annual_integration_isolated, "Annual prediction integration tests", True),
         ("load_ml", test_load_ml, "ML Load Forecaster tests (MLP, training, persistence, validation)", True),
         ("load_ml_component", test_load_ml_component, "LoadMLComponent wrapper tests (init guards, fetch variants, run gates, training outcomes, database history, entity publish)", False),
+        ("load_ml_component_quick", test_load_ml_component_quick, "Fast LoadMLComponent plumbing tests (subtractions, fetch variants, channel shifting, run branches, database round trip)", False),
         ("load_predictor_quick", test_load_predictor_quick, "Fast LoadPredictor guard and conversion tests (chunking, dataset guards, normalisation, predict/save/load, curriculum)", False),
         ("annual_quick", test_annual_quick, "Fast annual.py guard and orchestration tests (step data, billing, prepare_sample, scenarios)", False),
         # Autoregressive rollout collapse: long-range forecast must keep repeatable daily events (#4673)
@@ -1449,7 +1460,9 @@ def main():
         else:
             tests_to_run = order_longest_first(tests_to_run, timings)
         log_dir = tempfile.mkdtemp(prefix="predbat_workers_")
-        commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [])
+        # PREDBAT_COVERAGE makes each worker measure itself (see worker_commands) and gate the run on the
+        # module coverage floor below, as the nightly coverage-floor job does for the whole suite
+        commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [], coverage=os.environ.get("PREDBAT_COVERAGE") == "1")
         env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
         print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
         start = time.time()
@@ -1465,7 +1478,20 @@ def main():
             sys.exit(1)
         skipped = "{} slow tests skipped, ".format(skipped_count) if skipped_count else ""
         print("**** All tests passed in {} workers ({}{:.0f}s) ****".format(args.jobs, skipped, time.time() - start))
+        if os.environ.get("PREDBAT_COVERAGE") == "1":
+            checker = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "check_module_coverage.py"))
+            gate_code = gate_worker_coverage(log_dir, os.path.join(os.getcwd(), ".coverage"), checker)
+            if gate_code != 0:
+                print("**** ERROR: coverage floor not met ****")
+                sys.exit(gate_code)
+            print("**** Coverage floor met ****")
         sys.exit(0)
+
+    if os.environ.get("PREDBAT_COVERAGE") == "1" and not args.worker:
+        # The gate only runs when --jobs hands the tests to workers that measure themselves; a serial run
+        # would check nothing and exit 0, so fail loudly instead of letting the flag do nothing
+        print("**** ERROR: PREDBAT_COVERAGE needs --jobs 2 or more, as only workers measure themselves ****")
+        sys.exit(1)
 
     print("**** Starting Predbat tests ****")
     # Used by the debug-file, random-scenario and profiling paths below. The registry test
