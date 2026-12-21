@@ -76,6 +76,11 @@ html {
   min-height: 100%;
 }
 
+/* Larger text (Theme & UI > Appearance) scales every rem-sized font and space together. */
+:root[data-text-size='large'] {
+  font-size: 112.5%;
+}
+
 body {
   min-height: 100vh;
   min-height: 100dvh;

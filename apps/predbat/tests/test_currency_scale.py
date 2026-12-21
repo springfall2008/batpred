@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 
+from agent_tools import PredbatTools
 from ha import HAInterface
 from tests.test_infra import TestHAInterface, run_async
 from web import WebInterface
@@ -82,6 +83,28 @@ def _check_classic_config(my_predbat):
     return failed
 
 
+def _check_agent_config(my_predbat):
+    """The chat and MCP tool must accept fractional scaled money values through the real service handler."""
+    item = my_predbat.config_index["metric_min_improvement_swap"]
+    tools = PredbatTools(my_predbat)
+    ha_interface = my_predbat.ha_interface
+    failed = False
+    with (
+        patch.object(ha_interface, "set_state_external", HAInterface.set_state_external.__get__(ha_interface)),
+        patch.object(ha_interface, "state_data", {}, create=True),
+        patch.object(my_predbat, "components", SimpleNamespace(number_event=AsyncMock())),
+    ):
+        for value in ("-0.25", "0.5", "0"):
+            result = run_async(tools.execute("set_config", {"entity_id": item["name"], "value": value}))
+            failed |= _check("set_config accepts {}".format(value), result.get("success"), True)
+            failed |= _check("set_config stores {}".format(value), item["value"], float(value))
+        for invalid in ("nan", "inf", "-inf"):
+            failed |= _check("set_config rejects {}".format(invalid), tools._coerce_config_value(item, invalid)[0], None)
+        non_money = {"type": "input_number", "name": "debug_history_count", "unit": "snapshots", "step": 1}
+        failed |= _check("non-money fraction remains rejected", tools._coerce_config_value(non_money, "2.5")[0], None)
+    return failed
+
+
 def run_currency_scale_tests(my_predbat):
     """Check currency_scale widens only the money settings, and that a bad value is ignored."""
     failed = False
@@ -120,6 +143,7 @@ def run_currency_scale_tests(my_predbat):
         failed |= _check("saved fractional cycle cost", my_predbat.get_arg("metric_battery_cycle"), 75.5)
         failed |= _check("explicit integer fallback preserves fractional cost", my_predbat.get_arg("metric_min_improvement_swap", 0), -7.25)
         failed |= _check_classic_config(my_predbat)
+        failed |= _check_agent_config(my_predbat)
 
         print("  [currency_scale] a fractional scale keeps fractional bounds")
         _restart(my_predbat, currency_scale=8.5)
