@@ -3408,6 +3408,26 @@ class Inverter(BatteryCurve):
                         self.press_and_poll_button(side="discharge")
         if not force_export:
             self.adjust_idle_time(discharge_start="00:00:00", discharge_end="00:00:00")
+            # On a type with no discharge enable time the switch above is a Predbat-created dummy,
+            # so writing it off changes nothing on the device: the stock path expresses "not
+            # exporting" as a midnight-midnight window instead (see adjust_force_export). Without
+            # it, a slot armed before dispatch was configured stays live on the inverter and keeps
+            # exporting alongside the dispatch block - the double-drive this method exists to stop.
+            if not self.inv_has_discharge_enable_time and not self.inv_has_ge_inverter_mode:
+                for arg in ("discharge_start_time", "discharge_end_time"):
+                    if arg not in self.base.args:
+                        continue
+                    entity_id = self.base.get_arg(arg, indirect=False, index=self.id)
+                    if not entity_id:
+                        continue
+                    current = self.base.get_state_wrapper(entity_id, default=None)
+                    if str(current)[:5] == "00:00":
+                        # Already disarmed. write_and_poll_option() writes this entity even when the
+                        # value matches, and the whole point of dispatch is to stop writing flash
+                        # on every cycle.
+                        continue
+                    if not self.write_and_poll_option(arg, entity_id, "00:00:00"):
+                        self.log("Warn: Inverter {} dispatch: could not disarm {} ({}) to 00:00:00".format(self.id, arg, entity_id))
             self.dispatch.disable_dispatch()
 
     def disable_charge_window(self, notify=True):

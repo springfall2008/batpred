@@ -360,7 +360,11 @@ class TestHAInterface:
                 print("Warn: Service for entity {} not an input_datetime".format(entity_id))
             elif entity_id in self.dummy_items:
                 self.dummy_items[entity_id] = kwargs.get("time", kwargs.get("datetime", kwargs.get("date", None)))
-        return None
+        # True, as HAInterface.call_service() returns on success: returning None here made an
+        # ordinary successful call indistinguishable from the None it returns on a real failure,
+        # so a caller checking truthiness would look broken in tests and work in production (and
+        # the reverse: a `result is False` failure check could never fire).
+        return True
 
     def set_state(self, entity_id, state, attributes=None):
         # print("Setting state: {} to {} attributes {}".format(entity_id, state, str(attributes)))

@@ -134,7 +134,7 @@ class InverterDispatch:
 
     def _compute_enabled(self):
         """Work out whether dispatch is usable for this inverter (the body of enabled())."""
-        args = getattr(self.base, "args", None) or {}
+        args = self.base.args
         missing = [arg for arg in DISPATCH_REQUIRED_ARGS if not self._entity(arg)]
         if missing:
             # Silent when none of the args are set at all: that is the stock timed-slot setup,
@@ -175,7 +175,7 @@ class InverterDispatch:
         short list logs "Out of range index", both of which would repeat every cycle for a
         perfectly deliberate fallback to the scheduled-slot path.
         """
-        args = getattr(self.base, "args", None) or {}
+        args = self.base.args
         raw = args.get(arg, None)
         if isinstance(raw, list):
             if self.inv.id >= len(raw):
@@ -190,8 +190,7 @@ class InverterDispatch:
 
     def _setting(self, arg, default):
         """Return a scalar dispatch setting, per inverter when given as a list."""
-        args = getattr(self.base, "args", None) or {}
-        raw = args.get(arg, None)
+        raw = self.base.args.get(arg, None)
         if isinstance(raw, list):
             if self.inv.id >= len(raw):
                 return default
@@ -227,9 +226,11 @@ class InverterDispatch:
     def _press_button(self, name, entity_id):
         """Press a button entity via HA services, mirroring _press_single_toggle_button."""
         result = self.base.call_service_wrapper("button/press", entity_id=entity_id)
-        if result is False:
-            # Only log success when it succeeded: the old unconditional "pressed" line was
-            # immediately contradicted by the caller's "apply button did not press" warning.
+        # Truthiness, not `is False`: HAInterface.call_service() returns None on every real
+        # failure (websocket error, timeout, HA-side error - ha.py) and False only when there is
+        # no HA interface at all, so `result is False` would report a press that never reached
+        # Home Assistant as applied.
+        if not result:
             self.log("Warn: Inverter {} dispatch: pressing {} ({}) failed".format(self.inv.id, name, entity_id))
             return False
         self.log("Inverter {} dispatch: pressed {} ({})".format(self.inv.id, name, entity_id))

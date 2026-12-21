@@ -49,6 +49,8 @@ class _DispatchBase:
         self.now_utc = datetime.datetime(2026, 9, 10, 12, 0, 0)  # overwritten by tests
         self.set_inverter_notify = False
         self.inverters = inverters or []
+        # read by Inverter._is_predbat_dummy() through the write-and-poll ledger path
+        self.prefix = "predbat"
 
     def log(self, message):
         """Record the log output so a test can assert on warnings."""
@@ -97,10 +99,14 @@ class _DispatchBase:
         never catches up.
         """
         entity_id = kwargs.get("entity_id")
-        value = kwargs.get("value", kwargs.get("option"))
+        # time/set_value carries its payload as `time`; number and select use value/option.
+        value = kwargs.get("value", kwargs.get("option", kwargs.get("time")))
         self.calls.append(("service", service, entity_id, value))
         if service in self.fail_services:
-            return False
+            # HAInterface.call_service() returns None on every real failure - see ha.py. A stub
+            # that returned False here let a `result is False` check look correct in tests while
+            # being dead in production.
+            return None
         if entity_id in self.reject:
             return True
         if service.endswith("/set_value"):
@@ -135,8 +141,13 @@ def _stub_inverter(base, inv_id=0):
     stub.inv_write_backoff = False
     stub.reserve_percent = 20
     stub.reserve_min = 4
-    # Set by _init_attribute_defaults() on a real Inverter; the disarm path reads it directly.
+    # Written by apply_inverter_rates() in a real execute_plan(); None means "no rate pass ran",
+    # so apply_dispatch_intent() falls back to the intent.
+    stub.requested_discharge_w = None
+    # Set by _init_attribute_defaults() on a real Inverter; the disarm path reads them directly.
     stub.inv_time_button_press = False
+    stub.inv_has_discharge_enable_time = True
+    stub.inv_has_ge_inverter_mode = False
     stub.track_charge_start = "00:00:00"
     stub.track_charge_end = "00:00:00"
     stub.track_discharge_start = "00:00:00"
@@ -1094,10 +1105,135 @@ def test_dispatch_export_still_writes_the_fb00_switch(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_uses_the_applied_rate_and_never_rearms_a_stop(my_predbat=None):
+    """
+    The dispatch carries the rate that reached the inverter, and a stopped export is not restarted.
+
+    apply_inverter_rates() floors the write off the rate ceiling, so the applied rate can differ
+    from the intent by a step. And when the export cap cannot be confirmed it stops the export and
+    writes 0 back - re-applying the intent's rate from the dispatch pass in the same cycle would
+    force the master on and press Apply moments after that stop.
+    """
+    failed = False
+    print("**** Testing dispatch uses the applied rate and never re-arms a stopped export ****")
+
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+    stub.requested_discharge_w = 2400
+
+    execute.apply_dispatch_intent({0: 35}, {0: {"discharge_rate": 2600}})
+
+    power_writes = _services(base, entity="number.solax_dispatch_power")
+    if not power_writes or power_writes[0][3] != -2400:
+        print("ERROR: expected the applied rate (2400W) to be dispatched, got {}".format(power_writes[0][3] if power_writes else None))
+        failed = True
+
+    # The export was stopped this cycle: 0W applied, intent still says 2600W.
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+    stub.dispatch.active = True
+    stub.requested_discharge_w = 0
+    base.calls.clear()
+
+    execute.apply_dispatch_intent({0: 35}, {0: {"discharge_rate": 2600}})
+
+    applies = _services(base, "button/press", "button.solax_apply_remote_dispatch")
+    if applies:
+        print("ERROR: dispatch was re-armed after the rate pass stopped the export")
+        failed = True
+    if not _services(base, "button/press", "button.solax_disable_remote_dispatch"):
+        print("ERROR: a stopped export left the block running instead of disabling it")
+        failed = True
+
+    if not failed:
+        print("PASS: dispatch uses the applied rate, and a stopped export stays stopped")
+    return 1 if failed else 0
+
+
+def test_dispatch_force_arms_a_stale_master(my_predbat=None):
+    """
+    A master that HA reports as already on is still written.
+
+    The inverter clears its 44100 block on failsafe expiry while HA keeps the switch optimistically
+    "on", so a matching-read early return would leave the master disarmed and every dispatch write
+    silently discarded. force=True is what prevents that, and nothing else covers it.
+    """
+    failed = False
+    print("**** Testing dispatch force-arms a stale master switch ****")
+
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    base.states["switch.solax_dispatch_master"] = "on"
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+
+    result = stub.dispatch.apply_dispatch(power_w=-500, soc_min=35, soc_max=100)
+
+    master_on = _services(base, "switch/turn_on", "switch.solax_dispatch_master")
+    if not result:
+        print("ERROR: the dispatch was not applied when the master read on")
+        failed = True
+    if not master_on:
+        print("ERROR: a stale-on master was trusted, so the block was never re-armed")
+        failed = True
+
+    if not failed:
+        print("PASS: a stale-on master switch is force-written before the block")
+    return 1 if failed else 0
+
+
+def test_dispatch_disarms_a_time_window_slot(my_predbat=None):
+    """
+    A type whose export window is times, not an enable switch, has its stale window written off.
+
+    For these types scheduled_discharge_enable is a Predbat dummy, so the dispatch branch's switch
+    write changes nothing on the device and an armed slot would keep exporting alongside dispatch.
+    The stock path writes a midnight-midnight window; dispatch must do the same.
+    """
+    failed = False
+    print("**** Testing dispatch disarms a stale time-window slot ****")
+
+    args = dict(DISPATCH_ARGS)
+    args.update(STOCK_ARGS)
+    base = _DispatchBase(args, dict(INITIAL_STATES))
+    base.states["switch.solax_timed_discharge"] = "on"
+    base.states["time.solax_discharge_start"] = "13:00"
+    base.states["time.solax_discharge_end"] = "15:00"
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    stub.inv_has_discharge_enable_time = False
+    stub.adjust_idle_time = lambda **kwargs: None
+
+    stub.adjust_force_export(False)
+
+    for entity in (STOCK_ARGS["discharge_start_time"], STOCK_ARGS["discharge_end_time"]):
+        writes = _services(base, "time/set_value", entity)
+        if not writes or str(writes[-1][3])[:5] != "00:00":
+            print("ERROR: stale slot times were left armed on {} (got {})".format(entity, writes[-1][3] if writes else None))
+            failed = True
+
+    # Idempotent: already at midnight, so the next cycle must not write again (flash wear).
+    base.calls.clear()
+    stub.adjust_force_export(False)
+    if _services(base, "time/set_value", STOCK_ARGS["discharge_start_time"]):
+        print("ERROR: an already disarmed slot was written again")
+        failed = True
+
+    if not failed:
+        print("PASS: a stale time-window slot is written to midnight, once")
+    return 1 if failed else 0
+
+
 def run_dispatch_control_tests(my_predbat):
     """Run every real-time dispatch control test, returning a non-zero count on failure."""
     failed = 0
     failed += test_dispatch_applies_planned_power_and_depth(my_predbat)
+    failed += test_dispatch_uses_the_applied_rate_and_never_rearms_a_stop(my_predbat)
+    failed += test_dispatch_force_arms_a_stale_master(my_predbat)
+    failed += test_dispatch_disarms_a_time_window_slot(my_predbat)
     failed += test_dispatch_stops_when_no_export_intent(my_predbat)
     failed += test_dispatch_enabled_requires_per_inverter_entities(my_predbat)
     failed += test_dispatch_needs_a_way_to_stop(my_predbat)

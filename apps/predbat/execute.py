@@ -631,8 +631,8 @@ class Execute:
                 written for it and its dispatch is left untouched.
         """
         for inverter in self.inverters:
-            dispatch = getattr(inverter, "dispatch", None)
-            if dispatch is None or not dispatch.enabled():
+            dispatch = inverter.dispatch
+            if not dispatch.enabled():
                 continue
             entry = intent.get(inverter.id)
             if entry is None:
@@ -640,9 +640,17 @@ class Execute:
             if inverter.id not in dispatch_intent:
                 dispatch.disable_dispatch()
                 continue
-            rate_w = entry.get("discharge_rate")
+            # The rate that actually reached the inverter, not the intent: adjust_discharge_rate()
+            # floors the write off the ceiling, so the two can differ by a rate step. And on the
+            # path where apply_inverter_rates() stopped the export because the discharge cap could
+            # not be confirmed, it writes 0 back here - applying the intent's rate instead would
+            # force the master on and press Apply moments after that same pass pressed Disable and
+            # turned it off, discharging past the depth the rate was sized for.
+            rate_w = inverter.requested_discharge_w
             if rate_w is None:
-                self.log("Warn: Inverter {} dispatch: no discharge rate for this cycle, dispatch not applied".format(inverter.id))
+                rate_w = entry.get("discharge_rate")
+            if not rate_w:
+                dispatch.disable_dispatch()
                 continue
             dispatch.apply_dispatch(
                 power_w=dispatch_power_for_rate(rate_w),
