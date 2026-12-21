@@ -764,9 +764,14 @@ def _test_gas_and_carbon(my_predbat):
 
     # Carbon intensity: with carbon enabled and the entity configured, the forecast is read
     ha.dummy_items["sensor.carbon_forecast"] = {"state": "on", "forecast": [{"intensity": 150.0, "from": _iso(my_predbat, hours=12), "to": _iso(my_predbat, hours=13)}, {"intensity": 250.0, "from": _iso(my_predbat, hours=13), "to": _iso(my_predbat, hours=14)}]}
-    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True}, watch=("carbon_intensity",))
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True, "carbon_forecast_ready": False}, watch=("carbon_intensity", "carbon_forecast_ready"))
     failed = _check(failed, watched["carbon_intensity"] and watched["carbon_intensity"].get(0) == 150.0, "the carbon forecast should reach minute 0, got {!r}".format(watched["carbon_intensity"].get(0) if watched["carbon_intensity"] else None))
+    failed = _check(failed, watched["carbon_forecast_ready"] is True, "a completed fetch with a carbon forecast should mark it ready, got {!r}".format(watched["carbon_forecast_ready"]))
     ha.dummy_items.pop("sensor.carbon_forecast", None)
+
+    # With no forecast (e.g. the Carbon Intensity API is down) the completed fetch clears the ready flag, so the Overview warns
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True, "carbon_forecast_ready": True}, watch=("carbon_forecast_ready",))
+    failed = _check(failed, watched["carbon_forecast_ready"] is False, "a completed fetch without a carbon forecast should clear the ready flag, got {!r}".format(watched["carbon_forecast_ready"]))
 
     return failed
 

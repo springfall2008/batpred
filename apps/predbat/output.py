@@ -1548,6 +1548,7 @@ class Output:
         raw_plan["reserve"] = self.reserve
         raw_plan["metric_battery_cycle"] = self.metric_battery_cycle
         raw_plan["time"] = self.midnight_utc.strftime(TIME_FORMAT)
+        raw_plan["timezone"] = getattr(self.local_tz, "zone", self.args.get("timezone", "Europe/London"))
         raw_plan["mode"] = mode
         raw_plan["plan_debug"] = plan_debug
         raw_plan["plan_daily_cost"] = self.get_arg("plan_daily_cost", False)
@@ -1996,7 +1997,7 @@ class Output:
 
             # Alert
             if in_alert:
-                soc_sym = "&#9888; " + soc_sym
+                soc_sym = "&#127785; " + soc_sym
             if in_manual_soc:
                 soc_sym = "&#9998; " + soc_sym
             if in_manual_soc_max:
@@ -2294,6 +2295,7 @@ class Output:
             json_row["soc_percent"] = soc_percent
             json_row["soc_change"] = dp2(soc_change)
             json_row["soc_sym"] = soc_sym
+            json_row["alert"] = in_alert
             json_row["cost_change"] = dp2(metric_change / 100.0)
             json_row["total_cost"] = dp2(metric_start / 100.0)
             if row_scenarios:
@@ -4174,6 +4176,7 @@ class Output:
             )
         )
         self.savings_today_predbat = saving
+        self.savings_today_predbat_adjusted = saving_adjusted
         self.savings_today_predbat_soc = final_soc
         self.savings_today_actual = cost_yesterday
         self.cost_yesterday_car = cost_yesterday_car
