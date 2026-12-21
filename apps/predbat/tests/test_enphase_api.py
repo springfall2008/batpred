@@ -3153,7 +3153,7 @@ def test_livestream_failure_through_the_factory_is_swallowed():
 
 
 def test_request_retry_backoff_sleeps_on_the_clock():
-    """Connection errors and 429/5xx replies back off on the base clock, once per attempt, with no real waiting."""
+    """Connection errors and 5xx replies back off on the base clock, once per attempt, with no real waiting."""
     from enphase import ENPHASE_RETRIES
 
     started = time.monotonic()
@@ -3178,6 +3178,127 @@ def test_request_retry_backoff_sleeps_on_the_clock():
             assert run_async(api.request_json("GET", "/some/data.json")) is None
         assert clock.sleeps == [min(30, (retry + 1) * 5) for retry in range(ENPHASE_RETRIES)], "server error backoff, got {}".format(clock.sleeps)
     assert time.monotonic() - started < 2.0, "no real waiting"
+
+
+def _expire_endpoint_cooldown(api, method, path):
+    """Move an endpoint's cooldown end into the past, as if the pause had run out."""
+    api.endpoint_cooldown[(method, path)]["until"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+
+def test_request_429_pauses_the_endpoint_without_retrying():
+    """A 429 is not retried and pauses that endpoint, so later cycles do not hit it again until the cooldown ends (GH#6834)."""
+    status_path = "/pv/settings/12345/battery_status.json"
+    today_path = "/pv/systems/12345/today"
+    api = MockEnphaseAPI()
+    clock = InstantClock()
+    api.set_http_response(status_path, 429, None)
+    api.set_http_response(today_path, 200, {"stats": []})
+    with _api_clock(api, clock):
+        assert run_async(api.get_battery_status("12345")) is None
+        assert len(api.request_log) == 1, "a 429 is not retried in the same call, got {}".format(api.request_log)
+        assert clock.sleeps == [], "no backoff sleep on a 429, got {}".format(clock.sleeps)
+        assert api.last_error_status == 429
+
+        # The next cycles find the endpoint paused: no request, and no new log line
+        logs_before = len(api.log_messages)
+        for _ in range(3):
+            assert run_async(api.get_battery_status("12345")) is None
+        assert len(api.request_log) == 1, "a paused endpoint is not requested, got {}".format(api.request_log)
+        assert api.last_error_status == 429
+        assert len(api.log_messages) == logs_before, "the pause is logged once, when it starts, got {}".format(api.log_messages[logs_before:])
+        from enphase import ENPHASE_ENDPOINT_COOLDOWN_MINUTES
+
+        pause_logs = [m for m in api.log_messages if "pausing requests" in m]
+        assert len(pause_logs) == 1 and "429" in pause_logs[0] and "{} minutes".format(ENPHASE_ENDPOINT_COOLDOWN_MINUTES) in pause_logs[0], pause_logs
+
+        # Other endpoints are not affected
+        assert run_async(api.get_today("12345")) is not None
+        assert [r["path"] for r in api.request_log] == [status_path, today_path]
+
+        # Once the pause ends the endpoint is tried again; another 429 doubles the pause
+        _expire_endpoint_cooldown(api, "GET", status_path)
+        assert run_async(api.get_battery_status("12345")) is None
+        assert [r["path"] for r in api.request_log].count(status_path) == 2
+        record = api.endpoint_cooldown[("GET", status_path)]
+        assert record["failures"] == 2
+        minutes = (record["until"] - datetime.now(timezone.utc)).total_seconds() / 60.0
+        assert 2 * ENPHASE_ENDPOINT_COOLDOWN_MINUTES - 1 < minutes <= 2 * ENPHASE_ENDPOINT_COOLDOWN_MINUTES, minutes
+
+        # A success clears the pause and the failure count
+        _expire_endpoint_cooldown(api, "GET", status_path)
+        api.set_http_response(status_path, 200, BATTERY_STATUS_PAYLOAD)
+        assert run_async(api.get_battery_status("12345")) is not None
+        assert ("GET", status_path) not in api.endpoint_cooldown
+        assert api.battery_status["12345"]["soc_percent"] == 55.0
+
+
+def test_request_5xx_pauses_the_endpoint_after_the_retries():
+    """A 5xx is still retried within the call, then the endpoint is paused rather than retried again next cycle."""
+    from enphase import ENPHASE_RETRIES
+
+    path = "/pv/settings/12345/battery_status.json"
+    api = MockEnphaseAPI()
+    clock = InstantClock()
+    api.set_http_response(path, 503, None)
+    with _api_clock(api, clock):
+        assert run_async(api.request_json("GET", path)) is None
+        assert len(api.request_log) == ENPHASE_RETRIES
+        assert api.last_error_status == 503, "the last status seen is reported, got {}".format(api.last_error_status)
+        assert run_async(api.request_json("GET", path)) is None
+    assert len(api.request_log) == ENPHASE_RETRIES, "no second ladder while paused, got {} requests".format(len(api.request_log))
+    assert any("HTTP 503" in m and "pausing requests" in m for m in api.log_messages), api.log_messages
+
+
+def test_request_connection_failure_pauses_the_endpoint():
+    """A request that never gets a response is paused too, with the reason logged as no response."""
+    from enphase import ENPHASE_RETRIES
+
+    api = MockEnphaseAPI()
+    clock = InstantClock()
+    calls = []
+
+    async def timing_out(*args, **kwargs):
+        calls.append(args)
+        raise asyncio.TimeoutError()
+
+    api.request_raw = timing_out
+    with _api_clock(api, clock):
+        assert run_async(api.request_json("GET", "/some/data.json")) is None
+        assert run_async(api.request_json("GET", "/some/data.json")) is None
+    assert len(calls) == ENPHASE_RETRIES
+    assert api.last_error_status is None
+    assert any("no response" in m and "pausing requests" in m for m in api.log_messages), api.log_messages
+
+
+def test_write_endpoint_paused_separately_from_its_read():
+    """A paused write fails at once without a request, and does not pause the read of the same path."""
+    path = "/service/batteryConfig/api/v1/profile/12345"
+    api = MockEnphaseAPI()
+    clock = InstantClock()
+    api.set_http_response(path, 429, None)
+    with _api_clock(api, clock):
+        assert run_async(api.request_json("PUT", path, family="battery_config", json_body={}, context="reserve update")) is None
+        assert run_async(api.request_json("PUT", path, family="battery_config", json_body={}, context="reserve update")) is None
+        assert [r["method"] for r in api.request_log] == ["PUT"]
+        assert any("PUT" in m and "(reserve update)" in m and "pausing requests" in m for m in api.log_messages), api.log_messages
+        api.set_http_response(path, 200, {"data": {}})
+        assert run_async(api.request_json("GET", path, family="battery_config")) == {"data": {}}
+    assert [r["method"] for r in api.request_log] == ["PUT", "GET"]
+    assert ("PUT", path) in api.endpoint_cooldown
+
+
+def test_endpoint_cooldown_is_capped():
+    """The doubling pause stops growing at the cap."""
+    api = MockEnphaseAPI()
+    assert hasattr(api, "_start_endpoint_cooldown"), "EnphaseAPI has no endpoint cooldown"
+    from enphase import ENPHASE_ENDPOINT_COOLDOWN_MAX_MINUTES
+
+    api.endpoint_cooldown[("GET", "/x")] = {"until": datetime.now(timezone.utc), "failures": 50, "status": 429}
+    api._start_endpoint_cooldown("GET", "/x", 429)
+    record = api.endpoint_cooldown[("GET", "/x")]
+    assert record["failures"] == 51
+    minutes = (record["until"] - datetime.now(timezone.utc)).total_seconds() / 60.0
+    assert ENPHASE_ENDPOINT_COOLDOWN_MAX_MINUTES - 1 < minutes <= ENPHASE_ENDPOINT_COOLDOWN_MAX_MINUTES, minutes
 
 
 def test_reconcile_backoff_sleeps_on_the_clock():
@@ -3349,6 +3470,11 @@ def run_enphase_api_tests(my_predbat):
     test_instances_use_their_own_mqtt_factory()
     test_livestream_failure_through_the_factory_is_swallowed()
     test_request_retry_backoff_sleeps_on_the_clock()
+    test_request_429_pauses_the_endpoint_without_retrying()
+    test_request_5xx_pauses_the_endpoint_after_the_retries()
+    test_request_connection_failure_pauses_the_endpoint()
+    test_write_endpoint_paused_separately_from_its_read()
+    test_endpoint_cooldown_is_capped()
     test_reconcile_backoff_sleeps_on_the_clock()
     print("**** Enphase API tests passed ****")
     return 0
