@@ -18,7 +18,9 @@ Other exits:
 - 0 (the daemon stopped itself): the supervisor stops too.
 - Anything else (a crash): the daemon is started again after CRASH_DELAY_SECONDS, doubling on
   each crash in a row up to CRASH_DELAY_MAX_SECONDS. A run that lasted HEALTHY_RUN_SECONDS
-  counts as healthy and resets the delay.
+  counts as healthy and resets the delay. Before each such restart the clone is reset to main
+  (resync_clone()). The daemon is the only other thing that fetches, so without this a daemon
+  that crashes on every start would never see the fix for it merge.
 - Ctrl-C reaches both processes; the supervisor waits for the daemon to exit, then stops.
   SIGTERM (a LaunchAgent being unloaded) is passed on to the daemon the same way.
 
@@ -26,7 +28,7 @@ This file is not refreshed while it runs. Python reads the whole script at start
 clone being reset under it changes nothing until it is restarted by hand. The daemon prints
 a line when main has a different triage_supervisor.py from the one running, so a change here
 is not missed. Deliberately small and standalone - it never imports the daemon - so that the
-part of the bot that cannot update itself rarely needs to.
+part of the bot that cannot update itself rarely needs to. Its only git use is resync_clone().
 """
 
 import hashlib
@@ -44,6 +46,7 @@ SUPERVISED_ENV = "TRIAGE_SUPERVISED"
 SUPERVISOR_BLOB_ENV = "TRIAGE_SUPERVISOR_BLOB"
 
 DAEMON_PATH = Path(__file__).resolve().parent / "triage_daemon.py"
+CLONE_DIR = DAEMON_PATH.parent.parent
 CRASH_DELAY_SECONDS = 60
 CRASH_DELAY_MAX_SECONDS = 1800
 HEALTHY_RUN_SECONDS = 600
@@ -71,6 +74,33 @@ def daemon_env():
     return env
 
 
+def resync_clone(run=subprocess.run):
+    """Reset the clone to origin/main after a crash, so the relaunch runs whatever main now holds.
+
+    The daemon's sync_repo() does the same and more before each flow, but only a daemon that is
+    running can call it. Uncommitted work a crashed flow left behind is stashed first, as
+    sync_repo() does, so it can still be looked at. Best effort: a failure is logged and the
+    daemon is relaunched on the clone as it is.
+    """
+    git = ["git", "-C", str(CLONE_DIR)]
+    steps = [
+        git + ["fetch", "origin", "main"],
+        git + ["stash", "push", "-m", f"triage-supervisor: left behind by a crashed daemon, set aside {time.strftime('%Y-%m-%d %H:%M:%S')}"],
+        git + ["checkout", "-f", "main"],
+        git + ["reset", "--hard", "origin/main"],
+    ]
+    for step in steps:
+        try:
+            result = run(step, capture_output=True, text=True, check=False)
+        except OSError as exc:
+            log(f"could not resync the clone ({exc}) - relaunching on it as it is")
+            return False
+        if result.returncode != 0:
+            log(f"could not resync the clone: `{' '.join(step[3:5])}` failed ({result.stderr.strip()}) - relaunching on it as it is")
+            return False
+    return True
+
+
 def next_crash_delay(delay, ran_for):
     """Return the wait before restarting after a crash, and the delay to use for the next one."""
     if ran_for >= HEALTHY_RUN_SECONDS:
@@ -78,7 +108,7 @@ def next_crash_delay(delay, ran_for):
     return delay, min(delay * 2, CRASH_DELAY_MAX_SECONDS)
 
 
-def supervise(daemon_args, popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic):
+def supervise(daemon_args, popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, resync=resync_clone):
     """Run the daemon until it stops cleanly or is interrupted, and return the supervisor's exit status."""
     command = [sys.executable, str(DAEMON_PATH), *daemon_args]
     delay = CRASH_DELAY_SECONDS
@@ -125,6 +155,7 @@ def supervise(daemon_args, popen=subprocess.Popen, sleep=time.sleep, clock=time.
                 sleep(wait)
             except KeyboardInterrupt:
                 return 130
+            resync()
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
 

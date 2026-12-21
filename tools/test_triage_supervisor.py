@@ -82,7 +82,12 @@ class SuperviseTests(unittest.TestCase):
         """Supervise with fakes, returning (status, launcher, sleeps)."""
         launcher = Launcher(*children)
         sleeps = []
-        status = triage_supervisor.supervise(["--ollama_review", "m"], popen=launcher, sleep=sleeps.append, clock=Clock(step))
+        self.resyncs = 0
+
+        def resync():
+            self.resyncs += 1
+
+        status = triage_supervisor.supervise(["--ollama_review", "m"], popen=launcher, sleep=sleeps.append, clock=Clock(step), resync=resync)
         return status, launcher, sleeps
 
     def test_clean_exit_stops(self):
@@ -109,6 +114,12 @@ class SuperviseTests(unittest.TestCase):
         status, _, sleeps = self.run_supervisor(*crashes, FakeChild(0))
         self.assertEqual(status, 0)
         self.assertEqual(sleeps, [60, 120, 240, 480, 960, 1800, 1800, 1800])
+        self.assertEqual(self.resyncs, 8)
+
+    def test_restart_and_clean_exit_do_not_resync(self):
+        """Only a crash resyncs: a self-update exit has already synced, and a clean exit relaunches nothing."""
+        self.run_supervisor(FakeChild(triage_supervisor.RESTART_EXIT_CODE), FakeChild(0))
+        self.assertEqual(self.resyncs, 0)
 
     def test_a_long_run_resets_the_back_off(self):
         """A daemon that ran for a healthy while before crashing is restarted after the base delay."""
@@ -188,11 +199,55 @@ class RealProcessTests(unittest.TestCase):
             triage_supervisor.DAEMON_PATH = script
             try:
                 with unittest.mock.patch("builtins.print"):
-                    status = triage_supervisor.supervise(["--flag"], sleep=lambda _: self.fail("slept"))
+                    status = triage_supervisor.supervise(["--flag"], sleep=lambda _: self.fail("slept"), resync=lambda: self.fail("synced the clone"))
             finally:
                 triage_supervisor.DAEMON_PATH = original
             self.assertEqual(status, 0)
             self.assertEqual(runs.read_text().splitlines(), ["1 --flag", "1 --flag"])
+
+
+class ResyncCloneTests(unittest.TestCase):
+    """resync_clone(): reset the clone to main after a crash, so a merged fix is picked up."""
+
+    def fake_git(self, fail_on=None):
+        """Return a stand-in for subprocess.run that records each git step and fails the one containing `fail_on`."""
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd[3:])
+            failed = fail_on is not None and fail_on in cmd
+            return subprocess.CompletedProcess(cmd, 1 if failed else 0, "", "boom" if failed else "")
+
+        return run, calls
+
+    def test_fetches_sets_aside_and_resets_to_main(self):
+        """The steps sync_repo() would take, in order, against the clone the daemon runs from."""
+        run, calls = self.fake_git()
+        with unittest.mock.patch("builtins.print"):
+            self.assertTrue(triage_supervisor.resync_clone(run=run))
+        self.assertEqual([c[0] for c in calls], ["fetch", "stash", "checkout", "reset"])
+        self.assertEqual(calls[-1], ["reset", "--hard", "origin/main"])
+
+    def test_a_failed_step_stops_and_reports(self):
+        """A failed fetch leaves the clone alone rather than resetting it to a stale origin/main."""
+        run, calls = self.fake_git(fail_on="fetch")
+        with unittest.mock.patch("builtins.print") as mock_print:
+            self.assertFalse(triage_supervisor.resync_clone(run=run))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("could not resync", mock_print.call_args[0][0])
+
+    def test_missing_git_is_reported(self):
+        """No git binary is logged, not raised: the daemon is still relaunched."""
+
+        def run(cmd, **kwargs):
+            raise FileNotFoundError("git")
+
+        with unittest.mock.patch("builtins.print"):
+            self.assertFalse(triage_supervisor.resync_clone(run=run))
+
+    def test_clone_dir_is_the_daemons_checkout(self):
+        """The supervisor resyncs the checkout it launches the daemon from."""
+        self.assertEqual(triage_supervisor.CLONE_DIR, triage_supervisor.DAEMON_PATH.parent.parent)
 
 
 if __name__ == "__main__":

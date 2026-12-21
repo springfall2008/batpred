@@ -161,6 +161,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -1056,7 +1057,37 @@ def raise_if_daemon_changed():
     if not may_restart():
         remind_daemon_update(blob)
         return
+    if not daemon_starts(blob):
+        return
     raise RestartRequested(blob)
+
+
+# Blob ids of daemon files that failed daemon_starts(), so a broken main is tried once, not every sync.
+_BROKEN_DAEMON_BLOBS = set()
+
+
+def daemon_starts(blob):
+    """True when the clone's new triage_daemon.py gets as far as parsing its arguments.
+
+    Runs it with --help, which imports the module and builds the parser, then exits 0. A file
+    that cannot even do that - two PRs that merged cleanly but combine into a SyntaxError, say -
+    would crash on every relaunch. Restarting onto it would swap last good code for a bot that
+    is down, so the restart is skipped and this process carries on. The next sync after main
+    changes again tries the new file. The supervisor's own re-sync after a crash covers what
+    this cannot: code that imports but fails once running.
+    """
+    if blob in _BROKEN_DAEMON_BLOBS:
+        return False
+    try:
+        result = subprocess.run([sys.executable, str(CLONE_DIR / DAEMON_RELPATH), "--help"], capture_output=True, text=True, check=False, timeout=60)
+        ok = result.returncode == 0
+        detail = (result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        ok, detail = False, str(exc)
+    if not ok:
+        _BROKEN_DAEMON_BLOBS.add(blob)
+        print(f"[triage] main has a new {DAEMON_RELPATH} ({blob[:8]}) that does not start ({detail}) - staying on the running code until main changes again", flush=True)
+    return ok
 
 
 def check_for_update():

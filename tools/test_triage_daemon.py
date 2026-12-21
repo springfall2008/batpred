@@ -5130,6 +5130,7 @@ class SelfUpdateTestCase(DaemonPathsTestCase):
         super().setUp()
         self._patch("LOADED_DAEMON_BLOB", self.LOADED)
         self._patch("_UPDATE_REMINDED", {})
+        self._patch("_BROKEN_DAEMON_BLOBS", set())
         env = patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: "1", triage_daemon.SUPERVISOR_BLOB_ENV: self.SUPERVISOR})
         env.start()
         self.addCleanup(env.stop)
@@ -5242,8 +5243,8 @@ class RaiseIfDaemonChangedTests(SelfUpdateTestCase):
         triage_daemon.raise_if_daemon_changed()
 
     def test_changed_file_raises_with_the_new_blob(self):
-        """The sync brought in new daemon code: restart before the flow runs."""
-        blob = self.write_daemon(b"new\n")
+        """The sync brought in new daemon code that starts: restart before the flow runs."""
+        blob = self.write_daemon(b"import sys\nsys.exit(0)\n")
         with self.assertRaises(triage_daemon.RestartRequested) as raised:
             triage_daemon.raise_if_daemon_changed()
         self.assertEqual(str(raised.exception), blob)
@@ -5255,6 +5256,31 @@ class RaiseIfDaemonChangedTests(SelfUpdateTestCase):
             triage_daemon.raise_if_daemon_changed()
             triage_daemon.raise_if_daemon_changed()
         self.assertEqual(mock_print.call_count, 1)
+
+    def test_changed_file_that_does_not_start_is_skipped_once(self):
+        """New code that cannot start would crash every relaunch: keep the running code, and say so once."""
+        blob = self.write_daemon(b"def broken(:\n")
+        with patch("builtins.print") as mock_print:
+            triage_daemon.raise_if_daemon_changed()
+            triage_daemon.raise_if_daemon_changed()
+        self.assertIn(blob, triage_daemon._BROKEN_DAEMON_BLOBS)
+        self.assertEqual(mock_print.call_count, 1)
+        self.assertIn("does not start", mock_print.call_args[0][0])
+        self.assertIn("SyntaxError", mock_print.call_args[0][0])
+
+    def test_a_fixed_file_after_a_broken_one_restarts(self):
+        """Once main changes again to code that starts, the restart goes ahead."""
+        self.write_daemon(b"def broken(:\n")
+        with patch("builtins.print"):
+            triage_daemon.raise_if_daemon_changed()
+        self.write_daemon(b"pass\n")
+        with self.assertRaises(triage_daemon.RestartRequested):
+            triage_daemon.raise_if_daemon_changed()
+
+    def test_the_real_daemon_starts(self):
+        """The check must pass for the daemon as it is, or no update would ever be applied."""
+        self._patch("CLONE_DIR", Path(triage_daemon.__file__).resolve().parent.parent)
+        self.assertTrue(triage_daemon.daemon_starts("real"))
 
     def test_missing_file_passes(self):
         """No daemon file in the clone (a broken checkout) is not a reason to restart into nothing."""
