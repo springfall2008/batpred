@@ -41,6 +41,9 @@ component's own exceptions.
    are), opt in with `match_account_ids=True`: each id one record carries then takes over a hand-written slot whose
    entities name it as a whole word (`bindings.slot_account_ids()`). Check the ids are long enough not to be found by
    chance in another device's entity names. Without it (the default) a record's `account_ids` never take a slot over.
+   If the entities carry no serial or account id at all (Teslemetry's `predbat_teslemetry_*`), opt in with
+   `match_own_entities=True` instead: a hand-written slot whose per-inverter entry is exactly one of the record's own
+   entity ids is taken over (`bindings.slot_own_entities()`).
 7. predbat.com: roll out on the alpha ring and compare each site's configuration before and after.
 
 ## 1. Gateway (PredBat Hub, `gateway.py`), next

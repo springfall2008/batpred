@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -15,6 +17,7 @@ import {
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
+import { formatPlanTime } from '../utils/planTime'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
 import {
@@ -148,7 +151,7 @@ function LegendHelpItem({ item, square = false }: { item: LegendItem; square?: b
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -244,7 +247,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-battery-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
 
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
@@ -292,11 +295,6 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
     return 'No data in this range'
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -320,7 +318,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -329,7 +327,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Charge limit',
@@ -366,7 +364,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15,
+        cubicInterpolationMode: 'monotone',
         stepped: key.includes('limit')
       })
     })
@@ -405,7 +403,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -428,14 +426,13 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                const timestamp = Number(items[0]?.parsed.x)
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(timestamp)
+                }, plan.timezone)
               },
               label(item) {
                 const value = Number(item.parsed.y)
@@ -501,16 +498,16 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
             aria-label="Battery at chart end: forecast battery energy at the end of the selected chart range."
           >
             Battery at chart end
-            <span className="battery-chart-help-popup" role="tooltip">
+            <Popup className="battery-chart-help-popup">
               Forecast battery energy at the end of the selected {forecastHours}-hour range.
-            </span>
+            </Popup>
           </span>
           <strong>{formatEnergy(horizonEnd)}</strong>
         </div>
         <div>
           <span>Next action</span>
           <strong>{nextAction ? formatPlanAction(nextAction.state) : 'No scheduled action'}</strong>
-          {nextAction && <small>{new Date(nextAction.time).toLocaleString()}</small>}
+          {nextAction && <small>{formatPlanTime(nextAction.time, plan.timezone, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>}
         </div>
       </div>
 

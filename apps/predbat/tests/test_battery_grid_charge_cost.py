@@ -22,6 +22,7 @@ from tests.test_infra import reset_inverter, reset_rates, reset_rates2, simple_s
 from utils import dp2
 from tests.test_kernel_parity import kernel_available
 from tests.test_optimise_levels import run_optimise_levels
+from tests.test_export_block_cheap_import import NIGHT_RATE, _describe, _night_minutes_offered, _setup as setup_export_block
 
 GRID_CHARGE_COST = 4.0
 
@@ -483,6 +484,41 @@ def run_grid_charge_optimiser_tests(my_predbat):
     return failed
 
 
+def run_grid_charge_export_block_tests(my_predbat):
+    """The export block (set_export_block_cheap_import, #3325) prices refilling the battery with the grid charge cost. Returns True on failure.
+
+    loss_adjusted_import_rate() is what a kWh bought at a slot's import rate costs once stored in the battery,
+    so it includes metric_battery_grid_charge_cost. A 7p night slot against 15p export pays after losses
+    (8.1p adjusted vs 13.3p) and is blocked; with a 6p grid charge cost it costs 14.6p, more than the export
+    earns, so the slot stays a candidate.
+    """
+    print("**** Running battery grid charge cost export block tests ****")
+    failed = False
+    cost = 6.0
+
+    my_predbat.metric_battery_grid_charge_cost = 0.0
+    setup_export_block(my_predbat, block=True)
+    if _night_minutes_offered(my_predbat.high_export_rates):
+        print("ERROR: export_block cost 0: the 7p night slots should be blocked - got {}".format(_describe(my_predbat.high_export_rates)))
+        failed = True
+
+    my_predbat.metric_battery_grid_charge_cost = cost
+    expected = (NIGHT_RATE + cost) / my_predbat.battery_loss / my_predbat.inverter_loss + my_predbat.metric_battery_cycle
+    actual = my_predbat.loss_adjusted_import_rate(NIGHT_RATE)
+    if abs(actual - expected) > 1e-9:
+        print("ERROR: loss_adjusted_import_rate({}) with cost {} = {}, expected {}".format(NIGHT_RATE, cost, actual, expected))
+        failed = True
+    setup_export_block(my_predbat, block=True)
+    if not _night_minutes_offered(my_predbat.high_export_rates):
+        print("ERROR: export_block cost {}: refilling at 7p + {}p does not pay, so the night slots should stay candidates - got {}".format(cost, cost, _describe(my_predbat.high_export_rates)))
+        failed = True
+
+    my_predbat.metric_battery_grid_charge_cost = 0.0
+    if not failed:
+        print("PASS")
+    return failed
+
+
 def run_battery_grid_charge_cost_tests(my_predbat):
     """Run all metric_battery_grid_charge_cost tests, with the C++ kernel too when it is available. Returns True on failure."""
     failed = False
@@ -498,4 +534,5 @@ def run_battery_grid_charge_cost_tests(my_predbat):
     failed |= run_grid_charge_output_tests(my_predbat)
     failed |= run_grid_charge_window_sort_tests(my_predbat)
     failed |= run_grid_charge_optimiser_tests(my_predbat)
+    failed |= run_grid_charge_export_block_tests(my_predbat)
     return failed
