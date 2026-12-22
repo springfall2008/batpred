@@ -1,4 +1,4 @@
-"""Offline regressions for late discovery of the Octopus free-session feed."""
+"""Offline regressions for entity regexes that don't match at startup."""
 
 import unittest
 from datetime import datetime, timezone
@@ -21,8 +21,9 @@ class DiscoveryProbe(UserInterface):
         """Attach synthetic configuration and an initially empty HA state cache."""
         self.args = args.copy()
         self.unmatched_args = {}
-        self._free_session_pattern = None
-        self._free_session_next_retry = 0
+        self._pending_discovery = {}
+        self._discovery_next_retry = 0
+        self._discovery_retries_remaining = 0
         self.prediction_started = False
         self.states = {}
         self.log = Mock()
@@ -58,7 +59,7 @@ class DiscoveryProbe(UserInterface):
 
 
 class RegexRecoveryTests(unittest.TestCase):
-    """Cover late free-session discovery without changing discovery for other settings."""
+    """Cover bounded retry, startup compatibility and recovery into real consumers."""
 
     def test_free_session_recovers_on_timer(self):
         """Warn once, defer during prediction and pass the recovered zero-rate slot to planning."""
@@ -75,7 +76,7 @@ class RegexRecoveryTests(unittest.TestCase):
             self.assertNotIn("octopus_free_session", probe.args)
             self.assertEqual(probe.unmatched_args, {"octopus_free_session": FREE_SESSION_PATTERN})
             probe.log.assert_called_once()
-            self.assertIn("disabled until discovery succeeds; will retry", probe.log.call_args.args[0])
+            self.assertIn("disabled for now; will retry up to four times", probe.log.call_args.args[0])
             self.assertEqual(PredBat.fetch_octopus_sessions(probe)[0], [])
             probe.get_state_wrapper.reset_mock()
             clock.return_value = 59
@@ -107,19 +108,65 @@ class RegexRecoveryTests(unittest.TestCase):
             probe.update_pred.assert_called_once_with(scheduled=False)
             probe.validate_config.assert_called_once()
 
-    def test_other_patterns_keep_startup_behaviour(self):
-        """Missing charger patterns keep their old values and do not trigger polling."""
+    def test_reported_tariff_forecast_and_carbon_settings_recover(self):
+        """Restore the scalar settings reported in #6299 in one discovery pass."""
+        keys = ("metric_octopus_import", "metric_octopus_export", "pv_forecast_today", "pv_forecast_tomorrow", "carbon_intensity")
+        with patch("userinterface.time.monotonic", return_value=0) as clock:
+            probe = DiscoveryProbe({key: "re:(sensor.{})".format(key) for key in keys})
+            probe.prepare_timer()
+            probe.auto_config(final=True)
+            self.assertEqual(probe.args, {})
+            self.assertEqual(set(probe.unmatched_args), set(keys))
+            probe.states = {"sensor." + key: {} for key in keys}
+            probe.get_state_wrapper.reset_mock()
+            clock.return_value = 60
+            PredBat.update_time_loop(probe, None)
+            probe.get_state_wrapper.assert_called_once_with()
+            self.assertEqual([probe.get_arg(key, indirect=False) for key in keys], ["sensor." + key for key in keys])
+            self.assertFalse(probe.unmatched_args)
+            probe.update_pred.assert_called_once_with(scheduled=False)
+
+    def test_partial_containers_recover_without_rematching_siblings(self):
+        """Handle nested missing members across both startup passes and multiple retries."""
+        with patch("userinterface.time.monotonic", return_value=0) as clock:
+            probe = DiscoveryProbe({"sensors": ["re:sensor.early_.*", {"first": "re:sensor.first", "second": "re:sensor.second"}]})
+            probe.states = {"sensor.early_original": {}}
+            probe.auto_config()
+            self.assertEqual(probe.args["sensors"], ["sensor.early_original", {"first": None, "second": None}])
+            probe.auto_config(final=True)
+            self.assertFalse(probe.unmatched_args)
+            probe.states = {"sensor.early_other": {}, "sensor.first": {}}
+            clock.return_value = 60
+            self.assertTrue(probe.retry_entity_discovery())
+            self.assertEqual(probe.args["sensors"], ["sensor.early_original", {"first": "sensor.first", "second": None}])
+            probe.states = {"sensor.second": {}}
+            clock.return_value = 360
+            self.assertTrue(probe.retry_entity_discovery())
+            self.assertEqual(probe.args["sensors"], ["sensor.early_original", {"first": "sensor.first", "second": "sensor.second"}])
+            self.assertFalse(probe._pending_discovery)
+
+    def test_missing_stock_patterns_stop_retrying(self):
+        """Stock defaults for absent hardware never cause indefinite polling or repeated warnings."""
         stock_energy = "re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session|sensor.wallbox_portal_added_energy)"
         stock_planned = "re:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status)"
-        probe = DiscoveryProbe({"car_charging_energy": stock_energy, "car_charging_planned": [stock_planned]})
-        probe.auto_config()
-        self.assertEqual(probe.args, {"car_charging_energy": stock_energy, "car_charging_planned": [None]})
-        probe.auto_config(final=True)
-        self.assertEqual(probe.args, {"car_charging_planned": [None]})
-        self.assertEqual(probe.unmatched_args, {"car_charging_energy": stock_energy})
-        probe.get_state_wrapper.reset_mock()
-        self.assertFalse(probe.retry_free_session_discovery())
-        probe.get_state_wrapper.assert_not_called()
+        with patch("userinterface.time.monotonic", return_value=0) as clock:
+            probe = DiscoveryProbe({"car_charging_energy": stock_energy, "car_charging_planned": [stock_planned], "octopus_free_session": FREE_SESSION_PATTERN})
+            probe.prepare_timer()
+            probe.auto_config()
+            self.assertEqual(probe.args["car_charging_planned"], [None])
+            probe.auto_config(final=True)
+            self.assertEqual(probe.args, {"car_charging_planned": [None]})
+            self.assertNotIn("car_charging_planned", probe.unmatched_args)
+            probe.get_state_wrapper.reset_mock()
+            probe.log.reset_mock()
+            for tick in (60, 360, 660, 960, 1260, 1860):
+                clock.return_value = tick
+                PredBat.update_time_loop(probe, None)
+            self.assertEqual(probe.get_state_wrapper.call_count, 4)
+            self.assertFalse(probe._pending_discovery)
+            self.assertEqual(probe.unmatched_args["car_charging_energy"], stock_energy)
+            probe.log.assert_not_called()
+            probe.update_pred.assert_not_called()
 
     def test_explicit_override_or_deletion_cancels_retry(self):
         """Never restore the saved regex after the setting is edited or removed."""
@@ -130,7 +177,7 @@ class RegexRecoveryTests(unittest.TestCase):
                 probe.set_arg("octopus_free_session", value)
                 probe.get_state_wrapper.reset_mock()
                 clock.return_value = 60
-                self.assertFalse(probe.retry_free_session_discovery())
+                self.assertFalse(probe.retry_entity_discovery())
                 probe.get_state_wrapper.assert_not_called()
                 self.assertEqual(probe.args.get("octopus_free_session"), value)
                 self.assertFalse(probe.unmatched_args)
@@ -138,14 +185,15 @@ class RegexRecoveryTests(unittest.TestCase):
     def test_component_replacement_is_not_overwritten(self):
         """Some integrations assign into args directly; honour their replacement too."""
         with patch("userinterface.time.monotonic", return_value=0) as clock:
-            probe = DiscoveryProbe({"octopus_free_session": FREE_SESSION_PATTERN})
+            probe = DiscoveryProbe({"octopus_free_session": FREE_SESSION_PATTERN, "sensors": ["re:sensor.late"]})
             probe.auto_config(final=True)
             probe.args["octopus_free_session"] = "event.component"
+            probe.args["sensors"][0] = "sensor.component"
             probe.get_state_wrapper.reset_mock()
             clock.return_value = 60
-            self.assertFalse(probe.retry_free_session_discovery())
+            self.assertFalse(probe.retry_entity_discovery())
             probe.get_state_wrapper.assert_not_called()
-            self.assertEqual(probe.args["octopus_free_session"], "event.component")
+            self.assertEqual(probe.args, {"octopus_free_session": "event.component", "sensors": ["sensor.component"]})
             self.assertFalse(probe.unmatched_args)
 
     def test_retry_state_is_private_and_cleared_on_reset(self):
@@ -154,9 +202,10 @@ class RegexRecoveryTests(unittest.TestCase):
         probe.auto_config(final=True)
         PredBat.reset(probe)
         self.assertFalse(probe.unmatched_args)
-        self.assertIsNone(probe._free_session_pattern)
-        self.assertEqual(probe._free_session_next_retry, 0)
-        for key in ("_free_session_pattern", "_free_session_next_retry"):
+        self.assertFalse(probe._pending_discovery)
+        self.assertEqual(probe._discovery_retries_remaining, 0)
+        self.assertEqual(probe._discovery_next_retry, 0)
+        for key in ("_pending_discovery", "_discovery_next_retry", "_discovery_retries_remaining"):
             self.assertTrue(is_debug_excluded_key(key), key)
 
 

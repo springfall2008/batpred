@@ -519,8 +519,9 @@ DEBUG_EXCLUDE_LIST = [
     "battery_discharge_rate_grid",
     "control_ledger",
     "control_monitor",
-    "_free_session_pattern",
-    "_free_session_next_retry",
+    "_pending_discovery",
+    "_discovery_next_retry",
+    "_discovery_retries_remaining",
 ]
 
 

@@ -393,8 +393,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.predbat_mode = "Monitor"
         self.soc_kwh_history = {}
         self.unmatched_args = {}
-        self._free_session_pattern = None
-        self._free_session_next_retry = 0
+        self._pending_discovery = {}
+        self._discovery_next_retry = 0
+        self._discovery_retries_remaining = 0
         self.define_service_list()
         self.stop_thread = False
 
@@ -2866,8 +2867,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             raise Exception("HA interface not active")
 
         self.check_entity_refresh()
-        # The optional free-session feed may be missing without a validation error.
-        if self.retry_free_session_discovery():
+        # Missing regex arguments may be disabled without a validation error.
+        if self.retry_entity_discovery():
             self.watch_list = self.get_arg("watch_list", [], indirect=False)
             self.update_pending = True
         self.validate_config_check_retry()

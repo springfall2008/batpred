@@ -716,9 +716,8 @@ class UserInterface:
         Returns:
         None
         """
-        if arg == "octopus_free_session":
-            self._free_session_pattern = None
-            self.unmatched_args.pop(arg, None)
+        self._pending_discovery.pop(arg, None)
+        self.unmatched_args.pop(arg, None)
         if value is None:
             if arg in self.args:
                 del self.args[arg]
@@ -1918,105 +1917,117 @@ class UserInterface:
         self.save_current_config()
 
     def resolve_arg_re(self, arg, arg_value, state_keys):
-        """
-        Resolve argument regular expression on list or string
-        """
-        matched = True
+        """Resolve a regex argument, preserving the existing scalar and container return values."""
+        matched, resolved, _ = self._resolve_arg_re(arg, arg_value, state_keys, warn=True)
+        return matched, resolved if matched else arg_value
 
-        if isinstance(arg_value, list):
-            new_list = []
-            for item_value in arg_value:
-                item_matched, item_value = self.resolve_arg_re(arg, item_value, state_keys)
-                if not item_matched:
-                    self.log("Warn: Regular argument {} expression {} failed to match - disabling this item".format(arg, item_value))
-                    new_list.append(None)
+    def _resolve_arg_re(self, arg, value, state_keys, warn=False):
+        """Resolve an argument and return a retry value only if some regexes didn't match."""
+        if isinstance(value, (list, dict)):
+            is_list = isinstance(value, list)
+            resolved, retry = ([], []) if is_list else ({}, {})
+            pending = False
+            for key, item in enumerate(value) if is_list else value.items():
+                matched, result, remaining = self._resolve_arg_re(arg, item, state_keys, warn=warn)
+                if not matched and warn:
+                    self.log("Warn: Regular argument {} expression {} failed to match - disabling this item".format(arg, item))
+                pending |= remaining is not None
+                # Store resolved siblings alongside missing patterns so we never rematch them.
+                retry_item = result if remaining is None else remaining
+                if is_list:
+                    resolved.append(result)
+                    retry.append(retry_item)
                 else:
-                    new_list.append(item_value)
-            arg_value = new_list
-        elif isinstance(arg_value, dict):
-            new_dict = {}
-            for item_name in arg_value:
-                item_value = arg_value[item_name]
-                item_matched, item_value = self.resolve_arg_re(arg, item_value, state_keys)
-                if not item_matched:
-                    self.log("Warn: Regular argument {} expression {} failed to match - disabling this item".format(arg, item_value))
-                    new_dict[item_name] = None
-                else:
-                    new_dict[item_name] = item_value
-            arg_value = new_dict
-        elif isinstance(arg_value, str) and arg_value.startswith("re:"):
-            matched = False
-            my_re = "^" + arg_value[3:] + "$"
-            secret_arg = is_secret_key(arg)
+                    resolved[key] = result
+                    retry[key] = retry_item
+            # Containers remain usable even if an individual member was disabled.
+            return True, resolved, retry if pending else None
+        if isinstance(value, str) and value.startswith("re:"):
+            pattern = "^" + value[3:] + "$"
             for key in state_keys:
-                res = re.search(my_re, key)
-                if res:
-                    if len(res.groups()) > 0:
-                        arg_value = res.group(1)
-                    else:
-                        arg_value = res.group(0)
-                    # A matched entity id can itself embed a credential (e.g. an MPAN), and this fires
-                    # before auto_config()'s caller has invalidated the log-redaction cache to cover the
-                    # new value, so a secret-flagged arg only logs the pattern and key name (#5106).
-                    self.log("Regular expression argument {} matched {} with {}".format(arg, my_re, SECRET_MASK if secret_arg else arg_value))
-                    matched = True
-                    break
-        return matched, arg_value
+                match = re.search(pattern, key)
+                if match:
+                    result = match.group(1) if match.groups() else match.group(0)
+                    # A resolved entity id may embed a credential before the redaction cache is refreshed (#5106).
+                    self.log("Regular expression argument {} matched {} with {}".format(arg, pattern, SECRET_MASK if is_secret_key(arg) else result))
+                    return True, result, None
+            return False, None, value
+        return True, value, None
 
-    def retry_free_session_discovery(self):
-        """Recover a missing Octopus free-session entity without rescanning other arguments."""
-        arg = "octopus_free_session"
-        if not self._free_session_pattern or self.prediction_started or time.monotonic() < self._free_session_next_retry:
+    def _discovery_value_unchanged(self, arg, expected):
+        """Don't overwrite component changes; None as a snapshot means the key was disabled."""
+        return arg not in self.args if expected is None else self.args.get(arg) == expected
+
+    def retry_entity_discovery(self):
+        """Try pending patterns, sharing a single state snapshot and never running during prediction."""
+        if not self._pending_discovery or not self._discovery_retries_remaining or self.prediction_started or time.monotonic() < self._discovery_next_retry:
             return False
-        if arg in self.args:
-            # Do not overwrite an entity supplied by an integration or an explicit edit.
-            self._free_session_pattern = None
-            self.unmatched_args.pop(arg, None)
+
+        pending = self._pending_discovery
+        self._pending_discovery = {}
+        sources = {}
+        for arg, (pattern, expected) in pending.items():
+            if self._discovery_value_unchanged(arg, expected):
+                sources[arg] = (pattern, expected)
+            else:
+                self.unmatched_args.pop(arg, None)
+        self._discovery_retries_remaining -= 1
+        self._discovery_next_retry = time.monotonic() + 300
+        if not sources:
             return False
-        matched, entity = self.resolve_arg_re(arg, self._free_session_pattern, self.get_state_wrapper().keys())
-        if not matched:
-            self._free_session_next_retry = time.monotonic() + 300
-            return False
-        self.set_arg(arg, entity)
-        return True
+
+        state_keys = self.get_state_wrapper().keys()
+        changed = False
+        for arg, (pattern, expected) in sources.items():
+            matched, resolved, remaining = self._resolve_arg_re(arg, pattern, state_keys)
+            if remaining is not None and self._discovery_retries_remaining:
+                self._pending_discovery[arg] = (remaining, copy.deepcopy(resolved))
+            if matched and (arg not in self.args or resolved != expected):
+                self.args[arg] = resolved
+                self.unmatched_args.pop(arg, None)
+                changed = True
+        if changed:
+            self._invalidate_log_secret_pattern()
+        return changed
 
     def auto_config(self, final=False):
-        """
-        Auto configure
-        match arguments with sensors
-        """
-
-        states = self.get_state_wrapper()
-        state_keys = states.keys()
+        """Discover entities at startup and retain unmatched regexes for a bounded retry window."""
+        state_keys = self.get_state_wrapper().keys()
         disabled = []
+        previous = self._pending_discovery
+        pending = {}
         self.unmatched_args = {}
-        if "octopus_free_session" in self.args:
-            self._free_session_pattern = None
-        elif self._free_session_pattern:
-            self.unmatched_args["octopus_free_session"] = self._free_session_pattern
+        for arg, (pattern, expected) in previous.items():
+            if expected is None and arg not in self.args:
+                pending[arg] = (pattern, expected)
+                self.unmatched_args[arg] = pattern
 
-        # Find each arg re to match
         changed = False
-        for arg in self.args:
-            arg_value = self.args[arg]
-            matched, arg_value = self.resolve_arg_re(arg, arg_value, state_keys)
-            if not matched:
-                if final:
-                    action = "disabled until discovery succeeds; will retry" if arg == "octopus_free_session" else "now will disable"
-                    self.log("Warn: Regular expression argument: {} unable to match {}, {}".format(arg, arg_value, action))
-                    disabled.append(arg)
+        for arg, arg_value in self.args.items():
+            saved = previous.get(arg)
+            if saved and self._discovery_value_unchanged(arg, saved[1]):
+                arg_value = saved[0]
             else:
-                self.args[arg] = arg_value
+                saved = None
+            matched, resolved, remaining = self._resolve_arg_re(arg, arg_value, state_keys, warn=saved is None)
+            if matched:
+                self.args[arg] = resolved
                 changed = True
+                if remaining is not None:
+                    pending[arg] = (remaining, copy.deepcopy(resolved))
+            elif final:
+                self.log("Warn: Regular expression argument: {} unable to match {}, disabled for now; will retry up to four times".format(arg, arg_value))
+                disabled.append(arg)
+                pending[arg] = (remaining, None)
+                self.unmatched_args[arg] = remaining
 
-        # Remove unmatched keys
-        for key in disabled:
-            self.unmatched_args[key] = self.args[key]
-            if key == "octopus_free_session":
-                self._free_session_pattern = self.args[key]
-                self._free_session_next_retry = time.monotonic() + 60
-            del self.args[key]
+        for arg in disabled:
+            del self.args[arg]
             changed = True
+        self._pending_discovery = pending
+        if final and pending and (not previous or not self._discovery_retries_remaining):
+            self._discovery_retries_remaining = 4
+            self._discovery_next_retry = time.monotonic() + 60
 
         # A `re:` pattern can resolve to a live HA entity's state/attribute - a credential-shaped
         # value from a third-party integration is exactly what redact_strings/redact_strings_labelled
