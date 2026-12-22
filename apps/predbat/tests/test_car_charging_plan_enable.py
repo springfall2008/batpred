@@ -137,6 +137,21 @@ def test_car_charging_plan_enable(my_predbat):
         failed |= _check("external no plan, no slots", my_predbat.car_charging_slots[0] == [], my_predbat.car_charging_slots)
         failed |= _check("external no plan, not planned", 0 not in my_predbat.car_planned_by_predbat, my_predbat.car_planned_by_predbat)
 
+        print("Test 9b: plugged in with no plan from its charger, the log says so rather than calling the car unplugged")
+        _cars(my_predbat, 1, [True])
+        my_predbat.car_charging_planned = [False]
+        my_predbat.car_charging_plugged = [True]
+        my_predbat.car_charging_plan_external = {0}
+        logs = []
+        saved_log = my_predbat.log
+        my_predbat.log = lambda message, *args, **kwargs: logs.append(str(message))
+        try:
+            my_predbat.fetch_sensor_data_car_planning()
+        finally:
+            my_predbat.log = saved_log
+        failed |= _check("no plan message", any("plugged in but its charger has no plan" in line for line in logs), logs)
+        failed |= _check("not called unplugged", not any("not plugged in" in line for line in logs), logs)
+
         print("Test 10: with a plan from its charger (car_charging_planned on) the same car is planned")
         _cars(my_predbat, 1, [True])
         my_predbat.car_charging_plan_external = {0}
