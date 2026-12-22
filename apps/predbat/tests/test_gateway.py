@@ -2148,7 +2148,14 @@ class TestDiscovery:
         """The charger is hardware the hub found, so it is described whether or not Predbat wires it."""
         gw, captured = self._with_ev(gateway_evc_automatic=False)
         assert "car_charging_planned" not in captured
-        assert len(gw.build_discovery()["chargers"]) == 1
+        report = gw.build_discovery()
+        assert len(report["chargers"]) == 1
+        # Said apart from the inverters, which the hub does hand over
+        assert report["automatic"] is True and report["automatic_chargers"] is False
+        gw.gateway_evc_automatic = True
+        assert gw.build_discovery()["automatic_chargers"] is True
+        gw.gateway_display_only = True
+        assert gw.build_discovery()["automatic_chargers"] is False
 
     def test_no_ev_charger_no_records(self):
         """No charger in the status, no charger or car records."""

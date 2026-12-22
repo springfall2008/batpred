@@ -95,6 +95,7 @@ from const import (
     VALIDATE_CONFIG_HOURLY_RETRY_MINUTES,
     INVERTER_QUICK_UPDATE_SECONDS,
     DEBUG_ENABLE_MAX_HOURS,
+    NUM_CARS_DEFAULT,
 )
 from config import APPS_SCHEMA, CONFIG_ITEMS
 import debug_history
@@ -2200,7 +2201,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 if entries is not None:
                     if isinstance(entries, str):
                         # num_cars left out is one car, as the plan reads it
-                        required_entries = self.get_arg(entries, 1 if entries == "num_cars" else 0, indirect=False)
+                        required_entries = self.get_arg(entries, NUM_CARS_DEFAULT if entries == "num_cars" else 0, indirect=False)
                     else:
                         required_entries = int(entries)
 

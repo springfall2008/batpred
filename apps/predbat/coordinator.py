@@ -36,9 +36,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, LIMITED_SETTINGS, SUMMED_SETTINGS, build_bindings, limit_messages, replay_bindings, slot_map, slot_value
-from car_bindings import CAR_SETTINGS, ENERGY_SETTINGS, car_map, desired_car_settings, desired_num_cars, hand_wired_entries, kept_settings, place_chargers, same_setting
+from car_bindings import CAR_SETTINGS, ENERGY_SETTINGS, car_map, desired_car_settings, desired_num_cars, hand_wired_entries, hand_wired_note, kept_settings, place_chargers, same_setting
 from component_base import note_apps_yaml_override
-from const import PREDBAT_MAX_CARS
+from const import NUM_CARS_DEFAULT, PREDBAT_MAX_CARS
 from utils import is_secret_key
 
 SCHEMA_VERSION = 2
@@ -517,11 +517,13 @@ class Coordinator:
         self.ge_cloud_serial_baseline = None
         # The car pass: component name -> its allow_automatic_chargers() options, the last placement (None before the
         # first pass), capture_baseline() of CAR_SETTINGS before the first, the value last written to each car setting,
-        # and (component name, device_id) -> (car or None, when that answer was given) for charger_car()
+        # the number of chargers ahead of the hand-wired entries in each setting that has any, and (component name, device_id)
+        # -> (car or None, when that answer was given) for charger_car()
         self.chargers = {}
         self.car_placement = None
         self.car_baseline = None
         self.car_written = {}
+        self.car_hand_wired_after = {}
         self.car_answers = {}
         self.warned = set()
         # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
@@ -936,17 +938,47 @@ class Coordinator:
         # Every write has succeeded: commit, then say what was decided
         before.clear()
         self.car_written = written
-        overridden = getattr(base, "apps_yaml_overridden", None)
-        if overridden is not None:
-            overridden.difference_update(restored)
-        for setting, value in desired.items():
-            note_apps_yaml_override(base, self.log, setting, value, setting not in kept)
+        hand_wired = [entry for entry in hand_wired_entries(placement, desired) if entry[0] not in kept]
+        self._note_car_overrides(raw, desired, kept, restored, {setting for setting, _, _ in hand_wired}, len(placement["cars"]))
         if num_cars is not None and raw.get("num_cars") is not None:
             self._note_once("Coordinator: num_cars raised from {} to {}".format(live, num_cars))
-        for setting, car, entry in hand_wired_entries(placement, desired):
-            if setting not in kept:
-                self._note_once("Coordinator: keeping your apps.yaml {} entry for car {}: {}".format(setting, car, entry))
+        for setting, car, entry in hand_wired:
+            self._note_once("Coordinator: keeping your apps.yaml {} entry for car {}: {}".format(setting, car, entry))
+        # Every pass, as for the inverters: a component not opted in never triggers one itself
+        self._warn_unconverted_chargers(reports, options, placement)
         self._commit_car_answers(sources, placement)
+
+    def _note_car_overrides(self, raw, desired, kept, restored, hand_wired, chargers):
+        """Record and log which apps.yaml car settings discovery replaced, once each.
+
+        hand_wired are the settings that carried entries over after those of the first `chargers` cars: removing one of
+        those lists, or an entry from it, would move a hand-wired car to a charger's number, so the usual advice is not given.
+        """
+        base = self.base
+        overridden = getattr(base, "apps_yaml_overridden", None)
+        if overridden is None:
+            overridden = set()
+        for setting in restored:
+            overridden.discard(setting)
+            self.car_hand_wired_after.pop(setting, None)
+        for setting, value in desired.items():
+            if setting in hand_wired:
+                self.car_hand_wired_after[setting] = chargers
+            else:
+                self.car_hand_wired_after.pop(setting, None)
+            if same_setting(raw.get(setting), value):
+                overridden.discard(setting)
+            elif setting in hand_wired and raw.get(setting) is not None:
+                overridden.add(setting)
+                # Fetch's car_charging_energy_check() words the one for car_charging_energy, as it does for every component
+                if setting != "car_charging_energy":
+                    self._note_once(hand_wired_note(setting, chargers))
+            else:
+                note_apps_yaml_override(base, self.log, setting, value, setting not in kept)
+
+    def hand_wired_after(self, setting):
+        """How many discovered chargers' entries come before the hand-wired ones kept in a car setting, None when it has none."""
+        return self.car_hand_wired_after.get(setting)
 
     def _commit_car_answers(self, sources, placement):
         """Store the placement and each charger's answer for charger_car(), timing and logging only the answers that changed."""
@@ -1089,6 +1121,24 @@ class Coordinator:
                 continue
             if any(isinstance(record.get("inverter_type"), str) and record["inverter_type"].strip() for record in report.get("inverters", [])):
                 self._warn_once("{} configures inverters itself and is not yet handled by discovery - running it alongside {} is not supported".format(name, opted_in))
+
+    def _warn_unconverted_chargers(self, reports, opted_in, placement):
+        """Warn about a component that sets up its own car charger alongside the opted-in ones that have a car, as both write the same settings.
+
+        A report's automatic_chargers says whether its component does, and automatic where it has no separate switch for them.
+        """
+        placed = ", ".join(sorted({entry["source"] for entry in placement["cars"]}))
+        if not placed:
+            return
+        for name in sorted(reports):
+            report = reports[name]
+            if name in opted_in or not report.get("automatic_chargers", report.get("automatic")):
+                continue
+            if any(record.get("serves_cars") for record in report.get("chargers", [])):
+                self._warn_once(
+                    "{} sets up its car charger itself and is not yet handled by discovery - running it alongside {} is not supported: only one of them is planned, and which one can change. "
+                    "To plan both, turn off the automatic car charger setting of {} and add its charger to apps.yaml by hand, after the discovered ones".format(name, placed, name)
+                )
 
     def _check(self, written, bindings, sources):
         """Call check_automatic_config(slots) on each opted-in component a write was attributed to, if it is running and defines one.
@@ -1249,7 +1299,7 @@ class Coordinator:
 
     def _resulting_config(self):
         """What apps.yaml actually ended up as, so every dump compares discovered against configured."""
-        return {key: self.base.get_arg(key, None) for key in ("num_inverters", "num_cars", "inverter_type")}
+        return {key: self.base.get_arg(key, default) for key, default in (("num_inverters", None), ("num_cars", NUM_CARS_DEFAULT), ("inverter_type", None))}
 
     def catalogue(self):
         """The assembled catalogue with email addresses scrubbed (see Redactor). This is what every consumer gets.
@@ -1715,7 +1765,8 @@ def validate_report(report, component_name, log):
     "automatic" is carried through only when the raw report actually provided one - a component
     with no such concept (Solcast) omits the key entirely rather than have it default to True, so
     the catalogue never claims an auto-config relationship for a component that has none. See
-    _component_status(), the only other place this key is read.
+    _component_status(). "automatic_chargers" is the same for a component whose car chargers have
+    a switch of their own - see _warn_unconverted_chargers().
 
     A section whose value is not a list is dropped whole rather than iterated. "Never raises" has
     to hold for a malformed section exactly as it already does for a malformed report: a scalar
@@ -1726,8 +1777,9 @@ def validate_report(report, component_name, log):
         log("Warn: Coordinator: {} report is a {}, not a dict - treated as empty".format(component_name, type(report).__name__))
         report = {}
     cleaned = {"schema_version": SCHEMA_VERSION}
-    if "automatic" in report:
-        cleaned["automatic"] = bool(report["automatic"])
+    for flag in ("automatic", "automatic_chargers"):
+        if flag in report:
+            cleaned[flag] = bool(report[flag])
     for section in SECTION_SPEC:
         raw = report.get(section) or []
         if not isinstance(raw, list):

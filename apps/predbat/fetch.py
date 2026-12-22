@@ -44,6 +44,7 @@ from utils import (
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
+from car_bindings import hand_wired_note
 from const import (
     MINUTE_WATT,
     PREDICT_STEP,
@@ -55,6 +56,7 @@ from const import (
     PREDBAT_MODE_MONITOR,
     LOAD_FORECAST_HISTORY_MAX_DAYS,
     LOAD_FORECAST_RECORDED_MIN_MINUTES,
+    NUM_CARS_DEFAULT,
     PREDBAT_MAX_CARS,
     CAR_CHARGING_LIMIT_UNCAPPED,
     DISPATCH_SOURCE_CHARGER_SCHEDULE,
@@ -4599,7 +4601,7 @@ class Fetch:
                 if cap > 0:
                     self.car_charging_max_rate_held[car_n] = cap
             self.car_charging_max_rate_saved = {str(car_n): cap for car_n, cap in self.car_charging_max_rate_held.items()}
-        num_cars = min(self.get_arg("num_cars", 1), PREDBAT_MAX_CARS)
+        num_cars = min(self.get_arg("num_cars", NUM_CARS_DEFAULT), PREDBAT_MAX_CARS)
         self.car_charging_max_rate = [self.car_max_rate_cap(car_n) for car_n in range(max(num_cars, 1))]
 
     def battery_rate_grid_update(self, inverter, discharge):
@@ -5370,7 +5372,7 @@ class Fetch:
         self.previous_status = self.get_state_wrapper(self.prefix + ".status")
         forecast_hours = max(self.get_arg("forecast_hours", 48), 24)
 
-        self.num_cars = self.get_arg("num_cars", 1)
+        self.num_cars = self.get_arg("num_cars", NUM_CARS_DEFAULT)
         if self.num_cars > PREDBAT_MAX_CARS:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)
@@ -5730,6 +5732,8 @@ class Fetch:
           usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
           is no load to move.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
+        - When the discovery coordinator kept entries for cars wired by hand, those are read by place, so an entry
+          before them must be replaced with the discovered sensor and never deleted, and both messages say so.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5752,8 +5756,28 @@ class Fetch:
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
         dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
         extra = [entry for entry in entries[self.num_cars :] if named(entry)]
+        coordinator = getattr(getattr(self, "components", None), "coordinator", None)
+        chargers = coordinator.hand_wired_after("car_charging_energy") if coordinator and replaced else None
+        # (the entry in a discovered charger's place, that charger's own sensor)
+        swaps = [(old, new) for old, new in zip(raw[:chargers], live) if old in dropped] if chargers and isinstance(raw, list) else []
         message = None
-        if dropped:
+        if swaps:
+            one = len(dropped) == 1
+            others = [entry for entry in dropped if entry not in [old for old, _ in swaps]]
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
+                "Do not delete {}, as your later entries for the cars you wired up by hand are kept by their place in the list: in apps.yaml put {}. "
+                "If {} another load (a heat pump or hot water tank, say), also add it to load_exclude_energy{}".format(
+                    dropped,
+                    live,
+                    "it is" if one else "they are",
+                    "it" if len(swaps) == 1 else "them",
+                    " and ".join("{} in place of {}".format(new, old) for old, new in swaps),
+                    "it is" if len(swaps) == 1 else "either is" if len(swaps) == 2 else "any is",
+                    ". {} can be deleted, or moved to load_exclude_energy if it is another load".format(others) if others else "",
+                )
+            )
+        elif dropped:
             one = len(dropped) == 1
             message = (
                 "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
@@ -5763,7 +5787,11 @@ class Fetch:
             )
         elif replaced:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
-            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            message = (
+                hand_wired_note("car_charging_energy", chargers)
+                if chargers
+                else "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            )
         elif extra:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "

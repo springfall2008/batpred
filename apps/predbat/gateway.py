@@ -2480,7 +2480,7 @@ class GatewayMQTT(ComponentBase):
             if inv.model:
                 info["model"] = inv.model
             inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", connection="local", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
-        return {"automatic": not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
+        return {"automatic": not self.gateway_display_only, "automatic_chargers": self.gateway_evc_automatic and not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
 
     def _discovery_ev_records(self, status):
         """(chargers, cars) records for every OCPP EV charger in *status* that has reported its charge point id.

@@ -252,6 +252,154 @@ def test_hand_wired_car_kept():
     return 0
 
 
+def _energy_check(base, num_cars):
+    """The lines Fetch's car_charging_energy_check() logs for the list as it is now."""
+    base.num_cars = num_cars
+    base.car_charging_energy_check_logged = None
+    lines = len(base.log_messages)
+    Fetch.car_charging_energy_check(base)
+    return base.log_messages[lines:]
+
+
+def test_hand_wired_advice_keeps_the_list():
+    """With a hand-wired car after the charger's place no message says to delete an entry, which would move that car's into the charger's place."""
+    apps_yaml = {"num_cars": 2, "car_charging_planned": ["binary_sensor.old", "binary_sensor.hand"], "car_charging_energy": ["sensor.old_energy", "sensor.hand_energy"]}
+    base, coordinator = _setup(args=apps_yaml)
+    _join(coordinator, "wallbox")
+    coordinator.configure()
+    assert base.args["car_charging_planned"] == ["binary_sensor.wallbox_connected", "binary_sensor.hand"], base.args
+    assert base.args["car_charging_energy"] == ["sensor.wallbox_energy", "sensor.hand_energy"], base.args
+    note = "Note: discovery's own entries replace yours for car 0 in the apps.yaml car_charging_planned list, and your entries after that for the cars you wired up by hand are kept - leave the list as it is"
+    assert base.log_messages.count(note) == 1, base.log_messages
+    assert base.apps_yaml_overridden == {"car_charging_planned", "car_charging_energy"}, base.apps_yaml_overridden
+
+    lines = _energy_check(base, 2)
+    assert len(lines) == 1 and lines[0].startswith("Warn: apps.yaml lists ['sensor.old_energy'] in car_charging_energy but auto-discovery has replaced the list with"), lines
+    assert "Do not delete it" in lines[0] and "put sensor.wallbox_energy in place of sensor.old_energy" in lines[0] and "load_exclude_energy" in lines[0], lines
+    for line in base.log_messages:
+        assert "remove the apps.yaml entry" not in line and "delete it from apps.yaml" not in line, line
+
+    # Still so once the charger has gone, as the lists stay as they were
+    coordinator.report("wallbox", {"automatic": True})
+    assert "Do not delete it" in _energy_check(base, 2)[0]
+    print("PASS: hand-wired advice keeps the list")
+    return 0
+
+
+def test_hand_wired_energy_check_wording():
+    """The energy check with hand-wired entries: two chargers' places, a load past the last car, and nothing dropped at all."""
+    base, coordinator = _setup(args={"num_cars": 3, "car_charging_energy": ["sensor.old_a", "sensor.old_b", "sensor.hand_energy", "sensor.heat_pump"]})
+    _join(coordinator, "wallbox")
+    _join(coordinator, "hypervolt")
+    assert base.args["car_charging_energy"] == ["sensor.hypervolt_energy", "sensor.wallbox_energy", "sensor.hand_energy"], base.args
+    lines = _energy_check(base, 3)
+    assert "put sensor.hypervolt_energy in place of sensor.old_a and sensor.wallbox_energy in place of sensor.old_b" in lines[0], lines
+    assert "['sensor.heat_pump'] can be deleted, or moved to load_exclude_energy" in lines[0], lines
+
+    # A blank or an re: pattern at the charger's place removed nothing, so there is nothing to replace
+    for entry in (None, "re:sensor.no_such_charger"):
+        base, coordinator = _setup(args={"num_cars": 2, "car_charging_energy": [entry, "sensor.hand_energy"]})
+        _join(coordinator, "wallbox")
+        lines = _energy_check(base, 2)
+        assert len(lines) == 1 and lines[0].startswith("Note: discovery's own entries replace yours for car 0 in the apps.yaml car_charging_energy list") and lines[0].endswith("leave the list as it is"), lines
+    print("PASS: hand-wired energy check wording")
+    return 0
+
+
+def test_same_value_is_not_an_override():
+    """apps.yaml already saying what discovery writes, as a list or a single value, gives no note and no record of a replacement."""
+    for apps_yaml in (
+        {"car_charging_planned": "binary_sensor.wallbox_connected", "car_charging_energy": "sensor.wallbox_energy"},
+        {"car_charging_planned": ["binary_sensor.wallbox_connected"], "car_charging_energy": ["sensor.wallbox_energy"]},
+        {"num_cars": 2, "car_charging_planned": ["binary_sensor.wallbox_connected", "binary_sensor.hand"], "car_charging_energy": ["sensor.wallbox_energy", "sensor.hand_energy"]},
+    ):
+        base, coordinator = _setup(args=apps_yaml)
+        _join(coordinator, "wallbox")
+        assert not [line for line in base.log_messages if line.startswith("Note:")], base.log_messages
+        assert base.apps_yaml_overridden == set(), base.apps_yaml_overridden
+        assert _energy_check(base, apps_yaml.get("num_cars", 1)) == [], base.log_messages
+    # A second charger that makes the lists match what the user wrote takes the first one's record back
+    base, coordinator = _setup(args={"num_cars": 2, "car_charging_planned": ["binary_sensor.hypervolt_connected", "binary_sensor.wallbox_connected"]})
+    _join(coordinator, "wallbox")
+    assert "car_charging_planned" in base.apps_yaml_overridden
+    _join(coordinator, "hypervolt")
+    assert "car_charging_planned" not in base.apps_yaml_overridden, base.apps_yaml_overridden
+    # Without a hand-wired car, a different value still gets the usual note
+    base, coordinator = _setup(args={"car_charging_planned": "binary_sensor.old"})
+    _join(coordinator, "wallbox")
+    assert len([line for line in base.log_messages if line.startswith("Note: apps.yaml sets 'car_charging_planned") and line.endswith("remove the apps.yaml entry to avoid this message")]) == 1, base.log_messages
+    print("PASS: same value is not an override")
+    return 0
+
+
+UNCONVERTED = "Warn: Coordinator: {} sets up its car charger itself and is not yet handled by discovery - running it alongside {} is not supported: only one of them is planned, and which one can change"
+
+
+def _unconverted_lines(base):
+    """The warnings logged about a component that sets up its own charger."""
+    return [line for line in base.log_messages if "sets up its car charger itself" in line]
+
+
+def test_unconverted_charger_warns():
+    """A component that sets up its charger itself beside a discovered one is warned about once, whichever reports first, and no longer once it opts in."""
+    for late in (False, True):
+        base, coordinator = _setup()
+        if not late:
+            coordinator.report("myenergi", _charger_report("myenergi"))
+        _join(coordinator, "wallbox")
+        if late:
+            assert _unconverted_lines(base) == [], base.log_messages
+            coordinator.report("myenergi", _charger_report("myenergi"))
+        coordinator.configure()
+        coordinator.configure()
+        lines = _unconverted_lines(base)
+        assert len(lines) == 1 and lines[0].startswith(UNCONVERTED.format("myenergi", "wallbox")), base.log_messages
+
+    base, coordinator = _setup()
+    _join(coordinator, "myenergi")
+    _join(coordinator, "wallbox")
+    assert _unconverted_lines(base) == [], base.log_messages
+    print("PASS: unconverted charger warns")
+    return 0
+
+
+def test_unconverted_charger_quiet():
+    """No warning for a component whose automatic charger setting is off, that has no charger, or with no discovered charger placed."""
+    report = _charger_report("gecloud")
+    for quiet in (
+        dict(report, automatic=False),
+        # Its inverters are automatic, its chargers are not
+        dict(report, automatic_chargers=False),
+        {"automatic": True, "automatic_chargers": True, "inverters": [_record("ce1111g111")]},
+        _energy_report("gecloud"),
+    ):
+        base, coordinator = _setup()
+        coordinator.report("gecloud", quiet)
+        _join(coordinator, "wallbox")
+        assert _unconverted_lines(base) == [], (quiet, base.log_messages)
+    base, coordinator = _setup()
+    coordinator.report("gecloud", report)
+    _join(coordinator, "wallbox", report={"automatic": True})
+    assert _unconverted_lines(base) == [], base.log_messages
+    # Charger set-up on while its inverters are not automatic
+    base, coordinator = _setup()
+    coordinator.report("gecloud", dict(report, automatic=False, automatic_chargers=True))
+    _join(coordinator, "wallbox")
+    assert len(_unconverted_lines(base)) == 1, base.log_messages
+    print("PASS: unconverted charger quiet")
+    return 0
+
+
+def test_resulting_config_default_num_cars():
+    """The catalogue's resulting configuration shows the one car a missing num_cars means, and a value that is set."""
+    base, coordinator = _setup()
+    assert coordinator.assemble()["observations"]["resulting_config"]["num_cars"] == 1
+    base.args["num_cars"] = 0
+    assert coordinator.assemble()["observations"]["resulting_config"]["num_cars"] == 0
+    print("PASS: resulting config default num_cars")
+    return 0
+
+
 def test_car_failure_keeps_inverters():
     """A car pass that fails is undone on its own; the inverter pass's writes stand."""
     base, coordinator = _setup(args={"num_cars": 0})
@@ -494,6 +642,11 @@ def test_num_cars_left_out_is_one_car(my_predbat):
         my_predbat.args["car_charging_planned"] = []
         my_predbat.validate_config()
         assert my_predbat.arg_errors.get("car_charging_planned") == "Invalid number of entries, expected 1", my_predbat.arg_errors.get("car_charging_planned")
+        # The one car's entry is itself checked, but not one past it
+        for entries, bad in ((["binary_sensor.no_such_sensor"], True), (["on", "binary_sensor.no_such_sensor"], False)):
+            my_predbat.args["car_charging_planned"] = entries
+            my_predbat.validate_config()
+            assert ("car_charging_planned" in my_predbat.arg_errors) is bad, (entries, my_predbat.arg_errors.get("car_charging_planned"))
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(args)
@@ -513,6 +666,12 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_not_opted_in_writes_nothing()
     failures += test_octopus_raising_num_cars_keeps_no_extra_entry()
     failures += test_hand_wired_car_kept()
+    failures += test_hand_wired_advice_keeps_the_list()
+    failures += test_hand_wired_energy_check_wording()
+    failures += test_same_value_is_not_an_override()
+    failures += test_unconverted_charger_warns()
+    failures += test_unconverted_charger_quiet()
+    failures += test_resulting_config_default_num_cars()
     failures += test_car_failure_keeps_inverters()
     failures += test_inverter_failure_keeps_cars()
     failures += test_user_now_kept()
