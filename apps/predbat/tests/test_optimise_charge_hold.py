@@ -19,6 +19,7 @@ A price threshold that takes in the day windows also takes in the evening, which
 the wrong price, and charging the night alone just spends the charge on the day's load.
 """
 
+from plan import CHARGE_HOLD_END_BUDGET, CHARGE_HOLD_FRACTIONS
 from prediction import Prediction
 from tests.test_infra import reset_rates, reset_inverter, update_rates_import, clear_manual_times
 from tests.test_kernel_parity import kernel_available
@@ -105,9 +106,9 @@ def plan_metric(my_predbat, charge_limit=None):
     return metric, cost
 
 
-def run_pass(my_predbat, start_metric):
+def run_pass(my_predbat, start_metric, budget=0):
     """Run the pass from the current plan and return the metric it reports."""
-    best_metric, _, _, _, _, _, _ = my_predbat.optimise_charge_hold_pass(len(my_predbat.charge_window_best), start_metric, 0, 0, 0, 0, 0, 0)
+    best_metric, _, _, _, _, _, _ = my_predbat.optimise_charge_hold_pass(len(my_predbat.charge_window_best), start_metric, 0, 0, 0, 0, 0, 0, budget=budget)
     return best_metric
 
 
@@ -116,23 +117,114 @@ def threshold_limits(windows, threshold):
     return [SOC_MAX if window["average"] <= threshold else 0.0 for window in windows]
 
 
-def run_planner(my_predbat, windows, with_pass):
+def count_trials(my_predbat, windows, budget):
+    """Run the pass from an empty plan and return its starting metric, final metric and how many plans it priced."""
+    trials = []
+    real_launch = my_predbat.launch_run_prediction_metric
+
+    def spy(*args):
+        """Count the trial and launch it."""
+        trials.append(args)
+        return real_launch(*args)
+
+    start_metric, _ = setup_charge_hold(my_predbat, windows)
+    my_predbat.launch_run_prediction_metric = spy
+    try:
+        end_metric = run_pass(my_predbat, start_metric, budget=budget)
+    finally:
+        del my_predbat.launch_run_prediction_metric
+    return start_metric, end_metric, len(trials)
+
+
+def run_budget_tests(my_predbat, windows):
+    """The budget caps the trials whatever the length of the plan, keeps the end of a run, and still finds the plan."""
+    failed = False
+    max_trials = CHARGE_HOLD_END_BUDGET * len(CHARGE_HOLD_FRACTIONS)
+
+    _, _, full_trials = count_trials(my_predbat, windows, 0)
+    start_metric, end_metric, trials = count_trials(my_predbat, windows, CHARGE_HOLD_END_BUDGET)
+    if not 0 < trials <= max_trials < full_trials:
+        print("ERROR: the budget should cap the pass at {} trials, tried {} with it and {} without".format(max_trials, trials, full_trials))
+        failed = True
+    if not end_metric < start_metric - 1.0:
+        print("ERROR: the pass should still find a charge and hold plan on the budget, start {} end {}".format(start_metric, end_metric))
+        failed = True
+
+    # Split into many short runs, the cap is on the whole plan rather than on each run
+    split = [window for n, window in enumerate(windows) if n % 5 != 4]
+    _, _, split_full_trials = count_trials(my_predbat, split, 0)
+    _, _, split_trials = count_trials(my_predbat, split, CHARGE_HOLD_END_BUDGET)
+    if not 0 < split_trials <= max_trials < split_full_trials:
+        print("ERROR: over many runs the budget should cap the pass at {} trials, tried {} with it and {} without".format(max_trials, split_trials, split_full_trials))
+        failed = True
+
+    # Thinning keeps the end of the run for any limit, and leaves a run with few enough hold ends alone
+    setup_charge_hold(my_predbat, windows)
+    run = list(range(len(windows)))
+    all_ends = my_predbat.charge_hold_ends(run)
+    for limit in range(1, len(all_ends) + 2):
+        ends = my_predbat.charge_hold_ends(run, limit=limit)
+        if len(ends) != min(limit, len(all_ends)) or ends != sorted(set(ends)) or not set(ends) <= set(all_ends) or ends[-1] != len(run):
+            print("ERROR: limit {} should pick that many of the hold ends {} including the last, got {}".format(limit, all_ends, ends))
+            failed = True
+    return failed
+
+
+def run_untouchable_window_tests(my_predbat, windows, night):
+    """A window that is over, or that the user has set manually, splits the run and is never changed."""
+    failed = False
+    minutes_now = my_predbat.minutes_now
+
+    # Windows already over are left out, and the run starts at the one in progress
+    started = [{"start": minutes_now + offset, "end": minutes_now + offset + 15, "average": NIGHT_RATE} for offset in (-30, -15, 0, 15, 30)]
+    setup_charge_hold(my_predbat, started)
+    runs = my_predbat.charge_hold_runs(len(started))
+    if runs != [[2, 3, 4]]:
+        print("ERROR: windows already over should be left out, expected runs [[2, 3, 4]], got {}".format(runs))
+        failed = True
+
+    # A manual window in the middle of the night splits the run there, and keeps its limit when the pass changes the plan
+    manual_n = night[len(night) // 2]
+    manual_limit = 3.21
+    setup_charge_hold(my_predbat, windows)
+    my_predbat.charge_limit_best[manual_n] = manual_limit
+    my_predbat.manual_charge_times = [windows[manual_n]["start"]]
+    before = list(my_predbat.charge_limit_best)
+    start_metric, _ = plan_metric(my_predbat)
+    runs = my_predbat.charge_hold_runs(len(windows))
+    run_pass(my_predbat, start_metric)
+    limits = my_predbat.charge_limit_best
+    clear_manual_times(my_predbat)
+    expected = [list(range(manual_n)), list(range(manual_n + 1, len(windows)))]
+    if runs != expected:
+        print("ERROR: a manual window should split the run, expected runs {}, got {}".format(expected, runs))
+        failed = True
+    if limits == before:
+        print("ERROR: the pass should still change the plan around the manual window, limits {}".format(limits))
+        failed = True
+    if limits[manual_n] != manual_limit:
+        print("ERROR: the manual window should keep its limit {}, got {}".format(manual_limit, limits[manual_n]))
+        failed = True
+    return failed
+
+
+def run_planner(my_predbat, windows, with_pass, second_pass=False):
     """
     Plan the scenario end to end through optimise_all_windows, with the charge-and-hold pass in place or
-    replaced by a stand-in that changes nothing. Returns the final metric and how often the pass ran.
+    replaced by a stand-in that changes nothing. Returns the final metric and the budget of each call to the pass.
     """
     calls = []
     real_pass = my_predbat.optimise_charge_hold_pass
 
-    def spy(*args):
-        """Count the call, then run the real pass or hand its inputs straight back."""
-        calls.append(args)
+    def spy(*args, budget=0):
+        """Note the call's budget, then run the real pass or hand its inputs straight back."""
+        calls.append(budget)
         if with_pass:
-            return real_pass(*args)
+            return real_pass(*args, budget=budget)
         return args[1:]
 
     setup_charge_hold(my_predbat, windows)
-    my_predbat.calculate_second_pass = False
+    my_predbat.calculate_second_pass = second_pass
     my_predbat.debug_enable = False
     my_predbat.prediction_kernel_enable = kernel_available()[0]
     _, _, _, _, _, _, _, _, metric_keep, _, _ = my_predbat.run_prediction(my_predbat.charge_limit_best, windows, [], [], False, end_record=my_predbat.end_record)
@@ -142,8 +234,9 @@ def run_planner(my_predbat, windows, with_pass):
         my_predbat.optimise_all_windows(start_metric, metric_keep)
     finally:
         del my_predbat.optimise_charge_hold_pass
+        my_predbat.calculate_second_pass = False
     end_metric, _ = plan_metric(my_predbat)
-    return end_metric, len(calls)
+    return end_metric, calls
 
 
 def run_planner_tests(my_predbat, windows, night, day):
@@ -158,8 +251,8 @@ def run_planner_tests(my_predbat, windows, night, day):
     with_metric, with_calls = run_planner(my_predbat, windows, with_pass=True)
     limits = my_predbat.charge_limit_best
 
-    if without_calls != 1 or with_calls != 1:
-        print("ERROR: optimise_all_windows should run the charge-and-hold pass once, ran it {} and {} times".format(without_calls, with_calls))
+    if without_calls != [CHARGE_HOLD_END_BUDGET] or with_calls != [CHARGE_HOLD_END_BUDGET]:
+        print("ERROR: optimise_all_windows should run the charge-and-hold pass once, on a budget of {}, got budgets {} and {}".format(CHARGE_HOLD_END_BUDGET, without_calls, with_calls))
         failed = True
     if not with_metric < without_metric - 1.0:
         print("ERROR: the planner should do better with the pass, metric with {} without {} (limits without {})".format(with_metric, without_metric, without_limits))
@@ -169,6 +262,12 @@ def run_planner_tests(my_predbat, windows, night, day):
         failed = True
     if not all(limits[n] > RESERVE for n in day[: len(day) // 2]):
         print("ERROR: planned end to end, the morning windows should hold the charge, limits {}".format(limits))
+        failed = True
+
+    # With calculate_second_pass on the pass runs without a budget
+    _, second_pass_calls = run_planner(my_predbat, windows, with_pass=False, second_pass=True)
+    if second_pass_calls != [0]:
+        print("ERROR: with calculate_second_pass on the pass should run once with no budget, got budgets {}".format(second_pass_calls))
         failed = True
     return failed
 
@@ -269,6 +368,9 @@ def run_optimise_charge_hold_tests(my_predbat):
     if runs != [[0, 1], [3, 4]]:
         print("ERROR: expected runs [[0, 1], [3, 4]], got {}".format(runs))
         failed = True
+
+    failed |= run_untouchable_window_tests(my_predbat, windows, night)
+    failed |= run_budget_tests(my_predbat, windows)
 
     # ---------------------------------------------------------------------------------------------
     # End to end through optimise_all_windows

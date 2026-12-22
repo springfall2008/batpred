@@ -85,6 +85,9 @@ PLAN_PASS_WINDOW_BUDGET = 8
 # it to a few hundred trials over a 48 hour plan of 15-minute windows.
 CHARGE_HOLD_FRACTIONS = [0.25, 0.5, 0.75, 1.0]
 CHARGE_HOLD_END_MINUTES = 60
+# How many hold ends the pass tries in a whole plan when calculate_second_pass is off, so its cost doesn't
+# grow with the plan: at most this many times len(CHARGE_HOLD_FRACTIONS) trials.
+CHARGE_HOLD_END_BUDGET = 8
 # A charge-and-hold plan must beat the levels plan by at least this much (in the metric's currency) to
 # replace it, as for the charge swap pass, so near-ties do not churn the plan between cycles.
 CHARGE_HOLD_MIN_IMPROVEMENT = 0.1
@@ -6223,11 +6226,23 @@ class Plan:
             runs.append(run)
         return [run for run in runs if len(run) >= 2]
 
-    def charge_hold_candidates(self, run):
+    def charge_hold_ends(self, run, limit=None):
+        """
+        Return where in a run of charge windows a hold may end, as the number of windows up to that point.
+
+        A hold ends on the hour or at the end of the run. When there are more than limit of those they are
+        thinned evenly, always keeping the end of the run, which is the hold that lasts until the peak.
+        """
+        ends = [count for count in range(1, len(run) + 1) if count == len(run) or self.charge_window_best[run[count - 1]]["end"] % CHARGE_HOLD_END_MINUTES == 0]
+        if limit is not None and len(ends) > limit:
+            ends = [ends[(pick + 1) * len(ends) // limit - 1] for pick in range(limit)]
+        return ends
+
+    def charge_hold_candidates(self, run, hold_ends):
         """
         Return the charge limit lists of the charge-and-hold plans for one run of charge windows.
 
-        Each plan picks a hold end on the hour within the run and a target SoC. Up to the hold end it
+        Each plan picks one of hold_ends (from charge_hold_ends) and a target SoC. Up to the hold end it
         charges to the target in the cheapest windows, holds the target in every window after the last
         of those, and leaves the other windows before it uncharged. Windows from the hold end on keep
         their current limits. A hold here is a charge window whose target has already been reached, so
@@ -6243,10 +6258,7 @@ class Plan:
         # In a run that has already started the battery's charge is known, and a target at or below it
         # would hold without charging at all - a freeze, which is set_charge_freeze's to plan, not this pass's
         run_started = self.charge_window_best[run[0]]["start"] <= self.minutes_now
-        for hold_index in range(1, len(run) + 1):
-            hold_end = self.charge_window_best[run[hold_index - 1]]["end"]
-            if hold_index < len(run) and hold_end % CHARGE_HOLD_END_MINUTES != 0:
-                continue
+        for hold_index in hold_ends:
             before = run[:hold_index]
             by_price = sorted(before, key=lambda window_n: (self.charge_window_best[window_n]["average"], self.charge_window_best[window_n]["start"]))
             for fraction in CHARGE_HOLD_FRACTIONS:
@@ -6277,7 +6289,7 @@ class Plan:
                 candidates.append(charge_limit)
         return candidates
 
-    def optimise_charge_hold_pass(self, record_charge_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value):
+    def optimise_charge_hold_pass(self, record_charge_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value, budget=0):
         """
         Try charging in the cheapest windows of each run of charge windows and holding that charge until later in the run.
 
@@ -6289,6 +6301,9 @@ class Plan:
         plans as a whole, run by run, and keeps the best one that improves the metric.
 
         Only improving plans are kept, so the pass can't make the plan worse.
+
+        budget caps how many hold ends are tried over the whole plan, 0 tries them all. The runs are visited
+        in time order, so as in optimise_plan_pass it is the near-term part of the plan that gets the budget.
         """
         curr = self.currency_symbols[1]
         if not self.calculate_best_charge or self.set_charge_freeze_only:
@@ -6296,8 +6311,14 @@ class Plan:
 
         start_metric = best_metric
         tried = 0
+        ends_left = budget if budget else None
         for run in self.charge_hold_runs(record_charge_windows):
-            candidates = self.charge_hold_candidates(run)
+            if ends_left == 0:
+                break
+            hold_ends = self.charge_hold_ends(run, limit=ends_left)
+            if ends_left is not None:
+                ends_left -= len(hold_ends)
+            candidates = self.charge_hold_candidates(run, hold_ends)
             if not candidates:
                 continue
             handles = [self.launch_run_prediction_metric(charge_limit, self.charge_window_best, self.export_window_best, self.export_limits_best, self.end_record) for charge_limit in candidates]
@@ -6361,7 +6382,10 @@ class Plan:
         # A price threshold can't express "charge in the cheapest windows, then hold the charge through
         # dearer windows until the peak", and the detailed pass only changes one window at a time, so try
         # those plans as a whole. The plan pass below then fine-tunes the windows of whichever plan won.
-        best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value = self.optimise_charge_hold_pass(record_charge_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value)
+        # Like the plan pass, it runs on a budget when calculate_second_pass is off.
+        best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value = self.optimise_charge_hold_pass(
+            record_charge_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, best_battery_value, budget=0 if self.calculate_second_pass else CHARGE_HOLD_END_BUDGET
+        )
         self.plan_write_debug(debug_mode, "plan_charge_hold.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         # Re-optimise each window of the settled plan. calculate_second_pass lifts the window budget so
         # every window in the record is revisited rather than just the near-term ones (slower).
