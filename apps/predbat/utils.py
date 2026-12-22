@@ -518,9 +518,8 @@ DEBUG_EXCLUDE_LIST = [
     "battery_discharge_rate_grid",
     "control_ledger",
     "control_monitor",
-    "_auto_config_pending",
-    "_auto_config_next_retry",
-    "_auto_config_retry_delay",
+    "_free_session_pattern",
+    "_free_session_next_retry",
 ]
 
 

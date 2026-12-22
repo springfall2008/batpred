@@ -170,19 +170,9 @@ Once you have completed your `apps.yaml` and started Predbat you may want to ope
 in a red background as those do not match (it's okay for a 2nd inverter not to match if you only have one configured). Regular expressions that do not
 match can be ignored if you are not supporting that feature (e.g. Car SoC if you don't have a car).
 
-Predbat retains unmatched `re:` patterns and retries only pending arguments when no prediction is running.
-The first retry is after one minute. Unchanged retries back off to two, four and then five minutes,
-and continue every five minutes indefinitely. A recovered value resets the delay to one minute.
-Retries use the normal 15-second timer, so a running prediction can delay discovery further.
-Until a match appears, a scalar argument is disabled and a missing
-list or dictionary member is `None`. These pending patterns remain visible on the Apps page.
-When an entity appears, Predbat restores the missing value, refreshes its watch list and requests
-validation and a new plan. Values that already matched are not rematched. This discovery retry
-continues independently of the bounded configuration validation retries described below.
-The unmodified optional `car_charging_planned` probes shipped in `apps.yaml` and the templates are an
-exception: they are tried at startup, but a missing charger does not warn, flag the Apps page or trigger
-background retries. Custom patterns for this setting still retry.
-Editing or reloading the configuration replaces the old pending patterns.
+If the `octopus_free_session` event entity is missing at startup, Predbat keeps its `re:` pattern and tries again after one minute, then every five minutes while no prediction is running.
+The missing entry stays visible on the Apps page. Once the entity appears, Predbat requests a new plan so confirmed free sessions can be priced correctly without a restart.
+Other settings keep their usual startup discovery behaviour.
 
 As an example these do not match and are shown in the web interface in red, I'm ignoring them as I only have one inverter and I'm using
 the Predbat internal Solcast rather than the external integration:
