@@ -264,7 +264,7 @@ The plan is contained in the 'html' attribute, and its recommended to [Create th
 
 The sensor also contains the 'text' attribute which gives a HTML formatted brief text description of the Predbat plan, and the 'raw' attribute which repeats the plan data but in raw (unformatted) JSON format.
 
-If you are using the Predbat app or docker then the Predbat plan can also be viewed via the ['Plan' view of the Predbat web interface](web-interface#plan-view), and the text description via the ['Dash' view](web-interface.md#dash-view).
+If you are using the Predbat app or docker then the Predbat plan can also be viewed via the ['Plan' view of the Predbat web interface](web-interface.md#plan-view), and the text description via the ['Dash' view](web-interface.md#dash-view).
 
 ### Graphing the Predbat predictions
 
@@ -302,7 +302,7 @@ Predbat outputs the values it read from your inverters as totals, this gives the
 - predbat.battery_power - The current power of your battery in kW, positive when discharging and negative when charging
 - predbat.pv_power - The current power of your PV system in kW
 - predbat.grid_power - The current grid power flow in kW, positive when exporting and negative when importing
-- predbat.solar_surplus_power - The power in kW a flexible load (a car charger, an immersion heater or anything else you can divert to) could take right now without importing or draining the battery, capped at your current PV generation. Attributes give the **grid_power**, **battery_power**, **pv_power** and **car_charging_power** it was calculated from, plus **car_charging_power_configured** and **car_charging_power_included** - see [charging from solar surplus](car-charging.md#charging-from-solar-surplus)
+- predbat.solar_surplus_power - The power in kW a flexible load (a car charger, an immersion heater or anything else you can divert to) could take right now without importing or draining the battery, capped at your current PV generation. Attributes give the **grid_power**, **battery_power**, **pv_power** and **car_charging_power** it was calculated from, plus **car_charging_power_configured** and **car_charging_power_included** - see [charging from solar surplus](car-charging-solar.md#charging-from-solar-surplus)
 - predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
 
 ## Baseline data
@@ -356,7 +356,7 @@ Predbat outputs the following 'best' entities from the forecast (for the forecas
 The 'best' plan in Predbat parlance is simply Predbat's lowest cost predicted plan:
 
 - predbat.battery_cycle_best - Predicted best battery cycle in kWh (total kWh processed) with attributes of the prediction in 5-minute slots.
-- predbat.battery_power_best - Sensor gives the current battery power in watts, attributes give the future prediction of battery power in 5-minute slots
+- predbat.battery_power_best - Sensor gives the current battery power in kW, attributes give the future prediction of battery power in 5-minute slots
 - predbat.best_battery_hours_left - Predicted total number of hours of battery capacity left under the best plan
 - predbat.best_charge_end - Predicted end time of the next forced battery charging under the best plan
 - predbat.best_charge_limit - Predicted best battery charge limit for the next charge in percent with attributes of all future battery charging times & limits
@@ -379,12 +379,12 @@ Attributes contain data for charting the cost prediction in 5-minute slots to th
 - predbat.best_soc_min_kwh - Predicted lowest battery SoC value in kWh under the best plan with attribute of the date/time that that lowest SoC occurs at
 - predbat.car_soc_best - See [Car data](#car-data) below
 - predbat.carbon_best - See [Carbon data](#carbon-data) below
-- predbat.grid_power_best - The sensor gives the current grid power in Watts, attributes contain future prediction of battery power in 5 minute slots.
+- predbat.grid_power_best - The sensor gives the current grid power in kW, attributes contain future prediction of grid power in 5 minute slots.
 in kW per 5 minute slots to the end of the best plan for charting
 - predbat.iboost_best - See [iBoost data](#iboost-solar-diverter-data) below
-- predbat.load_power_best - Gives the current grid power in W, attributes contain the predicted house load over time.
+- predbat.load_power_best - Gives the current house load power in kW, attributes contain the predicted house load over time.
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
-- predbat.pv_power_best - Gives the current PV power in Watts, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
+- predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
@@ -419,7 +419,25 @@ After midnight when insufficient data is available, this blends yesterday's fina
 
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
-    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% at midnight, decreasing to 0% by 8 hours)
+    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
+
+## Clipping exposure data
+
+- predbat.clip_exposure - How much solar could be lost to your inverter or export limit between now and midnight, worked out from the forecast rather than from the plan.
+The state is the figure for the expected (PV50) forecast, in kWh. For each of the `pv10`, `pv50` and `pv90` scenarios the attributes give:
+    - `<scenario>_window`: the time from the first to the last 5-minute step where the solar is over the limit, or empty.
+    - `<scenario>_potential_kwh` and `<scenario>_potential_cost`: the solar over the limit that the battery could take at its maximum charge rate, so is lost unless the battery has room then,
+      and its value at your export rate. As in the plan, the PV10 scenario charges more slowly (`charge_scaling10`).
+    - `<scenario>_unavoidable_kwh`: solar over the limit that is lost even with room in the battery, because it is more than the battery can charge at.
+    - `<scenario>_refill_kwh`, `<scenario>_refill_cost` and `<scenario>_refill_hours`: the solar to spare over the house load after the window, up to midnight, its value at your export rate,
+      and the number of hours with solar to spare. This is what could fill the battery again if more room was made than the clipping used.
+    - `<scenario>_export_rate_max_after`: the best export rate between the end of the window and midnight.
+
+  On a hybrid inverter the limit is the smaller of `inverter_limit` and the export limit plus the house load (allowing for the inverter's loss), and the battery charges from the solar at its DC rate.
+  On an AC-coupled system only the export limit plus the house load counts, since clipping by the solar inverter itself (`pv_ac_limit`) cannot be saved by the battery, which charges no faster than
+  its own inverter's limit. The solar figures include the [cloud model](customisation.md#cloud-coverage-and-load-variance)'s 5-minute peaks. The load is Predbat's forecast of your house load
+  and does not include planned car charging, so a car charging during the window makes the figures higher than they will be.
+  The same figures are written to the log each time the plan is recalculated, for each scenario that reaches the limit.
 
 ## 'Today' energy data
 
@@ -434,23 +452,26 @@ The `source` attribute says where the figure came from: `load_today`, `ge_cloud`
 Predbat uses this sensor's history to fill gaps in load_today, for example after you change to a different load sensor - see [load filtering](apps-yaml.md#load-filtering).
 - predbat.pv_energy_h0 - Mirrors the pv_today sensor configured in `apps.yaml` and gives today's total kWh of generated PV energy
 - predbat.soc_kw_h0 - Mirrors the soc_kwh sensor configured in `apps.yaml` and gives today's total kWh of battery state of charge (SoC).
-Note that if you have configured [battery scaling](apps-yaml.md#battery-size-scaling) then soc_kw_h0 will have been scaled by the configured scaling factor
+Note that if you have configured [battery scaling](apps-yaml-advanced.md#battery-size-scaling) then soc_kw_h0 will have been scaled by the configured scaling factor
 
 ## Battery status
 
-The following sensors are set based on what Predbat is currently controlling the battery to do:
+These sensors show how Predbat is controlling the battery and whether an export slot is active in the plan.
 
-- binary_sensor.predbat_charging - Set to 'on' when Predbat is force charging the battery (from solar, or if that is insufficient, from grid import), or 'off' otherwise
-- binary_sensor.predbat_exporting - Set to 'on' when Predbat is force discharging the battery for export income, 'off' otherwise.
-- binary_sensor.predbat_force_export_slot - Set to 'on' when the plan has a force export slot running now, 'off' otherwise.
-Unlike the two sensors above this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
-includes freeze export slots, and still reports when Predbat is in read-only mode - see [charging from solar surplus](car-charging.md#charging-from-solar-surplus)
+- binary_sensor.predbat_charging - Set to 'on' while Predbat is running a charge slot, or 'off' otherwise.
+It stays on for the whole slot, whether the battery is being charged (from solar, or if that is insufficient, from grid import) or held at a level (`Freeze charging` or `Hold charging`).
+To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
+- binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
+It is 'off' in read-only mode and during `Hold exporting`.
+- binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
+It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 
-These are useful for automations if for example, you want to turn off car charging when the battery is being exported.
+Neither export sensor confirms that the battery is discharging.
+The [solar EV charging example](car-charging-solar.md#example-alert-for-hypervolt-super-eco) uses a separate battery discharge sensor.
 
 ## Export trigger
 
-- binary_sensor.predbat_export_trigger_NAME - custom binary sensors that are set to On by Predbat when more than a specified amount of energy is being exported - see [Triggers in apps.yaml](apps-yaml.md#triggers)
+- binary_sensor.predbat_export_trigger_NAME - custom binary sensors that are set to On by Predbat when more than a specified amount of energy is being exported - see [Triggers in apps.yaml](apps-yaml-advanced.md#triggers)
 
 ## Prediction window
 
@@ -486,8 +507,6 @@ These are useful for automations if for example, you want to turn off car chargi
 - predbat.cost_today_export - Same as predbat.cost_today, but for all export income since midnight today
 - predbat.cost_today_import - Same as predbat.cost_today, but for all import costs since midnight today
 - predbat.cost_hour - The total cost of energy averaged over the last hour
-- predbat.cost_today_export - Same as predbat.cost_hour, but for export
-- predbat.cost_today_import - Same as predbat.cost_hour, but for import
 - predbat.ppkwh_today - The cost in pence/kWh of the house load today accounting for the change in battery level
 - predbat.ppkwh_hour - The cost in pence/kWh of the house load averaged over the last hour, accounting for the change in battery level
 
@@ -499,9 +518,10 @@ The sensor state is the total AC inverter limit in kW, with the rest of the deta
 
 | Attribute | Meaning |
 | ----------- | --------- |
-| inverter_limit | Total AC throughput limit in kW - see [inverter_limit](apps-yaml.md#inverter_limit) |
-| export_limit | Total AC export limit in kW - see [export_limit](apps-yaml.md#export_limit). Note this is your inverter's power cap and is a different thing to the predbat.export_limit plan sensor |
-| pv_ac_limit | Modelled AC output limit of an AC-coupled PV system in kW - see [pv_ac_limit](apps-yaml.md#pv_ac_limit) |
+| inverter_limit | Total AC throughput limit in kW - see [inverter_limit](apps-yaml-inverter.md#inverter_limit) |
+| export_limit | Total AC export limit in kW - see [export_limit](apps-yaml-inverter.md#export_limit). Note this is your inverter's power cap and is a different thing to the predbat.export_limit plan sensor |
+| pv_ac_limit | Modelled AC output limit of an AC-coupled PV system in kW - see [pv_ac_limit](apps-yaml-inverter.md#pv_ac_limit) |
+| site_import_limit | Whole-site grid import limit the plan works within in kW, 0 if not set - see [site_import_limit](apps-yaml-inverter.md#site_import_limit) |
 | battery_rate_max_charge | Maximum battery charge rate in kW |
 | battery_rate_max_charge_dc | Maximum DC (solar) battery charge rate in kW |
 | battery_rate_max_discharge | Maximum battery discharge rate in kW |
@@ -556,7 +576,7 @@ You'll need to change the hard-coded timestamp "2024-12-12..." to the date/time 
 
 ## Battery data
 
-- sensor.predbat_soc_max_calculated[_N] - Created if [automatic battery size scaling is enabled in apps.yaml](apps-yaml.md#battery-size-scaling), contains a 7 day rolling history of daily estimates of usable battery capacity, calculated from historical charging data compared to nominal capacity.
+- sensor.predbat_soc_max_calculated[_N] - Created if [automatic battery size scaling is enabled in apps.yaml](apps-yaml-advanced.md#battery-size-scaling), contains a 7 day rolling history of daily estimates of usable battery capacity, calculated from historical charging data compared to nominal capacity.
 
 ## Car data
 
@@ -571,26 +591,26 @@ Note that the start and ends are expressed in 'MM-DD HH:MM:SS" format, use the t
 - predbat.cost_total_car - A running total in pence of the below cost_yesterday_car sensor, with attribute of the total in pounds
 - predbat.cost_yesterday_car - A sensor that gives the total energy costs in pence of charging all cars for yesterday (00:00-23:59 on the previous day). The sensor is calculated from import rates and [car_charging_energy](car-charging.md#filtering-car-charging-energy-from-house-load) as per predbat.cost_today_car
 
-See [Example Automation to separate car charging costs](car-charging.md#example-separating-car-charging-costs-for-multiple-cars) if you have multiple EV's and want to separate predbat.cost_today_car into costs per car.
+See [Example Automation to separate car charging costs](car-charging-examples.md#example-separating-car-charging-costs-for-multiple-cars) if you have multiple EV's and want to separate predbat.cost_today_car into costs per car.
 
 Template sensor to convert Predbat car charging times to full HA date format such as for displaying on an Apex chart:
 
 ```yaml
-- unique_id: "PredBat Car Charging Times"
 - sensor:
     - name: "PredBat Car Charging Times"
+      unique_id: predbat_car_charging_times
       state: "{{ now() }}"
       attributes:
-      planned_times: >
-        {% set times = state_attr('binary_sensor.predbat_car_charging_slot','planned') %}
-        {% set ns = namespace(erg = []) %}
-        {% set delta = now().date().strftime("%Y") | int %}
-        {% for time in times %}
-          {% set x = strptime(time.start,"%m-%d %H:%M:%S").replace(year=delta) %}
-          {% set item = { "start": x | string } %}
-          {% set ns.erg = ns.erg + [item] %}
-        {% endfor %}
-        {{ ns.erg }}
+        planned_times: >
+          {% set times = state_attr('binary_sensor.predbat_car_charging_slot','planned') %}
+          {% set ns = namespace(erg = []) %}
+          {% set delta = now().date().strftime("%Y") | int %}
+          {% for time in times %}
+            {% set x = strptime(time.start,"%m-%d %H:%M:%S").replace(year=delta) %}
+            {% set item = { "start": x | string } %}
+            {% set ns.erg = ns.erg + [item] %}
+          {% endfor %}
+          {{ ns.erg }}
 ```
 
 ## iBoost Solar Diverter data
@@ -598,7 +618,7 @@ Template sensor to convert Predbat car charging times to full HA date format suc
 - binary_sensor.predbat_iboost_active - A binary sensor indicating when there is excess solar and the solar diverter (e.g. iBoost, Eddi or just plain immersion heater) should be active,
 can be used for automations to trigger the immersion heater boost
 - input_number.predbat_iboost_today - Gives the amount of energy modelled that will be sent to the solar diverter today,
-increments during the day and is reset to zero at 11:30pm each night
+increments during the day and is reset to zero at midnight
 - predbat.iboost_best - Predicted energy in kWh going into the iBoost solar diverter under the best plan
 
 You can use the iboost_best sensor to create a custom template sensor that gives the time to next planned iBoost:
@@ -671,10 +691,15 @@ This means the SoC shown in the 'Yesterday without Predbat' plan view can differ
 On tariffs such as Intelligent Octopus Go where Predbat charges to a lower target than 100%, the 'without Predbat' simulation may show a higher starting SoC than reality,
 because without Predbat the baseline assumes charging to 100% in the cheapest window each night.
 
+## Power Down/Saving Session data
+
+- predbat.octopus_event_baseline - Calculated [Octopus event baseline energy](energy-rates.md#predbats-power-down-baseline) for future events
+
 ## Marginal energy cost data
 
 After each plan calculation Predbat runs a set of what-if simulations to determine the marginal cost (in pence per kWh) of consuming extra electricity at different
 levels and at different times in the upcoming forecast window. The results are published as a matrix sensor and a set of binary sensors.
+The time windows start every 2 hours from now, up to 12 hours ahead by default; [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) in `apps.yaml` extends this to at most 23 hours.
 
 The cost is worked out against the current plan, so it includes any planned export the extra load would displace. Energy the battery would otherwise still hold at the end of the plan
 is valued the same way the planner values it, so extra load the battery covers is not shown as free.
@@ -683,7 +708,7 @@ is valued the same way the planner values it, so extra load the battery covers i
 
 - **sensor.predbat_marginal_energy_costs** - The primary marginal cost sensor. State is the 1 kWh marginal cost for the current time window.
   Attributes include:
-    - `matrix` - Nested dict `{kWh_level: {HH:MM: cost_p_per_kWh}}` for all simulated load levels and time windows
+    - `matrix` - Nested dict `{kWh_level: {HH:MM: cost_p_per_kWh}}` for all simulated load levels and time windows, keyed on each window's start time in time order from now
     - `grid_import` - Dict of actual grid import rate (p/kWh) at each time window label
     - `grid_export` - Dict of actual grid export rate (p/kWh) at each time window label
     - `grid_import_now` - Current grid import rate (p/kWh)
@@ -697,7 +722,7 @@ is valued the same way the planner values it, so extra load the battery covers i
 ### Cheap/moderate binary sensors
 
 For each load level name (`low`, `med`, `high`, `ev`) Predbat publishes two binary sensors based on whether the current marginal cost is cheap or moderate
-relative to the day's import rate range:
+relative to the import rate range over the forecast window:
 
 - **binary_sensor.predbat_marginal_rate_now_low_is_cheap** - `on` when the marginal cost for a low (1 kWh) extra load right now is at or below the cheap threshold
 - **binary_sensor.predbat_marginal_rate_now_low_is_moderate** - `on` when the marginal cost is above cheap but within the moderate threshold
@@ -708,9 +733,9 @@ relative to the day's import rate range:
 - **binary_sensor.predbat_marginal_rate_now_ev_is_cheap** - `on` when the marginal cost for an EV-scale (8 kWh) extra load right now is cheap
 - **binary_sensor.predbat_marginal_rate_now_ev_is_moderate** - `on` when it is moderate
 
-The cheap/moderate thresholds are computed relative to the current day's import rate range:
+The cheap/moderate thresholds are computed relative to the import rate range over the forecast window, which can include tomorrow's rates once they are published:
 
-- **Cheap threshold** = `rate_min × 1.2`
+- **Cheap threshold** = `rate_min × 1.2` when `rate_min` is above 0p. When it is 0p or negative (Agile plunge pricing), `rate_min + (rate_max − rate_min) × 0.05`, but never below 0p, so any marginal cost of 0p or less reads cheap; with a minimum just below or at 0p (above about −2p on a typical day), so does a cost a little above it. On a deeper plunge day the threshold is 0p. The marginal cost can sit above the slot's rate (when the extra energy would come from the battery instead), so the cheapest slot doesn't always read cheap
 - **Moderate threshold** = `max(rate_max × 0.5, rate_min × 1.5)`
 
 `rate_min` and `rate_max` are the base tariff's lowest and highest import rates, the same values as the sensor's `rate_min`/`rate_max` attributes.
@@ -762,8 +787,9 @@ These sensors can be ignored and excluded from the recorder history if you wish.
 ## Control failure data
 
 Predbat checks that the battery actually does what it was commanded during each Charging, Exporting (force export), Freeze charging and Freeze exporting slot.
-Five minutes after an inverter enters one of these modes, Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
+Five minutes after an inverter enters one of these modes (for a GivEnergy Cloud inverter with `ge_cloud_status_poll_minutes` above 5, one minute longer than that interval, as its readings arrive only that often), Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
 If the battery stays well short of it (below 25% of that rate) or, in a freeze mode, flows the wrong way by more than 200W, for three readings in a row, the slot is counted as a control failure.
+Near the end of a charge, where the battery's charge curve at the current state of charge is half or less of the curve's peak at the current battery temperature, the curve is only an estimate of what the battery will take, so falling short of it is not evidence the command was ignored: there a charge only fails if it has stalled (below 50W). This depends on the shape of the curve, not on the charge rate Predbat wrote. A cold battery limited at every state of charge is still judged at 25% of its limited rate.
 Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.
 

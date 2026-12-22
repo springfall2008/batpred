@@ -319,6 +319,13 @@ def run_car_charging_mode_tests(my_predbat):
         print("ERROR: low battery and a better export gave ({}, {}), expected (off, export_better)".format(mode, reason))
         failed = True
 
+    # A car past the end of the per-car solar lists - num_cars raised without a fetch to pad them - is solar off, not a crash
+    my_predbat.car_charging_solar = [True]
+    solar_allowed, solar_reason = my_predbat.publish_car_solar_slot(1, "_1")
+    if (solar_allowed, solar_reason) != (False, "solar_disabled"):
+        print("ERROR: a car past the end of car_charging_solar gave ({}, {}), expected (False, solar_disabled)".format(solar_allowed, solar_reason))
+        failed = True
+
     for name, value in saved_soc.items():
         setattr(my_predbat, name, value)
     for name, value in saved.items():
