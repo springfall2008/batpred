@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -15,14 +17,15 @@ import {
 
 import type { InDayChartData, InDayChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
-import { finalValue, formatAdjustmentFactor, getInDayWindow, latestValueAt } from '../utils/inDayChart'
+import { latestValueAt, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { finalValue, formatAdjustmentFactor, getInDayWindow } from '../utils/inDayChart'
 
 import './BatteryChart.css'
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, Tooltip, Legend)
 
 type InDayChartProps = {
+  timezone?: string
   data: InDayChartData
 }
 
@@ -74,7 +77,7 @@ function InDayLegend({ item }: { item: InDayLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -121,10 +124,10 @@ function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> 
 }
 
 /** Compare today's measured cumulative load with Predbat's original and adjusted forecasts. */
-export default function InDayChart({ data }: InDayChartProps) {
+export default function InDayChart({ data, timezone }: InDayChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [showAdjustment, setShowAdjustment] = useState(false)
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const actualAll = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const actualPoints = useMemo(
@@ -144,11 +147,6 @@ export default function InDayChart({ data }: InDayChartProps) {
   const currentAdjustment = latestValueAt(adjustmentPoints, generatedAt)
   const adjustmentAvailable = adjustmentPoints.length > 0
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -223,7 +221,7 @@ export default function InDayChart({ data }: InDayChartProps) {
               color: textColour,
               maxTicksLimit: 9,
               callback(value) {
-                return formatChartTimestamp(value, { hour: '2-digit', minute: '2-digit' })
+                return formatChartTimestamp(value, { hour: '2-digit', minute: '2-digit' }, timezone)
               }
             }
           },
@@ -244,13 +242,13 @@ export default function InDayChart({ data }: InDayChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, timezone)
               },
               label(item) {
                 const suffix = item.dataset.yAxisID === 'yAdjustment' ? '%' : ' kWh'
@@ -264,7 +262,7 @@ export default function InDayChart({ data }: InDayChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, adjustedPoints, adjustmentAvailable, adjustmentPoints, data, generatedAt, predictedPoints, showAdjustment, themeRevision, window])
+  }, [actualPoints, adjustedPoints, adjustmentAvailable, adjustmentPoints, data, generatedAt, predictedPoints, showAdjustment, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="inday-chart-heading">
@@ -282,7 +280,7 @@ export default function InDayChart({ data }: InDayChartProps) {
         <div>
           <span className="battery-chart-summary-help" tabIndex={0}>
             Adjustment factor
-            <span className="battery-chart-help-popup" role="tooltip">{adjustmentFactorDescription}</span>
+            <Popup className="battery-chart-help-popup">{adjustmentFactorDescription}</Popup>
           </span>
           <strong>{formatAdjustmentFactor(currentAdjustment)}</strong>
         </div>
@@ -301,7 +299,7 @@ export default function InDayChart({ data }: InDayChartProps) {
       <details className="battery-chart-comparisons">
         <summary>Show adjustment detail</summary>
         <div>
-          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription :'No adjustment history is available today'}>
+          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription : 'No adjustment history is available today'}>
             <input
               type="checkbox"
               checked={showAdjustment}

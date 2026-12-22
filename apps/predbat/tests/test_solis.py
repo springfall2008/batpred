@@ -119,6 +119,7 @@ class MockSolisAPI(SolisAPI):
         self.quota_exhausted_until = None
         self.datalogger_offline_until = {}
         self.datalogger_cooldown_code = {}
+        self.export_blocked_warned = set()
         self.automatic_config_done = False
         self.automatic_unavailable_warned = False
         self.no_battery_logged = set()
@@ -2371,6 +2372,8 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_quota_pause_is_capped_at_an_hour_and_at_utc_midnight())
         failed |= asyncio.run(test_quota_pause_expires_and_requests_resume())
         failed |= asyncio.run(test_health_message_names_the_quota_limit())
+        failed |= test_health_message_names_a_lost_oauth_connection()
+        failed |= test_export_blocked_warned_once_per_change()
         failed |= asyncio.run(test_quota_diagnostic_survives_until_a_request_succeeds())
         failed |= asyncio.run(test_offline_datalogger_stops_being_polled())
         failed |= asyncio.run(test_run_survives_startup_register_reset_refusal())
@@ -10105,6 +10108,84 @@ async def test_datalogger_offline_does_not_sleep():
 
     if not failed:
         print("PASSED: B0115 is reported as an offline datalogger with no sleep")
+    return failed
+
+
+def test_health_message_names_a_lost_oauth_connection():
+    """An OAuth connection that needs reconnecting is named in the run status, ahead of anything else."""
+    failed = False
+    api = MockSolisAPI()
+    api.auth_method = "oauth"
+
+    if api.health_message() is not None:
+        print("ERROR: a connected OAuth component should offer no message, got {}".format(api.health_message()))
+        failed = True
+
+    api.oauth_failed = True
+    api.oauth_failed_reason = "needs_reauth"
+    message = api.health_message()
+    if not message or "reconnecting" not in message:
+        print("ERROR: expected the health message to ask for a reconnect, got {}".format(message))
+        failed = True
+
+    # Every request is refused before it is sent while the token is gone, so a quota pause left over
+    # from earlier is not what the user needs to act on.
+    api.quota_exhausted_until = datetime(2026, 3, 4, 13, 0, 0, tzinfo=UTC)
+    message = api.health_message()
+    if not message or "reconnecting" not in message:
+        print("ERROR: expected the reconnect to outrank a quota pause, got {}".format(message))
+        failed = True
+
+    # API-key mode never uses OAuth, so a stale flag there must not claim a reconnect is needed
+    api.auth_method = "api_key"
+    message = api.health_message()
+    if message and "reconnecting" in message:
+        print("ERROR: an API-key connection should not ask for an OAuth reconnect, got {}".format(message))
+        failed = True
+
+    if not failed:
+        print("PASSED: health_message names a SolisCloud connection that needs reconnecting")
+    return failed
+
+
+def test_export_blocked_warned_once_per_change():
+    """A battery inverter with Allow Export off is warned about once, again only after it is turned back on and off."""
+    failed = False
+    api = MockSolisAPI()
+    api.inverter_sn = ["BAT001", "STR001"]
+    api.inverter_details = {"BAT001": _DETAIL_WITH_BATTERY, "STR001": _DETAIL_NO_BATTERY}
+    api.cached_values = {"BAT001": {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}, "STR001": {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}}
+
+    def warnings():
+        return [m for m in api.log_messages if m.startswith("Warn:") and "Allow Export turned off" in m]
+
+    api.check_export_allowed()
+    api.check_export_allowed()
+    if len(warnings()) != 1 or "BAT001" not in warnings()[0]:
+        print("ERROR: expected one warning for the battery inverter only, got {}".format(warnings()))
+        failed = True
+
+    # A failed read leaves the value unknown: neither a new warning nor a false all-clear
+    api.cached_values["BAT001"] = {}
+    api.check_export_allowed()
+    if len(warnings()) != 1 or "BAT001" not in api.export_blocked_warned:
+        print("ERROR: an unread value should leave the warning state alone, got {} / {}".format(warnings(), api.export_blocked_warned))
+        failed = True
+
+    api.cached_values["BAT001"] = {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_ON}
+    api.check_export_allowed()
+    if "BAT001" in api.export_blocked_warned or not any("Allow Export turned on again" in m for m in api.log_messages):
+        print("ERROR: turning export back on should be logged and clear the warning, got {}".format(api.log_messages))
+        failed = True
+
+    api.cached_values["BAT001"] = {SOLIS_CID_ALLOW_EXPORT: SOLIS_ALLOW_EXPORT_OFF}
+    api.check_export_allowed()
+    if len(warnings()) != 2:
+        print("ERROR: blocking export again should warn again, got {}".format(warnings()))
+        failed = True
+
+    if not failed:
+        print("PASSED: a blocked Allow Export is warned about once per change, battery inverters only")
     return failed
 
 

@@ -124,6 +124,7 @@ def _src(records, **options):
         "include_pv_only": options.get("include_pv_only", False),
         "reset_settings": frozenset(options.get("reset_settings", ())),
         "match_account_ids": options.get("match_account_ids", False),
+        "match_own_entities": options.get("match_own_entities", False),
     }
 
 
@@ -305,6 +306,86 @@ def test_build_account_id_needs_the_source_option():
     assert not [line for line in w if "taking over" in line], w
     assert all("account_ids" not in entry for entry in b["inverters"]), b["inverters"]
     print("PASS: account-id takeover needs the source option")
+    return 0
+
+
+def _own_src(records, **options):
+    """A gecloud source of records that opts in to slot takeover by its own entities (match_own_entities), as Teslemetry does."""
+    return _src(records, match_own_entities=True, **options)
+
+
+def _own_rec(serial, rate="number.predbat_tesla_charge_rate"):
+    """A cloud record for serial whose entities carry no serial or account id (as Teslemetry's predbat_teslemetry_* do)."""
+    return _rec(serial, {"charge_rate": _rw(rate), "soc_kw": {"entity_id": "sensor.predbat_tesla_soc_kw", "access": "r"}})
+
+
+def test_build_takeover_by_own_entity():
+    """A manual slot binding one of the record's own entities (and no serial) is taken over, warned with the entity, and stays so across passes."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("discovered", "gecloud:gw1111g111", 0)], _layout(b)
+    assert w == ["Inverter slot 0: gecloud inverter with entity number.predbat_tesla_charge_rate is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    assert b["inverters"][0]["own_entities"] == ["number.predbat_tesla_charge_rate", "sensor.predbat_tesla_soc_kw"], b["inverters"][0]
+    results, args = _passes(apps, [_own_src([_own_rec("gw1111g111")])])
+    for again, _, _ in results:
+        assert _layout(again) == [("discovered", "gecloud:gw1111g111", 0)], _layout(again)
+    assert args["num_inverters"] == 1 and args["inverter_type"] == ["GEC"], args
+    print("PASS: takeover by own entity")
+    return 0
+
+
+def test_build_own_entity_needs_the_source_option():
+    """A source that does not opt in to match_own_entities never takes a slot over by entity: the manual slot is kept and the device takes a slot of its own."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    assert all("own_entities" not in entry for entry in b["inverters"]), b["inverters"]
+    print("PASS: own-entity takeover needs the source option")
+    return 0
+
+
+def test_build_own_entity_must_be_the_whole_entry():
+    """An own entity names the device only as a whole entry: a longer entity id that starts with it (another sensor) names nothing."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate_limit", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: an own entity must be the whole entry")
+    return 0
+
+
+def test_build_own_entity_shared_by_two_records_does_not_match():
+    """An entity two records both bind names neither device, so the manual slot that binds it is left alone."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    records = [_own_rec("aa1111aa11"), _own_rec("bb2222bb22")]
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src(records)], None)
+    assert _layout(b)[0] == ("manual", None, 0), _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: a shared own entity does not match")
+    return 0
+
+
+def test_build_two_own_entity_slots_one_device():
+    """Two manual slots both bind the record's own entities (a saved copy twice): slot 0 is taken over, slot 1 cleared, naming the entity."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", "number.predbat_tesla_charge_rate", types=["TESLA", "TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("discovered", "gecloud:gw1111g111", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud inverter with entity number.predbat_tesla_charge_rate is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names entity number.predbat_tesla_charge_rate, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: two own-entity slots are one device")
+    return 0
+
+
+def test_build_own_entity_leaves_other_slots_alone():
+    """A manual slot of another make, binding none of the record's entities, keeps its place; the device takes the next slot."""
+    apps = _manual_apps("number.givtcp_ce1111g111_charge_rate", types=["GE"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: own entities leave other slots alone")
     return 0
 
 
@@ -1974,6 +2055,12 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_account_id_needs_the_source_option()
     failures += test_build_account_id_inside_a_longer_number_does_not_match()
     failures += test_build_two_account_id_slots_one_device()
+    failures += test_build_takeover_by_own_entity()
+    failures += test_build_own_entity_needs_the_source_option()
+    failures += test_build_own_entity_must_be_the_whole_entry()
+    failures += test_build_own_entity_shared_by_two_records_does_not_match()
+    failures += test_build_two_own_entity_slots_one_device()
+    failures += test_build_own_entity_leaves_other_slots_alone()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()

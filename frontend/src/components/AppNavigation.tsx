@@ -27,6 +27,7 @@ import {
   faList,
   faMicrochip,
   faPuzzlePiece,
+  faRotateRight,
   faRightLeft,
   faScroll,
   faSitemap,
@@ -34,8 +35,6 @@ import {
   faSliders,
   faXmark,
   faCircleHalfStroke,
-  faMoon,
-  faSun,
   faTableColumns,
 } from '@fortawesome/free-solid-svg-icons'
 
@@ -50,13 +49,14 @@ import batLogoLight from '../assets/bat_logo_light.png'
 import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
-import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
+import RestartDialog from './RestartDialog'
+import { navigatePlanPage, resolvePage } from '../utils/uiNavigation'
 
 type AppNavigationProps = {
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
   layout: 'side' | 'horizontal'
-  onLayoutChange: (layout: 'side' | 'horizontal') => void
+  resolvedTheme?: 'light' | 'dark'
 
   planStatus: 'unavailable' | 'calculating' | 'ready' | 'stale'
   batterySoc: number | null
@@ -73,6 +73,8 @@ type NavigationItem = {
   href: string
   icon: IconDefinition
   external?: boolean
+  // Opens the restart confirmation instead of navigating; href then only keys the item.
+  action?: 'restart'
 }
 
 type NavigationGroup = {
@@ -142,7 +144,7 @@ const navigationGroups: NavigationGroup[] = [
         href: './config',
         icon: faSliders
       },
-      { label: 'Theme', href: './theme', icon: faCircleHalfStroke },
+      { label: 'Theme & UI', href: './theme', icon: faCircleHalfStroke },
       {
         label: 'Apps',
         href: './apps',
@@ -194,7 +196,8 @@ const navigationGroups: NavigationGroup[] = [
         label: 'Docs',
         href: './docs',
         icon: faBookOpen
-      }
+      },
+      { label: 'Restart Predbat', href: '#restart', icon: faRotateRight, action: 'restart' }
     ]
   },
 
@@ -263,7 +266,7 @@ export default function AppNavigation({
   collapsed,
   onCollapsedChange,
   layout,
-  onLayoutChange,
+  resolvedTheme = 'light',
   planStatus,
   batterySoc,
   batteryStale = false,
@@ -282,6 +285,7 @@ export default function AppNavigation({
   const [mobileOpen, setMobileOpen] = useState(false)
 
   const [batFlying, setBatFlying] = useState(false)
+  const [restartOpen, setRestartOpen] = useState(false)
 
   function flyBat() {
     /*
@@ -319,47 +323,7 @@ export default function AppNavigation({
     }
   }, [mobileOpen])
 
-  const [theme, setTheme] = useState<ThemePreference>(() => {
-    try {
-      return readThemePreference(localStorage.getItem('predbat-theme'))
-    } catch {
-      // Theme preference is non-critical.
-      return 'auto'
-    }
-  })
-  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
-  const resolvedTheme = resolveTheme(theme, systemDark)
-
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-color-scheme: dark)')
-    const updateSystemTheme = (event: MediaQueryListEvent) => setSystemDark(event.matches)
-
-    query.addEventListener('change', updateSystemTheme)
-
-    return () => query.removeEventListener('change', updateSystemTheme)
-  }, [])
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      'content',
-      resolvedTheme === 'dark' ? '#111827' : '#f3f4f6'
-    )
-
-    try {
-      localStorage.setItem('predbat-theme', theme)
-    } catch {
-      // Theme preference is non-critical.
-    }
-  }, [resolvedTheme, theme])
-
-  const nextTheme = getNextThemePreference(theme)
-  const themeLabel = theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'
-  const nextThemeLabel = nextTheme === 'light' ? 'Light' : nextTheme === 'dark' ? 'Dark' : 'Auto'
-
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // Matches App: a plugin page's own ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const currentPage = resolvePage(window.location.pathname, window.location.search)
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
@@ -486,7 +450,7 @@ export default function AppNavigation({
           </button>
         </div>
 
-        <nav className="navigation-menu">
+        <nav className="navigation-menu" onClick={navigatePlanPage}>
           <div className="navigation-horizontal-shortcuts">
             {horizontalShortcuts.map((item) => {
               const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`)
@@ -523,6 +487,29 @@ export default function AppNavigation({
                 {group.items.filter((item) => item.label !== 'Chat' || chatEnabled).map((item) => {
                   const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`) || item.href === currentPluginHref
 
+                  if (item.action === 'restart') {
+                    return (
+                      <button
+                        key={item.href}
+                        type="button"
+                        className="navigation-item navigation-item-button"
+                        title={collapsed && layout === 'side' ? item.label : undefined}
+                        onClick={(event) => {
+                          // A link closes the top-bar dropdown by leaving the page; this button has to close it itself.
+                          if (layout === 'horizontal' && !mobileOpen) event.currentTarget.closest('details')?.removeAttribute('open')
+                          setMobileOpen(false)
+                          setRestartOpen(true)
+                        }}
+                      >
+                        <span className="navigation-item-icon">
+                          <FontAwesomeIcon icon={item.icon} />
+                        </span>
+
+                        <span className="navigation-item-label">{item.label}</span>
+                      </button>
+                    )
+                  }
+
                   return (
                     <a
                       key={item.href}
@@ -553,40 +540,16 @@ export default function AppNavigation({
           ))}
         </nav>
 
-        <footer className="navigation-footer">
-          <div className="navigation-footer-actions">
-            <button
-              type="button"
-              className="navigation-layout-button"
-              aria-label={layout === 'side' ? 'Use top navigation' : 'Use side navigation'}
-              title={layout === 'side' ? 'Top navigation' : 'Side navigation'}
-              onClick={() => onLayoutChange(layout === 'side' ? 'horizontal' : 'side')}
-            >
-              <FontAwesomeIcon icon={layout === 'side' ? faBars : faTableColumns} />
-
-              <span className="navigation-layout-label">{layout === 'side' ? 'Top' : 'Side'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="navigation-theme-button"
-              aria-label={`Theme is ${themeLabel}. Switch to ${nextThemeLabel.toLowerCase()} mode`}
-              title={theme === 'auto' ? `Auto follows browser settings. Switch to ${nextThemeLabel.toLowerCase()} mode` : `Switch to ${nextThemeLabel.toLowerCase()} mode`}
-              onClick={() => setTheme(getNextThemePreference)}
-            >
-              <FontAwesomeIcon icon={theme === 'light' ? faSun : theme === 'dark' ? faMoon : faCircleHalfStroke} />
-
-              <span className="navigation-theme-label">{themeLabel}</span>
-            </button>
-          </div>
-
-          {layout === 'side' && (
+        {layout === 'side' && (
+          <footer className="navigation-footer">
             <span className="navigation-version" title={`Predbat ${version}`}>
               {version}
             </span>
-          )}
-        </footer>
+          </footer>
+        )}
       </aside>
+
+      {restartOpen && <RestartDialog onClose={() => setRestartOpen(false)} />}
 
       {batFlying && (
         <div className="predbat-flying-bat" aria-hidden="true">
