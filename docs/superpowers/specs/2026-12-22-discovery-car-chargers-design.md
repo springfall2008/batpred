@@ -20,7 +20,8 @@ settings it gets today.
    Intelligent slots, ready time, charge limit and car charge level are all written for car 0.
 3. **The same charger reported twice** (same serial, such as a GivEnergy charger on both the Hub and GivEnergy Cloud) is added once, local before
    cloud, as for inverters. Charger records do not say whether they are local or cloud yet, so that field is added.
-4. **`num_cars`** is raised to the number of chargers and never lowered. The one exception is kept: the Hub on its own sets it to 1, as today.
+4. **`num_cars`** is raised to the number of chargers and never lowered. Two exceptions are kept: the Hub on its own sets it
+   to 1, and myenergi on its own leaves it alone, as today.
 5. **Values the user wrote** follow each integration's rule for that setting, below. Where two integrations differ, the user's value is
    kept only if every charger present would keep it.
 
@@ -42,8 +43,8 @@ This has to change with the lists. Each integration's control assumes its first 
 plan. Control will ask the coordinator for each charger's car number instead: the shared `CarChargerControl` code, and the Hub's own
 control and charge rate setting.
 
-If a charger's number changes while Predbat runs, for example when a second integration connects later, control does not start or stop that
-charger until a plan made after the change is ready.
+When a charger is given a number, control does not start or stop it until a plan made after that is ready. That covers a number that changes because a
+second integration connects later, and the old plan still showing just after a restart.
 
 ## Known limits
 
