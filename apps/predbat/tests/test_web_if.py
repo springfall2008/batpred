@@ -8,6 +8,8 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 # fmt on
+import json
+import subprocess
 import time
 from http_sync import http_get, http_post
 import os
@@ -16,6 +18,132 @@ import shutil
 import socket
 import tempfile
 from components import Components
+from web_helper import get_plan_css, get_plan_renderer_js
+
+
+def test_plan_renderer_renders_batch_controls():
+    """
+    Ensure the plan renderer exposes the batch selection controls and syncs
+    the runtime batch state.
+    """
+    renderer_js = get_plan_renderer_js()
+    assert "toggleTimeSelection('${timeDisplay}', '${dropdownId}', event)" in renderer_js
+    assert "const batchActive = getBatchActive();" in renderer_js
+    assert "addToBatchSelection('${timeDisplay}', '${dropdownId}')" in renderer_js
+    assert 'class="cancel-batch"' in renderer_js
+    assert "startPeriodSelection('${timeDisplay}')" in renderer_js
+    assert "clickEvent = clickEvent || window.event;" in get_plan_css()
+    assert "clickEvent.shiftKey" in get_plan_css()
+    assert "selectPeriod(_predbatBatchAnchor, time, true)" in get_plan_css()
+    assert "const selectedTimes = append ? getSelectedTimeOverrides().concat(periodTimes) : periodTimes;" in get_plan_css()
+
+    plan_css = get_plan_css()
+    assert "function startPeriodSelection(time)" in plan_css
+    assert "selectPeriod(_predbatPeriodStart, time)" in plan_css
+    assert "cells.slice(firstIndex, lastIndex + 1)" in plan_css
+
+
+BATCH_FUNCTIONS = (
+    "closeDropdowns",
+    "openDropdown",
+    "normalizeSelectedTimeOverrides",
+    "getSelectedTimeOverrides",
+    "setSelectedTimeOverrides",
+    "getBatchActive",
+    "setBatchActive",
+    "toggleTimeSelection",
+    "clearSelectedTimeOverrides",
+    "startPeriodSelection",
+    "selectPeriod",
+    "addToBatchSelection",
+)
+
+# A plan table of three time cells, each with its menu, enough for the batch functions to run against
+BATCH_FAKE_DOM = """
+function makeElement(attrs) {
+    const classes = new Set();
+    return {
+        attrs: attrs || {}, style: {}, children: [],
+        classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: name => classes.has(name) },
+        getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        querySelectorAll() { return { forEach() {} }; },
+        insertBefore(node) { this.children.push(node); },
+        get firstChild() { return this.children[0] || null; },
+    };
+}
+const cells = [], menus = {};
+for (const time of ['Mon 10:00', 'Mon 10:30', 'Mon 11:00']) {
+    const cell = makeElement({ 'data-time-display': time });
+    const menu = makeElement({});
+    menu.closest = () => cell;
+    menus['dd_' + time] = menu;
+    cells.push(cell);
+}
+const document = {
+    body: makeElement({}),
+    getElementById: id => menus[id] || null,
+    getElementsByClassName: () => Object.values(menus),
+    querySelectorAll: () => cells,
+    createElement: () => makeElement({}),
+};
+const window = { event: null };
+const open = () => Object.keys(menus).filter(id => menus[id].style.display === 'block');
+const selected = () => cells.filter(cell => cell.classList.contains('batch-selected')).map(cell => cell.getAttribute('data-time-display'));
+"""
+
+
+def _extract_js_function(source, name):
+    """Return the source of the named JS function from source, by matching its braces."""
+    start = source.index("function {}(".format(name))
+    depth = 0
+    for index in range(source.index("{", start), len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : index + 1]
+    raise ValueError("unbalanced function {}".format(name))
+
+
+def test_plan_batch_selection_clicks():
+    """
+    Run the classic plan's batch selection in node: clicking a slot time toggles its menu, a selected slot
+    clicked again leaves the batch without opening its menu, and a stale menu id is reported rather than thrown.
+    """
+    node = shutil.which("node")
+    if not node:
+        print("node not installed: skipping execution of the plan batch selection")
+        return
+    plan_css = get_plan_css()
+    state = "var _predbatSelectedTimeOverrides = null; var _predbatBatchActive = false; var _predbatPeriodStart = null; var _predbatBatchAnchor = null;\n"
+    functions = "\n".join(_extract_js_function(plan_css, name) for name in BATCH_FUNCTIONS)
+    steps = """
+const warnings = [];
+console.warn = (...args) => warnings.push(args.join(' '));
+const results = {};
+toggleTimeSelection('Mon 10:00', 'dd_Mon 10:00');
+results.opened = open();
+toggleTimeSelection('Mon 10:00', 'dd_Mon 10:00');
+results.closedAgain = open();
+addToBatchSelection('Mon 10:00', 'dd_Mon 10:00');
+toggleTimeSelection('Mon 10:30', 'dd_Mon 10:30');
+results.added = { selected: selected(), open: open() };
+toggleTimeSelection('Mon 10:30', 'dd_Mon 10:30');
+results.deselected = { selected: selected(), open: open() };
+openDropdown('dd_missing');
+results.warned = warnings.length;
+console.log(JSON.stringify(results));
+"""
+    result = subprocess.run([node, "-e", BATCH_FAKE_DOM + state + functions + steps], capture_output=True, encoding="utf-8", timeout=30, check=False)
+    assert result.returncode == 0, "node failed: {}".format(result.stderr)
+    got = json.loads(result.stdout)
+    assert got["opened"] == ["dd_Mon 10:00"], "a click on a slot time opens its menu: {}".format(got)
+    assert got["closedAgain"] == [], "a second click on the same slot time closes its menu: {}".format(got)
+    assert got["added"] == {"selected": ["Mon 10:00", "Mon 10:30"], "open": ["dd_Mon 10:30"]}, "a click while batching adds the slot and opens its menu: {}".format(got)
+    assert got["deselected"] == {"selected": ["Mon 10:00"], "open": []}, "a selected slot clicked again leaves the batch and opens no menu: {}".format(got)
+    assert got["warned"] == 1, "a missing menu id is reported: {}".format(got)
 
 
 def _free_port():
@@ -31,6 +159,18 @@ def run_test_web_if(my_predbat):
     """
     failed = 0
     print("**** Running web interface test ****\n")
+
+    try:
+        test_plan_renderer_renders_batch_controls()
+    except AssertionError as error:
+        print(f"ERROR: Plan renderer batch control test failed: {error}")
+        failed = 1
+
+    try:
+        test_plan_batch_selection_clicks()
+    except AssertionError as error:
+        print(f"ERROR: Plan batch selection click test failed: {error}")
+        failed = 1
 
     # Create temp directory and copy apps.yaml
     original_dir = os.getcwd()
@@ -82,6 +222,7 @@ def run_test_web_if(my_predbat):
             ("GET", "/entity"),
             ("POST", "/entity"),
             ("POST", "/config"),
+            ("POST", "/api/config"),
             ("GET", "/dash"),
             ("POST", "/dash"),
             ("GET", "/components"),
@@ -105,15 +246,22 @@ def run_test_web_if(my_predbat):
             ("POST", "/inverter_refresh"),
             ("GET", "/api/state"),
             ("GET", "/api/ping"),
+            ("GET", "/api/apps_schema"),
+            ("GET", "/api/apps_yaml"),
+            ("POST", "/api/apps_yaml"),
             ("POST", "/api/state"),
             ("POST", "/api/service"),
             ("GET", "/api/log"),
             ("GET", "/api/entities"),
+            ("GET", "/api/config"),
+            ("GET", "/api/components"),
+            ("GET", "/api/browse"),
             ("POST", "/api/login"),
             ("GET", "/browse"),
             ("GET", "/download"),
             ("GET", "/internals"),
             ("GET", "/api/internals"),
+            ("GET", "/api/internals/threads"),
             ("GET", "/api/internals/download"),
             ("GET", "/api/status"),
             ("GET", "/metrics"),
@@ -199,6 +347,72 @@ def run_test_web_if(my_predbat):
         # Test POST endpoints
         print("\n**** Testing POST endpoints ****")
 
+        components_response = http_get(base_url + "/api/components")
+        components_data = components_response.json()
+        component_ids = {component.get("id") for component in components_data.get("components", [])}
+        if components_response.status_code != 200 or not {"db", "web"}.issubset(component_ids):
+            print("ERROR: /api/components did not return registered component status")
+            failed = 1
+
+        config_response = http_get(base_url + "/api/config")
+        config_items = config_response.json().get("items", [])
+        if config_response.status_code != 200 or not config_items or not all(item.get("entity") and item.get("description") for item in config_items):
+            print("ERROR: /api/config did not return enabled configuration entities")
+            failed = 1
+
+        browse_response = http_get(base_url + "/api/browse")
+        browse_files = {item.get("name") for item in browse_response.json().get("files", [])}
+        if browse_response.status_code != 200 or "apps.yaml" not in browse_files:
+            print("ERROR: /api/browse did not return files from the Predbat working directory")
+            failed = 1
+        if http_get(base_url + "/api/browse", params={"path": "../"}).status_code != 403:
+            print("ERROR: /api/browse allowed directory traversal")
+            failed = 1
+
+        my_predbat.set_state_wrapper("update.predbat_version", "on", attributes={"in_progress": True, "latest_version": "v99.0.0"})
+        update_status = http_get(base_url + "/api/status").json()
+        if update_status.get("updating") is not True:
+            print("ERROR: /api/status did not report an in-progress Predbat update")
+            failed = 1
+        if update_status.get("update_available") is not True or update_status.get("latest_version") != "v99.0.0":
+            print("ERROR: /api/status did not report the available Predbat update")
+            failed = 1
+        my_predbat.set_state_wrapper("update.predbat_version", "on", attributes={"in_progress": False})
+
+        print("Test apps.yaml editor API and generated schema")
+        schema_response = http_get(base_url + "/api/apps_schema")
+        schema = schema_response.json()
+        app_schema = schema.get("$defs", {}).get("predbatApp", {})
+        properties = app_schema.get("properties", {})
+        if schema_response.status_code != 200 or schema.get("required") != ["pred_bat"] or not {"module", "class", "load_today", "active", "grid_power"}.issubset(properties):
+            print("ERROR: /api/apps_schema did not combine structural, APPS_SCHEMA and CONFIG_ITEMS keys")
+            failed = 1
+        if properties.get("prefix", {}).get("default") != "predbat" or properties.get("timezone", {}).get("default") != "Europe/London":
+            print("ERROR: /api/apps_schema did not include structural defaults")
+            failed = 1
+        if properties.get("active", {}).get("default") is not False or not properties.get("load_today", {}).get("description"):
+            print("ERROR: /api/apps_schema did not enrich settings with defaults and descriptions")
+            failed = 1
+        load_today_options = properties.get("load_today", {}).get("anyOf", [])
+        grid_power_options = properties.get("grid_power", {}).get("anyOf", [])
+        if not all(any(option.get("x-ha-entity") or option.get("items", {}).get("x-ha-entity") for option in options) for options in (load_today_options, grid_power_options)):
+            print("ERROR: /api/apps_schema did not identify Home Assistant entity fields")
+            failed = 1
+
+        yaml_response = http_get(base_url + "/api/apps_yaml")
+        yaml_data = yaml_response.json()
+        save_response = http_post(base_url + "/api/apps_yaml", json=yaml_data)
+        if yaml_response.status_code == 200 and save_response.status_code == 200 and save_response.json().get("saved"):
+            accessed_endpoints.add(("POST", "/api/apps_yaml"))
+        else:
+            print("ERROR: /api/apps_yaml could not round-trip apps.yaml")
+            failed = 1
+
+        stale_response = http_post(base_url + "/api/apps_yaml", json={"content": yaml_data.get("content", ""), "checksum": "stale"})
+        if stale_response.status_code != 409:
+            print("ERROR: /api/apps_yaml did not reject a stale editor save")
+            failed = 1
+
         # Test /compare POST
         print("Test POST /compare")
         address = base_url + "/compare"
@@ -211,6 +425,11 @@ def run_test_web_if(my_predbat):
             accessed_endpoints.add(("POST", "/compare"))
 
         time.sleep(0.1)
+
+        res = http_post(base_url + "/api/service", json={"service": "switch/turn_on", "data": {"entity_id": "switch.predbat_active"}}, headers={"Sec-Fetch-Site": "cross-site"})
+        if res.status_code != 403:
+            print("ERROR: /api/service should refuse a cross-site browser request, got {} - {}".format(res.status_code, res.text))
+            failed = 1
 
         # Test /api/state POST
         print("Test POST /api/state")
@@ -245,6 +464,13 @@ def run_test_web_if(my_predbat):
             accessed_endpoints.add(("POST", "/config"))
         else:
             print("ERROR: Unexpected response from /config: {} - {}".format(res.status_code, res.text))
+            failed = 1
+
+        res = http_post(base_url + "/api/config", data=data)
+        if res.status_code in [200]:
+            accessed_endpoints.add(("POST", "/api/config"))
+        else:
+            print("ERROR: Unexpected response from /api/config: {} - {}".format(res.status_code, res.text))
             failed = 1
 
         # Test /dash POST
@@ -300,6 +526,34 @@ def run_test_web_if(my_predbat):
             accessed_endpoints.add(("POST", "/plan_override"))
         else:
             print("ERROR: Unexpected response from /plan_override: {} - {}".format(res.status_code, res.text))
+            failed = 1
+
+        print("Test POST /plan_override with multiple times")
+        address = base_url + "/plan_override"
+        data = {"time": "00:00,01:00", "action": "Manual Demand"}
+        res = http_post(address, data=data)
+        if res.status_code in [200]:
+            accessed_endpoints.add(("POST", "/plan_override"))
+        else:
+            print("ERROR: Unexpected response from /plan_override with multiple times: {} - {}".format(res.status_code, res.text))
+            failed = 1
+
+        # A batch with one invalid slot must be rejected without applying any of the valid slots
+        print("Test POST /plan_override with an invalid slot in the batch")
+        manual_charge_before = my_predbat.config_index["manual_charge"].get("value")
+        data = {"time": "02:00,not-a-time", "action": "Manual Charge"}
+        res = http_post(address, data=data)
+        if res.status_code != 400:
+            print("ERROR: Expected 400 from /plan_override with an invalid slot, got: {} - {}".format(res.status_code, res.text))
+            failed = 1
+        elif my_predbat.config_index["manual_charge"].get("value") != manual_charge_before:
+            print("ERROR: /plan_override applied part of a batch it rejected: manual_charge {} -> {}".format(manual_charge_before, my_predbat.config_index["manual_charge"].get("value")))
+            failed = 1
+
+        data = {"time": "02:00,03:00", "action": "Not An Action"}
+        res = http_post(address, data=data)
+        if res.status_code != 400:
+            print("ERROR: Expected 400 from /plan_override with an unknown action, got: {} - {}".format(res.status_code, res.text))
             failed = 1
 
         # Test /rate_override POST

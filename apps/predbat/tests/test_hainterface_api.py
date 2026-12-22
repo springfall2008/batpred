@@ -92,6 +92,52 @@ def test_hainterface_api_call_post(my_predbat=None):
     return failed
 
 
+def test_hainterface_delete_state_api(my_predbat=None):
+    """Test delete_state() uses HTTP DELETE and reports request failures."""
+    print("\n=== Testing HAInterface delete_state() API ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", db_enable=False, db_mirror_ha=False, db_primary=False)
+    response = create_mock_requests_response(200, {})
+    response.text = ""
+
+    with patch("ha.http_request") as mock_delete:
+        mock_delete.return_value = response
+        if ha_interface.delete_state("Sensor.Battery") is not True:
+            print("ERROR: Successful HTTP state deletion should return True")
+            failed += 1
+        elif mock_delete.call_args[0][0] != "DELETE" or "/api/states/sensor.battery" not in mock_delete.call_args[0][1]:
+            print("ERROR: HTTP DELETE should use the canonical entity ID")
+            failed += 1
+
+        mock_delete.side_effect = HttpTimeout("Mocked timeout")
+        if ha_interface.delete_state("sensor.battery") is not False:
+            print("ERROR: Failed HTTP state deletion should return False")
+            failed += 1
+
+        mock_delete.side_effect = None
+        failed_response = create_mock_requests_response(500, {"message": "failed"})
+        failed_response.text = '{"message": "failed"}'
+        mock_delete.return_value = failed_response
+        if ha_interface.delete_state("sensor.battery") is not False:
+            print("ERROR: Non-2xx HTTP state deletion should return False")
+            failed += 1
+
+        # HA answers 404 for a state it does not hold: already absent, so the delete succeeded
+        missing_response = create_mock_requests_response(404, {"message": "Entity not found."})
+        missing_response.text = '{"message": "Entity not found."}'
+        mock_delete.return_value = missing_response
+        mock_base.log_messages = []
+        if ha_interface.delete_state("sensor.never_published") is not True:
+            print("ERROR: HTTP 404 state deletion should be treated as already deleted")
+            failed += 1
+        if any("deleting state" in str(message) for message in mock_base.log_messages):
+            print("ERROR: HTTP 404 state deletion should not log a warning")
+            failed += 1
+    return failed
+
+
 def test_hainterface_api_call_no_key(my_predbat=None):
     """Test api_call() returns None when no API key"""
     print("\n=== Testing HAInterface api_call() no key ===")
@@ -1100,6 +1146,7 @@ def run_hainterface_api_tests(my_predbat):
     failed = 0
     failed += test_hainterface_api_call_get(my_predbat)
     failed += test_hainterface_api_call_post(my_predbat)
+    failed += test_hainterface_delete_state_api(my_predbat)
     failed += test_hainterface_api_call_no_key(my_predbat)
     failed += test_hainterface_api_call_supervisor(my_predbat)
     failed += test_hainterface_api_call_json_decode_error(my_predbat)
