@@ -287,7 +287,7 @@ class BatteryCurve:
         """
         This inverter's grid_power history by minute before now, in W with export positive (grid_power_invert applied).
 
-        Returns None when grid_power is not set or has no history.
+        Returns None when grid_power is not set or has no history, including a history read that found nothing ([[]]) or no usable value.
         """
         grid_sensor = self.base.get_arg("grid_power", indirect=False, index=self.id)
         grid_data = None
@@ -313,7 +313,7 @@ class BatteryCurve:
         )
         if self.base.get_arg("grid_power_invert", False, index=self.id):
             grid_power = {minute: -power for minute, power in grid_power.items()}
-        return grid_power
+        return grid_power or None
 
     def load_battery_temperature_minutes(self, days):
         """
@@ -398,8 +398,7 @@ class BatteryCurve:
         if discharge:
             # A forced export the inverter ignored (the battery only covering the house) looks like a slow battery, and only the
             # grid export can tell them apart. Check for it before the battery history read, and return no evidence rather than
-            # None (missing history), so a site without grid_power history is scanned daily, not every hour over the full window.
-            # {} (a sensor whose history read found nothing) is the same: no evidence
+            # None (missing history), so a site without grid_power history is scanned daily, not every hour over the full window
             grid_power = self.load_grid_power_minutes(days)
             if not grid_power:
                 self.log("Info: Inverter {} Cannot gather {} evidence, grid_power has no history to tell a forced export from the battery covering the house".format(self.id, purpose))

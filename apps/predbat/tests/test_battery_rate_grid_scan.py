@@ -359,6 +359,15 @@ def run_battery_rate_grid_scan_tests(my_predbat_unused=None):
     failed |= _check("t7c empty grid_power history: no evidence", samples == {}, samples)
     failed |= _check("t7c empty grid_power history: no battery history read", reads == ["sensor.grid_power"], reads)
     failed |= _check("t7c empty grid_power history: coverage cleared", inv.curve_scan_coverage.get("grid_discharge") is None, inv.curve_scan_coverage)
+
+    # A charge scan does not need grid_power: with an empty history it gathers what it would without the sensor
+    my_predbat, inv = _make()
+    _install(my_predbat, _charge(25))
+    installed = my_predbat.ha_interface.get_history
+    my_predbat.ha_interface.get_history = empty_grid
+    samples = inv.find_rate_grid_samples(False)
+    failed |= _check("t7c empty grid_power history: charge evidence is still gathered", len(_segments(samples)) == 3, samples)
+    failed |= _check("t7c empty grid_power history: charge coverage recorded", inv.curve_scan_coverage.get("grid_charge") is not None, inv.curve_scan_coverage)
     my_predbat, inv = _make()
     inv.export_limit = 2000 / 60000
     _install(my_predbat, _export(25, grid=2000))
