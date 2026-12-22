@@ -830,13 +830,14 @@ def _test_tail_bands(my_predbat):
 
     # Pre-set the watched attributes to values no band would produce, so the assertions below can only
     # pass if the band itself ran
-    patches = {"octopus_surplus_minutes": lambda: {750, 780}, "octopus_held_update": lambda: True, "update_pending": False, "load_inday_adjustment": -1.0}
+    patches = {"octopus_surplus_minutes": lambda: {750, 780}, "octopus_held_update": lambda: True, "update_pending": False, "load_inday_adjustment": -1.0, "load_inday_carry": 0.5}
     logs = []
-    replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "rates_import": [{"start": "00:00", "end": "23:59", "rate": 15.0}]}, save=True, logs=logs, patches=patches, runs=2, watch=("update_pending", "load_inday_adjustment", "octopus_surplus"))
+    replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "rates_import": [{"start": "00:00", "end": "23:59", "rate": 15.0}]}, save=True, logs=logs, patches=patches, runs=2, watch=("update_pending", "load_inday_adjustment", "load_inday_carry", "octopus_surplus"))
 
     failed = _check(failed, replans[0] is True and replans[1] is False, "a changed Octopus surplus should force a replan once, not twice, got {!r}".format(replans))
     failed = _check(failed, sum("dispatch minutes no car needs changed to" in line for line in logs) == 1, "the surplus change should be logged exactly once: {!r}".format(logs))
     failed = _check(failed, watched["update_pending"] is True, "the held dispatch update should set update_pending, got {!r}".format(watched["update_pending"]))
     failed = _check(failed, watched["load_inday_adjustment"] == 1.0, "with no load minutes the in-day adjustment should fall back to 1.0, got {!r}".format(watched["load_inday_adjustment"]))
+    failed = _check(failed, watched["load_inday_carry"] == 0.0, "with no load minutes nothing should be carried from yesterday, got {!r}".format(watched["load_inday_carry"]))
 
     return failed

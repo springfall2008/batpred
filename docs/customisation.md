@@ -537,6 +537,8 @@ If you set this to a negative value then Predbat will assume unpublished export 
 **switch.predbat_calculate_inday_adjustment** Set to On by default. When turned on, will calculate the difference between today's actual load and today's predicated load and adjust the rest of the day's usage prediction accordingly.
 A scale factor can be set with **input_number.predbat_metric_inday_adjust_damping** (_expert mode_) (default 0.95) to either scale up or down the impact of the in-day adjustment (lower numbers scale down its impact).
 The in-day adjustment factor can be seen in **predbat.load_inday_adjustment** and charted with the [In-Day Adjustment chart](creating-charts.md).
+Part of the factor early in the day is yesterday's final adjustment, carried over until today's own load has been measured. That part fades out through the day,
+so load later today is adjusted less by it than load in the next few hours. The published percentage is the factor for now.
 The adjustment is carried across midnight into the plan for tomorrow rather than being reset, decaying from its full value
 at midnight to no adjustment by the following midnight - the same curve Predbat itself applies when it seeds tomorrow's
 adjustment from today's final value. This keeps the overnight charge sized against the load Predbat will actually predict
