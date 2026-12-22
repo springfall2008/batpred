@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   BarController,
   BarElement,
@@ -81,7 +83,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -90,7 +92,7 @@ function SavingsLegend({ item }: { item: SavingsLegendItem }) {
 export default function SavingsChart({ data }: { data: SavingsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-savings-range', 28, [7, 14, 28])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => ({
     start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
     end: Date.parse(data.generated_at)
@@ -99,11 +101,6 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
     Object.entries(data.series).map(([key, series]) => [key, pointsInWindow(toChartPoints(series), window)])
   ) as Record<keyof SavingsChartSeries, ChartPoint[]>, [data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -134,7 +131,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
       pointHoverRadius: 4,
       showLine: true,
       spanGaps: true,
-      tension: 0.2,
+      cubicInterpolationMode: 'monotone',
       order: 1,
       yAxisID: 'y1'
     }))
@@ -160,8 +157,9 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
               callback(value) {
-                return formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+                return formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
               }
             }
           },
@@ -169,7 +167,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
             min: axisBounds.daily.min,
             max: axisBounds.daily.max,
             grid: { color: gridColour },
-            ticks: { color: textColour, callback: (value) => formatMajorCurrency(Number(value), data.currency_symbol) },
+            ticks: { color: textColour, callback: (value) => formatMajorCurrency(Number(value), data.currency_symbol, data.currency_code) },
             title: { display: true, text: 'Daily', color: textColour }
           },
           y1: {
@@ -177,7 +175,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
             min: axisBounds.total.min,
             max: axisBounds.total.max,
             grid: { drawOnChartArea: false },
-            ticks: { color: textColour, callback: (value) => formatMajorCurrency(Number(value), data.currency_symbol) },
+            ticks: { color: textColour, callback: (value) => formatMajorCurrency(Number(value), data.currency_symbol, data.currency_code) },
             title: { display: true, text: 'Running total', color: textColour }
           }
         },
@@ -186,10 +184,10 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x))
+                return formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC')
               },
               label(item) {
-                return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol)}`
+                return `${item.dataset.label}: ${formatMajorCurrency(Number(item.parsed.y), data.currency_symbol, data.currency_code)}`
               }
             }
           }
@@ -199,7 +197,7 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data.currency_symbol, points, themeRevision, window])
+  }, [data.currency_code, data.currency_symbol, points, themeRevision, window])
 
   return (
     <section className="battery-chart-card" aria-labelledby="savings-chart-heading">
@@ -218,10 +216,10 @@ export default function SavingsChart({ data }: { data: SavingsChartData }) {
       </div>
 
       <div className="battery-chart-summary">
-        <div><span>Latest Predbat saving</span><strong>{formatMajorCurrency(latestValue(points.daily_predbat) ?? 0, data.currency_symbol)}</strong></div>
-        <div><span>Latest solar and battery saving</span><strong>{formatMajorCurrency(latestValue(points.daily_pv_battery) ?? 0, data.currency_symbol)}</strong></div>
-        <div><span>Total Predbat saving</span><strong>{formatMajorCurrency(data.totals.predbat, data.currency_symbol)}</strong></div>
-        <div><span>Total solar and battery saving</span><strong>{formatMajorCurrency(data.totals.pv_battery, data.currency_symbol)}</strong></div>
+        <div><span>Latest Predbat saving</span><strong>{formatMajorCurrency(latestValue(points.daily_predbat) ?? 0, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Latest solar and battery saving</span><strong>{formatMajorCurrency(latestValue(points.daily_pv_battery) ?? 0, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Total Predbat saving</span><strong>{formatMajorCurrency(data.totals.predbat, data.currency_symbol, data.currency_code)}</strong></div>
+        <div><span>Total solar and battery saving</span><strong>{formatMajorCurrency(data.totals.pv_battery, data.currency_symbol, data.currency_code)}</strong></div>
       </div>
 
       <div className="battery-chart-legend" aria-label="Chart series">

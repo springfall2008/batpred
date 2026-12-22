@@ -3,13 +3,16 @@
 
 Runs standalone, not through coverage/run_all: the daemon has no dependency on
 apps/predbat, so folding these into TEST_REGISTRY would be a layering violation.
-Run directly with `python3 tools/test_triage_daemon.py`. Every gh/git/claude call is
-mocked - nothing here touches a real repo, GitHub, or Claude Code session.
+Run directly with `python3 tools/test_triage_daemon.py`. Every gh/claude call is mocked, and
+so is every git call but one: test_a_closing_reference_in_an_earlier_commit_is_flagged builds a
+throwaway repository in the test's temporary clone directory and runs real git there, with the
+caller's GIT_* variables and git config kept out. Nothing touches GitHub or a Claude Code session.
 """
 
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -1546,6 +1549,39 @@ class JournalPrBodyTests(DaemonPathsTestCase):
         self.assertNotIn("Replace this line", body)
         self.assertTrue(body.startswith("Automated "))
 
+    def test_closing_keywords_cannot_close_anything(self):
+        """#6452's body said "#6301 (fix #4756)", and merging it closed the unrelated PR #4756."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n\n- #6301 (fix #4756) is not merged\n- Fixes: #12, closed owner/repo#3, Resolves https://github.com/springfall2008/batpred/issues/9\n")
+        body = triage_daemon.journal_pr_body()
+        self.assertIn("(fix `#4756`)", body)
+        self.assertIn("Fixes: `#12`", body)
+        self.assertIn("closed `owner/repo#3`", body)
+        self.assertIn("Resolves `https://github.com/springfall2008/batpred/issues/9`", body)
+        self.assertIsNone(triage_daemon.CLOSING_KEYWORD_REF.search(body))
+
+    def test_other_references_are_left_alone(self):
+        """Only a reference straight after a closing keyword changes; words that merely contain one, or a
+        reference already in a code span, do not."""
+        text = "- folded #1, the fix in #2, prefix #3, suffix #4, fixing #5, already fix `#6`, code `fix #7`\n```\nfix #8\n```\n"
+        self.assertEqual(triage_daemon.defuse_closing_keywords(text), text)
+
+    def test_marked_up_and_tight_forms_are_defused(self):
+        """Markdown emphasis round the keyword, a colon with no space, and a URL with an anchor."""
+        text = "_Fixes #3_, **Closes** #4, fix:#5, fix https://github.com/a/b/issues/9#issuecomment-1 now"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "_Fixes `#3`_, **Closes** `#4`, fix:`#5`, fix `https://github.com/a/b/issues/9#issuecomment-1` now",
+        )
+
+    def test_punctuation_after_a_url_stays_outside_the_code_span(self):
+        """A sentence's full stop or an autolink's closing bracket is not part of the URL."""
+        text = "Resolves https://github.com/a/b/issues/9. Also fixes <https://github.com/a/b/pull/10>; done"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "Resolves `https://github.com/a/b/issues/9`. Also fixes <`https://github.com/a/b/pull/10`>; done",
+        )
+
     def test_a_missing_body_file_falls_back(self):
         """The scratch directory is wiped between runs; a missing file must not crash."""
         if triage_daemon.JOURNAL_BODY_FILE.exists():
@@ -1597,8 +1633,94 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             ]
             triage_daemon.open_journal_pr("2026-09-09")
             title_cmd = mock_run.call_args_list[2].args[0]
-        self.assertIn("bot/debug-journal-2026-09-09", title_cmd)
-        self.assertNotIn("origin/bot/debug-journal-2026-09-09", title_cmd)
+        self.assertIn("origin/main..bot/debug-journal-2026-09-09", title_cmd)
+        self.assertFalse(any("origin/bot/debug-journal-2026-09-09" in arg for arg in title_cmd))
+
+    def _open_with_message(self, message):
+        """Open the journal PR with the flush commit carrying this message; return (title, body)."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout=message, stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        return create[create.index("--title") + 1], Path(create[create.index("--body-file") + 1]).read_text()
+
+    def test_a_closing_reference_in_the_commit_body_is_flagged(self):
+        """A merge commit or rebase merge lands the commit message on main verbatim, and the daemon can't
+        rewrite a pushed commit, so the PR body has to tell whoever merges to squash."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertTrue(body.startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
+        self.assertIn("Automated update.", body)
+
+    def test_a_clean_commit_message_adds_no_warning(self):
+        """References without a closing keyword, or inside code, are not a problem."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nSee #6301 and `fix #4756`.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertNotIn("WARNING", body)
+
+    def test_a_closing_reference_in_an_earlier_commit_is_flagged(self):
+        """A flush that commits twice: a merge commit or rebase merge lands both messages on main, so a
+        closing reference in the first must be caught even though the tip's message is clean. Uses a
+        real repository, because only real git shows which commits the daemon's log command reads."""
+        clone = triage_daemon.CLONE_DIR
+        branch = "bot/debug-journal-2026-09-09"
+        real_run = subprocess.run
+        # Hermetic git: none of the caller's GIT_* variables (git exports GIT_DIR and GIT_INDEX_FILE to hooks, which
+        # would point -C at their repository), and no global or system config (commit.gpgsign would sign, or block)
+        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*args):
+            """Run git in the test clone with a fixed identity and no signing."""
+            real_run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, env=git_env)
+
+        clone.mkdir(parents=True)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "on main: fixes #1 long ago")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("checkout", "-q", "-b", branch)
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.")
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): re-sort the dictionary")
+
+        def fake_run(cmd, *args, **kwargs):
+            """Real git log; canned answers for ls-remote, the PR lookup and the create."""
+            if cmd[:4] == ["git", "-C", str(clone), "log"]:
+                return real_run(cmd, *args, **dict(kwargs, env=git_env))
+            if "ls-remote" in cmd:
+                return MagicMock(returncode=0, stdout="", stderr="")
+            if "list" in cmd:
+                return MagicMock(returncode=0, stdout="[]", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run", side_effect=fake_run) as mock_run:
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertIn("create", create)
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): re-sort the dictionary")
+        self.assertTrue(Path(create[create.index("--body-file") + 1]).read_text().startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
+
+    def test_a_closing_keyword_in_the_title_is_defused(self):
+        """The title is the flush commit's subject, which can carry a closing keyword too."""
+        triage_daemon.prepare_journal_body()
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout="docs(debug-journal): note the fix #4756", stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): note the fix `#4756`")
 
     def test_a_missing_scratch_directory_does_not_kill_the_daemon(self):
         """An OSError here is not a CalledProcessError, so it would escape the poll loop and take
@@ -1807,6 +1929,20 @@ class StackedJournalPrTests(DaemonPathsTestCase):
         self.assertIn(f"branch={self.TODAY}", prompt)
         self.assertIn(f"base={self.PENDING}", prompt)
         mock_open.assert_called_once_with("2026-12-05", self.PENDING)
+
+    def test_closing_check_reads_only_commits_past_the_stack_base(self):
+        """A stacked branch holds the pending PR's commits too; those are that PR's to report (#6460)."""
+        fake = FakeGit(remote={self.TODAY, self.PENDING})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/{self.PENDING}..{self.TODAY}")
+
+    def test_closing_check_falls_back_to_main_when_the_base_is_gone(self):
+        """A base that can't be fetched (merged and deleted) widens the check to origin/main rather than hiding commits."""
+        fake = FakeGit(remote={self.TODAY})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/main..{self.TODAY}")
 
 
 class JournalSkillStackingTests(unittest.TestCase):
@@ -3029,6 +3165,24 @@ class PrReviewSkillTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    def test_runs_the_security_scan_on_every_pr(self):
+        """Every review checks that the PR sends no user data off the network without consent, gives
+        no third party control or a route to the data (a fake 'fallback' URL harvesting credentials),
+        and opens no incoming connection without the user's say-so. Any such finding makes it Red,
+        and the body always shows the scan ran."""
+        text = self.SKILL.read_text()
+        self.assertIn("## 3a. Security scan", text)
+        self.assertIn("Do this on every PR, whoever wrote it", text)
+        for rule in ("**No user data leaves their network without their consent.**", "**No third party can take control of the system or extract its data.**", "**No incoming connections without the user's permission.**"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+        self.assertIn("do not fetch or visit the URL", text)
+        self.assertIn("git log --no-merges -1 --format=%an origin/main..HEAD -- <path>", text)
+        self.assertIn("is not a candidate", text)
+        self.assertIn("any security finding from step 3a, confirmed or not", text)
+        self.assertIn("most severe first: security findings from step 3a", text)
+        self.assertIn("<security scan line>", text)
+
     def test_never_runs_the_prs_code(self):
         """A BOT_REVIEW label can land on a fork's PR, and this session holds a credential that can
         post to the repo, so the review must stay a reading exercise."""
@@ -3042,11 +3196,65 @@ class ProcessBotReviewPrTests(unittest.TestCase):
         """Patch every collaborator process_bot_review_pr() calls. The activity counter
         defaults to "one more review body afterwards than before", i.e. a review that posted."""
         self.patches = {}
-        for name in ["sync_repo", "reset_scratch", "review_pr", "remove_pr_review_label", "mark_pr_review_failed", "pr_review_activity_count"]:
+        for name in ["sync_repo", "reset_scratch", "review_pr", "remove_pr_review_label", "mark_pr_review_failed", "pr_review_activity_count", "pr_head_and_labels", "label_review_verdict", "defer_pr_review", "remove_pending_review_label"]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
             self.addCleanup(patcher.stop)
         self.patches["pr_review_activity_count"].side_effect = [3, 4]
+        self.patches["pr_head_and_labels"].return_value = ("abc123", {"BOT_REVIEW"})
+
+    def test_a_posted_review_is_labelled_with_its_verdict_for_the_head_it_reviewed(self):
+        """The verdict is read for the head captured before the review ran, then BOT_REVIEW goes."""
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["label_review_verdict"].assert_called_once_with(4742, "abc123", {"BOT_REVIEW"})
+        self.patches["remove_pr_review_label"].assert_called_once_with(4742)
+
+    def test_commits_pushed_during_the_review_defer_it_and_skip_the_verdict(self):
+        """The review describes the old head: labelling it would pin a stale colour on new code.
+        The new head waits for the pushes to settle like any other push, rather than being
+        reviewed straight away or not at all."""
+        self.patches["pr_head_and_labels"].side_effect = [("abc123", {"BOT_REVIEW"}), ("def456", {"BOT_REVIEW", "BOT_REVIEW_PENDING"})]
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["label_review_verdict"].assert_not_called()
+        self.patches["defer_pr_review"].assert_called_once_with(4742)
+        self.patches["remove_pending_review_label"].assert_not_called()
+        self.patches["remove_pr_review_label"].assert_not_called()
+        self.patches["mark_pr_review_failed"].assert_not_called()
+
+    def test_a_review_of_the_current_head_clears_a_pending_review(self):
+        """A push that was waiting is satisfied by this review, so it must not queue another."""
+        self.patches["pr_head_and_labels"].return_value = ("abc123", {"BOT_REVIEW", "BOT_REVIEW_PENDING"})
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["remove_pending_review_label"].assert_called_once_with(4742)
+        self.patches["remove_pr_review_label"].assert_called_once_with(4742)
+        self.patches["defer_pr_review"].assert_not_called()
+
+    def test_no_pending_label_means_no_extra_gh_call(self):
+        """The common case touches only BOT_REVIEW."""
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["remove_pending_review_label"].assert_not_called()
+
+    def test_an_unreadable_head_before_the_review_still_reviews_and_labels(self):
+        """The head is only there to pin the verdict, so failing to read it is not a review failure."""
+        self.patches["pr_head_and_labels"].side_effect = [subprocess.CalledProcessError(1, ["gh"]), ("def456", {"BOT_REVIEW"})]
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["review_pr"].assert_called_once_with(4742)
+        self.patches["label_review_verdict"].assert_called_once_with(4742, None, {"BOT_REVIEW"})
+        self.patches["remove_pr_review_label"].assert_called_once_with(4742)
+
+    def test_an_unreadable_pr_after_the_review_still_removes_bot_review(self):
+        """The review landed; a failed re-read only costs the verdict label, never a retry loop."""
+        self.patches["pr_head_and_labels"].side_effect = [("abc123", set()), subprocess.CalledProcessError(1, ["gh"])]
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["label_review_verdict"].assert_not_called()
+        self.patches["remove_pr_review_label"].assert_called_once_with(4742)
+        self.patches["mark_pr_review_failed"].assert_not_called()
+
+    def test_a_failed_review_is_not_labelled(self):
+        """No review, no verdict."""
+        self.patches["review_pr"].side_effect = subprocess.CalledProcessError(1, ["claude"])
+        triage_daemon.process_bot_review_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["label_review_verdict"].assert_not_called()
 
     def test_reviews_then_removes_the_label(self):
         """A successful review syncs, reviews, then removes BOT_REVIEW."""
@@ -3105,6 +3313,375 @@ class ProcessBotReviewPrTests(unittest.TestCase):
         printed = " ".join(str(call.args[0]) for call in mock_print.call_args_list)
         self.assertIn("Add confirmed findings", printed)
         self.assertIn("https://github.com/springfall2008/batpred/pull/4742", printed)
+
+
+class VerdictLabelTests(unittest.TestCase):
+    """Tests for the REVIEW_* verdict labels: parsing a review's verdict and tagging the PR with it."""
+
+    BOT_BODY = "_Automated comment from the triage bot._\n\n**Verdict: {emoji} {colour} - {words}**\n\nWhy.\n"
+
+    def body(self, colour):
+        """Build a review body opening with the verdict line exactly as /pr-review writes it."""
+        emoji, words = {"Green": ("🟢", "Recommend approval"), "Amber": ("🟡", "Recommend addressing the feedback, then approval"), "Red": ("🔴", "Needs a closer look")}[colour]
+        return self.BOT_BODY.format(emoji=emoji, colour=colour, words=words)
+
+    @staticmethod
+    def reviews_output(*reviews):
+        """What `gh api .../reviews --jq '.[] | {commit_id, body} | @json'` prints: one JSON line per review."""
+        return "".join(json.dumps({"commit_id": commit, "body": body}) + "\n" for commit, body in reviews)
+
+    def test_parses_each_colour(self):
+        """All three verdicts /pr-review can write are recognised."""
+        for colour in ("Green", "Amber", "Red"):
+            with self.subTest(colour=colour):
+                self.assertEqual(triage_daemon.parse_review_verdict(self.body(colour)), colour)
+
+    def test_a_body_without_a_verdict_line_has_no_verdict(self):
+        """A human review, or a bot review from before verdicts, mentioning a colour is not a verdict."""
+        self.assertIsNone(triage_daemon.parse_review_verdict("Looks green to me, LGTM"))
+        self.assertIsNone(triage_daemon.parse_review_verdict(None))
+
+    def test_every_skill_verdict_parses(self):
+        """The regex and the skill's wording must not drift apart: parse each verdict as the skill spells it."""
+        text = (Path(__file__).resolve().parent.parent / ".claude" / "skills" / "pr-review" / "SKILL.md").read_text()
+        for colour, label in triage_daemon.VERDICT_LABELS.items():
+            with self.subTest(colour=colour):
+                spelt = re.search(rf"- \*\*(\S+ {colour} - [^*]+)\*\*: ", text)
+                self.assertIsNotNone(spelt, f"{colour} verdict not found in the skill")
+                self.assertEqual(triage_daemon.parse_review_verdict(f"**Verdict: {spelt.group(1)}**"), colour)
+                self.assertIn(label, triage_daemon.VERDICT_LABEL_STYLE)
+
+    @patch("triage_daemon.subprocess.run")
+    def test_the_newest_verdict_for_the_head_wins(self, mock_run):
+        """Earlier reviews, and reviews of other commits, never decide the label."""
+        mock_run.return_value = MagicMock(stdout=self.reviews_output(("abc", self.body("Red")), ("abc", "a human comment"), ("abc", self.body("Amber")), ("old", self.body("Green"))))
+        self.assertEqual(triage_daemon.latest_review_verdict(4742, "abc"), "Amber")
+        cmd = mock_run.call_args.args[0]
+        self.assertIn("repos/springfall2008/batpred/pulls/4742/reviews", cmd)
+        self.assertIn("--paginate", cmd)
+
+    @patch("triage_daemon.subprocess.run")
+    def test_without_a_head_the_newest_verdict_on_any_commit_wins(self, mock_run):
+        """When the head could not be read, fall back to the newest verdict on the PR."""
+        mock_run.return_value = MagicMock(stdout=self.reviews_output(("abc", self.body("Red")), ("def", self.body("Green"))))
+        self.assertEqual(triage_daemon.latest_review_verdict(4742), "Green")
+
+    @patch("triage_daemon.subprocess.run")
+    def test_no_verdict_for_the_head_returns_none(self, mock_run):
+        """A verdict on an older commit is not reused for new code."""
+        mock_run.return_value = MagicMock(stdout=self.reviews_output(("old", self.body("Green"))))
+        self.assertIsNone(triage_daemon.latest_review_verdict(4742, "abc"))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_apply_adds_the_colour_and_removes_only_stale_colours_present(self, mock_run):
+        """Removing a label the PR does not carry is skipped, so only the old colour is touched."""
+        triage_daemon.apply_verdict_label(4742, "Green", {"REVIEW_RED", "BOT_REVIEW"})
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[:5], ["gh", "pr", "edit", "4742", "--repo"])
+        self.assertEqual(cmd[cmd.index("--add-label") + 1], "REVIEW_GREEN")
+        self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--remove-label"], ["REVIEW_RED"])
+
+    @patch("triage_daemon.subprocess.run")
+    def test_apply_does_nothing_when_the_label_is_already_right(self, mock_run):
+        """A re-review that keeps its colour makes no gh call."""
+        triage_daemon.apply_verdict_label(4742, "Amber", {"REVIEW_AMBER"})
+        mock_run.assert_not_called()
+
+    @patch.object(triage_daemon, "apply_verdict_label")
+    @patch.object(triage_daemon, "latest_review_verdict", return_value="Red")
+    def test_label_review_verdict_applies_the_parsed_colour(self, mock_latest, mock_apply):
+        """The verdict found for the reviewed head is the one applied."""
+        triage_daemon.label_review_verdict(4742, "abc", {"BOT_REVIEW"})
+        mock_latest.assert_called_once_with(4742, "abc")
+        mock_apply.assert_called_once_with(4742, "Red", {"BOT_REVIEW"})
+
+    @patch.object(triage_daemon, "apply_verdict_label")
+    @patch.object(triage_daemon, "latest_review_verdict", return_value=None)
+    def test_label_review_verdict_leaves_labels_alone_without_a_verdict(self, mock_latest, mock_apply):
+        """No verdict line means no guess at a colour."""
+        triage_daemon.label_review_verdict(4742, "abc", set())
+        mock_apply.assert_not_called()
+
+    @patch.object(triage_daemon, "apply_verdict_label", side_effect=subprocess.CalledProcessError(1, ["gh"]))
+    @patch.object(triage_daemon, "latest_review_verdict", return_value="Green")
+    def test_label_review_verdict_never_raises(self, mock_latest, mock_apply):
+        """The review has landed; a labelling failure must not turn it into BOT_FAILED."""
+        triage_daemon.label_review_verdict(4742, "abc", set())
+
+    @patch("triage_daemon.subprocess.run")
+    def test_fetch_pending_review_prs_asks_for_everything_the_promotion_needs(self, mock_run):
+        """Open PRs with the pending label, with head, draft flag and labels, in one call."""
+        mock_run.return_value = MagicMock(stdout="[]")
+        self.assertEqual(triage_daemon.fetch_pending_review_prs(), [])
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--label") + 1], "BOT_REVIEW_PENDING")
+        self.assertEqual(cmd[cmd.index("--state") + 1], "open")
+        for field in ("headRefOid", "isDraft", "labels"):
+            self.assertIn(field, cmd[cmd.index("--json") + 1])
+
+    @patch("triage_daemon.subprocess.run")
+    def test_pr_head_and_labels_reads_the_head_and_label_names(self, mock_run):
+        """One gh call answers both questions."""
+        mock_run.return_value = MagicMock(stdout='{"headRefOid": "abc", "labels": [{"name": "BOT_REVIEW"}, {"name": "REVIEW_RED"}]}')
+        self.assertEqual(triage_daemon.pr_head_and_labels(4742), ("abc", {"BOT_REVIEW", "REVIEW_RED"}))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_ensure_review_labels_creates_all_four_with_force(self, mock_run):
+        """--force updates a label that exists rather than failing on it."""
+        triage_daemon.ensure_review_labels()
+        created = [call.args[0][3] for call in mock_run.call_args_list]
+        self.assertEqual(sorted(created), ["BOT_REVIEW_PENDING", "REVIEW_AMBER", "REVIEW_GREEN", "REVIEW_RED"])
+        for call in mock_run.call_args_list:
+            self.assertIn("--force", call.args[0])
+
+    @patch("builtins.print")
+    @patch("triage_daemon.subprocess.run", side_effect=subprocess.CalledProcessError(1, ["gh"]))
+    def test_ensure_review_labels_survives_a_failure(self, mock_run, mock_print):
+        """A token without label rights must not stop the daemon from starting."""
+        triage_daemon.ensure_review_labels()
+        self.assertEqual(mock_run.call_count, 4)
+
+
+class PendingReviewTests(DaemonPathsTestCase):
+    """Tests for promote_quiet_pending_reviews() and the two label helpers around it: a push is
+    reviewed once its PR has had no push for REVIEW_QUIET_SECONDS."""
+
+    def setUp(self):
+        """Patch the gh list and the label edit; save_state writes to the temp dir."""
+        super().setUp()
+        fetch = patch.object(triage_daemon, "fetch_pending_review_prs")
+        self.fetch = fetch.start()
+        self.addCleanup(fetch.stop)
+        run = patch("triage_daemon.subprocess.run")
+        self.run = run.start()
+        self.addCleanup(run.stop)
+        self.state = {"last_processed": 1}
+
+    @staticmethod
+    def pr(number=4742, head="abc", draft=False, labels=("BOT_REVIEW_PENDING",)):
+        """One entry as `gh pr list --json number,title,headRefOid,isDraft,labels` returns it."""
+        return {"number": number, "title": "A PR", "headRefOid": head, "isDraft": draft, "labels": [{"name": name} for name in labels]}
+
+    def promoted(self):
+        """The PR numbers swapped from BOT_REVIEW_PENDING to BOT_REVIEW."""
+        return [call.args[0][3] for call in self.run.call_args_list if call.args[0][:3] == ["gh", "pr", "edit"]]
+
+    def test_a_new_head_starts_the_clock_without_promoting(self):
+        """First sighting records the head and the time; nothing is queued yet."""
+        self.fetch.return_value = [self.pr()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=1000)
+        self.assertEqual(self.state["review_pending"], {"4742": {"head": "abc", "since": 1000}})
+        self.assertEqual(self.promoted(), [])
+
+    def test_promotes_after_an_hour_on_the_same_head(self):
+        """The swap is one edit, and the PR is forgotten once queued."""
+        self.fetch.return_value = [self.pr()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=1000)
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=1000 + triage_daemon.REVIEW_QUIET_SECONDS - 1)
+        self.assertEqual(self.promoted(), [])
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=1000 + triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), ["4742"])
+        cmd = self.run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--remove-label") + 1], "BOT_REVIEW_PENDING")
+        self.assertEqual(cmd[cmd.index("--add-label") + 1], "BOT_REVIEW")
+        self.assertEqual(self.state["review_pending"], {})
+
+    def test_a_push_restarts_the_clock(self):
+        """Fifty minutes on one head, then a push: the hour counts from the new head."""
+        self.fetch.return_value = [self.pr(head="abc")]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        self.fetch.return_value = [self.pr(head="def")]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=3000)
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=3700)
+        self.assertEqual(self.promoted(), [])
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=3000 + triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), ["4742"])
+
+    def test_drafts_queued_and_parked_prs_are_left_alone(self):
+        """A draft is queued when marked ready; BOT_REVIEW clears the pending label itself; BOT_FAILED waits for a maintainer."""
+        self.fetch.return_value = [self.pr(1, draft=True), self.pr(2, labels=("BOT_REVIEW_PENDING", "BOT_REVIEW")), self.pr(3, labels=("BOT_REVIEW_PENDING", "BOT_FAILED"))]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=10 * triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), [])
+
+    def test_a_pr_that_lost_the_label_is_forgotten(self):
+        """Closed, merged or cleared by hand: its record is dropped so state.json does not grow."""
+        self.fetch.return_value = [self.pr()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        self.fetch.return_value = []
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=60)
+        self.assertEqual(self.state["review_pending"], {})
+
+    def test_the_clock_survives_a_restart(self):
+        """The record is saved to state.json, so a restarted daemon does not wait another hour."""
+        self.fetch.return_value = [self.pr()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        reloaded = triage_daemon.load_state()
+        triage_daemon.promote_quiet_pending_reviews(reloaded, now=triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), ["4742"])
+
+    def test_defer_swaps_bot_review_for_pending(self):
+        """A head pushed mid-review waits like any other push."""
+        triage_daemon.defer_pr_review(4742)
+        cmd = self.run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--remove-label") + 1], "BOT_REVIEW")
+        self.assertEqual(cmd[cmd.index("--add-label") + 1], "BOT_REVIEW_PENDING")
+
+    @patch("builtins.print")
+    def test_a_failed_list_skips_promotion_without_raising(self, mock_print):
+        """main() runs this before the review and cleanup polls; a gh or JSON failure must not cost them their cycle."""
+        for error in (subprocess.CalledProcessError(1, ["gh"]), json.JSONDecodeError("bad", "", 0)):
+            with self.subTest(error=type(error).__name__):
+                self.fetch.side_effect = error
+                triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+                self.assertEqual(self.promoted(), [])
+
+    @patch("builtins.print")
+    def test_a_failed_swap_is_retried_next_poll_and_other_prs_still_promote(self, mock_print):
+        """One PR's gh failure neither raises nor stops the others; its clock keeps running."""
+        self.fetch.return_value = [self.pr(1), self.pr(2)]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=0)
+        self.run.side_effect = [subprocess.CalledProcessError(1, ["gh"]), MagicMock()]
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=triage_daemon.REVIEW_QUIET_SECONDS)
+        self.assertEqual(self.promoted(), ["1", "2"])
+        self.assertEqual(list(self.state["review_pending"]), ["1"])
+        self.run.side_effect = None
+        self.fetch.return_value = [self.pr(1)]  # PR 2 lost the label when it was queued
+        triage_daemon.promote_quiet_pending_reviews(self.state, now=triage_daemon.REVIEW_QUIET_SECONDS + 300)
+        self.assertEqual(self.promoted(), ["1", "2", "1"])
+        self.assertEqual(self.state["review_pending"], {})
+
+    @patch("builtins.print")
+    def test_the_label_helpers_never_raise(self, mock_print):
+        """The review has landed by the time either runs, so a gh failure is logged, not raised."""
+        self.run.side_effect = subprocess.CalledProcessError(1, ["gh"])
+        triage_daemon.defer_pr_review(4742)
+        triage_daemon.remove_pending_review_label(4742)
+        self.assertEqual(self.run.call_count, 2)
+
+
+class BotReviewLabelWorkflowTests(DaemonPathsTestCase):
+    """Runs the shell step of .github/workflows/bot-review-label.yml against a fake `gh`, so the
+    queue-and-clear rules are checked as they will actually execute in Actions."""
+
+    WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "bot-review-label.yml"
+
+    @classmethod
+    def step_script(cls):
+        """Extract the step's `run: |` block, with its indent removed, without needing a YAML parser."""
+        lines = cls.WORKFLOW.read_text().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == "run: |")
+        indent = None
+        body = []
+        for line in lines[start + 1 :]:
+            if line.strip() and indent is None:
+                indent = len(line) - len(line.lstrip())
+            if line.strip() and len(line) - len(line.lstrip()) < indent:
+                break
+            body.append(line[indent:] if line.strip() else "")
+        return "\n".join(body) + "\n"
+
+    def run_step(self, action, draft, labels, pending_label_missing=False, all_calls=False):
+        """Run the step with a fake gh that reports `labels` and logs every call; return the logged
+        edits, or every call with all_calls. pending_label_missing makes the first add of
+        BOT_REVIEW_PENDING fail, as gh does when the repository has no such label yet."""
+        bin_dir = Path(self.tmp_dir.name) / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        log = Path(self.tmp_dir.name) / "gh.log"
+        log.write_text("")
+        fake_gh = bin_dir / "gh"
+        fake_gh.write_text(
+            "#!/bin/bash\n"
+            'echo "$*" >> "$GH_LOG"\n'
+            'if [ "$1 $2" = "pr view" ]; then printf "%s" "$FAKE_LABELS"; fi\n'
+            'if [ -n "$MISSING_MARKER" ] && [ "$*" = "pr edit 4742 --add-label BOT_REVIEW_PENDING" ] && [ ! -e "$MISSING_MARKER" ]; then\n'
+            '  touch "$MISSING_MARKER"; echo "could not add label: BOT_REVIEW_PENDING not found" >&2; exit 1\n'
+            "fi\n"
+        )
+        fake_gh.chmod(0o755)
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GH_LOG": str(log), "FAKE_LABELS": "".join(f"{label}\n" for label in labels), "PR_NUMBER": "4742", "ACTION": action, "DRAFT": draft}
+        marker = Path(self.tmp_dir.name) / "pending-label-created"
+        if marker.exists():
+            marker.unlink()
+        if pending_label_missing:
+            env["MISSING_MARKER"] = str(marker)
+        result = subprocess.run(["bash", "-c", self.step_script()], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = log.read_text().splitlines()
+        return calls if all_calls else [line for line in calls if line.startswith("pr edit")]
+
+    def test_a_missing_pending_label_is_created_then_added(self):
+        """Until the daemon restarts on this version nothing else creates BOT_REVIEW_PENDING, so
+        the fallback must create it with valid flags and retry the add."""
+        calls = self.run_step("synchronize", "false", [], pending_label_missing=True, all_calls=True)
+        add = "pr edit 4742 --add-label BOT_REVIEW_PENDING"
+        self.assertEqual([call for call in calls if call.startswith(("pr edit", "label"))][0], add)
+        create = [call for call in calls if call.startswith("label create")]
+        self.assertEqual(len(create), 1)
+        self.assertTrue(create[0].startswith("label create BOT_REVIEW_PENDING --color c5def5 --force --description "), create[0])
+        color, description = triage_daemon.PENDING_REVIEW_LABEL_STYLE
+        self.assertIn(f"--color {color} ", create[0])
+        self.assertTrue(create[0].endswith(f"--description {description}"), create[0])
+        self.assertEqual(calls[-1], add)
+
+    def test_triggers_on_open_ready_and_push(self):
+        """synchronize is the new-commits event; without it a push never re-queues a review."""
+        text = self.WORKFLOW.read_text()
+        for action in ("opened", "ready_for_review", "synchronize"):
+            self.assertIn(f"      - {action}\n", text)
+        self.assertIn("pull_request_target:", text)
+        self.assertNotIn("actions/checkout", text)
+
+    def test_a_push_strips_the_verdict_at_once_and_waits_for_the_pushes_to_settle(self):
+        """New commits make the verdict stale straight away, but the review waits for an hour without a push."""
+        self.assertEqual(self.run_step("synchronize", "false", ["REVIEW_AMBER", "bug"]), ["pr edit 4742 --remove-label REVIEW_AMBER", "pr edit 4742 --add-label BOT_REVIEW_PENDING"])
+
+    def test_a_push_to_a_draft_strips_the_verdict_but_does_not_queue(self):
+        """A draft is reviewed once it is marked ready, not on every push."""
+        self.assertEqual(self.run_step("synchronize", "true", ["REVIEW_GREEN"]), ["pr edit 4742 --remove-label REVIEW_GREEN"])
+
+    def test_a_push_with_no_verdict_just_marks_pending(self):
+        """Nothing to remove, so the only edit is the pending label."""
+        self.assertEqual(self.run_step("synchronize", "false", []), ["pr edit 4742 --add-label BOT_REVIEW_PENDING"])
+
+    def test_a_push_never_queues_bot_review_directly(self):
+        """Only the daemon, after the quiet hour, turns a push into BOT_REVIEW."""
+        for labels in ([], ["REVIEW_RED"], ["BOT_REVIEW_PENDING"]):
+            with self.subTest(labels=labels):
+                self.assertNotIn("pr edit 4742 --add-label BOT_REVIEW", self.run_step("synchronize", "false", labels))
+
+    def test_a_second_push_while_pending_adds_nothing(self):
+        """The daemon restarts its clock from the new head; the label is already there."""
+        self.assertEqual(self.run_step("synchronize", "false", ["BOT_REVIEW_PENDING"]), [])
+
+    def test_a_push_to_a_parked_pr_does_not_requeue(self):
+        """BOT_FAILED means a maintainer re-queues it by hand; a push must not bypass that."""
+        self.assertEqual(self.run_step("synchronize", "false", ["BOT_FAILED", "REVIEW_RED"]), ["pr edit 4742 --remove-label REVIEW_RED"])
+
+    def test_a_push_while_queued_still_marks_pending(self):
+        """If the queued review has already started, its head is the old one; the daemon then
+        defers it. If it has not, the review of the new head clears the pending label."""
+        self.assertEqual(self.run_step("synchronize", "false", ["BOT_REVIEW"]), ["pr edit 4742 --add-label BOT_REVIEW_PENDING"])
+
+    def test_ready_for_review_with_a_pending_push_queues_at_once(self):
+        """Marking ready is a deliberate signal, so it does not wait out the hour."""
+        self.assertEqual(self.run_step("ready_for_review", "false", ["BOT_REVIEW_PENDING"]), ["pr edit 4742 --add-label BOT_REVIEW"])
+
+    def test_ready_for_review_queues_an_unreviewed_head(self):
+        """Includes a draft that was pushed to: the push stripped its verdict, so it is queued now."""
+        self.assertEqual(self.run_step("ready_for_review", "false", []), ["pr edit 4742 --add-label BOT_REVIEW"])
+
+    def test_ready_for_review_skips_a_head_that_already_has_a_verdict(self):
+        """Draft and back with no new commits must not pay for a second identical review."""
+        self.assertEqual(self.run_step("ready_for_review", "false", ["REVIEW_GREEN"]), [])
+
+    def test_opened_as_draft_is_not_queued(self):
+        """Drafts are never queued."""
+        self.assertEqual(self.run_step("opened", "true", []), [])
+
+    def test_opened_ready_is_queued(self):
+        """A PR opened ready for review is reviewed straight away."""
+        self.assertEqual(self.run_step("opened", "false", []), ["pr edit 4742 --add-label BOT_REVIEW"])
 
 
 class RemovePrCleanupLabelTests(unittest.TestCase):
@@ -4086,6 +4663,9 @@ class FailureDetailTests(DaemonPathsTestCase):
             patcher = patch.object(triage_daemon, name)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(triage_daemon, "pr_head_and_labels", return_value=("abc123", set()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch.object(triage_daemon, "pr_review_activity_count", return_value=3)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -4504,6 +5084,309 @@ class ForceArgumentTests(DaemonPathsTestCase):
         self.assertNotIn("force=true", mock_run.call_args[0][0][2])
         triage_daemon.cleanup_pr(4742, force=True)
         self.assertIn("force=true", mock_run.call_args[0][0][2])
+
+
+MAIN_CYCLE_FETCHES = ("fetch_new_issues", "fetch_bot_pr_issues", "fetch_waiting_for_user_issues", "fetch_bot_review_issues", "fetch_bot_review_prs", "fetch_bot_cleanup_prs")
+
+
+def stub_main_cycle(case, **overrides):
+    """Patch everything main() touches for one empty poll cycle; `overrides` replace any stub, and the mocks are returned.
+
+    subprocess.run raises: a flow added to main() later and not stubbed here would otherwise
+    reach the real gh and git from a unit test, as promote_quiet_pending_reviews() and
+    ensure_review_labels() did while these tests were being written.
+    """
+    (Path(case.tmp_dir.name) / "batpred").mkdir(exist_ok=True)
+    mocks = {name: MagicMock(return_value=[]) for name in MAIN_CYCLE_FETCHES}
+    mocks.update(
+        parse_args=MagicMock(return_value=MagicMock(ollama=None, ollama_review=None, memory_env=None)),
+        write_mcp_config=MagicMock(),
+        ensure_review_labels=MagicMock(),
+        load_state=MagicMock(return_value={"last_processed": 3}),
+        process_me_too_comments=MagicMock(),
+        promote_quiet_pending_reviews=MagicMock(),
+        should_flush_journal=MagicMock(return_value=False),
+        check_for_update=MagicMock(),
+    )
+    mocks.update(overrides)
+    patchers = [patch.object(triage_daemon, name, mock) for name, mock in mocks.items()]
+    patchers.append(patch("triage_daemon.subprocess.run", side_effect=AssertionError("main() reached a real subprocess - stub the new flow in stub_main_cycle()")))
+    patchers.append(patch.object(triage_daemon.time, "sleep", side_effect=AssertionError("slept instead of exiting")))
+    for patcher in patchers:
+        patcher.start()
+        case.addCleanup(patcher.stop)
+    return mocks
+
+
+class SelfUpdateTestCase(DaemonPathsTestCase):
+    """Base for the self-update tests: the running code is blob LOADED, under the supervisor, from the clone."""
+
+    LOADED = "a" * 40
+    NEWER = "b" * 40
+    SUPERVISOR = "c" * 40
+
+    def setUp(self):
+        """Pin the loaded blob, the environment markers and runs_from_clone(), and clear the reminder table."""
+        super().setUp()
+        self._patch("LOADED_DAEMON_BLOB", self.LOADED)
+        self._patch("_UPDATE_REMINDED", {})
+        self._patch("_BROKEN_DAEMON_BLOBS", set())
+        env = patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: "1", triage_daemon.SUPERVISOR_BLOB_ENV: self.SUPERVISOR})
+        env.start()
+        self.addCleanup(env.stop)
+        self.from_clone = patch.object(triage_daemon, "runs_from_clone", return_value=True)
+        self.from_clone.start()
+        self.addCleanup(self.from_clone.stop)
+
+
+class CheckForUpdateTests(SelfUpdateTestCase):
+    """check_for_update(): the end-of-cycle look at main, so an idle daemon updates too."""
+
+    def setUp(self):
+        """Stub sync_repo(), which is where the restart would actually be raised."""
+        super().setUp()
+        sync = patch.object(triage_daemon, "sync_repo")
+        self.mock_sync = sync.start()
+        self.addCleanup(sync.stop)
+
+    def git(self, daemon_blob, supervisor_blob=None, fetch_status=0):
+        """Patch subprocess.run to answer the fetch and the two rev-parse calls, and return the mock."""
+        supervisor_blob = self.SUPERVISOR if supervisor_blob is None else supervisor_blob
+
+        def run(cmd, **kwargs):
+            if "fetch" in cmd:
+                return subprocess.CompletedProcess(cmd, fetch_status, "", "network down" if fetch_status else "")
+            blob = daemon_blob if cmd[-1].endswith(triage_daemon.DAEMON_RELPATH) else supervisor_blob
+            return subprocess.CompletedProcess(cmd, 0 if blob else 128, blob + "\n" if blob else "", "")
+
+        patcher = patch("triage_daemon.subprocess.run", side_effect=run)
+        mock_run = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mock_run
+
+    def test_same_code_on_main_does_nothing(self):
+        """Main's daemon is the one running: no sync."""
+        self.git(self.LOADED)
+        triage_daemon.check_for_update()
+        self.mock_sync.assert_not_called()
+
+    def test_newer_code_on_main_syncs(self):
+        """A different daemon on main: sync, which brings it in and raises the restart."""
+        self.git(self.NEWER)
+        self.mock_sync.side_effect = triage_daemon.RestartRequested(self.NEWER)
+        with self.assertRaises(triage_daemon.RestartRequested):
+            triage_daemon.check_for_update()
+        self.mock_sync.assert_called_once_with()
+
+    def test_unsupervised_daemon_only_reminds_once_per_change(self):
+        """Run without the supervisor, exiting would just stop the bot: remind once, and leave the clone alone."""
+        self.git(self.NEWER)
+        with patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: ""}), patch("builtins.print") as mock_print:
+            triage_daemon.check_for_update()
+            triage_daemon.check_for_update()
+        self.mock_sync.assert_not_called()
+        reminders = [c for c in mock_print.call_args_list if "restart the daemon" in c[0][0]]
+        self.assertEqual(len(reminders), 1)
+
+    def test_daemon_outside_the_clone_never_syncs(self):
+        """A restart of a copy sync_repo() never updates would find main still different, every poll."""
+        self.git(self.NEWER)
+        with patch.object(triage_daemon, "runs_from_clone", return_value=False), patch("builtins.print") as mock_print:
+            triage_daemon.check_for_update()
+        self.mock_sync.assert_not_called()
+        self.assertIn("not " + str(triage_daemon.CLONE_DIR), mock_print.call_args[0][0])
+
+    def test_failed_fetch_carries_on(self):
+        """No answer from GitHub: keep running the code we have and look again next cycle."""
+        mock_run = self.git(self.NEWER, fetch_status=1)
+        with patch("builtins.print"):
+            triage_daemon.check_for_update()
+        self.assertEqual(mock_run.call_count, 1)
+        self.mock_sync.assert_not_called()
+
+    def test_unreadable_blob_on_main_carries_on(self):
+        """rev-parse failing (file renamed on main, say) is no reason to restart."""
+        self.git("")
+        triage_daemon.check_for_update()
+        self.mock_sync.assert_not_called()
+
+    def test_failed_sync_carries_on(self):
+        """If the clone cannot be reset, log it and stay up on the code we have."""
+        self.git(self.NEWER)
+        self.mock_sync.side_effect = subprocess.CalledProcessError(1, ["git", "reset"])
+        with patch("builtins.print"):
+            triage_daemon.check_for_update()
+
+    def test_new_supervisor_on_main_is_reported_once(self):
+        """The supervisor cannot refresh itself, so a change to it is announced - once."""
+        self.git(self.LOADED, supervisor_blob="d" * 40)
+        with patch("builtins.print") as mock_print:
+            triage_daemon.check_for_update()
+            triage_daemon.check_for_update()
+        reminders = [c for c in mock_print.call_args_list if "restart the supervisor" in c[0][0]]
+        self.assertEqual(len(reminders), 1)
+
+
+class RaiseIfDaemonChangedTests(SelfUpdateTestCase):
+    """raise_if_daemon_changed(): no flow runs new skills against old daemon code."""
+
+    def write_daemon(self, data):
+        """Put a triage_daemon.py with these bytes in the test clone, and return its blob id."""
+        path = triage_daemon.CLONE_DIR / triage_daemon.DAEMON_RELPATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return triage_daemon.git_blob_id(data)
+
+    def test_unchanged_file_passes(self):
+        """The clone holds the code this process runs: nothing to do."""
+        self._patch("LOADED_DAEMON_BLOB", self.write_daemon(b"same\n"))
+        triage_daemon.raise_if_daemon_changed()
+
+    def test_changed_file_raises_with_the_new_blob(self):
+        """The sync brought in new daemon code that starts: restart before the flow runs."""
+        blob = self.write_daemon(b"import sys\nsys.exit(0)\n")
+        with self.assertRaises(triage_daemon.RestartRequested) as raised:
+            triage_daemon.raise_if_daemon_changed()
+        self.assertEqual(str(raised.exception), blob)
+
+    def test_changed_file_unsupervised_reminds_and_carries_on(self):
+        """Without the supervisor the flow goes ahead on the old daemon, with one reminder."""
+        self.write_daemon(b"new\n")
+        with patch.dict(os.environ, {triage_daemon.SUPERVISED_ENV: ""}), patch("builtins.print") as mock_print:
+            triage_daemon.raise_if_daemon_changed()
+            triage_daemon.raise_if_daemon_changed()
+        self.assertEqual(mock_print.call_count, 1)
+
+    def test_changed_file_that_does_not_start_is_skipped_once(self):
+        """New code that cannot start would crash every relaunch: keep the running code, and say so once."""
+        blob = self.write_daemon(b"def broken(:\n")
+        with patch("builtins.print") as mock_print:
+            triage_daemon.raise_if_daemon_changed()
+            triage_daemon.raise_if_daemon_changed()
+        self.assertIn(blob, triage_daemon._BROKEN_DAEMON_BLOBS)
+        self.assertEqual(mock_print.call_count, 1)
+        self.assertIn("does not start", mock_print.call_args[0][0])
+        self.assertIn("SyntaxError", mock_print.call_args[0][0])
+
+    def test_a_fixed_file_after_a_broken_one_restarts(self):
+        """Once main changes again to code that starts, the restart goes ahead."""
+        self.write_daemon(b"def broken(:\n")
+        with patch("builtins.print"):
+            triage_daemon.raise_if_daemon_changed()
+        self.write_daemon(b"pass\n")
+        with self.assertRaises(triage_daemon.RestartRequested):
+            triage_daemon.raise_if_daemon_changed()
+
+    def test_the_real_daemon_starts(self):
+        """The check must pass for the daemon as it is, or no update would ever be applied."""
+        self._patch("CLONE_DIR", Path(triage_daemon.__file__).resolve().parent.parent)
+        self.assertTrue(triage_daemon.daemon_starts("real"))
+
+    def test_missing_file_passes(self):
+        """No daemon file in the clone (a broken checkout) is not a reason to restart into nothing."""
+        triage_daemon.raise_if_daemon_changed()
+
+    def test_restart_requested_is_not_an_exception(self):
+        """It must pass through any `except Exception` a flow grows, the way SystemExit does."""
+        self.assertFalse(issubclass(triage_daemon.RestartRequested, Exception))
+
+    @staticmethod
+    def restart_after(calls):
+        """Return a stand-in for raise_if_daemon_changed() that records the call and asks for a restart."""
+
+        def check():
+            calls.append("check")
+            raise triage_daemon.RestartRequested("x")
+
+        return check
+
+    def test_sync_repo_raises_before_the_index_refresh(self):
+        """sync_repo() checks once the clone is on main, and skips the slow index refresh the new process redoes."""
+        calls = []
+        with (
+            patch("triage_daemon.subprocess.run"),
+            patch.object(triage_daemon, "set_aside_leftovers"),
+            patch.object(triage_daemon, "install_push_guard"),
+            patch.object(triage_daemon, "raise_if_daemon_changed", side_effect=self.restart_after(calls)),
+            patch.object(triage_daemon, "refresh_gitnexus_index", side_effect=lambda: calls.append("index")),
+        ):
+            with self.assertRaises(triage_daemon.RestartRequested):
+                triage_daemon.sync_repo()
+        self.assertEqual(calls, ["check"])
+
+
+class SelfUpdateHelperTests(DaemonPathsTestCase):
+    """git_blob_id(), runs_from_clone() and the main loop's exit for a restart."""
+
+    def test_git_blob_id_matches_git(self):
+        """The id must be the one git itself computes, or every comparison with main differs."""
+        path = Path(self.tmp_dir.name) / "sample.py"
+        path.write_bytes(b"print('hello')\n")
+        expected = subprocess.run(["git", "hash-object", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(triage_daemon.git_blob_id(path.read_bytes()), expected)
+
+    def test_loaded_blob_is_this_file(self):
+        """LOADED_DAEMON_BLOB names the daemon file as it was when imported."""
+        self.assertEqual(triage_daemon.LOADED_DAEMON_BLOB, triage_daemon.git_blob_id(Path(triage_daemon.__file__).read_bytes()))
+
+    def test_runs_from_clone_compares_the_loaded_path(self):
+        """True only when CLONE_DIR is the checkout this module was loaded from."""
+        self.assertFalse(triage_daemon.runs_from_clone())
+        self._patch("CLONE_DIR", Path(triage_daemon.__file__).resolve().parent.parent)
+        self.assertTrue(triage_daemon.runs_from_clone())
+
+    def start_main(self, **overrides):
+        """Run main() over one stubbed poll cycle and return its exit code."""
+        stub_main_cycle(self, **overrides)
+        with patch("builtins.print"), self.assertRaises(SystemExit) as raised:
+            triage_daemon.main()
+        return raised.exception.code
+
+    def test_end_of_cycle_check_exits_with_the_restart_code(self):
+        """An idle cycle whose update check brings in new code exits with RESTART_EXIT_CODE, state saved."""
+        code = self.start_main(check_for_update=MagicMock(side_effect=triage_daemon.RestartRequested("b" * 40)))
+        self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
+        self.assertEqual(json.loads(self.state_file.read_text()), {"last_processed": 3})
+
+    def test_mid_cycle_sync_exits_before_the_flow(self):
+        """A sync inside a flow that brings in new code exits at once - the rest of the cycle and the end check do not run."""
+        later = MagicMock(return_value=[])
+        check = MagicMock()
+        code = self.start_main(fetch_new_issues=MagicMock(return_value=[{"number": 9, "title": "t"}]), process_new_issue=MagicMock(side_effect=triage_daemon.RestartRequested("b" * 40)), fetch_bot_pr_issues=later, check_for_update=check)
+        self.assertEqual(code, triage_daemon.RESTART_EXIT_CODE)
+        later.assert_not_called()
+        check.assert_not_called()
+
+
+class RestartSafeOrderingTests(DaemonPathsTestCase):
+    """State that records work is written after sync_repo(), so a restart it raises loses nothing."""
+
+    def test_me_too_comment_is_not_marked_checked_when_the_sync_restarts(self):
+        """The restarted daemon must still look at the comment."""
+        state = {"me_too_since": "2026-12-01T00:00:00Z", "me_too_checked": []}
+        with (
+            patch.object(triage_daemon, "fetch_recently_updated_triaged_issues", return_value=[{"number": 5, "author": {"login": "r"}}]),
+            patch.object(triage_daemon, "find_me_too_comments", return_value=["https://example/c1"]),
+            patch.object(triage_daemon, "sync_repo", side_effect=triage_daemon.RestartRequested("b")),
+            patch.object(triage_daemon, "me_too_check") as check,
+        ):
+            with self.assertRaises(triage_daemon.RestartRequested):
+                triage_daemon.process_me_too_comments(state)
+        self.assertEqual(state["me_too_checked"], [])
+        check.assert_not_called()
+
+    def test_journal_flush_is_not_stamped_when_the_sync_restarts(self):
+        """The restarted daemon must still run today's flush."""
+        mocks = stub_main_cycle(
+            self,
+            should_flush_journal=MagicMock(return_value=True),
+            sync_repo=MagicMock(side_effect=triage_daemon.RestartRequested("b")),
+            flush_journal=MagicMock(),
+        )
+        with patch("builtins.print"), self.assertRaises(SystemExit):
+            triage_daemon.main()
+        self.assertNotIn("last_journal_flush", json.loads(self.state_file.read_text()))
+        mocks["flush_journal"].assert_not_called()
 
 
 if __name__ == "__main__":

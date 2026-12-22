@@ -49,6 +49,7 @@ from const import (
     OCTOPUS_LEGACY_API_HOST,
     BATTERY_TEMPERATURE_CURVE_TEMP_MAX,
     BATTERY_TEMPERATURE_CURVE_TEMP_FALLBACK,
+    RATE_SOURCES,
 )
 import copy
 import pytz
@@ -67,6 +68,13 @@ PREDBAT_LOG_FILE = "predbat.log"
 PREDBAT_LOG_COUNT_DEFAULT = 10
 PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
+
+
+def normalise_currency_code(code):
+    """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3}", code.strip()):
+        return code.strip().upper()
+    return None
 
 
 def available_cpu_count():
@@ -330,9 +338,11 @@ class MinuteArray:
         return range(len(self._data))
 
     def copy(self):
-        """Return a shallow copy of this MinuteArray."""
+        """Copy the values and preserve the missing sensor marker on a partial load history."""
         new = MinuteArray.__new__(MinuteArray)
         new._data = array.array("d", self._data)
+        if getattr(self, "missing_load_sensor", False):
+            new.missing_load_sensor = True
         return new
 
 
@@ -500,6 +510,8 @@ DEBUG_EXCLUDE_LIST = [
     "secrets",
     "status_lock",
     "io_slot_log_gate",
+    "load_power_warned",
+    "load_power_warn_lock",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
     "battery_rate_grid_manual",
@@ -1312,6 +1324,37 @@ def is_entity_id(value):
     Predbat cannot read or write rather than a crash.
     """
     return isinstance(value, str) and "." in value
+
+
+def load_exclude_entity_ids(value):
+    """
+    The entity ids a load_exclude_energy value names, in order and each once, and the (name, value) pairs that are not entities.
+
+    load_exclude_energy maps a name of the user's choosing to a kWh sensor, so anything other than a dict
+    gives no entities; callers that warn about a bad setting do so themselves. A sensor given under two names
+    is read once, as the histories are summed and it would otherwise be removed twice. A None value is an re:
+    pattern resolve_arg_re() found no match for, which it has already warned about, so it is skipped, not bad.
+    """
+    if not isinstance(value, dict):
+        return [], []
+    entities = list(dict.fromkeys(entity for entity in value.values() if is_entity_id(entity)))
+    bad = [(name, entity) for name, entity in value.items() if entity is not None and not is_entity_id(entity)]
+    return entities, bad
+
+
+def load_exclude_split(entities, *others):
+    """
+    Split load_exclude_energy's sensors into those to subtract and those already subtracted another way.
+
+    others are the values of the other subtractions that are on (car_charging_energy while car_charging_hold is on,
+    iboost_energy_today while iboost_energy_subtract is), each a sensor or a list. A sensor in one of them is left
+    to it, so it is removed once rather than twice. Returns (kept, twice).
+    """
+    active = []
+    for value in others:
+        active += value if isinstance(value, list) else [value]
+    twice = [entity for entity in entities if entity in active]
+    return [entity for entity in entities if entity not in twice], twice
 
 
 def is_data_numerical(history, attribute=None):
@@ -2354,6 +2397,30 @@ def round_out_to_period(start_minutes, end_minutes, period=30):
     period takes the whole of it. Octopus prices and bills a dispatch by whole half hours.
     """
     return (start_minutes // period) * period, ((end_minutes + period - 1) // period) * period
+
+
+def merge_car_slots(slots):
+    """
+    Merge time-sorted car slots that run back to back at the same rate and price into one slot.
+
+    With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
+    """
+    merged = []
+    for slot in slots:
+        if merged:
+            last = merged[-1]
+            last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
+            rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
+                last["end"] = slot["end"]
+                last["kwh"] = dp3(last["kwh"] + slot["kwh"])
+                last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))
+                continue
+        merged.append(dict(slot))
+    return merged
 
 
 def in_car_slot(minute, num_cars, car_charging_slots, slot_cap=None, slot_cap_period=None):
@@ -3706,7 +3773,7 @@ def balance_inverters(intent, snapshot, balance_charge, balance_discharge, balan
     # one inverter discharging looks like less load to another, the PV wiring is not declared, and
     # an AC-coupled unit has no PV of its own. The fleet totals can, and they are trustworthy.
     #
-    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml.md, grid_power_invert), and
+    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml-inverter.md, grid_power_invert), and
     # battery_power is +ve discharging, so conservation at the house gives:
     #
     #     PV + battery = load + grid  =>  load  = total_pv + total_battery_power - total_grid
@@ -4021,3 +4088,82 @@ def givenergy_model_is_hybrid(model):
     if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None
+
+
+def rate_source(args, direction):
+    """
+    Work out which rate source is selected, the first of RATE_SOURCES[direction] that has a key in args.
+
+    :param args: The apps.yaml args, or a Compare tariff - anything that supports "key in args"
+    :param direction: "import" or "export"
+    :return: The name of the source (the first key of its group in RATE_SOURCES) or None if none of them is set
+    """
+    for group in RATE_SOURCES.get(direction, []):
+        for key in group:
+            if key in args:
+                return group[0]
+    return None
+
+
+def rate_sources_below_octopus(direction):
+    """
+    The apps.yaml keys of the rate sources ranked below metric_octopus_<direction> in RATE_SOURCES.
+
+    Auto-discovery of metric_octopus_<direction> (the Octopus and Kraken components) would silently out-rank any of these
+    that the user set, so it leaves metric_octopus_<direction> alone when one is.
+
+    :param direction: "import" or "export" - anything else (gas) has no rate sources and gives []
+    :return: list of apps.yaml keys
+    """
+    keys = []
+    below = False
+    for group in RATE_SOURCES.get(direction, []):
+        if below:
+            keys.extend(group)
+        elif group[0] == "metric_octopus_{}".format(direction):
+            below = True
+    return keys
+
+
+def rate_slot_keys(first_slot):
+    """
+    Work out the layout of a list of rate slots from its first slot, for sensors that publish raw_today / raw_tomorrow /
+    rates / prices. Shared by fetch_octopus_rates() and fetch_spot_rates() so a sensor gives the same rates under
+    either apps.yaml name.
+
+    Layouts that work (rate key / from key / to key):
+    - rate / from / to - pence or cents, used as is
+    - value_inc_vat / valid_from / valid_to - pence or cents, used as is
+    - value / start / end - currency per kWh, scaled by 100
+    - price / from / till - currency per kWh, scaled by 100
+    - price / start / end - currency per kWh, scaled by 100
+
+    :param first_slot: The first dict of the list
+    :return: tuple of (rate_key, from_key, to_key, scale)
+    """
+    rate_key = "rate"
+    from_key = "from"
+    to_key = "to"
+    scale = 1.0
+    if rate_key not in first_slot:
+        rate_key = "value_inc_vat"
+        from_key = "valid_from"
+        to_key = "valid_to"
+    if from_key not in first_slot:
+        from_key = "start"
+        to_key = "end"
+        scale = 100.0
+    if rate_key not in first_slot:
+        rate_key = "value"
+    if rate_key not in first_slot:
+        rate_key = "price"
+        if "start" in first_slot and "end" in first_slot and "from" not in first_slot:
+            # price / start / end
+            from_key = "start"
+            to_key = "end"
+            scale = 100.0
+        else:
+            # Nord Pool style: price / from / till
+            from_key = "from"
+            to_key = "till"
+    return rate_key, from_key, to_key, scale

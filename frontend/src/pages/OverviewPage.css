@@ -77,82 +77,65 @@
   gap: 0.35rem;
 }
 
-.overview-weather-toggle,
+.overview-dev-preview {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border: 1px dashed var(--color-warning, #d97706);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+}
+
+.overview-dev-preview select {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--color-field-border, var(--color-border));
+  border-radius: 0.35rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.overview-footer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
 .overview-house-settings {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  align-self: flex-start;
+  justify-content: center;
   flex: 0 0 auto;
+  width: 2.25rem;
+  height: 2.25rem;
   margin-inline: 0.25rem;
-  padding: 0.45rem 0.6rem;
+  padding: 0;
   border: 1px solid rgb(100 116 139 / 28%);
   border-radius: 999px;
   background: rgb(255 255 255 / 55%);
   color: var(--color-text);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 650;
+  text-decoration: none;
   cursor: pointer;
   backdrop-filter: blur(10px);
 }
 
-.overview-house-settings {
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  padding: 0;
-  text-decoration: none;
-}
-
-[data-theme='dark'] .overview-weather-toggle,
 [data-theme='dark'] .overview-house-settings,
-.overview-page.is-night .overview-weather-toggle,
 .overview-page.is-night .overview-house-settings {
   border-color: rgb(255 255 255 / 22%);
   background: rgb(15 23 42 / 45%);
+  color: #f8fafc;
 }
 
-:root[data-preset='retro'][data-theme='light'] .overview-page.is-night .overview-weather-toggle,
 :root[data-preset='retro'][data-theme='light'] .overview-page.is-night .overview-house-settings {
   border-color: rgb(100 116 139 / 28%);
   background: rgb(255 255 255 / 55%);
+  color: var(--color-text);
 }
 
-.overview-weather-toggle-track {
-  position: relative;
-  width: 2rem;
-  height: 1.1rem;
-  border-radius: 999px;
-  background: rgb(100 116 139 / 38%);
-  transition: background-color 160ms ease;
-}
-
-.overview-weather-toggle-track i {
-  position: absolute;
-  top: 0.15rem;
-  left: 0.15rem;
-  width: 0.8rem;
-  height: 0.8rem;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 28%);
-  transition: transform 160ms ease;
-}
-
-.overview-weather-toggle[aria-checked='true'] {
-  border-color: color-mix(in srgb, var(--color-success) 55%, transparent);
-}
-
-.overview-weather-toggle[aria-checked='true'] .overview-weather-toggle-track {
-  background: var(--color-success);
-}
-
-.overview-weather-toggle[aria-checked='true'] .overview-weather-toggle-track i {
-  transform: translateX(0.9rem);
-}
-
-.overview-weather-toggle:focus-visible,
 .overview-house-settings:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -195,7 +178,7 @@
   --overview-flow-grid-battery-y: 700px;
   --overview-flow-grid-bend-x: 1430px;
   --overview-flow-grid-bend-y: 700px;
-  --overview-flow-car-path: path("M 1180 690 L 792 705 L 792 810");
+  --overview-flow-car-path: path("M 1180 690 L 792 705 L 792 870");
 
   position: relative;
   display: grid;
@@ -257,11 +240,12 @@
   display: block;
   width: fit-content;
   margin-left: auto;
-  margin-top: 0.75rem;
+  margin-top: 0;
   color: var(--color-text-muted);
   font-size: 0.75rem;
   line-height: 1.4;
   text-align: right;
+  white-space: nowrap;
   padding: 0.2rem 0.4rem;
   border-radius: 4px;
   background: var(--color-surface);
@@ -331,6 +315,19 @@
 }
 
 
+.overview-ev-car {
+  display: grid;
+  gap: 0.3rem;
+  padding-top: 0.35rem;
+}
+
+.overview-ev-car-title {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+
 .overview-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
@@ -378,6 +375,82 @@
 
 .overview-card-main:has(+ .overview-card-main-subvalue) {
   margin-bottom: 0.2rem;
+}
+
+.overview-forecast {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0.45rem 0 0.35rem;
+  border-top: 1px solid rgb(100 116 139 / 20%);
+  list-style: none;
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.overview-forecast li {
+  display: grid;
+  justify-items: center;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.overview-forecast span,
+.overview-forecast small {
+  color: var(--color-text-secondary);
+}
+
+.overview-forecast svg {
+  color: var(--color-text-secondary);
+  font-size: 1rem;
+}
+
+.overview-forecast strong {
+  font-size: 0.85rem;
+}
+
+/* Half the space under each row: the hourly row leans on the card's grid gap, the daily row on the card padding. */
+.overview-forecast-hours {
+  padding-bottom: 0;
+}
+
+.overview-forecast-days {
+  margin-bottom: -0.3rem;
+  padding-bottom: 0;
+}
+
+.overview-forecast-hours small {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+[data-theme='dark'] .overview-forecast-hours small {
+  color: #60a5fa;
+}
+
+.overview-card-main-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.2rem;
+}
+
+/* The tight 1.05 line height clips the tops of the figures in a baseline-aligned row in some browsers (seen in Safari). */
+.overview-card-main-row .overview-card-main {
+  margin-bottom: 0;
+  line-height: 1.2;
+}
+
+/* Solar & Weather: the conditions line sits under the outdoor temperature. */
+.overview-card-main-row + .overview-card-main-subvalue {
+  text-align: right;
+}
+
+.overview-card-main-subvalue svg {
+  margin-right: 0.2rem;
 }
 
 .overview-card-main-subvalue {
@@ -432,6 +505,42 @@
   width: 100%;
   height: auto;
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
+}
+
+/* Sun and moon sit behind the house render, so the roof covers them if they meet it. */
+.overview-sky-body {
+  position: absolute;
+  z-index: 0;
+  width: 6%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+/* One gradient for disc and glow, fading out before the box edge so no ring shows on dark skies. */
+.overview-sky-body.is-sun {
+  width: 12%;
+  background: radial-gradient(circle closest-side, #fffbe8 0 22%, #ffd75e 27%, rgb(255 210 90 / 45%) 31%, rgb(255 214 102 / 18%) 55%, rgb(255 214 102 / 0%) 100%);
+}
+
+.overview-sky-body.is-moon {
+  width: 4.5%;
+  filter: drop-shadow(0 0 0.8rem rgb(226 232 240 / 45%));
+}
+
+.overview-sky-body svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.overview-moon-dark {
+  fill: rgb(148 163 184 / 22%);
+}
+
+.overview-moon-lit {
+  fill: #eef2f7;
 }
 
 .overview-weather-effect {
@@ -508,6 +617,20 @@
   animation-delay: -75s;
 }
 
+/* Cloud cover: 'many' is the full three-layer sky; 'some' drops the dark front layer; 'few' keeps two faint white puffs. */
+.overview-cloud-composite[data-cover='some'] .overview-cloud-layer.is-front,
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-middle,
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-front {
+  display: none;
+}
+
+.overview-cloud-composite[data-cover='few'] .overview-cloud-layer.is-back {
+  opacity: 0.75;
+  box-shadow:
+    40rem 19rem 2rem -1rem rgb(255 255 255 / 50%),
+    125rem 22rem 2.5rem -1.5rem rgb(248 250 252 / 46%);
+}
+
 [data-theme='dark'] .overview-cloud-composite,
 .overview-page.is-night .overview-cloud-composite {
   opacity: 0.72;
@@ -535,55 +658,63 @@
   animation-direction: reverse;
 }
 
-/* Two depth layers, fading stems and impact splats adapt the referenced CodePen rain model. */
-.overview-rain-row {
+/* Thin wedge-shaped streaks, each rotated to the fall angle and slid along it. The wedge is a clip path
+   matching the CodePen's border-corner wedge, which some browsers draw as a dot. */
+.overview-rain {
   position: absolute;
   inset: 0;
   overflow: hidden;
-}
-
-.overview-rain-row.is-front {
-  z-index: 1;
-}
-
-.overview-rain-row.is-back {
-  z-index: 0;
-  opacity: 0.36;
-  transform: translateY(-2rem) scale(0.92);
+  container-type: size;
 }
 
 .overview-rain-drop {
   position: absolute;
-  width: 0.95rem;
-  height: 7.5rem;
-  pointer-events: none;
-  animation-name: overview-rain-drop;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+  top: -5vmin;
+  height: 0.125vmin;
+  background: #abc2e9;
+  clip-path: polygon(0 100%, 100% 0, 100% 100%);
+  animation: overview-rain-fall ease-in infinite;
 }
 
-.overview-rain-stem {
-  display: block;
-  width: 1px;
-  height: 62%;
-  margin-inline: auto;
-  background: linear-gradient(to bottom, transparent, rgb(219 234 254 / 58%));
-  animation-name: overview-rain-stem;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+/* Wind: each gust draws in, sweeps across and fades; a leftward wind mirrors the whole layer. */
+.overview-wind {
+  container-type: size;
 }
 
-.overview-rain-splat {
-  display: block;
-  width: 0.95rem;
-  height: 0.6rem;
-  border-top: 2px dotted rgb(219 234 254 / 64%);
-  border-radius: 50%;
-  opacity: 0;
-  transform: scale(0);
-  animation-name: overview-rain-splat;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+.overview-wind.is-leftward {
+  transform: scaleX(-1);
+}
+
+.overview-wind-wisp {
+  position: absolute;
+  left: 0;
+  overflow: visible;
+  animation: overview-wind-sweep linear infinite;
+}
+
+.overview-wind-wisp path {
+  fill: none;
+  stroke: rgb(255 255 255 / 13.75%);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  animation: overview-wind-draw ease-in-out infinite;
+}
+
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-wind-wisp path {
+  stroke: rgb(100 116 139 / 13.75%);
+}
+
+/* Fewer drops on small or slow screens */
+@media (max-width: 900px), (update: slow) {
+  .overview-rain-drop:nth-child(n + 201) {
+    display: none;
+  }
+}
+
+/* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain-drop {
+  background: #6f8fbf;
 }
 
 .overview-weather-effect.is-storm {
@@ -871,56 +1002,21 @@
 
 
 @media (min-width: 901px) {
-  .app-content > main:has(> .overview-page) {
-    height: calc(100vh - 52px);
-    height: calc(100dvh - 52px);
-    min-height: 0;
-  }
-
-  .app-shell.navigation-horizontal .app-content > main:has(> .overview-page) {
-    height: calc(100vh - 56px);
-    height: calc(100dvh - 56px);
-  }
-
   .overview-page {
     display: flex;
-    flex-direction: column;
     flex: 1;
-    min-height: 0;
-    overflow: hidden;
+    flex-direction: column;
+    padding-bottom: clamp(0.75rem, 1.5vw, 1.25rem);
   }
 
   .overview-stage {
     flex: 1;
     min-height: 0;
-    grid-template-rows: minmax(0, 1fr);
-    container-type: size;
-  }
-
-  .overview-column {
-    overflow-y: auto;
   }
 
   .overview-scene {
-    width: min(100%, calc((100vh - 8rem) * 1.25));
-    width: min(100%, calc((100dvh - 8rem) * 1.25), 125cqh);
+    align-self: start;
     max-width: 100%;
-    height: auto;
-    max-height: 100%;
-    min-height: 0;
-    aspect-ratio: 5 / 4;
-  }
-
-  .overview-scene > img {
-    width: 100%;
-    height: auto;
-  }
-}
-
-@media (min-width: 1080px) {
-  .app-content > main:has(> .overview-page) {
-    height: 100vh;
-    height: 100dvh;
   }
 }
 
@@ -1034,6 +1130,10 @@
   .overview-column-right {
     order: 3;
   }
+
+  .overview-footer {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 560px) {
@@ -1042,19 +1142,6 @@
     margin-bottom: 0.75rem;
   }
 
-  .overview-display-controls {
-    grid-column: 1 / -1;
-    justify-self: start;
-  }
-
-  .overview-weather-toggle > span:not(.overview-weather-toggle-track) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
 
   .overview-page-header p {
     font-size: 0.9rem;
@@ -1108,20 +1195,22 @@
   to { transform: translate3d(28rem, 0, 0); }
 }
 
-@keyframes overview-rain-drop {
-  0% { transform: translateY(0); }
-  75%, 100% { transform: translateY(calc(100dvh + 10rem)); }
+@keyframes overview-wind-sweep {
+  from { transform: translateX(-25vmin); }
+  to { transform: translateX(calc(100cqw + 5vmin)); }
 }
 
-@keyframes overview-rain-stem {
-  0%, 65% { opacity: 1; }
-  75%, 100% { opacity: 0; }
+@keyframes overview-wind-draw {
+  0% { stroke-dashoffset: 100; opacity: 0; }
+  15% { opacity: 1; }
+  50% { stroke-dashoffset: 0; }
+  85% { opacity: 1; }
+  100% { stroke-dashoffset: -100; opacity: 0; }
 }
 
-@keyframes overview-rain-splat {
-  0%, 78% { opacity: 0; transform: scale(0); }
-  88% { opacity: 0.55; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.55); }
+@keyframes overview-rain-fall {
+  from { transform: rotate(var(--rain-angle, 90deg)) translateX(0); }
+  to { transform: rotate(var(--rain-angle, 90deg)) translateX(calc(115cqh + 10vmin)); }
 }
 
 @keyframes overview-snow-fall {
@@ -1142,8 +1231,8 @@
   .overview-snow-layer::before,
   .overview-snow-layer::after,
   .overview-rain-drop,
-  .overview-rain-stem,
-  .overview-rain-splat,
+  .overview-wind-wisp,
+  .overview-wind-wisp path,
   .overview-card-ashp.is-running .overview-card-icon > svg,
   .overview-battery-soc.is-charging .overview-battery-track span,
   .overview-battery-soc.is-charging .overview-battery-track span::after {
@@ -1152,6 +1241,16 @@
 }
 
 @media (pointer: coarse) {
-  .overview-weather-toggle, .overview-house-settings { min-height: 44px; }
+  .overview-house-settings { min-height: 44px; }
   .overview-house-settings { min-width: 44px; }
+}
+
+/* Holds the forecast rows' height until the first forecast arrives */
+.overview-forecast li.is-placeholder {
+  visibility: hidden;
+}
+
+/* Replaces a card's supporting figure when its data is missing */
+.overview-card-warning {
+  color: #d97706;
 }

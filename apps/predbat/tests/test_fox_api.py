@@ -100,6 +100,9 @@ class MockFoxAPIWithRequests(FoxAPI):
         self.device_scheduler = {}
         self.scheduler_written_groups = {}
         self.scheduler_write_time = {}
+        self.scheduler_unapplied = {}
+        self.scheduler_verify_read_time = {}
+        self.api_started = True
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
@@ -7608,6 +7611,192 @@ def test_scheduler_read_is_trusted_once_the_write_window_has_passed(my_predbat):
     return False
 
 
+def _group(start_hour, start_minute, end_hour, end_minute, work_mode, fd_soc=10, min_soc_on_grid=10):
+    """One enabled scheduler group, shaped as Predbat writes it and Fox reads it back."""
+    return {"enable": 1, "startHour": start_hour, "startMinute": start_minute, "endHour": end_hour, "endMinute": end_minute, "workMode": work_mode, "fdSoc": fd_soc, "maxSoc": 100, "fdPwr": 9000, "minSocOnGrid": min_soc_on_grid}
+
+
+def _daytime_charge_write():
+    """Predbat's write for a daytime car-slot charge, from a field report (December 2026)."""
+    return [_group(0, 0, 7, 59, "SelfUse"), _group(8, 0, 9, 59, "ForceCharge", fd_soc=100, min_soc_on_grid=100), _group(10, 0, 23, 59, "SelfUse")]
+
+
+def _frozen_overnight_read():
+    """What the scheduler read back all that day instead: the previous night's schedule, frozen by a VPP lock."""
+    return [_group(0, 0, 4, 59, "ForceCharge", fd_soc=100), _group(5, 0, 23, 59, "SelfUse")]
+
+
+def _fox_with_device(fox, deviceSN):
+    """Give a mock Fox one battery device, started and polling, so is_alive() reflects only the scheduler."""
+    fox.device_detail[deviceSN] = {"hasBattery": True}
+    fox.device_list = [{"deviceSN": deviceSN}]
+    return fox
+
+
+def test_scheduler_write_not_applied_marks_fox_unhealthy(my_predbat):
+    """
+    Test a scheduler write the device never applies puts the Fox component into error
+
+    In a field report a third-party VPP lock held the Fox scheduler for 38 hours: every write returned
+    errno 0, and every hourly read returned the schedule from before the lock. The read was simply
+    cached and the write repeated, so the only trace was a Control failure warning in the log while
+    the battery ran in Self Use and emptied into the car. A settled read that does not show our
+    write has to surface as an unhealthy component, naming the inverter.
+    """
+    print("  - test_scheduler_write_not_applied_marks_fox_unhealthy")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert not fox.is_alive(), "A write the device never applied must leave the Fox component unhealthy"
+    message = fox.health_message()
+    assert message and deviceSN in message, f"The health message should name the inverter, got {message}"
+
+    return False
+
+
+def test_scheduler_write_applied_with_normalised_fields_stays_healthy(my_predbat):
+    """
+    Test a write that landed is not flagged because Fox reports a field back differently
+
+    Seen in the field (December 2026): a ForceCharge group written with minSocOnGrid 100 read back as 10,
+    while the window and work mode matched. Judging the write on every field would put every
+    charge window into error, so only the windows and work modes decide whether it applied.
+    """
+    print("  - test_scheduler_write_applied_with_normalised_fields_stays_healthy")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    written = _daytime_charge_write()
+    fox.note_scheduler_write(deviceSN, written)
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = [dict(group, minSocOnGrid=10) for group in written]
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "A write that landed must not mark the Fox component unhealthy"
+    assert fox.health_message() is None, f"Expected no health message, got {fox.health_message()}"
+
+    return False
+
+
+def test_scheduler_unapplied_clears_once_a_write_lands(my_predbat):
+    """
+    Test the error clears by itself once a later write is read back
+
+    When the lock is released Predbat's next write lands, and the component must go back to healthy
+    without a restart.
+    """
+    print("  - test_scheduler_unapplied_clears_once_a_write_lands")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+    assert not fox.is_alive(), "Precondition: the unapplied write should have been detected"
+
+    # The lock is released; the next write lands and is read back
+    rewrite = _daytime_charge_write()
+    fox.note_scheduler_write(deviceSN, rewrite)
+    fox.scheduler_write_time[deviceSN] = time.time() - (SCHEDULER_READ_STALE_SECONDS + 5)
+    fox.stale_groups = rewrite
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "The Fox component should be healthy again once a write is read back"
+    assert fox.health_message() is None, f"Expected no health message, got {fox.health_message()}"
+
+    return False
+
+
+def test_scheduler_read_inside_stale_window_is_not_judged(my_predbat):
+    """
+    Test a read that lags the write by seconds is not taken as the device refusing it
+
+    The read is eventually consistent (SCHEDULER_READ_STALE_SECONDS), so a disagreeing read inside
+    that window says nothing about whether the write applied.
+    """
+    print("  - test_scheduler_read_inside_stale_window_is_not_judged")
+
+    deviceSN = "TEST123456"
+    fox = _fox_with_device(MockFoxAPIStaleRead(), deviceSN)
+
+    fox.note_scheduler_write(deviceSN, _daytime_charge_write())
+    fox.stale_groups = _frozen_overnight_read()
+    run_async(fox.get_scheduler(deviceSN, checkBattery=False))
+
+    assert fox.is_alive(), "A read inside the stale window must not mark the component unhealthy"
+
+    return False
+
+
+def _run_tracking_fox_with_write(write_age_seconds, verify_read_age_seconds=None):
+    """A run-tracking mock with fresh caches and one scheduler write of the given age."""
+    from datetime import datetime, timezone
+
+    fox = MockFoxAPIWithRunTracking()
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    now = datetime.now(timezone.utc)
+    for key in FOX_CACHE_KEYS:
+        fox.data_age[key] = now
+    fox.note_scheduler_write("TEST123", _daytime_charge_write())
+    fox.scheduler_write_time["TEST123"] = time.time() - write_age_seconds
+    if verify_read_age_seconds is not None:
+        fox.scheduler_verify_read_time["TEST123"] = time.time() - verify_read_age_seconds
+    return fox
+
+
+def test_run_reads_scheduler_back_after_a_write(my_predbat):
+    """
+    Test run() reads the scheduler back on the first cycle after a write has settled
+
+    Without this a write is only judged at the next hourly settings refresh, up to an hour later.
+    """
+    print("  - test_run_reads_scheduler_back_after_a_write")
+
+    fox = _run_tracking_fox_with_write(SCHEDULER_READ_STALE_SECONDS + 1)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" in fox.method_calls, f"Expected a read-back after the write, got {fox.method_calls}"
+
+    return False
+
+
+def test_run_does_not_read_scheduler_back_inside_stale_window(my_predbat):
+    """
+    Test run() waits for the write to settle before reading it back, as an earlier read proves nothing
+    """
+    print("  - test_run_does_not_read_scheduler_back_inside_stale_window")
+
+    fox = _run_tracking_fox_with_write(5)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" not in fox.method_calls, f"Did not expect a read-back yet, got {fox.method_calls}"
+
+    return False
+
+
+def test_run_reads_scheduler_back_at_most_once_an_hour(my_predbat):
+    """
+    Test the read-back is limited to once an hour per device
+
+    Predbat can write several times an hour around charge windows; the Fox API allows about 1440
+    calls a day, so the extra reads are capped rather than made after every write.
+    """
+    print("  - test_run_reads_scheduler_back_at_most_once_an_hour")
+
+    fox = _run_tracking_fox_with_write(SCHEDULER_READ_STALE_SECONDS + 1, verify_read_age_seconds=10 * 60)
+    assert run_async(fox.run(120, first=False)) is True
+    assert "get_scheduler:TEST123" not in fox.method_calls, f"Did not expect a second read-back within the hour, got {fox.method_calls}"
+
+    return False
+
+
 def test_merge_fox_credentials_from_config(my_predbat):
     """
     Test fox credentials are taken from an apps.yaml-format config when not given on the command line
@@ -8930,6 +9119,13 @@ def run_fox_api_tests(my_predbat):
         failed |= test_stale_scheduler_read_does_not_overwrite_a_recent_write(my_predbat)
         failed |= test_stale_scheduler_read_does_not_skip_the_write_that_ends_a_freeze(my_predbat)
         failed |= test_scheduler_read_is_trusted_once_the_write_window_has_passed(my_predbat)
+        failed |= test_scheduler_write_not_applied_marks_fox_unhealthy(my_predbat)
+        failed |= test_scheduler_write_applied_with_normalised_fields_stays_healthy(my_predbat)
+        failed |= test_scheduler_unapplied_clears_once_a_write_lands(my_predbat)
+        failed |= test_scheduler_read_inside_stale_window_is_not_judged(my_predbat)
+        failed |= test_run_reads_scheduler_back_after_a_write(my_predbat)
+        failed |= test_run_does_not_read_scheduler_back_inside_stale_window(my_predbat)
+        failed |= test_run_reads_scheduler_back_at_most_once_an_hour(my_predbat)
 
         # --config credential loading tests
         failed |= test_merge_fox_credentials_from_config(my_predbat)

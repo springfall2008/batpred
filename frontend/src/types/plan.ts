@@ -37,6 +37,8 @@ export type PlanRow = {
   load_forecast10?: number
   load_color?: string
   clipped?: number
+  // Grid export energy in this slot (kWh)
+  export_kwh?: number
   extra_load?: string
   show_limit?: string
 
@@ -49,6 +51,7 @@ export type PlanRow = {
 
   soc_percent: number
   soc_change: number
+  alert?: boolean
 
   cost_change: number
   total_cost: number
@@ -65,21 +68,26 @@ export type PlanRow = {
 
 export type Plan = {
   timestamp?: string | null
+  timezone?: string
   rows: PlanRow[]
   reason_templates: Record<string, string>
   currency_symbols?: string | string[]
+  currency_code?: string | null
 
   soc: number
   soc_max: number
   mode: string
   plan_debug?: boolean
   plan_daily_cost?: boolean
+  // Battery cycle cost per kWh, in the minor currency unit
+  metric_battery_cycle?: number
   num_cars: number
   iboost_enable?: boolean
   carbon_enable?: boolean
   car_charging_from_battery: boolean
   car_energy_reported_load: boolean
   description?: string[]
+  history_events?: string[]
   totals?: {
     total_cost: number
     pv_forecast: number
@@ -101,6 +109,8 @@ export type PlanData = {
   baseline: Plan | null
   overrides: PlanOverrides
   overrides_hash: string
+  history_days?: string[]
+  history_day_events?: Record<string, string[]>
 }
 
 export type ManualRateOverride = {

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
+from const import EXPORT_LIMIT_DEFAULT_W
 from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
@@ -3333,22 +3334,75 @@ def test_export_limit_sensor_is_published(my_predbat=None):
     return 0
 
 
-def test_export_limit_zero_is_a_real_zero(my_predbat=None):
+def test_export_limit_zero_is_not_a_limit(my_predbat=None):
     """
-    An Export_Limit of 0 is a zero-export site, not a missing reading.
+    An Export_Limit of 0 is published as no limit (EXPORT_LIMIT_DEFAULT_W), not as a zero-export site (#6819).
 
-    The gateway reads the same register (HR 26) and treats 0 as a real 0 W limit, as GE Cloud does
-    for an enforced zero. Dropping it as falsy would plan exports the inverter refuses to make.
+    An inverter reading 0 in register 26 was seen exporting 2 kW. Predbat reads an export_limit of 0
+    as "no export", so claiming the 0 planned every day as if the site could never export. The
+    sensor stays published and claimed, as the gateway does for the hub's 0, so an entity left
+    reading 0 by an older release is overwritten and a mixed fleet keeps its claim. The log says
+    once how to declare a real zero-export site, and the discovery ratings leave the limit out.
     """
     base, component = _export_limit_fixture(0)
+    base.args_from_apps_yaml = {}
+    base.apps_yaml_override_warned = set()
+    messages = _capture_logs(component)
+    run_async(component.publish_data())
     run_async(component.publish_data())
     entity_id = "sensor.predbat_givtcp_0_export_limit"
-    assert entity_id in base.entities, "a zero export limit must still be published"
-    assert base.entities[entity_id]["state"] == 0, f"expected 0, got {base.entities[entity_id]['state']}"
+    assert base.entities[entity_id]["state"] == EXPORT_LIMIT_DEFAULT_W, f"a 0 export limit must be published as no limit, got {base.entities[entity_id]['state']}"
+    notes = [m for m in messages if "export limit of 0" in m]
+    assert len(notes) == 1 and "export_limit: [0] in apps.yaml" in notes[0], f"expected one note on declaring a zero-export site, got {messages}"
+
+    # export_limit is one entry per inverter, so on a two-inverter fleet the note gives two zeros, not a bare 0
+    base2, component2 = _export_limit_fixture(0)
+    base2.args_from_apps_yaml = {"num_inverters": 2}
+    base2.apps_yaml_override_warned = set()
+    messages2 = _capture_logs(component2)
+    run_async(component2.publish_data())
+    notes2 = [m for m in messages2 if "export limit of 0" in m]
+    assert len(notes2) == 1 and "export_limit: [0, 0] in apps.yaml" in notes2[0], f"a two-inverter fleet should be told one 0 per inverter, got {messages2}"
 
     _run_legacy(component)
-    assert base.args.get("export_limit") == [entity_id], f"a zero export limit should still be auto-configured, got {base.args.get('export_limit')}"
-    print("PASS: a zero export limit is published and claimed as a real zero")
+    assert base.args.get("export_limit") == [entity_id], f"the sensor should still be auto-configured, got {base.args.get('export_limit')}"
+    ratings = component.build_discovery()["inverters"][0]["ratings"]
+    assert "export_limit" not in ratings, f"no limit must be left out of the ratings, got {ratings}"
+    print("PASS: a 0 export limit is published and claimed as no limit")
+    return 0
+
+
+def test_export_limit_zero_with_apps_yaml_value(my_predbat=None):
+    """
+    With export_limit in apps.yaml and the register reading 0, the apps.yaml value is kept quietly (#6819).
+
+    Neither the zero-export hint (the user has already set a limit) nor the mismatch note (a 0 is no
+    figure to suggest instead) is logged.
+    """
+    for configured in (0, 3600):
+        base, component = _export_limit_fixture(0)
+        base.args_from_apps_yaml = {"export_limit": [configured]}
+        base.apps_yaml_override_warned = set()
+        base.args["export_limit"] = [configured]
+        messages = _capture_logs(component)
+        run_async(component.publish_data())
+        _run_legacy(component)
+        run_async(component.automatic_config())
+        assert base.args.get("export_limit") == [configured], f"the apps.yaml export_limit must be kept, got {base.args.get('export_limit')}"
+        noise = [m for m in messages if "export limit of 0" in m or "sets export_limit" in m]
+        assert not noise, f"apps.yaml export_limit {configured}: expected no export limit note, got {noise}"
+    print("PASS: an apps.yaml export_limit with a 0 register is kept without notes")
+    return 0
+
+
+def test_export_limit_bad_reading_is_not_a_limit(my_predbat=None):
+    """A negative or non-finite Export_Limit is a bad read, not a limit: nothing is published for it."""
+    for bad in (-5, "nan", "inf", "junk"):
+        base, component = _export_limit_fixture(bad)
+        assert component.rest[0].export_limit() is None, f"Export_Limit {bad!r} must not read as a limit"
+        run_async(component.publish_data())
+        assert "sensor.predbat_givtcp_0_export_limit" not in base.entities, f"Export_Limit {bad!r} must not be published"
+    print("PASS: a bad export limit reading is not published")
     return 0
 
 
@@ -3549,10 +3603,30 @@ def test_build_discovery_temperature_history_on_the_first_record_only(my_predbat
     assert "battery_temperature_history" not in second["entities"], sorted(second["entities"])
     captured = _capture_legacy(component)
     assert captured["battery_temperature_history"] == "sensor.predbat_givtcp_0_battery_temperature", captured.get("battery_temperature_history")
+    # The grid-CT totals are the site's too (#6562): the previous configuration summed every inverter's, the records bind the first one's
+    from givtcp import GIVTCP_SITE_TOTAL_KEYS
+
+    for key in GIVTCP_SITE_TOTAL_KEYS:
+        assert key in first["entities"] and key not in second["entities"], (key, sorted(first["entities"]), sorted(second["entities"]))
+    site_free = {setting: value for setting, value in captured.items() if setting not in GIVTCP_SITE_TOTAL_KEYS}
     for index, record in enumerate((first, second)):
-        assert_record_agrees(record, captured, index=index)
+        assert_record_agrees(record, captured if index == 0 else site_free, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
     print("PASS: temperature history on the first record only")
+    return 0
+
+
+def test_site_total_source_follows_the_state_store(my_predbat=None):
+    """#6562: the grid-CT totals' source is the lowest driven endpoint whose entity is in the state store, not one that once published it."""
+    base, component = _make_component(rest_urls=["http://a:6345", "http://b:6345"])
+    _mark_discovered(component, [0, 1])
+    assert component._site_total_source("load_today") is None
+    component.published_discovery = {0: {"load_today"}, 1: {"load_today"}}
+    component.dashboard_item("sensor.predbat_givtcp_1_load_today", state=5.0, attributes={}, app="givtcp")
+    assert component._site_total_source("load_today") == 1, component._site_total_source("load_today")
+    component.dashboard_item("sensor.predbat_givtcp_0_load_today", state=4.0, attributes={}, app="givtcp")
+    assert component._site_total_source("load_today") == 0, component._site_total_source("load_today")
+    print("PASS: site total source follows the state store")
     return 0
 
 
@@ -3684,7 +3758,7 @@ class _RecordingCoordinator:
         self.calls = []
         self.slot_map = {}
 
-    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
+    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Record the opt-in and accept it."""
         self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
         self.resets = tuple(reset_settings)
@@ -4143,7 +4217,9 @@ def test_givtcp_component(my_predbat=None):
         ("discovery_rediscovery_ordering", test_rediscovered_inverter_is_reported_only_once_its_entities_exist, "rediscovered inverter reported only once its entities exist"),
         ("discovery_partial_replaced", test_a_partial_first_report_is_replaced_once_the_inverter_fills_it_in, "a partial first report is replaced, an unchanged one is not re-filed"),
         ("export_limit_published", test_export_limit_sensor_is_published, "export_limit sensor published from Export_Limit"),
-        ("export_limit_zero", test_export_limit_zero_is_a_real_zero, "a zero export limit is a real zero"),
+        ("export_limit_zero", test_export_limit_zero_is_not_a_limit, "a 0 export limit is not a limit"),
+        ("export_limit_bad_reading", test_export_limit_bad_reading_is_not_a_limit, "a bad export limit reading is not a limit"),
+        ("export_limit_zero_apps_yaml", test_export_limit_zero_with_apps_yaml_value, "an apps.yaml export_limit with a 0 register"),
         ("export_limit_unreported", test_export_limit_not_published_or_claimed_when_unreported, "unreported export limit is neither published nor claimed"),
         ("export_limit_auto", test_export_limit_auto_configured_when_apps_yaml_is_silent, "export_limit auto-configured when apps.yaml is silent"),
         ("export_limit_user_wins", test_export_limit_apps_yaml_value_wins, "apps.yaml export_limit wins, mismatch noted"),
@@ -4153,6 +4229,7 @@ def test_givtcp_component(my_predbat=None):
         ("temperature_history_unreported", test_battery_temperature_history_left_alone_when_unreported, "battery_temperature_history left to apps.yaml when unreported"),
         ("temperature_history_first_endpoint", test_battery_temperature_history_from_the_first_answering_endpoint, "history from the first answering endpoint, handed back on lapse"),
         ("discovery_temperature_history", test_build_discovery_temperature_history_on_the_first_record_only, "site-wide temperature history on the first record only"),
+        ("site_total_source_state_store", test_site_total_source_follows_the_state_store, "grid-CT totals come from an endpoint whose entity exists"),
         ("discovery_temperature_mixed_fleet", test_build_discovery_temperature_history_mixed_fleet, "temperature history follows battery_temperature per device in a mixed fleet"),
     ]
 

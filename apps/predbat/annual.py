@@ -768,6 +768,7 @@ def reset_sample_state(predbat):
     predbat.low_rates = []
     predbat.high_export_rates = []
     predbat.high_export_rates_tariff = []
+    predbat.export_blocked_minutes = set()
     predbat.rate_import = {}
     predbat.rate_export = {}
     predbat.rate_import_replicated = {}
@@ -1208,6 +1209,7 @@ def _apply_rates(predbat, rate_import, rate_export):
     else:
         predbat.high_export_rates = []
         predbat.high_export_rates_tariff = []
+        predbat.export_blocked_minutes = set()
 
     if predbat.rate_import:
         predbat.low_rates, _, highest = predbat.rate_scan_window(predbat.rate_import, 5, predbat.rate_import_cost_threshold, False)
@@ -1330,10 +1332,12 @@ def prepare_sample(predbat, config, weather, tariff, load_source, day, midnight_
 def _plan_smart_car(predbat, day, car_kwh):
     """Configure a single smart-charged car and return its planned charging slots.
 
-    ``calculate_plan()`` never calls ``plan_car_charging()`` itself — that only
-    happens in the real fetch cycle (``fetch_sensor_data_car_planning()`` in
-    ``fetch.py``) or in ``Compare.recompute_car_charging()``, both of which this
-    headless tool bypasses. Without calling it here, ``car_charging_slots`` would
+    ``calculate_plan()`` never plans this car itself. Cars are planned in the real
+    fetch cycle (``fetch_sensor_data_car_planning()`` in ``fetch.py``) or in
+    ``Compare.recompute_car_charging()``, both of which this headless tool bypasses.
+    With a site import limit set, ``calculate_plan()`` does re-plan cars through
+    ``recap_car_slots_for_site_import()``, but only those in ``car_planned_by_predbat``,
+    which is empty here. Without calling it here, ``car_charging_slots`` would
     stay at whatever empty placeholder scenario setup left it as, ``in_car_slot()``
     would report zero load for every minute, and the car would silently cost
     nothing at all in the "with Predbat" scenario — a much bigger and more

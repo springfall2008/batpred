@@ -42,7 +42,7 @@ from const import (
     RESERVE_HOLD_MARGIN_PERCENT,
     RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
-from battery_rate_grid import rate_grid_curve
+from battery_rate_grid import COLUMNS, rate_grid_curve
 from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
@@ -669,13 +669,43 @@ class Execute:
             discharge_curve = rate_grid_curve(self.rate_grids()[1], inverter.battery_temperature, rated=inverter.battery_rate_max_discharge)
             curve_w = MINUTE_WATT * get_discharge_rate_curve(inverter.soc_kw, discharge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_discharge, discharge_curve, 0)
             limit_w = min(discharge_w, curve_w)
-            # inverter_limit / export_limit are kW-per-minute like the rates; 0 means not set
+            # inverter_limit / export_limit are kW-per-minute like the rates. An inverter_limit of 0 means not set. The
+            # export_limit always applies: 0 means no export, as the plan reads it, and an unset one is
+            # EXPORT_LIMIT_DEFAULT_W, too large to cap anything
             if self.inverter_hybrid and inverter.inverter_limit:
                 limit_w = min(limit_w, max(0, inverter.inverter_limit * MINUTE_WATT - inverter.pv_power))
-            if inverter.export_limit:
-                limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
+            limit_w = min(limit_w, max(0, inverter.export_limit * MINUTE_WATT + inverter.load_power - inverter.pv_power))
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
+
+    def charge_taper_fraction(self, inverter):
+        """
+        How far the charge curve's fall-off with SoC has cut this inverter's battery's charge rate: the curve's ceiling at
+        this SoC as a fraction of its ceiling at the curve's peak, both for the battery's temperature.
+
+        Both ceilings are taken at the battery's rated rate, not the rate written, so the fraction depends on the curve
+        alone: a site writing less than the curve's peak (an inverter or fuse limit, a multi-inverter balance, low-power
+        charging) gets the same fraction as one writing the full rate. A cold battery capped at every SoC has the same
+        ceiling at this SoC as at the peak, so its fraction stays 1. The control-failure monitor uses it to tell a charge
+        deep in the SoC taper, where the curve is only an estimate, from one the curve does not cut (#6817).
+
+        Args:
+            inverter: the Inverter, with requested_charge_w as last written
+
+        Returns:
+            The fraction (0 to 1), or None where no charge rate was written or the curve allows nothing at its peak
+        """
+        if inverter.requested_charge_w is None:
+            return None
+        rated = inverter.battery_rate_max_charge
+        charge_curve = rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=rated)
+        # Every SoC at the curve's peak; the rated rate and absolute temperature cap that follow are kept as they are
+        peak_curve = (max(charge_curve[:COLUMNS]),) * COLUMNS + tuple(charge_curve[COLUMNS:])
+        at_soc = get_charge_rate_curve(inverter.soc_kw, rated, inverter.soc_max, rated, charge_curve, 0)
+        at_peak = get_charge_rate_curve(inverter.soc_kw, rated, inverter.soc_max, rated, peak_curve, 0)
+        if at_peak <= 0:
+            return None
+        return at_soc / at_peak
 
     def observe_control_failures(self, now=None):
         """
@@ -704,7 +734,8 @@ class Execute:
             if inverter.id not in monitor.tracking or not getattr(inverter, "battery_power_valid", True):
                 continue
             charge_w, discharge_w = self.expected_battery_rates(inverter)
-            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now)
+            # How far the curve has cut the charge rate at this SoC, so a charge deep in the battery's SoC taper is judged on whether it charges at all (#6817)
+            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, charge_taper_fraction=self.charge_taper_fraction(inverter))
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 
@@ -2315,6 +2346,7 @@ class Execute:
                 "inverter_limit": dp3(self.inverter_limit * MINUTE_WATT / 1000.0),
                 "export_limit": dp3(self.export_limit * MINUTE_WATT / 1000.0),
                 "pv_ac_limit": dp3(self.pv_ac_limit * MINUTE_WATT / 1000.0),
+                "site_import_limit": dp3(self.site_import_limit * MINUTE_WATT / 1000.0),
                 "battery_rate_max_charge": dp3(self.battery_rate_max_charge * MINUTE_WATT / 1000.0),
                 "battery_rate_max_charge_dc": dp3(self.battery_rate_max_charge_dc * MINUTE_WATT / 1000.0),
                 "battery_rate_max_discharge": dp3(self.battery_rate_max_discharge * MINUTE_WATT / 1000.0),
