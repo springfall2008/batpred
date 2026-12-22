@@ -1634,6 +1634,28 @@ def test_web_config_save_handlers(my_predbat):
             print(f"  ERROR: a second save with the returned checksum should succeed, got {status}")
             failed = True
 
+        # The classic editor saves through the same writer, so a full disk leaves its file whole too
+        def _save_classic(content):
+            """Post the classic editor's form and return where it redirects to."""
+            try:
+                asyncio.run(web_iface.html_apps_editor_post(_FakeRequest(form={"apps_content": content})))
+            except web_module.web.HTTPFound as redirect:
+                return redirect.location
+            return ""
+
+        location = _save_classic("pred_bat:\r\n  db_days: 5\r\n")
+        with open("apps.yaml.backup", "r") as f:
+            backup = f.read()
+        if "success=" not in str(location) or _apps_yaml() != "pred_bat:\n  db_days: 5\n" or backup != "pred_bat:\n  db_days: 3\n":
+            print(f"  ERROR: a classic editor save should write and back up apps.yaml, got {location} {_apps_yaml()!r} {backup!r}")
+            failed = True
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            location = _save_classic("pred_bat:\n  db_days: 6\n")
+        if "error=" not in str(location) or _apps_yaml() != "pred_bat:\n  db_days: 5\n":
+            print(f"  ERROR: a full disk should leave the classic editor's apps.yaml as it was, got {location} {_apps_yaml()!r}")
+            failed = True
+        web_module.write_apps_yaml("pred_bat:\n  db_days: 3\n")
+
         # A write that fails part-way leaves the file whole and no temporary file behind
         with patch.object(web_module.os, "fsync", side_effect=OSError(28, "No space left on device")):
             status, _payload = _save_editor(web_module.hashlib.md5(_apps_yaml().encode("utf-8")).hexdigest(), "pred_bat:\n  db_days: 4\n")
@@ -1666,7 +1688,7 @@ def test_web_config_save_handlers(my_predbat):
             print("  ERROR: a mounted apps.yaml should be written in place")
             failed = True
         for refused in (PermissionError(13, "Permission denied"), OSError(30, "Read-only file system")):
-            with patch.object(web_module.tempfile, "NamedTemporaryFile", side_effect=refused):
+            with patch("utils.tempfile.NamedTemporaryFile", side_effect=refused):
                 web_module.write_apps_yaml(str(refused))
             if _apps_yaml() != str(refused):
                 print(f"  ERROR: a writable apps.yaml in a folder that can't be written to should be written in place, got {_apps_yaml()!r}")

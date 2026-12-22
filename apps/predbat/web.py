@@ -30,7 +30,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 from collections import Counter
-import shutil
 import html as html_module
 import urllib.parse
 import traceback
@@ -40,9 +39,6 @@ import io
 from io import StringIO
 import hashlib
 import copy
-import contextlib
-import errno
-import tempfile
 
 
 class LazyWebHelper:
@@ -89,6 +85,7 @@ from utils import (
     predbat_log_file_prev,
     is_secret_key,
     PackedRates,
+    write_apps_yaml,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
 from const import (
@@ -249,36 +246,6 @@ class BrowseFileResponse(web.FileResponse):
     def _get_file_path_stat_encoding(self, accept_encoding):
         """Ignore Accept-Encoding so a download of X never serves X.gz or X.br in its place."""
         return super()._get_file_path_stat_encoding("")
-
-
-def write_apps_yaml(content):
-    """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
-    shutil.copy2("apps.yaml", "apps.yaml.backup")
-    # Replacing a symlink itself would leave the file it points to unchanged
-    path = os.path.realpath("apps.yaml")
-    name = None
-    try:
-        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix="apps.yaml.", suffix=".tmp", delete=False) as handle:
-            name = handle.name
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        # Keep the owner and group too, or a save would lock other users out. Only root can set the owner, but a member can set the group
-        owner = os.stat(path)
-        with contextlib.suppress(OSError):
-            os.chown(name, -1, owner.st_gid)
-            os.chown(name, owner.st_uid, -1)
-        shutil.copymode(path, name)
-        os.replace(name, path)
-    except OSError as error:
-        # Some files can be written to but not replaced: one mounted on its own by Docker, or one in a folder Predbat can't write to
-        if error.errno not in (errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
-            raise
-        with open(path, "w") as handle:
-            handle.write(content)
-    finally:
-        if name and os.path.exists(name):
-            os.unlink(name)
 
 
 def _optional_float(value):
@@ -6157,8 +6124,9 @@ chart.render();
 
             # Write back to the file, preserving comments and formatting
             try:
-                with open(apps_yaml_path, "w") as f:
-                    yaml.dump(data, f)
+                stream = StringIO()
+                yaml.dump(data, stream)
+                write_apps_yaml(stream.getvalue())
 
                 # Only now that the whole batch has validated and the file write has succeeded is
                 # the live config published - in place, so self.args (the same object as
@@ -6720,22 +6688,11 @@ chart.render();
             # Remove dos line endings
             apps_content = apps_content.replace("\r\n", "\n").replace("\r", "\n")
 
-            # Find the apps.yaml file path
-            apps_yaml_path = "apps.yaml"
-            # Create backup
-            backup_path = "apps.yaml.backup"
-            shutil.copy2(apps_yaml_path, backup_path)
-
-            # Save the new content
-            with open(apps_yaml_path, "w") as f:
-                f.write(apps_content)
-
-            self.log(f"Apps.yaml successfully saved to {apps_yaml_path}")
-            if backup_path:
-                self.log(f"Backup created at {backup_path}")
+            write_apps_yaml(apps_content)
+            self.log("Apps.yaml successfully saved to apps.yaml; backup created at apps.yaml.backup")
 
             # Redirect back to editor with success message
-            success_message = f"Apps.yaml saved successfully. Backup created at {backup_path}."
+            success_message = "Apps.yaml saved successfully. Backup created at apps.yaml.backup."
             encoded_message = urllib.parse.quote(success_message)
             raise web.HTTPFound(f"./apps_editor?success={encoded_message}")
 

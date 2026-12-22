@@ -354,6 +354,7 @@ The **Settings** menu groups the views for configuring Predbat. Click it to open
 
 The Apps view allows you to look at your `apps.yaml` configuration and to modify the values within the web browser without having to edit the YAML file directly.
 Click the edit button to change a value, when all the edits are complete hit save to save the `apps.yaml` and Predbat will automatically be restarted with the new configuration.
+Each save first copies the current file to `apps.yaml.backup`.
 
 <img alt="image of Predbat apps view" src="https://github.com/user-attachments/assets/f9aacd17-f25b-45d6-95fe-229431a1f4d6" />
 
@@ -387,7 +388,7 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
-Saving a component's settings first copies the current `apps.yaml` to `apps.yaml.backup`.
+Each save first copies the current `apps.yaml` to `apps.yaml.backup`.
 
 #### Editor View
 
