@@ -116,6 +116,11 @@ BINDING_SETTINGS = frozenset(
 # at a slot apps.yaml gives no value (a single value is inverter 0's). A manual slot keeps its live entry.
 WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
 
+# Settings that are a device's own limit, each with the value Predbat uses when it has none. An inverter whose record
+# gives one gets the lower of it and the user's value (_limited_values()). Like WRITTEN_TUNING they are never cleared and
+# never mark a slot manual.
+LIMITED_SETTINGS = {"inverter_reserve_max": 100}
+
 # The per-inverter settings a discovered slot keeps the user's own apps.yaml value of when its record does not bind
 # them (_fill_user_fallbacks()): every binding setting but the invert flags, which follow the setting they describe, the
 # site and summed settings, which are not per slot, and inverter_type. A source's reset_settings are left out at its
@@ -967,6 +972,66 @@ def _tuning_entry(entry, setting, apps_yaml, args):
     return None
 
 
+def _is_number(value):
+    """Whether value is an int or a float; a bool is neither here."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_number(value):
+    """value as a float when it is a number, or text that is one; else None."""
+    if not (_is_number(value) or isinstance(value, str)):
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _device_limit(entry, setting):
+    """The limit a discovered slot's record gives for setting, or None."""
+    descriptor = entry["settings"].get(setting) if entry.get("origin") == "discovered" else None
+    value = descriptor.get("value") if isinstance(descriptor, dict) else None
+    return value if _is_number(value) else None
+
+
+def _limited_values(entries, setting, apps_yaml):
+    """One LIMITED_SETTINGS member as (each slot's entry, warnings, infos); three empty lists when no slot's record gives a limit.
+
+    The user's value is the snapshot's, never the live args', so an earlier pass's result is not taken for theirs. A
+    single value counts for every inverter, as Predbat reads it, and is kept as written where it applies.
+    """
+    limits = [_device_limit(entry, setting) for entry in entries]
+    values, warnings, infos = [], [], []
+    if all(limit is None for limit in limits):
+        return values, warnings, infos
+    given = apps_yaml.get(setting)
+    for entry, limit in zip(entries, limits):
+        user = slot_value(given, entry["slot"]) if isinstance(given, (list, tuple)) else given
+        if limit is None:
+            values.append(LIMITED_SETTINGS[setting] if user is None else user)
+            continue
+        number = _as_number(user)
+        if number is not None and number < limit:
+            values.append(user)
+            continue
+        values.append(limit)
+        if user is not None and number is None:
+            warnings.append("Inverter slot {}: {} in apps.yaml is {!r}, which is not a number - using the inverter's own limit {}".format(entry["slot"], setting, user, limit))
+        elif number is not None and number > limit:
+            infos.append("Coordinator: inverter slot {}: {} is {}, the inverter's own limit, not the {} in apps.yaml".format(entry["slot"], setting, limit, user))
+    return values, warnings, infos
+
+
+def limit_messages(bindings: dict, apps_yaml: dict) -> tuple[list[str], list[str]]:
+    """(warnings, infos) about the user values the LIMITED_SETTINGS rule does not use as written. Pure."""
+    warnings, infos = [], []
+    for setting in LIMITED_SETTINGS:
+        _, setting_warnings, setting_infos = _limited_values((bindings or {}).get("inverters", []), setting, apps_yaml)
+        warnings += setting_warnings
+        infos += setting_infos
+    return warnings, infos
+
+
 def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     """The full value of every arg the bindings decide: {setting: list-or-scalar}, None for a key that should be absent. Pure.
 
@@ -996,6 +1061,11 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     single value is inverter 0's), else the record's; a manual slot keeps its live entry. It is never cleared: when no
     entry has a value, or no record binds it, args keep whatever they hold.
 
+    A LIMITED_SETTINGS member is decided only when some discovered slot's record gives it a number, the device's own
+    limit; then every slot has an entry. A slot with a limit takes the lower of it and the user's value, any other slot
+    the user's value, or Predbat's default. A user value that is not a number gives way to a limit. The user's value is
+    the snapshot's entry at the slot, a single value counting for every slot. It is never cleared.
+
     With no discovered slot, only pv_today and pv_power can be decided, where a source counts PV-only devices beside
     inverters configured by hand (_pv_only_beside_manual()); otherwise nothing is: {}.
     """
@@ -1014,6 +1084,10 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     for setting in sorted(_bound_tuning(entries)):
         values = [_tuning_entry(entry, setting, apps_yaml, args) for entry in entries]
         if any(value is not None for value in values):
+            desired[setting] = values
+    for setting in LIMITED_SETTINGS:
+        values = _limited_values(entries, setting, apps_yaml)[0]
+        if values:
             desired[setting] = values
     for name, descriptor in (site.get("settings") or {}).items():
         # A kept site setting apps.yaml gives a value is the user's, as a kept per-slot one is

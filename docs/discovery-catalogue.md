@@ -232,6 +232,30 @@ record names it, and only at a slot you gave no value for it in `apps.yaml`: you
 is never cleared: when no record names it any more, it stays as it is. A cap discovery wrote moves with its
 inverter when the slots compact.
 
+### A limit a record names
+
+Some inverters only accept a reserve up to a limit of their own, and their record names it
+(`inverter_reserve_max`). A value above it would have Predbat hold a charge level the inverter cannot hold, so
+here your value does not always win: each inverter with a limit gets the lower of its limit and your value.
+Every other inverter gets your value, or 100 where you gave none. A single value in `apps.yaml` counts for every
+inverter, and a value that is not a number gives way to the limit, with a warning. Where no record names a
+limit, `apps.yaml` is left exactly as you wrote it.
+
+| Site | `apps.yaml` | Result |
+|---|---|---|
+| One Hanchu, limit 45 | none | `[45]` |
+| One Hanchu, limit 45 | `98` | `[45]` |
+| One Hanchu, limit 45 | `30` | `[30]` |
+| Two Hanchus, limits 45 and 40 | none | `[45, 40]` |
+| Hanchu (45), then a discovered GE Cloud inverter | `98` | `[45, 98]` |
+| Hanchu (45), then a discovered GE Cloud inverter | none | `[45, 100]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `98` | `[98, 45]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `[90, 30]` | `[90, 30]` |
+| No Hanchu | `98` | `98`, untouched |
+
+A value discovery wrote is not cleared if no record names a limit any more; a restart clears it. The manual API
+still overrides it.
+
 ### Takeover
 
 A manual slot whose entities name a discovered inverter's serial (casefolded, six characters or more,

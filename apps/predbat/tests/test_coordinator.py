@@ -8,6 +8,7 @@ from datetime import datetime
 from mock_base import MockBase
 from coordinator import CAPABILITY_KEYS, CONTAINER_SPEC, Coordinator, NOT_APPLICABLE_DEFAULTS, SCHEMA_VERSION, SECTION_SPEC, VOCAB_CONTAINERS, car_record, charger_record, charger_with_stub_car, inverter_definition, inverter_record, validate_report
 from config import INVERTER_DEF
+from tests.test_discovery_automatic import _GECloud, _setup
 
 
 def _coordinator():
@@ -1354,6 +1355,25 @@ def test_inverter_record_passes_extra_entities():
     return 0
 
 
+def test_configure_logs_reserve_limit_once():
+    """A reported reserve limit survives validation and is written over a higher apps.yaml value, with one Info line, and one Warn for a value that is not a number, over two passes each."""
+    base, _, coordinator = _setup(args={"inverter_reserve_max": 98}, components={"hanchu": _GECloud()})
+    coordinator.allow_automatic("hanchu")
+    record = {"device_id": "hanchu:h11111", "inverter_type": "HANCHU", "entities": {"inverter_reserve_max": {"value": 45, "access": "r", "unit": "%"}}}
+    coordinator.report("hanchu", {"automatic": True, "inverters": [record]})
+    coordinator.configure()
+    assert base.args["inverter_reserve_max"] == [45], base.args
+    line = "Coordinator: inverter slot 0: inverter_reserve_max is 45, the inverter's own limit, not the 98 in apps.yaml"
+    assert base.log_messages.count(line) == 1, base.log_messages
+    base.args_from_apps_yaml["inverter_reserve_max"] = "lots"
+    coordinator.configure()
+    coordinator.configure()
+    warning = "Warn: Coordinator: Inverter slot 0: inverter_reserve_max in apps.yaml is 'lots', which is not a number - using the inverter's own limit 45"
+    assert base.log_messages.count(warning) == 1, base.log_messages
+    print("PASS: reserve limit logged once")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
@@ -1421,6 +1441,7 @@ def test_coordinator_all(my_predbat=None):
     failures += test_catalogue_raw_is_unredacted()
     failures += test_report_discovery_helper()
     failures += test_publish_writes_sensor()
+    failures += test_configure_logs_reserve_limit_once()
     failures += test_schema_version_is_two()
     failures += test_capabilities_dict_keeps_known_bool_keys()
     failures += test_capabilities_drops_unknown_key_and_non_bool()

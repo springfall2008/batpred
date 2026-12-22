@@ -31,7 +31,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, SUMMED_SETTINGS, build_bindings, replay_bindings, slot_map, slot_value
+from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, SUMMED_SETTINGS, build_bindings, limit_messages, replay_bindings, slot_map, slot_value
 from utils import is_secret_key
 
 SCHEMA_VERSION = 2
@@ -801,8 +801,11 @@ class Coordinator:
         sources = [dict(automatic[name], name=name, records=list(reports[name].get("inverters", []))) for name in sorted(automatic) if name in reports]
 
         bindings, warnings = build_bindings(apps_yaml, args, sources, self.bindings, scan_args=baseline)
-        for warning in warnings:
+        limit_warnings, limit_infos = limit_messages(bindings, apps_yaml)
+        for warning in warnings + limit_warnings:
             self._warn_once(warning)
+        for info in limit_infos:
+            self._note_once(info)
         written = replay_bindings(bindings, apps_yaml, args, self._recording_set_arg(before))
         changed_slots = self._changed_slots(written, before, bindings)
         self.bindings = bindings

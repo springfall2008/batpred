@@ -365,6 +365,7 @@ halfhourly
 haléř
 hanchu
 hanchuess
+Hanchus
 hanres
 HAOS
 harvi

@@ -3662,6 +3662,72 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    # Inverters with their own reserve limits (98% and 45%): the targets are the same, only the way of holding differs
+    mixed = dict(set_charge_window=True, set_export_window=True, soc_max=20, reserve_max_array=[98, 45], has_timed_pause_array=[False, False])
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_freeze",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[1],
+        soc_kw=16,
+        assert_reserve_array=[81, 0],
+        assert_soc_target_array=[100, 80],
+        assert_discharge_rate=0,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Freeze charging",
+        assert_immediate_soc_target=80,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[12],
+        soc_kw=12,
+        assert_reserve_array=[61, 0],
+        assert_soc_target_array=[100, 60],
+        assert_discharge_rate=0,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Hold charging",
+        assert_immediate_soc_target=60,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold_above",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[12],
+        soc_kw=16,
+        assert_reserve_array=[61, 0],
+        assert_soc_target_array=[100, 60],
+        assert_discharge_rate=1000,
+        assert_charge_time_enable_array=[False, True],
+        assert_charge_end_time_minutes_array=[-1, my_predbat.minutes_now + 60],
+        assert_status="Hold charging",
+        assert_immediate_soc_target=60,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "reserve_max_mixed_hold_low",
+        charge_window_best=charge_window_best,
+        charge_limit_best=[8],
+        soc_kw=8,
+        assert_reserve_array=[41, 41],
+        assert_soc_target_array=[100, 100],
+        assert_discharge_rate=0,
+        assert_status="Hold charging",
+        assert_immediate_soc_target=40,
+        **mixed,
+    )
+    failed |= run_execute_test(
+        my_predbat, "reserve_max_mixed_car", car_slot=charge_window_best_slot, soc_kw=16, assert_reserve_array=[81, 81], assert_soc_target_array=[100, 100], assert_discharge_rate=0, assert_status="Hold for car", assert_immediate_soc_target=80, **mixed
+    )
+    if failed:
+        return failed
+
     # Hold charging above the reserve with no target SoC stops the charge, as the freeze service ignores the reserve
     failed |= run_execute_test(
         my_predbat,
