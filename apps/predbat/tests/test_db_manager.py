@@ -570,6 +570,22 @@ def _test_db_manager_entities_and_history(my_predbat=None):
             assert quiet_ts == quiet_from.replace(tzinfo=None), f"Injected state should sit at from_time {quiet_from}, not {quiet_ts}"
             print("✓ A quiet entity's refresh reports its state at from_time, not a day back")
 
+            # Test 9: an entity whose first change is part way through the window opens with the state in force at
+            # the window start, and a row stored exactly at the start is not reported twice
+            late_entity = "input_number.late_slider"
+            late_change = utc_base - timedelta(days=3)
+            await loop.run_in_executor(None, db_mgr.set_state_db, late_entity, "18.0", {"unit": "C"}, utc_base - timedelta(days=20))
+            await loop.run_in_executor(None, db_mgr.set_state_db, late_entity, "21.0", {}, late_change)
+            late_start = utc_base - timedelta(days=7)
+            late_history = await loop.run_in_executor(None, db_mgr.get_history_db, late_entity, utc_base, 7)
+            late_rows = [(entry["state"], entry["last_updated"]) for entry in late_history[0]]
+            assert late_rows == [("18.0", late_start.strftime(TIME_FORMAT_DB) + "Z"), ("21.0", late_change.strftime(TIME_FORMAT_DB) + "Z")], f"Window should open with the state in force at its start, got {late_rows}"
+            assert late_history[0][0]["attributes"] == {"unit": "C"}, f"Opening state should keep its attributes, got {late_history[0][0]}"
+            edge_history = await loop.run_in_executor(None, db_mgr.get_history_db, late_entity, utc_base, 3)
+            edge_states = [entry["state"] for entry in edge_history[0]]
+            assert edge_states == ["21.0"], f"A row exactly at the window start should be reported once, on its own, got {edge_states}"
+            print("✓ The window opens with the state in force at its start")
+
             # Stop the component and verify thread exits
             await db_mgr.stop()
 

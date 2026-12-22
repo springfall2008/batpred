@@ -504,20 +504,22 @@ class DatabaseEngine:
         )
         res = self.db_cursor.fetchall()
 
-        # Rarely-changing entities (e.g. input_number sliders) may have no state
-        # change inside the window; inject the most recent prior state clamped to
-        # the window start, matching the HA history API behaviour
-        if not res:
+        # Report the state in force when the window opens, stamped at the window start, as the HA history API
+        # does. Without it an entity that rarely changes (e.g. an input_number slider) comes back empty, and
+        # one whose first change is part way through the window has nothing before it. A row stored exactly at
+        # the start already gives that state.
+        start_stamp = start.strftime(TIME_FORMAT_DB)
+        if not res or res[0][0] > start_stamp:
             self.db_cursor.execute(
                 "SELECT datetime, state, attributes FROM states WHERE entity_index = ? AND datetime < ? ORDER BY datetime DESC LIMIT 1",
                 (
                     entity_index,
-                    start.strftime(TIME_FORMAT_DB),
+                    start_stamp,
                 ),
             )
             prior = self.db_cursor.fetchone()
             if prior:
-                res = [(start.strftime(TIME_FORMAT_DB), prior[1], prior[2])]
+                res.insert(0, (start_stamp, prior[1], prior[2]))
 
         history = []
         for item in res:
