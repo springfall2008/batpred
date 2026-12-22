@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for the publish step of the frontend build workflow (.github/workflows/frontend-build.yml).
+"""Tests for the publish-bundle job of the frontend build workflow (.github/workflows/frontend-build.yml).
 
-Runs the step's shell script exactly as it appears in the workflow, under bash, in a scratch
+Runs its shell steps exactly as they appear in the workflow, under bash, in a scratch
 clone of a local remote and against a fake `gh`. Needs bash, git and jq on PATH, as the
 GitHub runner has. Run directly with `python3 tools/test_publish_bundle.py`; nothing here
 touches GitHub.
@@ -49,8 +49,14 @@ def workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text())
 
 
+def step_script(name):
+    """Return the shell script of a publish-bundle step."""
+    steps = workflow("frontend-build.yml")["jobs"]["publish-bundle"]["steps"]
+    return next(step["run"] for step in steps if step.get("name") == name)
+
+
 class PublishBundleTests(unittest.TestCase):
-    """The publish step's decisions: push or not, clear the approval, open or close the PR."""
+    """The job's decisions: publish or not, push or not, clear the approval, open or close the PR."""
 
     def git(self, *args, cwd=None):
         """Run git in the scratch clone and return its output."""
@@ -101,12 +107,51 @@ class PublishBundleTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "owner/repo",
             "BUNDLE_BRANCH": BRANCH,
         }
-        steps = workflow("frontend-build.yml")["jobs"]["publish-bundle"]["steps"]
-        script = next(step["run"] for step in steps if step.get("name") == "Open or update the rebuild PR")
+        script = step_script("Open or update the rebuild PR")
         before = self.git("rev-parse", BRANCH, cwd=self.remote)
         result = subprocess.run(["bash", "-e", "-c", script], cwd=self.clone, env=env, capture_output=True, text=True)
         pushed = self.git("rev-parse", BRANCH, cwd=self.remote) != before
         return result.returncode, pushed, log.read_text()
+
+    def check_fresh(self, built_sha):
+        """Run the freshness step in a shallow checkout of main, as the job has; return its exit code and output."""
+        checkout, output = Path(tempfile.mkdtemp(dir=self.dir)), self.dir / "output"
+        self.git("clone", "-q", "--depth=1", f"file://{self.remote}", "-b", "main", str(checkout), cwd=self.dir)
+        output.write_text("")
+        env = {**CLEAN_ENV, "BUILT_SHA": built_sha, "GITHUB_OUTPUT": str(output)}
+        script = step_script("Check main's frontend source is the one that was built")
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=checkout, env=env, capture_output=True, text=True)
+        return result.returncode, output.read_text()
+
+    def move_main(self, path):
+        """Push a commit to main that changes only this file; return the commit main was at before."""
+        built_sha = self.git("rev-parse", "HEAD")
+        (self.clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.clone / path).write_text("changed")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", path)
+        self.git("push", "-q", "origin", "main")
+        return built_sha
+
+    def test_publishes_when_main_has_not_moved(self):
+        """The usual case: main is still the commit that was built."""
+        self.assertEqual(self.check_fresh(self.git("rev-parse", "HEAD")), (0, "publish=true\n"))
+
+    def test_publishes_when_only_the_backend_moved(self):
+        """A backend merge during the build leaves the bundle up to date."""
+        self.assertEqual(self.check_fresh(self.move_main("apps/predbat/web.py")), (0, "publish=true\n"))
+
+    def test_holds_back_when_the_frontend_moved(self):
+        """A frontend merge during the build makes the artefact stale, and its own run publishes."""
+        self.assertEqual(self.check_fresh(self.move_main("frontend/src/App.tsx")), (0, ""))
+
+    def test_fails_when_the_built_commit_is_unknown(self):
+        """A missing or unknown commit fails the job rather than skipping the publish quietly."""
+        for built_sha in ("", "0" * 39 + "1"):
+            with self.subTest(built_sha=built_sha):
+                code, output = self.check_fresh(built_sha)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(output, "")
 
     def test_new_bundle_clears_the_approval(self):
         """A new bundle on an approved PR removes the label and auto-merge, and keeps the PR."""

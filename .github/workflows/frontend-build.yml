@@ -58,7 +58,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        # No dependency install scripts: the build doesn't need them. The same in every job here, so each PR tries it
+        run: npm ci --ignore-scripts
       - name: Build frontend
         working-directory: frontend
         run: npm run build
@@ -113,7 +114,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
-        # No dependency install scripts: the build doesn't need them
         run: npm ci --ignore-scripts
       - name: Build frontend
         working-directory: frontend
@@ -236,7 +236,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Build frontend
         working-directory: frontend
         run: npm run build
