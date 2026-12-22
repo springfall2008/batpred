@@ -1937,8 +1937,17 @@ def test_web_api_handlers(my_predbat):
         if payload.get("unchanged") is not False:
             print(f"  ERROR: a plan made after the clocks went back should be sent, got {payload}")
             failed = True
-        if max(["2026-10-25T01:55:00+0100", "2026-10-25T01:05:00+0000", "bad"], key=web_module.snapshot_time) != "2026-10-25T01:05:00+0000":
-            print("  ERROR: the newest snapshot should be found by time, not by text")
+        # The classic page picks the newest stamp as text, so it sends the old one: that must not make every poll a redraw
+        plan_hash = payload.get("overrides_hash")
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-10-25T01:55:00+0100", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not True:
+            print(f"  ERROR: the same plan should not be sent again after the clocks went back, got {payload}")
+            failed = True
+
+        # The hash the classic page starts with matches, so its first poll doesn't redraw it either
+        page = asyncio.run(web_iface.html_plan_legacy(_FakeRequest())).text
+        if f'window.overridesHash = "{plan_hash}"' not in page:
+            print("  ERROR: the classic plan page should start with the hash of what it shows")
             failed = True
 
         def _no_state(entity_id=None, default=None, attribute=None, **kwargs):

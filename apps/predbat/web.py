@@ -251,14 +251,6 @@ class BrowseFileResponse(web.FileResponse):
         return super()._get_file_path_stat_encoding("")
 
 
-def snapshot_time(stamp):
-    """When a plan snapshot was made, for finding the newest; one that will not parse counts as the oldest."""
-    try:
-        return str2time(stamp).timestamp()
-    except (TypeError, ValueError):
-        return 0
-
-
 def write_apps_yaml(content):
     """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
     shutil.copy2("apps.yaml", "apps.yaml.backup")
@@ -3548,17 +3540,15 @@ chart.render();
         else:
             return web.Response(content_type="application/json", text='{"result": "error"}')
 
-    def plan_data_hash(self, overrides, plan):
-        """Hash of the overrides and the published plan, for change detection. One run publishes its plan twice with the same timestamp, so the timestamp alone misses the second."""
-        return hashlib.md5(json.dumps([overrides, plan], sort_keys=True).encode()).hexdigest()
+    def plan_data_hash(self, *data):
+        """Hash of the overrides and the three published snapshots, which a page sends back to ask whether anything changed."""
+        return hashlib.md5(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
     async def html_api_plan_data(self, request):
         """
         JSON API - Return plan data for all three views
-        Supports conditional fetch: if the client's newest snapshot is the server's newest too, returns {unchanged: true}
+        Supports conditional fetch: if the client sends back the hash of what it already has, returns {unchanged: true}
         """
-        # Get client's newest data timestamp from query parameters
-        client_newest_timestamp = request.rel_url.query.get("newest_timestamp")
         client_overrides_hash = request.rel_url.query.get("overrides_hash")
 
         # Fetch plan data
@@ -3619,23 +3609,11 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        overrides_hash = self.plan_data_hash(overrides, published_plan)
+        overrides_hash = self.plan_data_hash(overrides, published_plan, yesterday_json, baseline_json)
 
-        # Find the newest timestamp among all data sources
-        newest_timestamp = max((ts for ts in (plan_timestamp, yesterday_timestamp, baseline_timestamp) if ts), key=snapshot_time, default=None)
-
-        # Check if data has changed - compare client's newest timestamp with server's newest
-        data_unchanged = False
-        if client_newest_timestamp and newest_timestamp:
-            # Client has data and server has data - compare timestamps
-            # If client's newest is the server's newest, and overrides match, nothing changed. Compared for
-            # equality, as text order is wrong when the clocks go back
-            timestamp_match = client_newest_timestamp == newest_timestamp
-            overrides_match = client_overrides_hash == overrides_hash
-            data_unchanged = timestamp_match and overrides_match
-        elif not newest_timestamp:
-            # No server data available yet
-            data_unchanged = True
+        # Nothing changed, or there is no server data yet. Timestamps are not compared: one run publishes its plan twice with
+        # the same one, and as text they sort wrongly when the clocks go back
+        data_unchanged = client_overrides_hash == overrides_hash or not (plan_timestamp or yesterday_timestamp or baseline_timestamp)
 
         if data_unchanged:
             return web.json_response({"unchanged": True, "overrides_hash": overrides_hash})
@@ -3753,7 +3731,7 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        overrides_hash = self.plan_data_hash(overrides, plan_json)
+        overrides_hash = self.plan_data_hash(overrides, plan_json, yesterday_json, baseline_json)
 
         # Embed initial data in script tags
         text += "<script>"
