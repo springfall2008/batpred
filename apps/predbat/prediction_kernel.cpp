@@ -99,7 +99,8 @@
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 // Parity 29: EV delivery takes priority over grid-powered battery charging in a shared DC group.
-#define PK_PARITY_REVISION 29
+// Parity 30: keep physical DC groups when a prediction models fewer cars than configured.
+#define PK_PARITY_REVISION 30
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -410,7 +411,7 @@ struct PkContext {
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
 
-    // Each group has at least one distinct car, so there are no more groups than cars.
+    // Each group has at least one distinct configured car, which the prediction may omit.
     int32_t n_shared_power_groups;
     int32_t shared_power_car_group[PK_MAX_CARS]; // -1 means ungrouped
     double shared_power_group_limit[PK_MAX_CARS]; // combined DC rate, kWh/min
@@ -800,7 +801,7 @@ int64_t pk_context_create(const PkContext *in)
     if (!in || in->n_steps <= 0 || in->num_cars < 0 || in->num_cars > PK_MAX_CARS || in->cancel_count < 0 || in->cancel_count > PK_CANCEL_MAX_SLOTS) {
         return 0;
     }
-    if (in->n_shared_power_groups < 0 || in->n_shared_power_groups > in->num_cars) {
+    if (in->n_shared_power_groups < 0 || in->n_shared_power_groups > PK_MAX_CARS) {
         return 0;
     }
     if (in->n_shared_power_groups > 0) {

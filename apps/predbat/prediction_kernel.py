@@ -47,7 +47,8 @@ KERNEL_ABI_VERSION = 17
 # Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: EV-first shared DC conversion capacity for grid-powered battery charging.
-KERNEL_PARITY_REVISION = 29
+# Parity 30: preserve physical DC group limits when a prediction omits configured cars.
+KERNEL_PARITY_REVISION = 30
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS

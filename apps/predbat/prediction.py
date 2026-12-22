@@ -245,9 +245,9 @@ class Prediction(PredictionBatch):
             self.inverter_reserve_full_only_above_80 = base.inverter_reserve_full_only_above_80
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
-            groups = getattr(base, "shared_power_groups", [])
+            groups = base.shared_power_groups
             self.shared_power_group_limit, self.shared_power_group_battery_rate, self.shared_power_car_group, self.shared_power_unconstrained_battery_rate = build_shared_power_model(
-                groups, getattr(base, "inverters", []), self.battery_rate_max_charge, self.num_cars, int(getattr(base, "num_inverters", 1))
+                groups, base.inverters, self.battery_rate_max_charge, self.num_cars, base.num_inverters
             )
             cancelled_cars = {slot.car_n for slot in car_cancel.slots} if groups and car_cancel is not None else set()
             # Main's cancellation table and dispatch premiums are keyed to the slot at the step's

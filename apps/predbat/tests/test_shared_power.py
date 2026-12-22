@@ -46,9 +46,15 @@ def _run_shared_case(
     dispatch=False,
     held_off=False,
     battery_rate_scaling=1.0,
+    configure_groups=False,
 ):
     """Run a short forced-charge prediction and return its result plus engine selection."""
     reset_inverter(my_predbat)
+    if configure_groups:
+        with patch.dict(my_predbat.args, {"num_cars": 1, "num_inverters": len(inverter_rates), "shared_power_groups": groups}):
+            my_predbat.fetch_config_options()
+        assert my_predbat.num_inverters == len(inverter_rates)
+        assert my_predbat.shared_power_groups == groups
     reset_rates(my_predbat, 10.0, 5.0)
     my_predbat.forecast_minutes = forecast_minutes
     my_predbat.prediction_kernel_enable = kernel
@@ -71,7 +77,8 @@ def _run_shared_case(
     my_predbat.car_charging_loss = car_loss
 
     inverter_rates = inverter_rates or [8.8]
-    my_predbat.num_inverters = len(inverter_rates)
+    if not configure_groups:
+        my_predbat.num_inverters = len(inverter_rates)
     my_predbat.inverters = []
     for inverter_n, inverter_rate in enumerate(inverter_rates):
         inverter = TestInverter()
@@ -98,10 +105,8 @@ def _run_shared_case(
     my_predbat.car_charging_limit_model = None
     my_predbat.car_charging_battery_size = [100.0] * max(len(car_rates), 1)
     my_predbat.car_charging_soc_next = [None] * max(len(car_rates), 1)
-    if groups is not None:
-        my_predbat.shared_power_groups = groups
-    elif hasattr(my_predbat, "shared_power_groups"):
-        del my_predbat.shared_power_groups
+    if not configure_groups:
+        my_predbat.shared_power_groups = groups or []
 
     pv_step = {minute: pv_kw / 12.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
     load = {minute: house_kw / 12.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
@@ -160,10 +165,7 @@ def _run_optimizer_case(my_predbat, kernel, groups, site_kw=0):
     my_predbat.calculate_best_charge = True
     my_predbat.calculate_best_export = False
     my_predbat.calculate_second_pass = False
-    if groups is not None:
-        my_predbat.shared_power_groups = groups
-    elif hasattr(my_predbat, "shared_power_groups"):
-        del my_predbat.shared_power_groups
+    my_predbat.shared_power_groups = groups or []
     my_predbat.num_cars = 1
     my_predbat.car_charging_soc = [0.0]
     my_predbat.car_charging_limit = [100.0]
@@ -207,7 +209,7 @@ def _run_optimizer_case(my_predbat, kernel, groups, site_kw=0):
             my_predbat.args["threads"] = saved_threads
 
 
-def run_shared_power_tests(my_predbat):
+def run_shared_power_tests(my_predbat, kernel_already_verified=False):
     """Exercise shared capacity, physical calibration, compatibility and Python/C++ parity."""
     print("\n**** Shared EV and home-battery conversion capacity ****")
     failed = 0
@@ -240,7 +242,8 @@ def run_shared_power_tests(my_predbat):
             pass
 
     engines = [False]
-    available, required_failure = kernel_available()
+    # The binary verifier has already pinned and loaded the exact library; don't reload or build one.
+    available, required_failure = (True, False) if kernel_already_verified else kernel_available()
     if required_failure:
         failed += 1
     if available:
@@ -260,7 +263,11 @@ def run_shared_power_tests(my_predbat):
             failed += 1
 
         separate_groups = normalise_shared_power_groups([{"limit_kw": 5, "cars": [0], "inverters": [0]}, {"limit_kw": 5, "cars": [1], "inverters": [1]}], 2, 2)
+        second_inverter = normalise_shared_power_groups([{"limit_kw": 1, "cars": [0], "inverters": [1]}], 1, 2)
         scenarios = (
+            ("second inverter", {"ev_kw": 1.0, "inverter_rates": [2.0, 6.0], "groups": second_inverter, "configure_groups": True}, 2.0),
+            ("no modelled cars retains hardware limit", {"car_rates": [], "inverter_rates": [2.0, 6.0], "groups": second_inverter}, 3.0),
+            ("fewer modelled cars retain independent limits", {"car_rates": [5.0], "inverter_rates": [6.0, 6.0], "groups": separate_groups}, 5.0),
             ("no EV connected", {"ev_kw": 0.0, "car_rates": [0.0]}, 8.8),
             ("EV at capacity", {"ev_kw": 10.5}, 0.0),
             ("EV at 8 kW", {"ev_kw": 8.0}, 2.5),

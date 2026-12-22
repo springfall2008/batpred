@@ -89,8 +89,10 @@ def build_shared_power_model(groups, inverter_objects, aggregate_battery_rate, n
         battery_rate = sum(inverter_rates[inverter_n] for inverter_n in group["inverters"])
         battery_rates.append(battery_rate)
         grouped_battery_rate += battery_rate
+        # An omitted car consumes none of the budget, but the converter still limits its batteries.
         for car_n in group["cars"]:
-            car_groups[car_n] = group_n
+            if car_n < num_cars:
+                car_groups[car_n] = group_n
     unconstrained_rate = max(aggregate_battery_rate - grouped_battery_rate, 0.0)
     return limits, battery_rates, car_groups, unconstrained_rate
 

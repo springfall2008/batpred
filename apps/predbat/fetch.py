@@ -5436,8 +5436,9 @@ class Fetch:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)
             self.num_cars = PREDBAT_MAX_CARS
+        self.num_inverters = int(self.get_arg("num_inverters", 1))
         try:
-            self.shared_power_groups = normalise_shared_power_groups(self.get_arg("shared_power_groups", [], indirect=False), self.num_cars, int(self.get_arg("num_inverters", 1)))
+            self.shared_power_groups = normalise_shared_power_groups(self.get_arg("shared_power_groups", [], indirect=False), self.num_cars, self.num_inverters)
         except ValueError as error:
             self.shared_power_groups = []
             self.log("Warn: Invalid shared_power_groups configuration, shared capacity modelling disabled: {}".format(error))
