@@ -1868,10 +1868,31 @@ def test_plan_published_mid_tick_waits_for_its_windows():
 
 
 def test_number_change_mid_tick_sends_nothing():
-    """A charger given another car while the one before it is sent its command is not driven from its old car's plan."""
+    """A charger given another car while the one before it is sent its command is not driven from its old car's plan, even if a newer plan is out by then."""
+    for published in (_at(1, 0), _at(1, 35)):
+        component = _discovered({"a": 0, "b": 1})
+        _plan(component, 0, [])
+        _plan(component, 1, [("06-01 01:00:00", "06-01 02:00:00")])
+        send = component.charger_control_send
+
+        async def renumber_then_send(handle, charge, car_n, component=component, send=send, published=published):
+            """The coordinator takes car 1 from the second charger while the first is sent its command."""
+            component.cars["b"] = (0, _at(1, 30))
+            component.base.car_plan_published = published
+            await send(handle, charge, car_n)
+
+        component.charger_control_send = renumber_then_send
+        run_async(component.charger_control_tick(_at(1, 31)))
+        assert component.commands == [("a", "off", 0)], (published, component.commands)
+
+
+def test_number_change_mid_tick_keeps_a_held_charger():
+    """A stopped charger given another car mid-tick is not let go because Octopus drives its old car: the next tick judges it by the new one."""
     component = _discovered({"a": 0, "b": 1})
+    component.args["octopus_intelligent_slot"] = [None, "binary_sensor.octopus_dispatching"]
+    component.sensors["binary_sensor.octopus_dispatching"] = {"is_charger": False, "is_vehicle": True}
+    component.charger_control_state["b"] = False
     _plan(component, 0, [])
-    _plan(component, 1, [("06-01 01:00:00", "06-01 02:00:00")])
     send = component.charger_control_send
 
     async def renumber_then_send(handle, charge, car_n):
@@ -1881,7 +1902,7 @@ def test_number_change_mid_tick_sends_nothing():
 
     component.charger_control_send = renumber_then_send
     run_async(component.charger_control_tick(_at(1, 31)))
-    assert component.commands == [("a", "off", 0)], component.commands
+    assert component.commands == [("a", "off", 0)] and component.charger_control_state["b"] is False, component.commands
 
 
 def test_number_change_keeps_a_held_charger_recoverable():
@@ -2032,6 +2053,53 @@ def test_force_hold_waits_for_a_ready_plan():
     assert component.base.car_force_hold_until == {1: _at(2, 30)}, component.base.car_force_hold_until
 
 
+def test_number_change_mid_tick_starts_no_force_hold():
+    """A charger given another car while the one before it is paused is not force-held for its old car's cancelled slot, even with a newer plan out."""
+    component = _discovered({"a": 0, "b": 1})
+    _cancel(component, 0, [("06-01 02:00:00", "06-01 02:30:00")])
+    _cancel(component, 1, [("06-01 02:00:00", "06-01 02:30:00")])
+    pause = component.charger_control_force_pause
+
+    async def renumber_then_pause(handle, saved):
+        """The coordinator takes car 1 from the second charger, and a newer plan is published, while the first is paused."""
+        component.cars["b"] = (2, _at(1, 59))
+        component.base.car_plan_published = _at(2, 0)
+        return await pause(handle, saved)
+
+    component.charger_control_force_pause = renumber_then_pause
+    run_async(component.charger_control_tick(_at(2, 0)))
+    assert component.commands == [("a", "force_pause")] and set(component.charger_control_force_holds) == {"a"}, component.commands
+    assert component.base.car_force_hold_until == {0: _at(2, 30)}, component.base.car_force_hold_until
+
+
+def test_number_change_mid_tick_keeps_a_force_hold():
+    """A hold under way goes on being kept, and is handed back, when its charger is given another car mid-tick - only not extended into the old car's next slot."""
+    component = _discovered({"a": 0, "b": 1})
+    for car_n in (0, 1):
+        _cancel(component, car_n, [("06-01 02:00:00", "06-01 02:30:00")])
+    for charger in component.chargers:
+        # Never confirms it stopped, so each tick pauses it again
+        charger.stop_after = 99
+    run_async(component.charger_control_tick(_at(2, 0)))
+    pause = component.charger_control_force_pause
+
+    async def renumber_then_pause(handle, saved):
+        """The chargers swap numbers, and a newer plan is published, while the first is paused."""
+        if handle.key == "a":
+            component.cars = {"a": (1, _at(2, 5)), "b": (0, _at(2, 5))}
+            component.base.car_plan_published = _at(2, 10)
+            _cancel(component, 1, [("06-01 02:00:00", "06-01 03:00:00")])
+        return await pause(handle, saved)
+
+    component.charger_control_force_pause = renumber_then_pause
+    run_async(component.charger_control_tick(_at(2, 10)))
+    assert component.commands[2:] == [("a", "force_pause"), ("b", "force_pause")], component.commands
+    assert component.base.car_force_hold_until == {0: _at(2, 30), 1: _at(2, 30)}, component.base.car_force_hold_until
+    _cancel(component, 1, [])
+    run_async(component.charger_control_tick(_at(2, 30)))
+    assert component.commands[4:] == [("a", "force_resume"), ("b", "force_resume")] and component.base.car_force_hold_until == {}, component.commands
+
+
 def test_force_hold_moves_with_its_car():
     """A hold follows its charger to the new number, the planner hears it for that car alone, and it waits for a ready plan to extend."""
     storage = FakeStorage()
@@ -2063,6 +2131,81 @@ def test_force_holds_that_swap_cars():
     component.cars = {"a": (1, _at(2, 5)), "b": (0, _at(2, 5))}
     run_async(component.charger_control_tick(_at(2, 6)))
     assert component.base.car_force_hold_until == {0: _at(3, 0), 1: _at(2, 30)}, component.base.car_force_hold_until
+
+
+def test_force_tick_moves_a_hold_with_its_car():
+    """With Predbat-led control off, a hold still follows its charger to the new number."""
+    component = _discovered({"a": 0})
+    component.charger_control_active = False
+    _cancel(component, 0, [("06-01 02:00:00", "06-01 02:30:00")])
+    run_async(component.charger_control_force_tick(_at(2, 0)))
+    assert component.base.car_force_hold_until == {0: _at(2, 30)}, component.base.car_force_hold_until
+    component.cars["a"] = (1, _at(2, 5))
+    run_async(component.charger_control_force_tick(_at(2, 6)))
+    assert component.base.car_force_hold_until == {1: _at(2, 30)}, component.base.car_force_hold_until
+    assert component.commands == [("a", "force_pause")], component.commands
+
+
+def _two_components():
+    """Two components with one charger each on one base: "a" is car 0 and "b" car 1."""
+    first, second = _discovered({"a": 0}), _discovered({"b": 1})
+    second.base = first.base
+    return first, second
+
+
+def test_force_holds_that_swap_cars_between_components():
+    """Two components whose held chargers swap cars never clear each other's hold for the planner, their ends the same or not."""
+    for first_end in ((2, 30), (3, 0)):
+        first, second = _two_components()
+        for component in (first, second):
+            _cancel(component, 0, [("06-01 02:00:00", "06-01 {:02d}:{:02d}:00".format(*first_end))])
+            _cancel(component, 1, [("06-01 02:00:00", "06-01 03:00:00")])
+            run_async(component.charger_control_tick(_at(2, 0)))
+        assert first.base.car_force_hold_until == {0: _at(*first_end), 1: _at(3, 0)}, first.base.car_force_hold_until
+        first.cars = {"a": (1, _at(2, 5))}
+        second.cars = {"b": (0, _at(2, 5))}
+        run_async(first.charger_control_tick(_at(2, 6)))
+        run_async(second.charger_control_tick(_at(2, 6)))
+        assert first.base.car_force_hold_until == {0: _at(3, 0), 1: _at(*first_end)}, (first_end, first.base.car_force_hold_until)
+
+
+def test_hand_back_leaves_another_components_hold():
+    """A hand-back that confirms once another component holds that car leaves the other hold; its own few minutes are cleared."""
+    first, second = _two_components()
+    for component in (first, second):
+        for car_n in (0, 1):
+            _cancel(component, car_n, [("06-01 02:00:00", "06-01 03:00:00")])
+        run_async(component.charger_control_tick(_at(2, 0)))
+    first.chargers[0].handed_back = False
+    first.cars = {"a": (None, _at(2, 5))}
+    run_async(first.charger_control_tick(_at(2, 6)))
+    second.cars = {"b": (0, _at(2, 5))}
+    run_async(second.charger_control_tick(_at(2, 6)))
+    assert first.base.car_force_hold_until == {0: _at(3, 0)}, first.base.car_force_hold_until
+    first.chargers[0].handed_back = True
+    run_async(first.charger_control_tick(_at(2, 7)))
+    assert first.charger_control_force_holds == {} and first.base.car_force_hold_until == {0: _at(3, 0)}, first.base.car_force_hold_until
+
+    # The other way round: what the hand-back itself published last is cleared once it confirms
+    second.chargers[0].handed_back = False
+    second.cars = {"b": (None, _at(2, 8))}
+    run_async(second.charger_control_tick(_at(2, 9)))
+    assert 0 in first.base.car_force_hold_until and first.base.car_force_hold_until[0] < _at(3, 0), first.base.car_force_hold_until
+    second.chargers[0].handed_back = True
+    run_async(second.charger_control_tick(_at(2, 10)))
+    assert first.base.car_force_hold_until == {}, first.base.car_force_hold_until
+
+
+def test_restarted_component_clears_its_own_old_hold():
+    """A component restarted within one Predbat run still clears what it published before, when its charger has another car now."""
+    storage = FakeStorage()
+    component = _discovered({"a": 0}, storage=storage)
+    _cancel(component, 0, [("06-01 02:00:00", "06-01 02:30:00")])
+    run_async(component.charger_control_tick(_at(2, 0)))
+    restarted = _discovered({"a": 1}, storage=storage)
+    restarted.base = component.base
+    run_async(restarted.charger_control_tick(_at(2, 6)))
+    assert restarted.base.car_force_hold_until == {1: _at(2, 30)}, restarted.base.car_force_hold_until
 
 
 def test_force_hold_moving_leaves_another_hold_on_its_old_car():
@@ -2254,6 +2397,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_no_command_before_a_newer_plan()
     test_plan_published_mid_tick_waits_for_its_windows()
     test_number_change_mid_tick_sends_nothing()
+    test_number_change_mid_tick_keeps_a_held_charger()
     test_number_change_keeps_a_held_charger_recoverable()
     test_no_car_released_with_no_plan_read()
     test_unplugged_released_without_a_plan()
@@ -2265,8 +2409,14 @@ def run_car_charger_control_tests(my_predbat=None):
     test_car_at_or_past_num_cars_is_released()
     test_octopus_verdict_forgotten_on_change()
     test_force_hold_waits_for_a_ready_plan()
+    test_number_change_mid_tick_starts_no_force_hold()
+    test_number_change_mid_tick_keeps_a_force_hold()
     test_force_hold_moves_with_its_car()
     test_force_holds_that_swap_cars()
+    test_force_tick_moves_a_hold_with_its_car()
+    test_force_holds_that_swap_cars_between_components()
+    test_hand_back_leaves_another_components_hold()
+    test_restarted_component_clears_its_own_old_hold()
     test_force_hold_moving_leaves_another_hold_on_its_old_car()
     test_force_hold_restored_with_an_old_number()
     test_force_hold_handed_back_when_its_car_goes()
