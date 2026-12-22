@@ -142,7 +142,7 @@ The sensor's attributes are larger than Home Assistant's recorder stores, so you
 ## Charting the curve
 
 With the [Plotly graph card](https://github.com/dbuezas/lovelace-plotly-graph-card) you can plot each day against the fitted curve.
-It shows what the component has learned, and the days it left out (a meter that stopped counting, or a day far from the curve) are drawn in grey:
+It shows what the component has learned, and the days it left out (a meter that stopped counting, or a day far from the curve) are drawn in light grey:
 
 ```yaml
 type: custom:plotly-graph
@@ -180,7 +180,7 @@ entities:
     mode: markers
     marker:
       size: 6
-      color: grey
+      color: lightgrey
     extend_to_present: false
     filters:
       - fn: |-
