@@ -132,40 +132,108 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `curve_days`, `curve_rmse`, `curve_temp_min` | Days used, the fit's typical daily error (kWh) and the coldest day seen |
 | `curve_bias` | The recent-change scaling |
 | `curve_outliers` | Days left out of the fit as unusual |
-| `points`, `curve_points` | The last 120 days and the curve, for charting |
+| `points` | The last 120 days as [date, temperature, kWh, status, curve kWh]; status is `used`, `stuck` or `outlier` |
+| `curve_points` | The curve as [temperature, kWh], for charting |
+| `forecast_hourly` | Yesterday's and today's day-ahead forecast, kWh in each hour from midnight |
 | `days_in_table` | Days of history kept |
 
 ## Charting the curve
 
-With the [Plotly graph card](https://github.com/dbuezas/lovelace-plotly-graph-card) you can plot each day against the fitted curve, which shows what the component has learned and makes a bad meter reading easy to spot:
+With the [Plotly graph card](https://github.com/dbuezas/lovelace-plotly-graph-card) you can plot each day against the fitted curve.
+It shows what the component has learned, and the days it left out (a meter that stopped counting, or a day far from the curve) are drawn in grey:
 
 ```yaml
 type: custom:plotly-graph
 title: Heat pump energy against temperature
 hours_to_show: 1
 layout:
+  height: 450
+  margin:
+    t: 40
+    l: 50
+    r: 20
+    b: 50
   xaxis:
     type: linear
-    title: Daily mean temperature (°C)
+    autorange: false
+    range: [-8, 22]
+    title:
+      text: Daily mean temperature (°C)
   yaxis:
-    title: kWh per day
+    autorange: true
+    title:
+      text: kWh per day
 entities:
   - entity: sensor.predbat_heat_pump_forecast
-    attribute: curve_base
-    name: Days
+    name: Days used
     mode: markers
+    marker:
+      size: 6
     extend_to_present: false
     filters:
       - fn: |-
-          ({meta}) => ({ xs: meta.points.map(p => p[1]), ys: meta.points.map(p => p[2]) })
+          ({hass}) => { const p = hass.states["sensor.predbat_heat_pump_forecast"].attributes.points.filter(r => r[3] === "used"); return { xs: p.map(r => r[1]), ys: p.map(r => r[2]) }; }
   - entity: sensor.predbat_heat_pump_forecast
-    attribute: curve_base
+    name: Days left out
+    mode: markers
+    marker:
+      size: 6
+      color: grey
+    extend_to_present: false
+    filters:
+      - fn: |-
+          ({hass}) => { const p = hass.states["sensor.predbat_heat_pump_forecast"].attributes.points.filter(r => r[3] !== "used"); return { xs: p.map(r => r[1]), ys: p.map(r => r[2]) }; }
+  - entity: sensor.predbat_heat_pump_forecast
     name: Curve
     mode: lines
+    line:
+      shape: linear
+      width: 2
     extend_to_present: false
     filters:
       - fn: |-
-          ({meta}) => ({ xs: meta.curve_points.map(p => p[0]), ys: meta.curve_points.map(p => p[1]) })
+          ({hass}) => { const c = hass.states["sensor.predbat_heat_pump_forecast"].attributes.curve_points; return { xs: c.map(r => r[0]), ys: c.map(r => r[1]) }; }
+```
+
+The card editor reports that it can't show this card in the visual editor; edit it in the code editor.
+
+## Charting the forecast against what was used
+
+With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used.
+Replace `sensor.ashp_energy_today` with your `heat_pump_energy` sensor:
+
+```yaml
+type: custom:apexcharts-card
+header:
+  show: true
+  title: Heat pump forecast against actual
+graph_span: 2d
+span:
+  start: day
+  offset: -1d
+yaxis:
+  - min: 0
+    decimals: 1
+series:
+  - entity: sensor.ashp_energy_today
+    name: Actual
+    type: column
+    statistics:
+      type: change
+      period: hour
+      align: start
+  - entity: sensor.predbat_heat_pump_forecast
+    name: Day-ahead forecast
+    type: line
+    curve: stepline
+    data_generator: |
+      const out = [];
+      const days = entity.attributes.forecast_hourly || {};
+      for (const day of Object.keys(days)) {
+        const start = new Date(day + "T00:00:00").getTime();
+        days[day].forEach((value, hour) => out.push([start + hour * 3600000, value]));
+      }
+      return out;
 ```
 
 ## Troubleshooting

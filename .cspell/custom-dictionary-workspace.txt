@@ -54,6 +54,7 @@ autodocstring
 autoflake
 automations
 autopep
+autorange
 autoupdate
 ax1
 axisbelow

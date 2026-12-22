@@ -204,7 +204,8 @@ def _test_run_with_history(my_predbat):
         failed = _check(failed, len(results) == 48 * 12 + 1, "48 hours of 5-minute steps should be published, got {}".format(len(results)))
         failed = _check(failed, attributes["applied"] is True, "the forecast should be applied when not read-only")
         points = attributes["points"]
-        failed = _check(failed, len(points) == 60 and len(points[0]) == 3, "60 days of chart points should be published, got {}".format(len(points)))
+        failed = _check(failed, len(points) == 60 and len(points[0]) == 5, "60 days of chart points should be published, got {}".format(len(points)))
+        failed = _check(failed, all(point[3] == "used" and point[4] is not None for point in points), "clean synthetic days should all be used, with the curve's value")
         curve_points = attributes["curve_points"]
         failed = _check(failed, curve_points and curve_points[-1][1] <= curve_points[0][1], "the curve points should fall towards the mild end")
         days_kwh = attributes["forecast_days_kwh"]
@@ -295,6 +296,8 @@ def _test_forecast_check():
     component.log_forecast({today: [2.0] * 24, tomorrow: [0.75] * 24}, today)
     failed = _check(failed, component.forecast_log[today.isoformat()] == 24.0, "today's forecast should be kept from its first run, got {}".format(component.forecast_log))
     failed = _check(failed, component.forecast_log[tomorrow.isoformat()] == 18.0, "tomorrow's should be the latest, got {}".format(component.forecast_log))
+    hourly = component.forecast_hourly(tomorrow)
+    failed = _check(failed, list(hourly) == [today.isoformat(), tomorrow.isoformat()] and hourly[tomorrow.isoformat()] == [0.75] * 24, "yesterday's and today's day-ahead hourly forecasts should be kept, got {}".format(hourly))
 
     # A day later, yesterday is complete with 20 kWh used
     component.set_day(tomorrow, hourly=[20.0 / 24] * 24)
@@ -309,6 +312,31 @@ def _test_forecast_check():
     component.forecast_log["2020-01-01"] = 1.0
     component.prune_table(today)
     failed = _check(failed, "2020-01-01" not in component.forecast_log, "old forecasts should be pruned")
+    return failed
+
+
+def _test_point_status():
+    """Chart points say which days the fit used: a stuck meter and an outlier are marked."""
+    failed = 0
+    component = MockHeatPumpForecast(_make_base(history_days=0))
+    today = MIDNIGHT.date()
+    for offset in range(1, 41):
+        day = today - timedelta(days=offset)
+        temp = _house_temp(-offset)
+        component.set_day(day, temp=temp, hourly=_house_hourly(temp))
+    stuck_day = today - timedelta(days=2)
+    component.set_day(stuck_day, temp=3.0, hourly=[0.0] * 24)
+    spike_day = today - timedelta(days=5)
+    component.set_day(spike_day, temp=4.0, hourly=[5.0] * 24)
+    records = component.records()
+    from heat_pump_forecast import fit_heating_curve
+
+    curve = fit_heating_curve(records, today)
+    points = {point[0]: point for point in component.chart_points(today, curve)}
+    failed = _check(failed, points[stuck_day.isoformat()][3] == "stuck", "the 0 kWh cold day should be marked stuck, got {}".format(points[stuck_day.isoformat()]))
+    failed = _check(failed, points[spike_day.isoformat()][3] == "outlier", "the 120 kWh day should be marked an outlier, got {}".format(points[spike_day.isoformat()]))
+    used = [point for point in points.values() if point[3] == "used"]
+    failed = _check(failed, len(used) == 38, "the other 38 days should be used, got {}".format(len(used)))
     return failed
 
 
@@ -382,6 +410,7 @@ def run_heat_pump_component_tests(my_predbat):
         ("run_no_statistics", lambda: _test_run_no_statistics(my_predbat)),
         ("shadow_and_fallback_meter", lambda: _test_shadow_and_fallback_meter(my_predbat)),
         ("forecast_check", lambda: _test_forecast_check()),
+        ("point_status", lambda: _test_point_status()),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))

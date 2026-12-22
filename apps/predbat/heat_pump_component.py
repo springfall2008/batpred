@@ -146,6 +146,7 @@ class HeatPumpForecast(ComponentBase):
         self.energy_entities = [entity for entity in heat_pump_meters(heat_pump_energy, load_exclude_energy) if entity.startswith("sensor.")]
         self.table = {}
         self.forecast_log = {}
+        self.forecast_log_hourly = {}
         self.last_checked = None
         self.table_loaded = False
         self.bootstrapped = False
@@ -197,6 +198,9 @@ class HeatPumpForecast(ComponentBase):
         oldest_check = (today - timedelta(days=CHECK_DAYS)).strftime("%Y-%m-%d")
         for key in [key for key in self.forecast_log if key < oldest_check]:
             del self.forecast_log[key]
+        oldest_hourly = (today - timedelta(days=1)).isoformat()
+        for key in [key for key in self.forecast_log_hourly if key < oldest_hourly]:
+            del self.forecast_log_hourly[key]
 
     # ---------------------------------------------------------------- accuracy
 
@@ -209,6 +213,12 @@ class HeatPumpForecast(ComponentBase):
             key = day.isoformat()
             if day == today + timedelta(days=1) or (day == today and key not in self.forecast_log):
                 self.forecast_log[key] = dp2(float(np.sum(hourly)))
+                self.forecast_log_hourly[key] = [round(float(value), 3) for value in hourly]
+
+    def forecast_hourly(self, today):
+        """The day-ahead hourly forecasts (kWh in each hour from local midnight) kept for yesterday and today, by date."""
+        wanted = {(today - timedelta(days=1)).isoformat(), today.isoformat()}
+        return {key: value for key, value in sorted(self.forecast_log_hourly.items()) if key in wanted}
 
     def forecast_check(self, today):
         """[{date, forecast, actual}] for the complete days with a logged forecast, oldest first, and their mean absolute error."""
@@ -227,10 +237,21 @@ class HeatPumpForecast(ComponentBase):
             row = rows[-1]
             self.log("HeatPumpForecast: {} forecast {} kWh, actual {} kWh ({:+.1f})".format(row["date"], row["forecast"], row["actual"], row["forecast"] - row["actual"]))
 
-    def chart_points(self, today):
-        """The last POINT_DAYS days as [date, temperature, kWh], for a scatter chart against the curve."""
+    def chart_points(self, today, curve=None):
+        """
+        The last POINT_DAYS days as [date, temperature, kWh, status, curve kWh] for a chart against the curve. status is
+        used, stuck (a meter that stopped counting) or outlier (far from the curve), the last two being left out of the fit;
+        curve kWh is the curve's value for the day's temperature, or None without a curve.
+        """
         start = (today - timedelta(days=POINT_DAYS)).isoformat()
-        return [[record.day.isoformat(), dp2(record.mean_temp), dp2(record.energy)] for record in self.records() if record.valid() and start <= record.day.isoformat() < today.isoformat()]
+        outliers = set(curve.outliers) if curve else set()
+        points = []
+        for record in self.records():
+            if not record.valid() or not start <= record.day.isoformat() < today.isoformat():
+                continue
+            status = "stuck" if not record.plausible() else ("outlier" if record.day in outliers else "used")
+            points.append([record.day.isoformat(), dp2(record.mean_temp), dp2(record.energy), status, dp2(curve.predict_day(record.mean_temp)) if curve else None])
+        return points
 
     @staticmethod
     def curve_points(curve):
@@ -248,12 +269,13 @@ class HeatPumpForecast(ComponentBase):
         if isinstance(data, dict):
             self.table = data.get("days", {}) or {}
             self.forecast_log = data.get("forecast_log", {}) or {}
+            self.forecast_log_hourly = data.get("forecast_log_hourly", {}) or {}
             self.bootstrapped = bool(data.get("bootstrapped", False))
 
     async def save_table(self):
         """Persist the daily table."""
         if self.storage:
-            await self.storage.save(STORAGE_MODULE, STORAGE_FILE, {"days": self.table, "forecast_log": self.forecast_log, "bootstrapped": self.bootstrapped}, format="json", expiry=None)
+            await self.storage.save(STORAGE_MODULE, STORAGE_FILE, {"days": self.table, "forecast_log": self.forecast_log, "forecast_log_hourly": self.forecast_log_hourly, "bootstrapped": self.bootstrapped}, format="json", expiry=None)
 
     # ---------------------------------------------------------------- sources
 
@@ -377,7 +399,8 @@ class HeatPumpForecast(ComponentBase):
             "results": results,
             "mode": "curve" if curve else "fallback",
             "applied": not self.shadow,
-            "points": self.chart_points(today),
+            "points": self.chart_points(today, curve),
+            "forecast_hourly": self.forecast_hourly(today),
             "days_in_table": len(self.table),
             "forecast_days_kwh": {day.isoformat(): dp2(float(np.sum(hourly))) for day, hourly in sorted(hourly_by_day.items())},
         }
