@@ -539,6 +539,8 @@ Not every system serves live power data (`getLastPowerData`). If a system doesn'
 
 Unbinding a system (available via a per-serial `switch.predbat_alphaess_<serial>_unbind` entity) is **one-way** from Home Assistant: Predbat can ask AlphaESS to unbind a system, but it cannot bind one back. Re-binding needs a verification code emailed to the system's registered owner, and has to be done outside Predbat - either with the standalone CLI (`python3 alphaess.py --verify` to request the emailed code, then `python3 alphaess.py --bind` once you have it) or via the AlphaESS portal.
 
+With `alphaess_automatic` on, discovery drops an unbound system from the plan while your other systems remain. If `apps.yaml` itself configures the unbound system, remove it there, as its slot is kept otherwise. If it was your only system, Predbat's configuration is left as it was.
+
 When **alphaess_automatic** is set to `true`, Predbat will discover every battery system registered against your AppID and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
 See [AlphaESS Cloud setup](inverter-setup.md#alphaess-cloud) for the diagnostics CLI walkthrough.

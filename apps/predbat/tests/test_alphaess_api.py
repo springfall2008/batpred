@@ -15,7 +15,8 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from alphaess import AlphaESSAPI
 from coordinator import CAPABILITY_KEYS, validate_report
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+from tests.discovery_config_helpers import opt_in_only
 from tests.test_infra import run_async as run_async_local, create_aiohttp_mock_response, create_aiohttp_mock_session
 
 
@@ -85,7 +86,7 @@ class MockAlphaESS(AlphaESSAPI):
             attributes = {}
         self.external_state[entity_id] = state
 
-    def set_arg_auto(self, arg, value):
+    def set_arg_auto(self, arg, value, overwrite=True):
         """Record an auto-discovered apps.yaml binding."""
         self.base.args[arg] = value
 
@@ -655,7 +656,7 @@ def test_alphaess_history_reads_cbat_not_the_portal_spelling():
 
 def test_alphaess_history_derives_battery_power_from_the_energy_balance():
     """getOneDayPowerBySn has no pbat field, so battery_power must be derived rather than
-    left unmapped - automatic_config() maps battery_power unconditionally for every
+    left unmapped - the discovery record binds battery_power unconditionally for every
     inverter, including one that starts life on the history path (a restart landing
     straight on a demoted serial), and an arg pointed at a sensor that never appears is
     worse than an absent one: it silently zeroes find_battery_size and battery-curve
@@ -1173,15 +1174,16 @@ def test_alphaess_bind_code_is_never_logged():
 
 
 def test_alphaess_run_defers_startup_without_telemetry():
-    """automatic_config() runs on the FIRST cycle alone.
+    """A first cycle with no telemetry must not opt in to automatic configuration.
 
-    Returning True with no telemetry would map only the args backed by cached ratings and
-    permanently skip soc_max and the energy args for the whole session. Returning False
-    leaves ComponentBase's `first` flag set so the whole startup path is retried.
+    Opting in then would have the coordinator configure from a report holding only what the cached
+    ratings back. Returning False leaves ComponentBase's `first` flag set so the whole startup path
+    is retried.
     """
     failed = False
     client = MockAlphaESS(automatic=True)
     client.api_delay = 0
+    opt_ins, _ = opt_in_only(client)
     # A full run() cycle over ESS_LIST_SAMPLE's 2 systems issues up to ~13 GET calls
     # (discovery, then per-serial config/probe/power/history/energy). The queue is padded
     # well past that so it is never exhausted: an exhausted MagicMock side_effect list
@@ -1196,8 +1198,8 @@ def test_alphaess_run_defers_startup_without_telemetry():
     if ok:
         print("ERROR: run() reported success with no telemetry on the first cycle")
         failed = True
-    if "inverter_type" in client.base.args:
-        print("ERROR: automatic_config ran without telemetry")
+    if opt_ins:
+        print("ERROR: opted in to automatic configuration without telemetry: {}".format(opt_ins))
         failed = True
     assert not failed, "test_alphaess_run_defers_startup_without_telemetry"
 
@@ -1297,7 +1299,7 @@ def test_alphaess_catalogue_round_trips_through_validate_report():
 
 
 def _alphaess_ready(entries, ignore_pv=False):
-    """A discovered MockAlphaESS with live readings and today's energy counters, as automatic_config() sees it after the first telemetry cycle."""
+    """A discovered MockAlphaESS with live readings and today's energy counters, as they are after the first telemetry cycle."""
     client = _alphaess_discovered(entries)
     client.automatic_ignore_pv = ignore_pv
     for sn in client.device_list:
@@ -1316,14 +1318,13 @@ def test_alphaess_record_rebuilds_the_inverter_def_row():
     return False
 
 
-def test_alphaess_record_agrees_with_automatic_config():
-    """Agreement both ways: every setting automatic_config() binds for the device is in its record, and the record binds nothing else."""
+def test_alphaess_record_agrees_with_legacy_bindings():
+    """Agreement both ways: every setting the previous automatic configuration bound for the device is in its record, and the record binds nothing else."""
     client = _alphaess_ready(ESS_LIST_SAMPLE[:1])
-    client._ev_present = {"AL70110230306xx": True}
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
-    if "reserve" not in captured or "car_charging_energy" not in captured:
-        print("ERROR: the fixture must drive automatic_config() through its control and EV branches, got {}".format(sorted(captured)))
+    captured = client._legacy_bindings()
+    if "reserve" not in captured or "load_today" not in captured:
+        print("ERROR: the fixture must drive _legacy_bindings() through its control and energy branches, got {}".format(sorted(captured)))
         return True
     for index, record in enumerate(records):
         assert_record_agrees(record, captured, index=index)
@@ -1347,7 +1348,7 @@ def test_alphaess_two_devices_give_two_records_with_their_own_entities():
         if first[setting]["entity_id"] == second[setting]["entity_id"]:
             print("ERROR: {} is bound to the same entity {} on both systems".format(setting, first[setting]["entity_id"]))
             failed = True
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     for index, record in enumerate(records):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
@@ -1355,11 +1356,11 @@ def test_alphaess_two_devices_give_two_records_with_their_own_entities():
 
 
 def test_alphaess_mixed_fleet_records_describe_each_device():
-    """Spec D10: each record states what its own system reports, not automatic_config()'s every-inverter gate.
+    """Spec D10: each record states its own system's ratings, but an energy total is all or none.
 
-    The second system has not reported load_today and has no poinv, so automatic_config() binds
-    neither load_today nor inverter_limit nor battery_rate_max for either system. The first system's
-    record still carries all three; the second's carries none of them.
+    The second system has not reported load_today and has no poinv. Neither record binds load_today,
+    as the coordinator adds the inverters' totals together. The first system's record still carries
+    inverter_limit and battery_rate_max; the second's carries neither.
     """
     failed = False
     client = _alphaess_ready(ESS_LIST_SAMPLE)
@@ -1367,12 +1368,13 @@ def test_alphaess_mixed_fleet_records_describe_each_device():
     client.device_energy[second] = {key: value for key, value in client.device_energy[second].items() if key != "load_today"}
     client.device_detail[second] = dict(client.device_detail[second], poinv=0)
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
-    withheld = ("load_today", "inverter_limit", "battery_rate_max")
-    for setting in withheld:
+    captured = client._legacy_bindings()
+    withheld = ("inverter_limit", "battery_rate_max")
+    for setting in withheld + ("load_today",):
         if setting in captured:
-            print("ERROR: the fixture must make automatic_config()'s fleet gate withhold {}, but it bound {}".format(setting, captured[setting]))
+            print("ERROR: the fixture must make the previous configuration's every-inverter gate withhold {}, but it bound {}".format(setting, captured[setting]))
             failed = True
+    for setting in withheld:
         if setting not in records[0]["entities"]:
             print("ERROR: the first system reports {} and its record must say so".format(setting))
             failed = True
@@ -1380,6 +1382,9 @@ def test_alphaess_mixed_fleet_records_describe_each_device():
             print("ERROR: the second system does not report {} but its record binds it".format(setting))
             failed = True
     for index, record in enumerate(records):
+        if "load_today" in record["entities"] or "import_today" not in record["entities"]:
+            print("ERROR: record {} must bind the totals every system reports and no other: {}".format(index, sorted(record["entities"])))
+            failed = True
         assert_record_agrees(record, captured, index=index)
     assert_record_binds_nothing_extra(records[0], captured, index=0, allowed_extra=withheld)
     assert_record_binds_nothing_extra(records[1], captured, index=1)
@@ -1426,9 +1431,9 @@ def test_alphaess_record_keeps_pv_under_automatic_ignore_pv():
         if setting not in record["entities"]:
             print("ERROR: {} must stay in the record although automatic_ignore_pv is set".format(setting))
             failed = True
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     if "pv_power" in captured or "pv_today" in captured:
-        print("ERROR: automatic_config() must still skip the PV settings under automatic_ignore_pv: {}".format(sorted(captured)))
+        print("ERROR: the previous configuration skipped the PV settings under automatic_ignore_pv: {}".format(sorted(captured)))
         failed = True
     assert_record_agrees(record, captured)
     assert_record_binds_nothing_extra(record, captured, allowed_extra=("pv_power", "pv_today"))
@@ -1458,7 +1463,7 @@ def test_alphaess_catalogue_filed_when_first_cycle_defers():
 
     Same setup as test_alphaess_run_defers_startup_without_telemetry: real getEssList, then every
     telemetry call answers "system offline", so run() publishes and then returns False from
-    `if first and not live_ok:` before automatic_config(). That early exit is exactly the install
+    `if first and not live_ok:` before opting in to automatic configuration. That early exit is exactly the install
     whose dump most needs to say what hardware was found, so the report must already be filed.
     """
     failed = False
@@ -1586,14 +1591,10 @@ def test_alphaess_run_reads_control_entities_on_every_tick_including_the_first()
 
 
 def test_alphaess_run_only_calls_automatic_config_on_the_first_cycle():
-    """The `first and self.automatic` gate must not re-run automatic_config every tick.
+    """run() asks for automatic configuration each cycle until it has opted in; the opt-in, not the first cycle, ends the asking.
 
-    automatic_config() re-derives every apps.yaml binding from current state via
-    set_arg_auto, which is idempotent for unchanged inputs - so checking "the args did
-    not change on the second cycle" would not actually prove the gate exists, since it
-    could pass by coincidence even with the guard weakened to `if self.automatic:` (no
-    `first`). Spy on automatic_config directly instead, so the assertion is about whether
-    it ran at all, not what it happened to write.
+    Spy on automatic_config directly, so the assertion is about whether it ran at all rather
+    than what it happened to configure.
     """
     failed = False
     client = MockAlphaESS(automatic=True)
@@ -1607,8 +1608,9 @@ def test_alphaess_run_only_calls_automatic_config_on_the_first_cycle():
     calls = []
 
     async def fake_automatic_config():
-        """Record a call instead of running the real automatic_config."""
+        """Record a call instead of running the real automatic_config, answering that it opted in."""
         calls.append(1)
+        return True
 
     client.automatic_config = fake_automatic_config
     response = create_aiohttp_mock_response(status=200, json_data=_envelope(200, None))
@@ -1616,7 +1618,7 @@ def test_alphaess_run_only_calls_automatic_config_on_the_first_cycle():
         run_async_local(client.run(seconds=0, first=True))
         run_async_local(client.run(seconds=60, first=False))
     if len(calls) != 1:
-        print(f"ERROR: automatic_config called {len(calls)} times across two cycles, expected exactly 1 (first cycle only)")
+        print(f"ERROR: automatic_config called {len(calls)} times across two cycles, expected exactly 1 (none once opted in)")
         failed = True
     assert not failed, "test_alphaess_run_only_calls_automatic_config_on_the_first_cycle"
 
@@ -1768,7 +1770,7 @@ def run_alphaess_api_tests(my_predbat):
         ("catalogue_round_trips", test_alphaess_catalogue_round_trips_through_validate_report),
         ("catalogue_filed_when_first_cycle_defers", test_alphaess_catalogue_filed_when_first_cycle_defers),
         ("record_rebuilds_inverter_def_row", test_alphaess_record_rebuilds_the_inverter_def_row),
-        ("record_agrees_with_automatic_config", test_alphaess_record_agrees_with_automatic_config),
+        ("record_agrees_with_legacy_bindings", test_alphaess_record_agrees_with_legacy_bindings),
         ("record_two_devices", test_alphaess_two_devices_give_two_records_with_their_own_entities),
         ("record_capabilities_and_ratings", test_alphaess_record_capabilities_and_ratings),
         ("record_mixed_fleet", test_alphaess_mixed_fleet_records_describe_each_device),
