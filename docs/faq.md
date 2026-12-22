@@ -304,9 +304,12 @@ recorder:
     entities: #The history of these entities is used by Predbat
       - predbat.battery_power
       - predbat.car_charging_power
+      - predbat.carbon_now
       - predbat.carbon_today
       - predbat.carbon_total
       - predbat.control_conflicts
+      - predbat.control_failures
+      - predbat.control_failures_total
       - predbat.cost_today
       - predbat.cost_today_import
       - predbat.cost_today_car

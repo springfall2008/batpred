@@ -171,6 +171,18 @@ def test_recorder_check_no_answer(my_predbat):
         print("ERROR: expected sensor.a skipped, the others asked, sensor.c warned and nothing left to retry, got calls {} logs {}".format(ha.recorder_calls, logs))
         failed += 1
 
+    # A retry where one entity gets a definite error doesn't claim the ones it asked about are all recorded
+    ha, logs = setup_check(my_predbat, entities=("sensor.a", "sensor.b", "sensor.c"))
+    ha.recorder_answers["sensor.b"] = (None, "no_answer")
+    now = my_predbat.now_utc
+    my_predbat.recorder_check(now)
+    ha.recorder_answers = {"sensor.b": (None, "Entity ID sensor.b is not a valid entity ID")}
+    logs.clear()
+    my_predbat.recorder_check(now + timedelta(minutes=61))
+    if ha.recorder_calls[2:] != ["sensor.b", "sensor.c"] or any("left from the last check are recorded" in line for line in logs) or not any("couldn't say whether its recorder records sensor.b" in line for line in logs):
+        print("ERROR: a retry with an unknown answer should not report the entities as recorded, got calls {} logs {}".format(ha.recorder_calls, logs))
+        failed += 1
+
     # Out of time before the first question: nothing asked, everything left for the retry
     ha, logs = setup_check(my_predbat)
     with patch("recorder_check.RECORDER_CHECK_BUDGET_SECONDS", -1):

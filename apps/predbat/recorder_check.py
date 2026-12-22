@@ -130,5 +130,5 @@ class RecorderCheck:
         elif not not_recorded and not unknown and not retry:
             # Not after a retry, which asked about only some entities and may follow warnings about others
             self.log("Info: Recorder check: all {} entities Predbat reads history from are recorded by Home Assistant".format(len(entities)))
-        elif retry and not not_recorded:
+        elif retry and not not_recorded and not unknown:
             self.log("Info: Recorder check: the {} entities left from the last check are recorded by Home Assistant".format(len(entities)))
