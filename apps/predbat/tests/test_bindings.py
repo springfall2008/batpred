@@ -2027,7 +2027,7 @@ def _hanchu(*limits, **options):
 
 
 def _reserve_passes(apps_yaml, phases):
-    """args["inverter_reserve_max"] after each (sources, warning count) phase from apps_yaml, each phase replayed twice to prove it settles."""
+    """args["inverter_reserve_max"] after each phase from apps_yaml (a phase is a list of sources), each replayed twice to prove it settles."""
     args = copy.deepcopy(apps_yaml)
     bindings, results = None, []
     for sources in phases:
@@ -2035,7 +2035,7 @@ def _reserve_passes(apps_yaml, phases):
         _apply(bindings, apps_yaml, args)
         entries = args.get("inverter_reserve_max")
         for entry in entries if isinstance(entries, list) else [entries]:
-            assert entry is None or int(entry) > 0, args  # validate_config() takes no blank entry
+            assert int(entry) > 0, args  # validate_config() takes no blank entry
         assert replay_bindings(bindings, apps_yaml, args, lambda *call, **kwargs: None) == [], args
         results.append(copy.deepcopy(entries))
     return results
@@ -2087,7 +2087,7 @@ def test_reserve_limit_rises():
 
 def test_reserve_limit_not_a_number():
     """An apps.yaml value that is not a number cannot be compared: the device's limit is used, with one warning."""
-    for given in ("lots", True):
+    for given in ("lots", True, float("nan"), "nan"):
         apps = {"inverter_reserve_max": given}
         assert _reserve_passes(apps, [[_hanchu(45)]]) == [[45]], given
         bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
@@ -2113,6 +2113,16 @@ def test_reserve_limit_text_and_short_list():
     assert _reserve_passes({"inverter_reserve_max": "30"}, [[_hanchu(45)]]) == [["30"]]
     assert _reserve_passes({"num_inverters": 2, "inverter_reserve_max": [30]}, [[_hanchu(45, 40)]]) == [[30, 40]]
     print("PASS: reserve limit with text and a short list")
+    return 0
+
+
+def test_reserve_limit_info_only_when_lowered():
+    """The Info is for a user value the limit lowers: one equal to the limit, or below it, is silent."""
+    for given in (45, 30):
+        apps = {"inverter_reserve_max": given}
+        bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
+        assert limit_messages(bindings, apps) == ([], []), (given, limit_messages(bindings, apps))
+    print("PASS: reserve limit is silent unless it lowers the user's value")
     return 0
 
 
@@ -2142,6 +2152,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_reserve_limit_retained_record()
     failures += test_reserve_limit_text_and_short_list()
     failures += test_reserve_limit_not_cleared()
+    failures += test_reserve_limit_info_only_when_lowered()
     failures += test_reserve_limit_never_marks_a_slot_manual()
     failures += test_manual_slot_type_and_control()
     failures += test_manual_slot_type_only()

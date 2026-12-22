@@ -12,6 +12,7 @@ docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md.
 """
 
 import copy
+import math
 import re
 from functools import lru_cache
 
@@ -978,13 +979,14 @@ def _is_number(value):
 
 
 def _as_number(value):
-    """value as a float when it is a number, or text that is one; else None."""
+    """value as a float when it is a number, or text that is one; else None. nan compares with nothing, so it is not one."""
     if not (_is_number(value) or isinstance(value, str)):
         return None
     try:
-        return float(value)
+        number = float(value)
     except ValueError:
         return None
+    return None if math.isnan(number) else number
 
 
 def _device_limit(entry, setting):

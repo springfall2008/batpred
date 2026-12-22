@@ -3723,7 +3723,16 @@ def run_execute_tests(my_predbat):
         **mixed,
     )
     failed |= run_execute_test(
-        my_predbat, "reserve_max_mixed_car", car_slot=charge_window_best_slot, soc_kw=16, assert_reserve_array=[81, 81], assert_soc_target_array=[100, 100], assert_discharge_rate=0, assert_status="Hold for car", assert_immediate_soc_target=80, **mixed
+        my_predbat,
+        "reserve_max_mixed_car",
+        car_slot=charge_window_best_slot,
+        soc_kw=16,
+        assert_reserve_array=[81, 81],
+        assert_soc_target_array=[100, 100],
+        assert_discharge_rate=0,
+        assert_status="Hold for car",
+        assert_immediate_soc_target=80,
+        **mixed,
     )
     if failed:
         return failed
