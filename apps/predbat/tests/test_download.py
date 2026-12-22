@@ -127,6 +127,7 @@ def test_download(my_predbat):
         ("predbat_startup_pins_upstream", _test_predbat_startup_self_check_uses_default_repository, "Predbat startup self-check pins repository to upstream"),
         ("update_event_install", _test_update_event_install_entity_forms, "update.install installs the latest version for a string or list entity_id"),
         ("update_entity_skip", _test_update_entity_skip, "update.predbat_version follows auto_update and supports skip / clear_skipped (GH#5489)"),
+        ("update_entity_release_url", _test_update_entity_release_url, "update.predbat_version release_url links to the offered release's notes (GH#6450)"),
     ]
 
     print("\n" + "=" * 70)
@@ -2090,4 +2091,47 @@ def _test_update_entity_skip(my_predbat):
     finally:
         my_predbat.releases, my_predbat.components, my_predbat.predbat_skipped_version, my_predbat.predbat_skipped_version_loaded = saved
         shutil.rmtree(tmpdir, ignore_errors=True)
+    return 0
+
+
+def _test_update_entity_release_url(my_predbat):
+    """Test update.predbat_version publishes release_url for its latest_version, not the installed version (GH#6450)."""
+    from predbat import THIS_VERSION
+
+    entity_id = "update.predbat_version"
+    base_url = "https://github.com/springfall2008/batpred/releases/tag/"
+    published = []
+
+    def capture(entity_id, state, attributes=None, **_kwargs):
+        """Record each state Predbat publishes."""
+        published.append((entity_id, state, attributes or {}))
+
+    def publish(releases):
+        """Republish the update entity with the given release data and return its last attributes."""
+        my_predbat.releases = releases
+        my_predbat.expose_config("version", False, force=True)
+        entries = [attributes for entity, _state, attributes in published if entity == entity_id]
+        return entries[-1] if entries else {}
+
+    cases = [
+        # A newer release is offered: the link opens that release's notes, matching latest_version
+        ({"latest": "v99.0.0", "latest_body": "Notes"}, base_url + "v99.0.0"),
+        # Already on the latest release
+        ({"latest": THIS_VERSION, "latest_body": "Notes"}, base_url + THIS_VERSION),
+        # The release check found no stable release, or has not run yet: fall back to the installed version
+        ({"latest": "Unknown", "latest_body": "Unknown"}, base_url + THIS_VERSION),
+        ({}, base_url + THIS_VERSION),
+    ]
+
+    saved = my_predbat.releases
+    try:
+        with patch.object(my_predbat, "set_state_wrapper", side_effect=capture):
+            for releases, expected in cases:
+                attributes = publish(releases)
+                assert attributes.get("release_url") == expected, "releases {} published release_url {} expected {}".format(releases, attributes.get("release_url"), expected)
+                latest = releases.get("latest")
+                if latest and latest != "Unknown":
+                    assert attributes.get("latest_version") == latest, "latest_version {} should match the release linked".format(attributes.get("latest_version"))
+    finally:
+        my_predbat.releases = saved
     return 0
