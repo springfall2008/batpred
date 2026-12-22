@@ -31,7 +31,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, SUMMED_SETTINGS, build_bindings, limit_messages, replay_bindings, slot_map, slot_value
+from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, LIMITED_SETTINGS, SUMMED_SETTINGS, build_bindings, limit_messages, replay_bindings, slot_map, slot_value
 from utils import is_secret_key
 
 SCHEMA_VERSION = 2
@@ -39,8 +39,11 @@ SCHEMA_VERSION = 2
 # Settings indexed by slot, so a whole-value write to one can be traced to the slots whose entry changed
 SLOT_INDEXED_SETTINGS = (BINDING_SETTINGS - set(COMPACT_SETTINGS)) | {"inverter_type"}
 
-# The args the first pass keeps a copy of: every binding setting and inverter_type (see Coordinator.configure())
-BASELINE_SETTINGS = BINDING_SETTINGS | {"inverter_type"}
+# The settings bindings.py is handed from the baseline rather than the apps.yaml snapshot (see Coordinator.configure())
+BASELINE_OVER_SNAPSHOT = SUMMED_SETTINGS + tuple(LIMITED_SETTINGS)
+
+# The args the first pass keeps a copy of: every binding and limited setting, and inverter_type (see Coordinator.configure())
+BASELINE_SETTINGS = BINDING_SETTINGS | set(LIMITED_SETTINGS) | {"inverter_type"}
 
 # Marks a setting that was absent from args before a pass wrote it, so a failed pass can delete it again
 _ABSENT = object()
@@ -495,7 +498,7 @@ class Coordinator:
         self.bindings = None
         self.slot_map = {}
         # capture_baseline() of the live args on the first pass, before anything was replayed: the serials are
-        # scanned in it, and its SUMMED_SETTINGS stand in for the snapshot's raw entries (see configure())
+        # scanned in it, and its BASELINE_OVER_SNAPSHOT settings stand in for the snapshot's raw entries (see configure())
         self.args_baseline = None
         # The snapshot's ge_cloud_serial as the first pass expanded it (slot 0's serial, see _configure_pass())
         self.ge_cloud_serial_baseline = None
@@ -576,11 +579,11 @@ class Coordinator:
         A no-op until a component has opted in (allow_automatic()). Runs on whichever thread triggered it, under configure_lock for the whole pass. A pass
         with nothing new writes nothing and logs nothing.
 
-        The first pass keeps a baseline: a copy of the live binding settings and inverter_type, before anything is
-        replayed, with {name} templates expanded as get_arg reads them (capture_baseline()). Every pass scans it for a manual slot's serials - replay rewrites the live entries at
+        The first pass keeps a baseline: a copy of the live binding and limited settings and inverter_type, before anything
+        is replayed, with {name} templates expanded as get_arg reads them (capture_baseline()). Every pass scans it for a manual slot's serials - replay rewrites the live entries at
         every slot it takes over or clears, so a scan of live args would let such a slot come back on the next pass -
-        and hands bindings.py the snapshot with the baseline's SUMMED_SETTINGS in place of its own, since
-        args_from_apps_yaml is taken before Predbat resolves re: patterns.
+        and hands bindings.py the snapshot with the baseline's SUMMED_SETTINGS and LIMITED_SETTINGS in place of its own,
+        since args_from_apps_yaml is taken before Predbat resolves re: patterns and expands {name} templates.
 
         A failure is logged as a warning and the writes the pass had already made are undone, so args are as they
         were before it; the bindings stay as the last good pass left them. Every call ends with apply_hybrid(), even
@@ -788,8 +791,8 @@ class Coordinator:
             serial = snapshot.get("ge_cloud_serial")
             self.ge_cloud_serial_baseline = expand_template(serial, self._read_arg("ge_cloud_serial"), args) if _template_fields(serial) is not None else serial
         baseline = copy.deepcopy(self.args_baseline)
-        apps_yaml = {key: value for key, value in snapshot.items() if key not in SUMMED_SETTINGS}
-        apps_yaml.update({setting: baseline[setting] for setting in SUMMED_SETTINGS if setting in baseline})
+        apps_yaml = {key: value for key, value in snapshot.items() if key not in BASELINE_OVER_SNAPSHOT}
+        apps_yaml.update({setting: baseline[setting] for setting in BASELINE_OVER_SNAPSHOT if setting in baseline})
         if "ge_cloud_serial" in apps_yaml:
             apps_yaml["ge_cloud_serial"] = self.ge_cloud_serial_baseline
 
