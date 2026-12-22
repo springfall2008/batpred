@@ -37,6 +37,8 @@ from utils import (
     strptime_aware,
     is_entity_id,
     intelligent_device_is_charger,
+    rate_source,
+    rate_slot_keys,
     load_exclude_entity_ids,
     load_exclude_split,
 )
@@ -1640,6 +1642,183 @@ class Fetch:
         """
         return self.manual_charge_times + self.manual_export_times + self.manual_demand_times + self.manual_freeze_charge_times + self.manual_freeze_export_times
 
+    def spot_rates_warn_once(self, key, message):
+        """
+        Log a spot rate warning once per key, so a setting that is wrong on every cycle does not flood the log
+
+        :param key: Identifies the warning, e.g. "deprecated:metric_spot_import"
+        :param message: The text to log
+        """
+        if key not in self.spot_rates_warned:
+            self.spot_rates_warned.add(key)
+            self.log(message)
+
+    def fetch_spot_rates(self, entity_id):
+        """
+        Fetch generic spot energy rates (import or export) from a Home Assistant sensor.
+
+        This is the generic, non-Octopus rate path, used by metric_spot_import / metric_spot_export in apps.yaml.
+        The rates are read ONLY from the sensor's 'raw_today' and (optionally) 'raw_tomorrow' attributes, each
+        being a list of slots. It deliberately shares nothing with the Octopus handling (no Octopus event
+        sensors, no Intelligent adjusted slots) and is never seen by the Agile / AgilePredict future rate code.
+
+        The slot keys are detected from the first slot, in the same way as fetch_octopus_rates(), so a sensor
+        gives the same rates under either apps.yaml name:
+        - start / end / value        - value is currency per kWh and is multiplied by 100
+        - from / till / price        - price is currency per kWh and is multiplied by 100 (Nord Pool style)
+        - start / end / price        - price is currency per kWh and is multiplied by 100
+        - from / to / rate           - rate is already in pence/cents, no scaling
+        - valid_from / valid_to / value_inc_vat - already in pence/cents, no scaling
+
+        :param entity_id: The entity_id of the sensor
+        :return: dict of rate (pence/cents per kWh) keyed by minutes from midnight_utc, empty if nothing can be read
+        """
+        data_all = []
+        rate_data = {}
+        if entity_id:
+            if self.debug_enable:
+                self.log("Fetch spot rates from {}".format(entity_id))
+
+            data_today = self.get_state_wrapper(entity_id=entity_id, attribute="raw_today")
+            if data_today:
+                data_all += data_today
+            else:
+                self.log("Warn: Spot rates: No data in sensor {} attribute 'raw_today'".format(entity_id))
+
+            # Tomorrow's rates are normally only published part way through the day, so a missing list is not a warning
+            data_tomorrow = self.get_state_wrapper(entity_id=entity_id, attribute="raw_tomorrow")
+            if data_tomorrow:
+                data_all += data_tomorrow
+
+        if data_all:
+            rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
+            rate_data, _ = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, scale=scale)
+            if not rate_data:
+                self.spot_rates_warn_once(
+                    "layout:" + str(entity_id),
+                    "Warn: Spot rates: sensor {} has slots with the keys {} which do not match a supported layout (start/end/value, start/end/price, from/till/price, from/to/rate or valid_from/valid_to/value_inc_vat), so no rates were read".format(
+                        entity_id, sorted(data_all[0])
+                    ),
+                )
+
+        return rate_data
+
+    def fetch_import_rates(self):
+        """
+        Fetch the import rates from whichever rate source is configured.
+
+        The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
+        basic rates_import list is the fallback when that source gave no rates.
+
+        :return: dict of import rates keyed by minutes from midnight_utc, empty if there are none
+        """
+        import_rates = {}
+        source = rate_source(self.args, "import")
+
+        if source == "rates_import_octopus_url":
+            # Fixed URL for rate import
+            self.log("Downloading import rates directly from URL {}".format(self.get_arg("rates_import_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            import_rates = self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False))
+        elif source == "metric_octopus_import":
+            # Octopus import rates
+            if "metric_spot_import" in self.args:
+                self.spot_rates_warn_once("both:import", "Warn: Both metric_octopus_import and metric_spot_import are set in apps.yaml, metric_octopus_import is used and metric_spot_import is ignored")
+            entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
+            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted", spot_arg="metric_spot_import")
+            if not import_rates:
+                self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_spot_import":
+            # Generic spot import rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
+            entity_id = self.get_arg("metric_spot_import", None, indirect=False)
+            import_rates = self.fetch_spot_rates(entity_id)
+            if not import_rates:
+                self.log("Error: metric_spot_import is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_spot_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_energidataservice_import":
+            # Energi Data Service import rates
+            entity_id = self.get_arg("metric_energidataservice_import", None, indirect=False)
+            import_rates = self.fetch_energidataservice_rates(entity_id, adjust_key="is_intelligent_adjusted")
+            if not import_rates:
+                self.log("Error: metric_energidataservice_import is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_energidataservice_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_stromligning_import_today":
+            # Strømligning import rates
+            entity_id_today = self.get_arg("metric_stromligning_import_today", None, indirect=False)
+            entity_id_tomorrow = self.get_arg("metric_stromligning_import_tomorrow", None, indirect=False)
+            import_rates = self.fetch_stromligning_rates(entity_id_today, entity_id_tomorrow, adjust_key="is_intelligent_adjusted")
+            if not import_rates:
+                self.log("Error: metric_stromligning_import sensors are not set correctly or no energy rates can be read")
+                self.record_status(message="Error: metric_stromligning_import sensors not set correctly or no energy rates can be read", had_errors=True)
+
+        # Fallback if no other rate types are set
+        if not import_rates:
+            # Basic rates defined by user over time
+            rate_import_dict = self.get_arg("rates_import", [], indirect=False)
+            if rate_import_dict:
+                import_rates = self.basic_rates(rate_import_dict, "rates_import")
+
+        return import_rates
+
+    def fetch_export_rates(self):
+        """
+        Fetch the export rates from whichever rate source is configured.
+
+        The rate source is the first of RATE_SOURCES that is set in apps.yaml, see rate_source(). Then the
+        basic rates_export list is the fallback when that source gave no rates.
+
+        :return: dict of export rates keyed by minutes from midnight_utc, empty if there are none
+        """
+        export_rates = {}
+        source = rate_source(self.args, "export")
+
+        if source == "rates_export_octopus_url":
+            # Fixed URL for rate export
+            self.log("Downloading export rates directly from URL {}".format(self.get_arg("rates_export_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            export_rates = self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False))
+        elif source == "metric_octopus_export":
+            # Octopus export rates
+            if "metric_spot_export" in self.args:
+                self.spot_rates_warn_once("both:export", "Warn: Both metric_octopus_export and metric_spot_export are set in apps.yaml, metric_octopus_export is used and metric_spot_export is ignored")
+            entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
+            export_rates = self.fetch_octopus_rates(entity_id, spot_arg="metric_spot_export")
+            if not export_rates:
+                self.log("Warning: metric_octopus_export is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_octopus_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_spot_export":
+            # Generic spot export rates (raw_today / raw_tomorrow), never seen by Agile / AgilePredict
+            entity_id = self.get_arg("metric_spot_export", None, indirect=False)
+            export_rates = self.fetch_spot_rates(entity_id)
+            if not export_rates:
+                self.log("Warning: metric_spot_export is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_spot_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_energidataservice_export":
+            # Energi Data Service export rates
+            entity_id = self.get_arg("metric_energidataservice_export", None, indirect=False)
+            export_rates = self.fetch_energidataservice_rates(entity_id)
+            if not export_rates:
+                self.log("Warning: metric_energidataservice_export is not set correctly in apps.yaml, or no energy rates can be read")
+                self.record_status(message="Error: metric_energidataservice_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
+        elif source == "metric_stromligning_export_today":
+            # Strømligning export rates
+            entity_id_today = self.get_arg("metric_stromligning_export_today", None, indirect=False)
+            entity_id_tomorrow = self.get_arg("metric_stromligning_export_tomorrow", None, indirect=False)
+            export_rates = self.fetch_stromligning_rates(entity_id_today, entity_id_tomorrow)
+            if not export_rates:
+                self.log("Warning: metric_stromligning_export sensors are not set correctly or no energy rates can be read")
+                self.record_status(message="Error: metric_stromligning_export sensors not set correctly or no energy rates can be read", had_errors=True)
+
+        # Fallback if no other rate types are set
+        if not export_rates:
+            # Basic rates defined by user over time
+            rate_export_dict = self.get_arg("rates_export", [], indirect=False)
+            # Allow all zero export rates, as some users have a feed-in tariff that is zero
+            export_rates = self.basic_rates(rate_export_dict, "rates_export")
+
+        return export_rates
+
     def fetch_sensor_data(self, save=True):
         """
         Fetch all the data, e.g. energy rates, load, PV predictions, car plan etc.
@@ -1650,11 +1829,9 @@ class Fetch:
         prev_octopus_free_slots = self.octopus_free_slots.copy()
         prev_axle_sessions = self.axle_sessions.copy()
 
-        import_rates = {}
         self.rate_import_replicated = {}
         self.rate_import_saving_minutes = set()
         self.rate_import_pre_saving = {}
-        export_rates = {}
         self.rate_export_replicated = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
@@ -1663,7 +1840,10 @@ class Fetch:
         self.low_rates = []
         self.low_rates_tariff = []
         self.high_export_rates = []
+        self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(self.num_cars)]
+        # The clock has advanced even if a missing load source aborts this fetch before the car slots.
+        self.octopus_slots_planned = {}
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
         self.import_today = {}
@@ -1802,40 +1982,7 @@ class Fetch:
         m.data_age_days.set(self.load_minutes_age)
         m.data_age_required_days.set(max(self.max_days_previous - 1, 0))
 
-        if "rates_import_octopus_url" in self.args:
-            # Fixed URL for rate import
-            self.log("Downloading import rates directly from URL {}".format(self.get_arg("rates_import_octopus_url", indirect=False)))
-            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
-            import_rates = self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False))
-        elif "metric_octopus_import" in self.args:
-            # Octopus import rates
-            entity_id = self.get_arg("metric_octopus_import", None, indirect=False)
-            import_rates = self.fetch_octopus_rates(entity_id, adjust_key="is_intelligent_adjusted")
-            if not import_rates:
-                self.log("Error: metric_octopus_import is not set correctly in apps.yaml, or no energy rates can be read")
-                self.record_status(message="Error: metric_octopus_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
-        elif "metric_energidataservice_import" in self.args:
-            # Energi Data Service import rates
-            entity_id = self.get_arg("metric_energidataservice_import", None, indirect=False)
-            import_rates = self.fetch_energidataservice_rates(entity_id, adjust_key="is_intelligent_adjusted")
-            if not import_rates:
-                self.log("Error: metric_energidataservice_import is not set correctly in apps.yaml, or no energy rates can be read")
-                self.record_status(message="Error: metric_energidataservice_import not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
-        elif "metric_stromligning_import_today" in self.args or "metric_stromligning_import_tomorrow" in self.args:
-            # Strømligning import rates
-            entity_id_today = self.get_arg("metric_stromligning_import_today", None, indirect=False)
-            entity_id_tomorrow = self.get_arg("metric_stromligning_import_tomorrow", None, indirect=False)
-            import_rates = self.fetch_stromligning_rates(entity_id_today, entity_id_tomorrow, adjust_key="is_intelligent_adjusted")
-            if not import_rates:
-                self.log("Error: metric_stromligning_import sensors are not set correctly or no energy rates can be read")
-                self.record_status(message="Error: metric_stromligning_import sensors not set correctly or no energy rates can be read", had_errors=True)
-
-        # Fallback if no other rate types are set
-        if not import_rates:
-            # Basic rates defined by user over time
-            rate_import_dict = self.get_arg("rates_import", [], indirect=False)
-            if rate_import_dict:
-                import_rates = self.basic_rates(rate_import_dict, "rates_import")
+        import_rates = self.fetch_import_rates()
 
         # Gas rates if set
         if "metric_octopus_gas" in self.args:
@@ -1864,6 +2011,8 @@ class Fetch:
         if self.carbon_enable and ("carbon_intensity" in self.args):
             entity_id = self.get_arg("carbon_intensity", None, indirect=False)
             self.carbon_intensity, self.carbon_history = self.fetch_carbon_intensity(entity_id)
+        # Set only once the fetch is done: the reset at the top of this method empties carbon_intensity mid-cycle
+        self.carbon_forecast_ready = bool(self.carbon_intensity)
 
         # SoC history
         soc_kwh_data = self.get_history_wrapper(entity_id=self.prefix + ".soc_kw_h0", days=2, required=False)
@@ -1897,40 +2046,7 @@ class Fetch:
                 self.update_pending = True
         octopus_surplus_changed = False
 
-        if "rates_export_octopus_url" in self.args:
-            # Fixed URL for rate export
-            self.log("Downloading export rates directly from URL {}".format(self.get_arg("rates_export_octopus_url", indirect=False)))
-            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
-            export_rates = self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False))
-        elif "metric_octopus_export" in self.args:
-            # Octopus export rates
-            entity_id = self.get_arg("metric_octopus_export", None, indirect=False)
-            export_rates = self.fetch_octopus_rates(entity_id)
-            if not export_rates:
-                self.log("Warning: metric_octopus_export is not set correctly in apps.yaml, or no energy rates can be read")
-                self.record_status(message="Error: metric_octopus_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
-        elif "metric_energidataservice_export" in self.args:
-            # Energi Data Service export rates
-            entity_id = self.get_arg("metric_energidataservice_export", None, indirect=False)
-            export_rates = self.fetch_energidataservice_rates(entity_id)
-            if not export_rates:
-                self.log("Warning: metric_energidataservice_export is not set correctly in apps.yaml, or no energy rates can be read")
-                self.record_status(message="Error: metric_energidataservice_export not set correctly in apps.yaml, or no energy rates can be read", had_errors=True)
-        elif "metric_stromligning_export_today" in self.args or "metric_stromligning_export_tomorrow" in self.args:
-            # Strømligning export rates
-            entity_id_today = self.get_arg("metric_stromligning_export_today", None, indirect=False)
-            entity_id_tomorrow = self.get_arg("metric_stromligning_export_tomorrow", None, indirect=False)
-            export_rates = self.fetch_stromligning_rates(entity_id_today, entity_id_tomorrow)
-            if not export_rates:
-                self.log("Warning: metric_stromligning_export sensors are not set correctly or no energy rates can be read")
-                self.record_status(message="Error: metric_stromligning_export sensors not set correctly or no energy rates can be read", had_errors=True)
-
-        # Fallback if no other rate types are set
-        if not export_rates:
-            # Basic rates defined by user over time
-            rate_export_dict = self.get_arg("rates_export", [], indirect=False)
-            # Allow all zero export rates, as some users have a feed-in tariff that is zero
-            export_rates = self.basic_rates(rate_export_dict, "rates_export")
+        export_rates = self.fetch_export_rates()
 
         # Fetch Axle sessions first so Octopus auto-join can skip saving sessions that overlap an Axle VPP session
         self.axle_sessions = fetch_axle_sessions(self)
@@ -2074,6 +2190,9 @@ class Fetch:
         if self.rate_export:
             lowest, highest = self.scan_export_windows(alt_rates=self.rate_import)
             self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
+            # Not for the tariff comparison, which fetches with save off
+            if save:
+                self.log_export_blocked()
 
         # Find charging windows
         if self.rate_import:
@@ -2651,6 +2770,15 @@ class Fetch:
             car_postfix = "" if car_n == 0 else "_" + str(car_n)
             self.expose_config("car_charging_manual_soc_kwh" + car_postfix, dp3(self.car_charging_soc[car_n]))
 
+    def car_dispatch_plan(self, entity_id):
+        """Read either spelling from the HA cache. An explicit empty list takes precedence over the other spelling."""
+        if self.get_state_wrapper(entity_id=entity_id) in ("unavailable", "unknown"):
+            return None
+        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches")
+        if not isinstance(planned, list):
+            planned = self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
+        return planned if isinstance(planned, list) else None
+
     def fetch_sensor_data_cars(self, save=True):
         """
         Fetch car specific data such as Octopus intelligent slots and vehicle data if we can get it, and calculate current SoC and limits based on that
@@ -2699,8 +2827,6 @@ class Fetch:
         # Cars whose charging plan came from Octopus Intelligent dispatch slots this cycle - used
         # below to decide which cars get a model-facing charge limit override (#4967)
         iog_slot_cars = []
-        # The planned dispatches each car's plan used this cycle, for octopus_held_update()
-        self.octopus_slots_planned = {}
         if save:
             # Read below once the dispatches are in; none without Octopus Intelligent slots. A compare.py run (save False)
             # keeps this cycle's, as the record is the same whatever the tariff
@@ -2714,7 +2840,7 @@ class Fetch:
                     continue
 
                 completed = []
-                planned = []
+                planned = None
                 started = []
                 planned_entity_id = None
                 planned_completed = []
@@ -2723,14 +2849,14 @@ class Fetch:
                     config_entry = self.get_arg("octopus_intelligent_slot_action_config", None, indirect=False)
                     service_name = entity_id.replace(".", "/")
                     result = self.call_service_wrapper(service_name, config_entry=config_entry, return_response=True)
-                    if result and ("slots" in result):
+                    if isinstance(result, dict) and isinstance(result.get("slots"), list):
                         planned = result["slots"]
                     else:
-                        self.log("Warn: Unable to get data from {} for car {} - octopus_intelligent_slot using action config {}, result was {}".format(entity_id, car_n, config_entry, result))
+                        self.log("Warn: Unable to read planned dispatches from octopus_intelligent_slot action for car {}".format(car_n))
                 else:
                     try:
                         completed = self.get_state_wrapper(entity_id=entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=entity_id, attribute="completedDispatches")
-                        planned = self.get_state_wrapper(entity_id=entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=entity_id, attribute="plannedDispatches")
+                        planned = self.car_dispatch_plan(entity_id)
                         # Not merged into octopus_slots or used for any rate/plan decision yet - read
                         # only for the #4516 Stage 1 diagnostic timeline log below, to observe whether
                         # this is a trustworthy earlier-than-completed confirmation signal before
@@ -2748,7 +2874,7 @@ class Fetch:
                         # completed list: it covers a slot from when it ends until the slot sensor lists
                         # it, and load_octopus_slots() drops whatever of it the slot sensor has by then
                         try:
-                            charger_planned = self.get_state_wrapper(entity_id=planned_entity_id, attribute="planned_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="plannedDispatches")
+                            charger_planned = self.car_dispatch_plan(planned_entity_id)
                             planned_completed = self.get_state_wrapper(entity_id=planned_entity_id, attribute="completed_dispatches") or self.get_state_wrapper(entity_id=planned_entity_id, attribute="completedDispatches")
                             # Only once both reads have worked, so a failure leaves the slot sensor's plan whole
                             planned = charger_planned
@@ -2777,16 +2903,24 @@ class Fetch:
                 # Completed and planned slots - merge from all cars
                 if completed:
                     self.octopus_slots[car_n] += completed
-                planned_kept = self.smart_control_off_slots(planned, bool(planned_entity_id)) if smart_control_off else planned
-                planned_used = []
-                if planned_kept and (not self.octopus_intelligent_ignore_unplugged or self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
-                    # We only count planned slots if the car is plugged in or we are ignoring unplugged cars. A car
-                    # charging now is plugged in, even before car_charging_planned catches up with an ad-hoc dispatch
-                    planned_used = planned_kept
+                # A partial or malformed plan cannot prove a withdrawal either. Use the normal slot decoder.
+                if planned:
+                    try:
+                        for slot in planned:
+                            self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        self.log("Warn: Invalid planned dispatches for car {}".format(car_n))
+                        planned = None
+
+                # None means the plan could not be read. An empty list (including a deliberate exclusion)
+                # can withdraw a hold. Pass the same evidence to this cycle's rates and the later poll.
+                planned_used = self.smart_control_off_slots(planned, bool(planned_entity_id)) if smart_control_off else planned
+                if self.octopus_intelligent_ignore_unplugged and not (self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
+                    planned_used = []
                 # The half hours a planned dispatch has already run in, until the completed list has them (#5520).
                 # After the completed list, which is the record once it arrives, and ahead of the planned one
                 self.octopus_slots[car_n] += self.octopus_held_dispatches(car_n, completed or [], planned_used)
-                self.octopus_slots[car_n] += planned_used
+                self.octopus_slots[car_n] += planned_used or []
                 self.octopus_slots_planned[car_n] = planned_used
 
                 # Extract vehicle data if we can get it
@@ -3847,10 +3981,10 @@ class Fetch:
         """
         Work out min and max rates
         """
-        rate_min = 99999
+        rate_min = float("inf")
         rate_min_minute = 0
         rate_max_minute = 0
-        rate_max = 0
+        rate_max = -float("inf")
         rate_average = 0
         rate_n = 0
         rate = 0
@@ -3870,8 +4004,9 @@ class Fetch:
                     rate_average += rate
                     rate_n += 1
                 minute += 1
-        if rate_n:
-            rate_average /= rate_n
+        if not rate_n:
+            return 99999, 0, 0, rate_min_minute, rate_max_minute
+        rate_average /= rate_n
 
         return dp2(rate_min), dp2(rate_max), dp2(rate_average), rate_min_minute, rate_max_minute
 
@@ -3905,8 +4040,8 @@ class Fetch:
         if not saving_minutes or not rate_base:
             return self.rate_minmax(rates)[:3]
 
-        rate_min = 99999
-        rate_max = 0
+        rate_min = float("inf")
+        rate_max = -float("inf")
         rate_total = 0
         rate_n = 0
 
@@ -3967,16 +4102,69 @@ class Fetch:
         high_export_rates_tariff is the tariff's own high-rate windows, at or above rate_export_cost_threshold,
         and drives the high_rate_export sensors - publishing the tariff's cheapest band as the next high rate
         would be wrong. In automatic mode the threshold is then ratcheted to the cheapest high-rate window.
+        With set_export_block_cheap_import on, the optimiser's candidates are scanned from
+        export_rates_without_cheap_import(), so no export is offered where the slot's own import price
+        would refill the battery at a profit (#3325); the tariff windows and sensors are unchanged.
         Returns the lowest and highest average of the high-rate windows.
         """
         self.high_export_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=alt_rates)
-        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold:
-            self.high_export_rates, _, _ = self.rate_scan_window(self.rate_export, 5, self.rate_export_candidate_threshold, True, alt_rates=alt_rates)
+        candidate_rates = self.export_rates_without_cheap_import()
+        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold or self.export_blocked_minutes:
+            # The tariff scan above is reused only when it was made on the same rates at the same threshold
+            candidate_threshold = min(self.rate_export_candidate_threshold, self.rate_export_cost_threshold)
+            self.high_export_rates, _, _ = self.rate_scan_window(candidate_rates, 5, candidate_threshold, True, alt_rates=alt_rates)
         else:
             self.high_export_rates = self.high_export_rates_tariff
         if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
             self.rate_export_cost_threshold = lowest
         return lowest, highest
+
+    def export_rates_without_cheap_import(self):
+        """
+        The export rates the optimiser may plan a forced export in, under set_export_block_cheap_import (#3325)
+
+        With the switch off, or nothing blocked, this is rate_export itself, and export_blocked_minutes is empty.
+        With it on, each minute where buying at that minute's import rate and selling at its export rate is a
+        profit after losses (loss_adjusted_export_rate() above loss_adjusted_import_rate(), the rates the plan's
+        debug view shows) blocks its whole 5-minute step, the grid find_charge_window() reads the rates on, so no
+        window can straddle a blocked minute. The blocked minutes are left out of the map returned and recorded
+        in export_blocked_minutes. The import rate is the one the plan uses, so an Intelligent Octopus slot counts
+        when the plan prices it cheap. A minute missing from the map ends a window in find_charge_window(), so a
+        window crossing a blocked slot is split around it. Exporting stored energy in a slot where import costs
+        more than export pays stays allowed. Manual export and manual freeze export slots are left alone.
+        """
+        self.export_blocked_minutes = set()
+        if not self.set_export_block_cheap_import:
+            return self.rate_export
+
+        manual_slots = set(self.manual_export_times + self.manual_freeze_export_times)
+        interval = self.plan_interval_minutes
+        blocked_steps = set()
+        for minute, export_rate in self.rate_export.items():
+            import_rate = self.rate_import.get(minute, None)
+            if import_rate is None or (minute - minute % interval) in manual_slots:
+                continue
+            if self.loss_adjusted_export_rate(export_rate) > self.loss_adjusted_import_rate(import_rate):
+                blocked_steps.add(minute - minute % 5)
+        if not blocked_steps:
+            return self.rate_export
+
+        self.export_blocked_minutes = {minute for minute in self.rate_export if (minute - minute % 5) in blocked_steps}
+        return {minute: rate for minute, rate in self.rate_export.items() if minute not in self.export_blocked_minutes}
+
+    def log_export_blocked(self):
+        """Log the periods from now on that set_export_block_cheap_import blocked, as ranges."""
+        runs = [run for run in self.minute_runs(self.minutes_now, self.minutes_now + self.forecast_minutes, self.export_blocked_minutes) if run[2]]
+        if runs:
+            self.log("Export blocked where import is cheaper than export after losses: {}".format(", ".join("{} - {}".format(self.time_abs_str(start), self.time_abs_str(end)) for start, end, _ in runs)))
+
+    def loss_adjusted_import_rate(self, rate):
+        """What a kWh bought at this import rate costs once stored and used from the battery: losses in, plus the cycle cost."""
+        return rate / self.battery_loss / self.inverter_loss + self.metric_battery_cycle
+
+    def loss_adjusted_export_rate(self, rate):
+        """What a kWh taken from the battery earns at this export rate: losses out, less the cycle cost."""
+        return rate * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle
 
     def rate_scan_window(self, rates, rate_low_min_window, threshold_rate, find_high, return_raw=False, alt_rates=None, pv_light_dark=None, start_minute=0):
         """
@@ -3986,8 +4174,8 @@ class Fetch:
         pv_light_dark = pv_light_dark or {}
         minute = start_minute
         found_rates = []
-        lowest = 99
-        highest = -99
+        lowest = float("inf")
+        highest = -float("inf")
 
         while True:
             rate_low_start, rate_low_end, rate_low_average = self.find_charge_window(rates, minute, threshold_rate, find_high, alt_rates=alt_rates, pv_light_dark=pv_light_dark)
@@ -4008,6 +4196,8 @@ class Fetch:
             else:
                 break
 
+        if not found_rates:
+            return found_rates, 99, -99
         return found_rates, lowest, highest
 
     def find_low_rate_windows(self, alt_rates=None, pv_light_dark=None):
@@ -5431,6 +5621,7 @@ class Fetch:
         self.set_status_notify = self.get_arg("set_status_notify")
         self.set_inverter_notify = self.get_arg("set_inverter_notify")
         self.set_export_freeze_only = self.get_arg("set_export_freeze_only")
+        self.set_export_block_cheap_import = self.get_arg("set_export_block_cheap_import")
         self.set_discharge_during_charge = self.get_arg("set_discharge_during_charge")
         self.set_freeze_export_during_demand = self.get_arg("set_freeze_export_during_demand")
         self.export_more_solar = self.get_arg("export_more_solar")

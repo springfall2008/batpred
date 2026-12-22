@@ -33,21 +33,33 @@ Setup (one-time, on whichever always-on machine will run this):
 
 5. Run it. It polls every 5 minutes and keeps running until stopped
    (Ctrl-C, or run it under nohup/tmux/a LaunchAgent to survive a
-   closed terminal):
+   closed terminal). Start it through the supervisor, from the clone:
 
-       python3 tools/triage_daemon.py
+       python3 ~/predbat-triage-bot/batpred/tools/triage_supervisor.py
+
+   The supervisor passes its arguments through to this daemon, and
+   restarts it when main carries a new tools/triage_daemon.py (the daemon
+   exits for the restart as soon as a sync brings one in, and checks main
+   at the end of every poll cycle so an idle daemon updates too - see
+   raise_if_daemon_changed() and check_for_update()) or when it crashes.
+   Skills and the rest of the repo need no restart: every flow's `claude`
+   run reads them fresh from the clone, which is reset to main first. The supervisor itself is not
+   refreshed: restart it by hand when the daemon reports that main has a
+   new triage_supervisor.py. Running `python3 tools/triage_daemon.py`
+   directly still works, but then a merged daemon change needs a manual
+   restart, and the daemon prints a reminder when one is waiting.
 
    Add --ollama <model> to run every 'claude' invocation against an Ollama
    model instead of the default Claude model, e.g.:
 
-       python3 tools/triage_daemon.py --ollama glm-5.3-flash:cloud
+       python3 tools/triage_supervisor.py --ollama glm-5.3-flash:cloud
 
    Or add --ollama_review <model> to use Ollama only for the read-only/
    review-ish flows - first-pass triage, follow-up review, PR review, PR
    cleanup - while PR creation (/issue-pr, the flow that actually writes
    the fix) still runs on the default Claude model:
 
-       python3 tools/triage_daemon.py --ollama_review glm-5.3-flash:cloud
+       python3 tools/triage_supervisor.py --ollama_review glm-5.3-flash:cloud
 
    --ollama and --ollama_review are mutually exclusive - --ollama already
    covers every flow --ollama_review does, plus PR creation, so pass at
@@ -97,6 +109,15 @@ console output just says which issue it is working on and where that log is;
 `tail -f` it to watch a triage in progress. Logs are never pruned, so clear the
 directory out yourself if it grows.
 
+A PR labelled BOT_REVIEW gets one /pr-review run, and the PR is then tagged with the review's
+verdict: REVIEW_GREEN, REVIEW_AMBER or REVIEW_RED (created at startup by
+ensure_review_labels()). The .github/workflows/bot-review-label.yml workflow queues the
+review: it adds BOT_REVIEW when a PR is opened or marked ready. On every push it strips the
+verdict label at once, since it no longer describes the code, and adds BOT_REVIEW_PENDING
+unless the PR is a draft or parked with BOT_FAILED; promote_quiet_pending_reviews() swaps
+that for BOT_REVIEW once the PR has had no push for an hour, so a burst of pushes is
+reviewed once.
+
 An issue the bot has triaged and parked with `waiting_for_user` is woken automatically:
 when its reporter comments after the bot's last comment, the daemon swaps
 `waiting_for_user` for BOT_REVIEW, and the follow-up review re-applies it if the reply
@@ -133,12 +154,14 @@ against the obvious mistakes, not a sandbox boundary.
 import argparse
 import datetime
 import functools
+import hashlib
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -153,6 +176,34 @@ SCRATCH_DIR = BASE_DIR / "scratch"
 LOG_DIR = BASE_DIR / "logs"
 STATE_FILE = BASE_DIR / "state.json"
 POLL_SECONDS = 300
+# Self-update, shared with tools/triage_supervisor.py (test_triage_supervisor.py checks they
+# match). The clone is reset to main before every flow, so the file on disk was always current;
+# the running interpreter was not, and every merged daemon fix waited for someone to notice and
+# restart the process by hand. 75 is the conventional Unix "temporary failure, try again" exit status.
+RESTART_EXIT_CODE = 75
+SUPERVISED_ENV = "TRIAGE_SUPERVISED"
+SUPERVISOR_BLOB_ENV = "TRIAGE_SUPERVISOR_BLOB"
+DAEMON_RELPATH = "tools/triage_daemon.py"
+SUPERVISOR_RELPATH = "tools/triage_supervisor.py"
+
+# The verdict /pr-review opens every review with (step 4a of its SKILL.md), and the label
+# the daemon tags the PR with for each. The bot-review-label workflow strips these again
+# when new commits are pushed, because the verdict then describes code that has changed.
+VERDICT_LABELS = {"Green": "REVIEW_GREEN", "Amber": "REVIEW_AMBER", "Red": "REVIEW_RED"}
+VERDICT_LABEL_STYLE = {
+    "REVIEW_GREEN": ("2da44e", "Triage bot review verdict: recommend approval"),
+    "REVIEW_AMBER": ("d29922", "Triage bot review verdict: address the feedback, then approval"),
+    "REVIEW_RED": ("cf222e", "Triage bot review verdict: needs a closer look"),
+}
+VERDICT_LINE_RE = re.compile(r"\*\*Verdict: \S+ (Green|Amber|Red) - ")
+
+# A push puts BOT_REVIEW_PENDING on the PR instead of BOT_REVIEW, and the daemon swaps it for
+# BOT_REVIEW once the head has stayed the same for REVIEW_QUIET_SECONDS. A burst of pushes -
+# fixing CI, pre-commit.ci's auto-fixes, a run of review fixes - then costs one review of the
+# final head, not one per push. The wait is timed from when the daemon first saw that head.
+PENDING_REVIEW_LABEL = "BOT_REVIEW_PENDING"
+PENDING_REVIEW_LABEL_STYLE = ("c5def5", "New commits pushed: triage bot re-reviews once the PR has had no push for an hour")
+REVIEW_QUIET_SECONDS = 3600
 # CLAUDE.md requires an impact() call before editing any symbol, and no flow could make one:
 # mcp__* was denied outright, so the tools it names were never available and runs fell back
 # to grepping for callers by hand and saying so in their reports. The index lives under
@@ -932,6 +983,146 @@ def failure_cause(exc):
     return f"The Claude run exited with status {status} and its log shows no recognised cause"
 
 
+def git_blob_id(data):
+    """Return the id git gives a file with these bytes, so it can be compared with a commit's tree."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# Read once at import: the code this process is running, whatever the file on disk says later.
+LOADED_DAEMON_BLOB = git_blob_id(Path(__file__).read_bytes())
+# The newest blob each "restart by hand" reminder has been printed for, so an idle daemon says
+# it once per change rather than every five minutes.
+_UPDATE_REMINDED = {}
+
+
+def blob_on_main(relpath):
+    """Return the blob id of `relpath` on origin/main in the clone, or "" when it cannot be read."""
+    result = subprocess.run(["git", "-C", str(CLONE_DIR), "rev-parse", f"origin/main:{relpath}"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def remind_once(key, blob, message):
+    """Print `message` the first time `blob` is seen for `key`, and stay quiet after that."""
+    if _UPDATE_REMINDED.get(key) != blob:
+        _UPDATE_REMINDED[key] = blob
+        print(message, flush=True)
+
+
+def runs_from_clone():
+    """True when this process was loaded from the bot's clone, the only copy sync_repo() keeps current.
+
+    A daemon started from anywhere else (a dev checkout, say) would come back on the same old
+    file after a restart, and find main still different - a restart every poll, forever.
+    """
+    try:
+        return Path(__file__).resolve() == (CLONE_DIR / DAEMON_RELPATH).resolve()
+    except OSError:
+        return False
+
+
+class RestartRequested(BaseException):
+    """Raised by sync_repo() when it has just brought in a new triage_daemon.py, for main() to exit on.
+
+    A BaseException, like SystemExit: it must reach main() through every flow's error handling,
+    and nothing between them should mistake it for a failed flow.
+    """
+
+
+def may_restart():
+    """True when exiting would get the daemon restarted on new code: under the supervisor, from the clone."""
+    return os.environ.get(SUPERVISED_ENV) == "1" and runs_from_clone()
+
+
+def remind_daemon_update(blob):
+    """Say once per change that a newer daemon is waiting and this one cannot restart itself onto it."""
+    where = "" if runs_from_clone() else f" (this one runs from {Path(__file__).resolve()}, not {CLONE_DIR})"
+    remind_once("daemon", blob, f"[triage] main has a new {DAEMON_RELPATH} - restart the daemon to run it, or run it from the clone under {SUPERVISOR_RELPATH} to restart automatically{where}")
+
+
+def raise_if_daemon_changed():
+    """Raise RestartRequested when the clone's triage_daemon.py is no longer the code this process runs.
+
+    Called by sync_repo() once the clone is on main, before any flow starts. Skills, CLAUDE.md and
+    the test scripts are read fresh by every `claude -p` run, so they take effect at the very next
+    flow; only this file's code lives on in the process. Restarting here, rather than letting the
+    flow run, keeps a skill and the daemon code that reads its output from ever running out of step
+    when one PR changes both. Not restartable (see may_restart()): remind once instead.
+    """
+    try:
+        blob = git_blob_id((CLONE_DIR / DAEMON_RELPATH).read_bytes())
+    except OSError:
+        return
+    if blob == LOADED_DAEMON_BLOB:
+        return
+    if not may_restart():
+        remind_daemon_update(blob)
+        return
+    if not daemon_starts(blob):
+        return
+    raise RestartRequested(blob)
+
+
+# Blob ids of daemon files that failed daemon_starts(), so a broken main is tried once, not every sync.
+_BROKEN_DAEMON_BLOBS = set()
+
+
+def daemon_starts(blob):
+    """True when the clone's new triage_daemon.py gets as far as parsing its arguments.
+
+    Runs it with --help, which imports the module and builds the parser, then exits 0. A file
+    that cannot even do that - two PRs that merged cleanly but combine into a SyntaxError, say -
+    would crash on every relaunch. Restarting onto it would swap last good code for a bot that
+    is down, so the restart is skipped and this process carries on. The next sync after main
+    changes again tries the new file. The supervisor's own re-sync after a crash covers what
+    this cannot: code that imports but fails once running.
+    """
+    if blob in _BROKEN_DAEMON_BLOBS:
+        return False
+    try:
+        result = subprocess.run([sys.executable, str(CLONE_DIR / DAEMON_RELPATH), "--help"], capture_output=True, text=True, check=False, timeout=60)
+        ok = result.returncode == 0
+        detail = (result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        ok, detail = False, str(exc)
+    if not ok:
+        _BROKEN_DAEMON_BLOBS.add(blob)
+        print(f"[triage] main has a new {DAEMON_RELPATH} ({blob[:8]}) that does not start ({detail}) - staying on the running code until main changes again", flush=True)
+    return ok
+
+
+def check_for_update():
+    """End-of-cycle check for new daemon code on main, so an idle daemon updates too.
+
+    Flows only sync when there is work, so a quiet day would otherwise never pick up a fix. Fetches
+    main and, when tools/triage_daemon.py there differs from the code this process loaded, runs
+    sync_repo() - which raises RestartRequested via raise_if_daemon_changed(). A daemon that cannot
+    restart (see may_restart()) is only reminded, without resetting the clone every cycle. A failed
+    fetch or sync is logged and retried next cycle: a stale daemon is better than none.
+
+    Also reminds, once per change, when main has a triage_supervisor.py other than the running
+    one: the supervisor cannot refresh itself.
+    """
+    fetch = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", "main"], capture_output=True, text=True, check=False)
+    if fetch.returncode != 0:
+        print(f"[triage] update check: could not fetch main ({fetch.stderr.strip()}) - trying again next cycle", flush=True)
+        return
+    supervisor_blob = os.environ.get(SUPERVISOR_BLOB_ENV, "")
+    if os.environ.get(SUPERVISED_ENV) == "1" and supervisor_blob:
+        main_supervisor = blob_on_main(SUPERVISOR_RELPATH)
+        if main_supervisor and main_supervisor != supervisor_blob:
+            remind_once("supervisor", main_supervisor, f"[triage] main has a new {SUPERVISOR_RELPATH} - restart the supervisor by hand to run it")
+    main_daemon = blob_on_main(DAEMON_RELPATH)
+    if not main_daemon or main_daemon == LOADED_DAEMON_BLOB:
+        return
+    if not may_restart():
+        remind_daemon_update(main_daemon)
+        return
+    try:
+        sync_repo()
+    except subprocess.CalledProcessError as exc:
+        print(f"[triage] update check: could not reset the clone to main ({exc}) - trying again next cycle", flush=True)
+
+
 @functools.lru_cache(maxsize=1)
 def daemon_version():
     """Short commit of the checkout the daemon is running from, so a line number can be read
@@ -1282,6 +1473,10 @@ def sync_repo():
     without an explicit checkout, reset --hard would reset that branch instead of
     main, leaving the clone stuck off main for every subsequent operation. Anything
     such a run left uncommitted is stashed first - see set_aside_leftovers().
+
+    Raises RestartRequested when the reset brought in a new triage_daemon.py, so no flow runs
+    the new skills on the old daemon (see raise_if_daemon_changed()). Callers therefore call it
+    before recording anything about the work they are about to start.
     """
     subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", "main"], check=True)
     set_aside_leftovers()
@@ -1291,6 +1486,9 @@ def sync_repo():
     # coverage/venv/ is gitignored and expensive to rebuild every issue.
     subprocess.run(["git", "-C", str(CLONE_DIR), "clean", "-fd"], check=True)
     install_push_guard()
+    # Before the index refresh: a restart is about to happen, and the new process's first sync
+    # does that refresh itself.
+    raise_if_daemon_changed()
     refresh_gitnexus_index()
 
 
@@ -2141,11 +2339,13 @@ def process_me_too_comments(state):
     for issue in fetch_recently_updated_triaged_issues(since):
         reporter = (issue.get("author") or {}).get("login")
         for comment_url in find_me_too_comments(issue["number"], reporter, since, checked):
+            # Sync before marking the comment checked: sync_repo() can raise RestartRequested,
+            # and a comment marked first would never be looked at by the restarted daemon.
+            sync_repo()
+            reset_scratch()
             checked.append(comment_url)
             del checked[:-ME_TOO_CHECKED_CAP]
             save_state(state)
-            sync_repo()
-            reset_scratch()
             try:
                 me_too_check(issue["number"], comment_url)
             except subprocess.CalledProcessError as exc:
@@ -2220,6 +2420,166 @@ def mark_review_failed(issue_number, exc=None):
 def remove_pr_review_label(pr_number):
     """Remove BOT_REVIEW from a PR once the review has been posted, so it isn't reprocessed."""
     subprocess.run(["gh", "pr", "edit", str(pr_number), "--repo", REPO, "--remove-label", "BOT_REVIEW"], check=True)
+
+
+def ensure_review_labels():
+    """Create the three REVIEW_* verdict labels and BOT_REVIEW_PENDING, or bring an existing
+    one's colour and description back in line. Idempotent (`--force`), so it runs once at every daemon start.
+    A failure is logged, not raised: labelling a verdict is a convenience on top of the
+    review, and must not stop the daemon from triaging.
+    """
+    for label, (colour, description) in list(VERDICT_LABEL_STYLE.items()) + [(PENDING_REVIEW_LABEL, PENDING_REVIEW_LABEL_STYLE)]:
+        try:
+            subprocess.run(["gh", "label", "create", label, "--repo", REPO, "--color", colour, "--description", description, "--force"], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"[triage] could not create label {label}: {exc}", flush=True)
+
+
+def pr_head_and_labels(pr_number):
+    """Return a PR's head commit SHA and the set of label names it carries now."""
+    result = subprocess.run(["gh", "pr", "view", str(pr_number), "--repo", REPO, "--json", "headRefOid,labels"], capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    return data["headRefOid"], {label["name"] for label in data.get("labels", [])}
+
+
+def parse_review_verdict(body):
+    """Return "Green", "Amber" or "Red" from a review body's verdict line, or None if it has none."""
+    match = VERDICT_LINE_RE.search(body or "")
+    return match.group(1) if match else None
+
+
+def latest_review_verdict(pr_number, head_sha=None):
+    """Return the verdict colour of the newest review on the PR that carries one, or None.
+
+    With head_sha, only reviews posted against that commit count, so a verdict written for
+    an earlier head is never applied to the code that replaced it. Each review comes back as
+    one JSON line, because a review body spans many lines and could not be split otherwise.
+    """
+    result = subprocess.run(
+        ["gh", "api", f"repos/{REPO}/pulls/{pr_number}/reviews", "--paginate", "--jq", ".[] | {commit_id, body} | @json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    verdict = None
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        review = json.loads(line)
+        if head_sha and review.get("commit_id") != head_sha:
+            continue
+        verdict = parse_review_verdict(review.get("body")) or verdict
+    return verdict
+
+
+def apply_verdict_label(pr_number, verdict, current_labels):
+    """Put the label for `verdict` on the PR and take off any other verdict label it carries,
+    so the PR shows exactly one colour: that of its latest review."""
+    label = VERDICT_LABELS[verdict]
+    stale = sorted(name for name in VERDICT_LABELS.values() if name != label and name in current_labels)
+    if label in current_labels and not stale:
+        return
+    args = ["--add-label", label]
+    for name in stale:
+        args += ["--remove-label", name]
+    subprocess.run(["gh", "pr", "edit", str(pr_number), "--repo", REPO] + args, check=True)
+
+
+def label_review_verdict(pr_number, head_sha, current_labels):
+    """Tag the PR with the verdict of the review just posted against head_sha. Never raises:
+    the review itself has landed, and a labelling failure must not turn it into BOT_FAILED."""
+    try:
+        verdict = latest_review_verdict(pr_number, head_sha)
+        if verdict is None:
+            print(f"[review-pr] PR #{pr_number}: no verdict line found in the review, leaving the verdict labels alone", flush=True)
+            return
+        apply_verdict_label(pr_number, verdict, current_labels)
+        print(f"[review-pr] PR #{pr_number}: verdict {verdict}, labelled {VERDICT_LABELS[verdict]}", flush=True)
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        print(f"[review-pr] PR #{pr_number}: could not label the verdict: {exc}", flush=True)
+
+
+def fetch_pending_review_prs():
+    """Return open PRs labelled BOT_REVIEW_PENDING, with head commit, draft flag and labels."""
+    result = subprocess.run(
+        ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--label", PENDING_REVIEW_LABEL, "--json", "number,title,headRefOid,isDraft,labels", "--limit", "100"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def promote_quiet_pending_reviews(state, now=None):
+    """Swap BOT_REVIEW_PENDING for BOT_REVIEW on each PR whose head has not changed for
+    REVIEW_QUIET_SECONDS, so a burst of pushes is reviewed once, after it settles.
+
+    GitHub gives no reliable "last pushed at" for a PR (a commit's dates are whatever the
+    author's git wrote), so the clock is the daemon's own: state["review_pending"] records the
+    head it saw on each PR and when it first saw it, and a new head restarts the clock. The
+    record survives restarts; a PR that has lost the label is forgotten. Drafts and PRs
+    already queued with BOT_REVIEW or parked with BOT_FAILED are left as they are: the
+    review that BOT_REVIEW runs clears BOT_REVIEW_PENDING itself.
+
+    Never raises: main() runs this ahead of the review and cleanup polls, so a gh failure here
+    must not cost them their cycle. A failed list skips promotion until the next poll; a failed
+    swap leaves that PR's clock running, so it is retried next poll.
+    """
+    now = time.time() if now is None else now
+    tracked = state.setdefault("review_pending", {})
+    try:
+        prs = fetch_pending_review_prs()
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        print(f"[review-pr] could not list {PENDING_REVIEW_LABEL} PRs, skipping promotion this cycle: {exc}", flush=True)
+        return
+    seen = set()
+    changed = False
+    for pr in prs:
+        key = str(pr["number"])
+        seen.add(key)
+        head = pr["headRefOid"]
+        entry = tracked.get(key)
+        if not entry or entry.get("head") != head:
+            tracked[key] = {"head": head, "since": now}
+            changed = True
+            continue
+        labels = {label["name"] for label in pr.get("labels", [])}
+        if pr.get("isDraft") or labels & {"BOT_REVIEW", "BOT_FAILED"}:
+            continue
+        quiet_for = now - entry["since"]
+        if quiet_for < REVIEW_QUIET_SECONDS:
+            continue
+        try:
+            subprocess.run(["gh", "pr", "edit", key, "--repo", REPO, "--remove-label", PENDING_REVIEW_LABEL, "--add-label", "BOT_REVIEW"], check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"[review-pr] PR #{key}: could not queue the review, retrying next poll: {exc}", flush=True)
+            continue
+        print(f"[review-pr] PR #{key}: no push for {int(quiet_for // 60)} minutes, queued for review - {pr_url(pr['number'])}", flush=True)
+        del tracked[key]
+        changed = True
+    for key in [key for key in tracked if key not in seen]:
+        del tracked[key]
+        changed = True
+    if changed:
+        save_state(state)
+
+
+def defer_pr_review(pr_number):
+    """Swap BOT_REVIEW for BOT_REVIEW_PENDING, so a head pushed mid-review waits for the pushes
+    to settle like any other push. On failure BOT_REVIEW stays, and the next poll reviews it."""
+    try:
+        subprocess.run(["gh", "pr", "edit", str(pr_number), "--repo", REPO, "--remove-label", "BOT_REVIEW", "--add-label", PENDING_REVIEW_LABEL], check=True)
+    except subprocess.CalledProcessError as exc:
+        print(f"[review-pr] PR #{pr_number}: could not swap BOT_REVIEW for {PENDING_REVIEW_LABEL}: {exc}", flush=True)
+
+
+def remove_pending_review_label(pr_number):
+    """Remove BOT_REVIEW_PENDING once the head it was waiting on has been reviewed. A failure
+    only costs one extra review an hour later, so it is logged, not raised."""
+    try:
+        subprocess.run(["gh", "pr", "edit", str(pr_number), "--repo", REPO, "--remove-label", PENDING_REVIEW_LABEL], check=True)
+    except subprocess.CalledProcessError as exc:
+        print(f"[review-pr] PR #{pr_number}: could not remove {PENDING_REVIEW_LABEL}: {exc}", flush=True)
 
 
 def mark_pr_review_failed(pr_number, reason="", exc=None):
@@ -2416,11 +2776,24 @@ def process_bot_review_pr(pr):
     does a run that exits 0 without posting anything: PR #4758's review had every
     inline comment denied by the permission rules, still exited 0, and had BOT_REVIEW
     cleared - leaving no review, no BOT_FAILED, and nothing marking it for retry.
+
+    A review that posted also tags the PR with its verdict (REVIEW_GREEN, REVIEW_AMBER or
+    REVIEW_RED). The head commit is read before the review starts: if commits were pushed
+    while it ran, the verdict describes code that has already changed, so no verdict label
+    is applied and BOT_REVIEW is swapped for BOT_REVIEW_PENDING, so the new head is reviewed
+    once the pushes have settled. Otherwise any BOT_REVIEW_PENDING is cleared with BOT_REVIEW,
+    because the head it was waiting on has now been reviewed.
     """
     pr_number = pr["number"]
     print(f'[review-pr] PR #{pr_number}: "{pr["title"]}" - {pr_url(pr_number)}', flush=True)
     sync_repo()
     reset_scratch()
+
+    try:
+        head_before, _ = pr_head_and_labels(pr_number)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as exc:
+        print(f"[review-pr] PR #{pr_number}: could not read the head commit, the verdict will not be pinned to one: {exc}", flush=True)
+        head_before = None
 
     try:
         before = pr_review_activity_count(pr_number)
@@ -2447,6 +2820,19 @@ def process_bot_review_pr(pr):
         print(f"[review-pr] PR #{pr_number}: exited cleanly but posted nothing, marking failed", flush=True)
         mark_pr_review_failed(pr_number, "The run exited cleanly but posted nothing, so the review step itself did not complete.")
         return
+
+    try:
+        head_after, current_labels = pr_head_and_labels(pr_number)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as exc:
+        print(f"[review-pr] PR #{pr_number}: could not re-read the PR after the review, skipping the verdict label: {exc}", flush=True)
+    else:
+        if head_before and head_after != head_before:
+            print(f"[review-pr] PR #{pr_number}: new commits arrived during the review ({head_before[:9]} -> {head_after[:9]}), re-reviewing once the pushes settle", flush=True)
+            defer_pr_review(pr_number)
+            return
+        label_review_verdict(pr_number, head_before, current_labels)
+        if PENDING_REVIEW_LABEL in current_labels:
+            remove_pending_review_label(pr_number)
     remove_pr_review_label(pr_number)
 
 
@@ -2746,6 +3132,13 @@ def process_bot_cleanup_pr(pr):
     remove_pr_cleanup_label(pr_number)
 
 
+def exit_for_restart(state, update):
+    """Save the state and exit with RESTART_EXIT_CODE, for the supervisor to start the new code."""
+    save_state(state)
+    print(f"[triage] {DAEMON_RELPATH} changed on main ({LOADED_DAEMON_BLOB[:8]} -> {str(update)[:8]}) - exiting for the supervisor to restart it", flush=True)
+    raise SystemExit(RESTART_EXIT_CODE)
+
+
 def parse_args():
     """Parse the daemon's CLI arguments - --ollama and --ollama_review, to run
     'claude' invocations against an Ollama model instead of the default Claude model.
@@ -2788,6 +3181,7 @@ def main():
         print(f"[triage] using Ollama model {OLLAMA_REVIEW_MODEL!r} via {OLLAMA_BASE_URL} for review flows only (PR creation still uses Claude)", flush=True)
 
     write_mcp_config(args.memory_env)
+    ensure_review_labels()
     state = load_state()
     while True:
         try:
@@ -2805,6 +3199,8 @@ def main():
             for issue in fetch_bot_review_issues():
                 process_bot_review_issue(issue)
             process_me_too_comments(state)
+            # Before the BOT_REVIEW poll, so a PR whose pushes have settled is reviewed this cycle.
+            promote_quiet_pending_reviews(state)
             # Reviews before cleanups, so a PR carrying both is reviewed and cleaned up in
             # the same cycle; process_bot_cleanup_pr() holds any PR whose review is pending.
             for pr in fetch_bot_review_prs():
@@ -2813,15 +3209,23 @@ def main():
                 process_bot_cleanup_pr(pr)
             today = time.strftime("%Y-%m-%d")
             if should_flush_journal(state, today):
-                # Stamp the date before running, not after: a flush that fails would
-                # otherwise be retried on every poll for the rest of the day. The queue
-                # survives a failure, so the findings just wait for tomorrow.
+                # Sync first: it can raise RestartRequested, and a date stamped before it would
+                # skip today's flush in the restarted daemon. Then stamp the date before
+                # running, not after: a flush that fails would otherwise be retried on every
+                # poll for the rest of the day. The queue survives a failure, so the findings
+                # just wait for tomorrow.
+                sync_repo()
                 state["last_journal_flush"] = today
                 save_state(state)
-                sync_repo()
                 flush_journal(today, prepare_journal_branch(today))
         except subprocess.CalledProcessError as exc:
             print(f"[triage] error: {exc}", flush=True)
+        except RestartRequested as update:
+            exit_for_restart(state, update)
+        try:
+            check_for_update()
+        except RestartRequested as update:
+            exit_for_restart(state, update)
         time.sleep(POLL_SECONDS)
 
 
