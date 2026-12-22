@@ -795,6 +795,8 @@ So a battery reading that holds exactly steady, even on an inverter read every m
 Likewise an inverter read every 10 minutes or more, such as GivEnergy Cloud with a longer **ge_cloud_status_poll_minutes**, waits longer before judging and cannot give three different readings within a 30-minute slot, and a Demand failure is not detected on it.
 That check needs **load_power** and **grid_power** sensors, is made only while Predbat sets the export windows, and only with a single inverter, as several share the house load.
 An export that something other than Predbat starts, such as a grid-services or VPP event Predbat is not told about, is counted the same way.
+So is a Powerwall calibration cycle, which Tesla runs automatically every 30 to 90 days and which [may ignore the Grid Charging and Energy Exports settings](https://www.tesla.com/support/energy/powerwall/own/powerwall-3-calibration):
+Tesla's API does not say when one is running, so Predbat cannot tell it apart from the Powerwall not following its settings.
 Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.
 

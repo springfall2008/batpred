@@ -4441,7 +4441,7 @@ def test_teslemetry_run_checks_for_unplanned_export_after_each_live_poll():
     api.requests_made.clear()
     run_async(api.run(seconds=120, first=False))
     assert _site_info_reads(api) == 1
-    assert any("not following its settings" in msg for msg in api.log_messages)
+    assert any("a Powerwall calibration cycle, a Tesla grid-services event, or the Powerwall not following its settings" in msg for msg in api.log_messages)
 
 
 def test_teslemetry_request_logs_the_command_body():

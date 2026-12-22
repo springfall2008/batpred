@@ -969,7 +969,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         if not declared:
             self._unplanned_export_since = seconds
             self.log(
-                "Warn: Teslemetry battery is sending {} W to the grid in Demand, export rule Predbat last sent {} (mode {}, reserve {}%) - the Powerwall is not following its settings, or a Tesla grid-services event is running; reading them back".format(
+                "Warn: Teslemetry battery is sending {} W to the grid in Demand, export rule Predbat last sent {} (mode {}, reserve {}%) - a Powerwall calibration cycle, a Tesla grid-services event, or the Powerwall not following its settings; reading them back".format(
                     int(export_w), self._last_sent.get("export_rule"), self._last_sent.get("operation_mode"), self._last_sent.get("backup_reserve")
                 )
             )
