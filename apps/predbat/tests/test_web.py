@@ -1646,8 +1646,10 @@ def test_web_config_save_handlers(my_predbat):
             with patch.object(web_module.os, "chown", side_effect=refused) as chown:
                 web_module.write_apps_yaml("owned")
             owner = os.stat("apps.yaml")
-            if _apps_yaml() != "owned" or chown.call_args.args[1:] != (owner.st_uid, owner.st_gid):
-                print(f"  ERROR: a save should keep the owner of apps.yaml, got {chown.call_args}")
+            # The group goes first and by itself, as only root can set the owner
+            wanted = [(-1, owner.st_gid)] + ([] if refused else [(owner.st_uid, -1)])
+            if _apps_yaml() != "owned" or [call.args[1:] for call in chown.call_args_list] != wanted:
+                print(f"  ERROR: a save should keep the owner and group of apps.yaml, got {chown.call_args_list}")
                 failed = True
 
         # Permissions are kept, a link still points at the same file, and a mounted file that can't be replaced is written in place
@@ -1663,6 +1665,12 @@ def test_web_config_save_handlers(my_predbat):
         if _apps_yaml() != "mounted" or [name for name in os.listdir(".") if name.endswith(".tmp")]:
             print("  ERROR: a mounted apps.yaml should be written in place")
             failed = True
+        for refused in (PermissionError(13, "Permission denied"), OSError(30, "Read-only file system")):
+            with patch.object(web_module.tempfile, "NamedTemporaryFile", side_effect=refused):
+                web_module.write_apps_yaml(str(refused))
+            if _apps_yaml() != str(refused):
+                print(f"  ERROR: a writable apps.yaml in a folder that can't be written to should be written in place, got {_apps_yaml()!r}")
+                failed = True
     finally:
         os.chdir(old_cwd)
 
@@ -1914,6 +1922,14 @@ def test_web_api_handlers(my_predbat):
         if payload.get("unchanged") is not True or payload.get("overrides_hash") != plan_hash:
             print(f"  ERROR: a matching timestamp and hash should report unchanged, got {payload}")
             failed = True
+
+        # One run publishes its plan twice with the same timestamp, and the second is still news
+        plan_state["plan"] = "task6 again"
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-12-05 01:00:00", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not False or payload["plan"]["plan"] != "task6 again":
+            print(f"  ERROR: a changed plan with the same timestamp should be sent, got {payload}")
+            failed = True
+        plan_hash = payload.get("overrides_hash")
 
         # When the clocks go back a new plan's stamp sorts as text below the old one, but it is still news
         plan_state["timestamp"] = "2026-10-25T01:05:00+0000"

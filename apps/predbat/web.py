@@ -271,14 +271,16 @@ def write_apps_yaml(content):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        # Keep the owner too, or a Predbat running as root would lock other users out; only root can set it
+        # Keep the owner and group too, or a save would lock other users out. Only root can set the owner, but a member can set the group
+        owner = os.stat(path)
         with contextlib.suppress(OSError):
-            os.chown(name, os.stat(path).st_uid, os.stat(path).st_gid)
+            os.chown(name, -1, owner.st_gid)
+            os.chown(name, owner.st_uid, -1)
         shutil.copymode(path, name)
         os.replace(name, path)
     except OSError as error:
-        # A Docker install can mount apps.yaml as a single file, which can be written to but not replaced
-        if error.errno != errno.EBUSY:
+        # Some files can be written to but not replaced: one mounted on its own by Docker, or one in a folder Predbat can't write to
+        if error.errno not in (errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
             raise
         with open(path, "w") as handle:
             handle.write(content)
@@ -3546,6 +3548,10 @@ chart.render();
         else:
             return web.Response(content_type="application/json", text='{"result": "error"}')
 
+    def plan_data_hash(self, overrides, plan):
+        """Hash of the overrides and the published plan, for change detection. One run publishes its plan twice with the same timestamp, so the timestamp alone misses the second."""
+        return hashlib.md5(json.dumps([overrides, plan], sort_keys=True).encode()).hexdigest()
+
     async def html_api_plan_data(self, request):
         """
         JSON API - Return plan data for all three views
@@ -3561,7 +3567,7 @@ chart.render();
         baseline_entity = self.prefix + ".savings_yesterday_predbat"
 
         # Get JSON data (with timestamps embedded in the JSON)
-        plan_json = self.get_state_wrapper(entity_id=plan_entity, attribute="raw", default=None)
+        published_plan = plan_json = self.get_state_wrapper(entity_id=plan_entity, attribute="raw", default=None)
         if plan_json:
             # Work on our own copy rather than modifying the
             # object returned from Home Assistant state.
@@ -3613,9 +3619,7 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        # Calculate hash of overrides for change detection
-        overrides_json = json.dumps(overrides, sort_keys=True)
-        overrides_hash = hashlib.md5(overrides_json.encode()).hexdigest()
+        overrides_hash = self.plan_data_hash(overrides, published_plan)
 
         # Find the newest timestamp among all data sources
         newest_timestamp = max((ts for ts in (plan_timestamp, yesterday_timestamp, baseline_timestamp) if ts), key=snapshot_time, default=None)
@@ -3749,9 +3753,7 @@ chart.render();
             "manual_soc_max": manual_soc_max_list,
         }
 
-        # Calculate hash of overrides for change detection
-        overrides_json = json.dumps(overrides, sort_keys=True)
-        overrides_hash = hashlib.md5(overrides_json.encode()).hexdigest()
+        overrides_hash = self.plan_data_hash(overrides, plan_json)
 
         # Embed initial data in script tags
         text += "<script>"

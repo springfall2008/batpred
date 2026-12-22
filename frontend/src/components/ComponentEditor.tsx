@@ -183,6 +183,14 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   )
 
   return (<>
+    {/* Before the editor, so on closing both the question goes first and focus returns to the control that opened the editor */}
+    {confirming === 'close' && <ConfirmDialog title="Unsaved changes" confirmLabel="Close without saving" onConfirm={onClose} onClose={() => setConfirming(null)}><p>You have unsaved changes. Are you sure you want to close?</p></ConfirmDialog>}
+    {confirming === 'save' && (
+      <ConfirmDialog title="Save configuration" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}>
+        {missingRequired.length > 0 && <p>Warning: deleting required field(s) ({missingRequired.join(', ')}) will disable this component.</p>}
+        <p>Predbat will restart automatically to apply changes. Continue?</p>
+      </ConfirmDialog>
+    )}
     <Modal title={`Edit ${componentName}`} onClose={close} footer={footer}>
       {error && <div className="config-message is-error" role="alert">{error}</div>}
       {notice && <div className="config-message" role="status">{notice}</div>}
@@ -217,12 +225,5 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
         </div>
       )}
     </Modal>
-    {confirming === 'close' && <ConfirmDialog title="Unsaved changes" confirmLabel="Close without saving" onConfirm={onClose} onClose={() => setConfirming(null)}><p>You have unsaved changes. Are you sure you want to close?</p></ConfirmDialog>}
-    {confirming === 'save' && (
-      <ConfirmDialog title="Save configuration" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}>
-        {missingRequired.length > 0 && <p>Warning: deleting required field(s) ({missingRequired.join(', ')}) will disable this component.</p>}
-        <p>Predbat will restart automatically to apply changes. Continue?</p>
-      </ConfirmDialog>
-    )}
   </>)
 }

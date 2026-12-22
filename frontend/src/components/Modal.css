@@ -3,6 +3,8 @@
 .modal-dialog {
   width: min(100% - 2rem, 36rem);
   max-width: none;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
   margin: auto;
   padding: 0;
   overflow: hidden;
@@ -14,12 +16,14 @@
   outline: none;
 }
 
+.modal-dialog[open] { display: flex; flex-direction: column; }
+
 .modal-dialog.is-wide { width: min(100% - 2rem, 52rem); }
 
 .modal-content {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 2rem);
+  min-height: 0;
 }
 
 .modal-header,
@@ -41,8 +45,10 @@
   font-size: 1rem;
 }
 
-.modal-close {
+/* Two classes, so a page's own button padding doesn't squash the icon */
+.modal-header .modal-close {
   display: grid;
+  padding: 0;
   width: 2rem;
   height: 2rem;
   flex: 0 0 auto;
@@ -54,7 +60,7 @@
   cursor: pointer;
 }
 
-.modal-close:hover { border-color: var(--color-current); color: var(--color-current); }
+.modal-header .modal-close:hover { border-color: var(--color-current); color: var(--color-current); }
 
 .modal-body {
   min-height: 0;

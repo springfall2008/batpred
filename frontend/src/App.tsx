@@ -267,7 +267,8 @@ function App() {
     try {
       const response = await fetch(url, {
         cache: 'no-store',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        // Safari 15 and Chrome before 103 have no AbortSignal.timeout; there a request just has no limit
+        signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS)
       })
 
       if (!response.ok) {
@@ -533,6 +534,15 @@ function App() {
 
   const updating = statusData?.updating === true || configUpdatePending
   const calculating = statusData?.calculating === true && !apiErrors.status
+
+  // A modal dialog ignores the inert shell around it, so it is blocked by itself during an update
+  useEffect(() => {
+    if (!updating) return
+    const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+    dialogs.forEach((dialog) => { dialog.inert = true })
+    return () => dialogs.forEach((dialog) => { dialog.inert = false })
+  }, [updating])
+
   const active = updating || calculating
   const planTimestamp = planData?.plan?.timestamp ? Date.parse(planData.plan.timestamp) : null
   const planFreshness = snapshotState(planTimestamp, freshnessNow, 30 * 60_000, Boolean(apiErrors.plan))

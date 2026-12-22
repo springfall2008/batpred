@@ -19,6 +19,9 @@ type LogResponse = {
   lines: LogLine[]
 }
 
+/** After a gap this long the log may have been rotated and grown back past its old length, so load it again in full. */
+const MAX_GAP_MS = 10_000
+
 /** The most new lines one poll asks for. */
 const MAX_NEW_LINES = 200
 
@@ -48,12 +51,14 @@ export default function LogPage() {
     let stopPolling: (() => void) | undefined
     let knownLines = 0
     let fetching = false
+    let lastFetch = Date.now()
     // Set until a full load succeeds, and again when the lines shown no longer join up with the new ones
     let reset = true
 
     async function fetchLines() {
       if (fetching) return
       fetching = true
+      if (Date.now() - lastFetch > MAX_GAP_MS) reset = true
       try {
         const params = new URLSearchParams({
           filter,
@@ -86,6 +91,7 @@ export default function LogPage() {
       } finally {
         if (!cancelled) setLoading(false)
         fetching = false
+        lastFetch = Date.now()
       }
     }
 

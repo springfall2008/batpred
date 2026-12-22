@@ -13,6 +13,9 @@ type ModalProps = {
   wide?: boolean
 }
 
+/** The open dialogs, lowest first. */
+const stack: HTMLDialogElement[] = []
+
 /** A dialog over the page: closes on Escape, on the close button and on a click outside it. */
 export default function Modal({ title, onClose, children, footer, wide = false }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -21,9 +24,14 @@ export default function Modal({ title, onClose, children, footer, wide = false }
   // A layout effect, so close() still runs while the dialog is in the document.
   useLayoutEffect(() => {
     const dialog = ref.current
-    dialog?.showModal()
-    dialog?.focus()
-    return () => dialog?.close()
+    if (!dialog) return
+    dialog.showModal()
+    dialog.focus()
+    stack.push(dialog)
+    return () => {
+      stack.splice(stack.indexOf(dialog), 1)
+      dialog.close()
+    }
   }, [])
 
   // Escape is handled here, not left to the browser: an owner may refuse to close, and the browser would hide the dialog anyway.
@@ -31,6 +39,17 @@ export default function Modal({ title, onClose, children, footer, wide = false }
     if (event.key !== 'Escape') return
     event.preventDefault()
     onClose()
+  }
+
+  // After several refusals in a row (Android's Back button) the browser closes the dialog itself. The owner still has it
+  // open, so show it again, putting back any others that were above it.
+  function onNativeClose() {
+    if (!ref.current || ref.current.open) return
+    for (const dialog of [...stack].reverse()) dialog.close()
+    for (const dialog of stack) {
+      dialog.showModal()
+      dialog.focus()
+    }
   }
 
   return (
@@ -41,6 +60,7 @@ export default function Modal({ title, onClose, children, footer, wide = false }
       ref={ref}
       onKeyDown={onKeyDown}
       onCancel={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); onClose() } }}
+      onClose={onNativeClose}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}
     >
       <div className="modal-content">

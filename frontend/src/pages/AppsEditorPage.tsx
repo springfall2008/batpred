@@ -53,6 +53,7 @@ export default function AppsEditorPage() {
       const appSchema = await schemaResponse.json() as Record<string, unknown>
       const entities = entitiesResponse.ok ? await entitiesResponse.json() as HaEntity[] : []
       setLoadingError('')
+      setMessage('')
       setSource(yaml)
       setSchema(addEntitySuggestions(appSchema, entities) as Record<string, unknown>)
       originalRef.current = yaml.content

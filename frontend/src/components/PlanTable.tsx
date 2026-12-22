@@ -249,8 +249,11 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
   const [error, setError] = useState<string | null>(null)
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const openRef = useRef(open)
 
   useEffect(() => {
+    openRef.current = open
+
     if (!open) {
       return
     }
@@ -315,7 +318,8 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
         throw new Error(result.message || `HTTP ${response.status}`)
       }
 
-      onClose()
+      // onClose() closes whichever box is open, and another may have been opened during the save
+      if (openRef.current) onClose()
 
       /*
        * App immediately refreshes status.

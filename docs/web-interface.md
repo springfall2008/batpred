@@ -395,7 +395,7 @@ The editor view allows you to edit `apps.yaml` as text directly within the web i
 
 <img alt="image of Predbat Editor view" src="https://github.com/user-attachments/assets/17383694-2300-4c81-996e-63970671b903" />
 
-Each save first copies the current file to `apps.yaml.backup`. In the modern interface the editor keeps your undo history and anything you type while it saves, and warns you before you leave the page with unsaved changes.
+Each save first copies the current file to `apps.yaml.backup`. In the modern interface the editor keeps your undo history and anything you type while it saves, and warns you before you leave the page with unsaved changes. Choosing another page in Home Assistant's own sidebar gives no warning, so save first.
 If `apps.yaml` was changed elsewhere since you opened it, the modern editor doesn't overwrite it: copy your edits, choose **Revert** to load the new version, then make them again.
 
 ### Advanced Menu

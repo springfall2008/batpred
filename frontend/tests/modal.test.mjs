@@ -25,6 +25,37 @@ test('the dialog opens as a modal and takes focus once, and closes on unmount so
   assert.deepEqual(dialog.calls, ['showModal', 'focus', 'close'])
 })
 
+test('dialogs the browser closes by itself are shown again in the order they were opened', () => {
+  const hooks = [fakeHooks(), fakeHooks()]
+  const order = []
+  const element = name => ({ open: false, showModal() { this.open = true; order.push(name) }, focus() {}, close() { this.open = false } })
+  const elements = [element('editor'), element('question')]
+  let current = 0
+  const react = { useRef: () => ({ current: elements[current] }), useLayoutEffect: (...args) => hooks[current].react.useLayoutEffect(...args) }
+  const { default: Modal } = loadTs(new URL('../src/components/Modal.tsx', import.meta.url), { mocks: { react } })
+  const [, question] = elements.map((_, index) => {
+    current = index
+    hooks[index].begin()
+    const tree = Modal({ title: 'Edit', onClose() {}, children: null })
+    hooks[index].flush()
+    return tree
+  })
+  elements[0].open = false
+  question.props.onClose()
+  assert.deepEqual(order, ['editor', 'question'], 'a dialog that is still open is left alone')
+  elements[1].open = false
+  question.props.onClose()
+  assert.deepEqual(order, ['editor', 'question', 'editor', 'question'])
+  assert.ok(elements.every(dialog => dialog.open))
+  // Once its owner has closed the question, only the editor comes back
+  hooks[1].unmount()
+  elements[0].open = false
+  current = 0
+  hooks[0].begin()
+  Modal({ title: 'Edit', onClose() {}, children: null }).props.onClose()
+  assert.deepEqual(order.slice(4), ['editor'])
+})
+
 test('Escape asks the latest onClose and stops the browser hiding a dialog its owner keeps open', () => {
   const dialog = modal()
   const closed = []
