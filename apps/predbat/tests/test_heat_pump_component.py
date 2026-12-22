@@ -21,8 +21,10 @@ from heat_pump_component import (
     HeatPumpForecast,
     cumulative_results,
     daily_means_from_hourly,
+    daily_means_from_statistics,
     hourly_from_incrementing,
     hourly_from_statistics,
+    local_offset,
     parse_forecast_results,
 )
 from tests.test_infra import make_test_storage
@@ -31,6 +33,8 @@ from utils import heat_pump_exclude_ids, heat_pump_forecast_applied, heat_pump_m
 NOW = datetime(2026, 12, 20, 14, 30, tzinfo=timezone.utc)
 MIDNIGHT = NOW.replace(hour=0, minute=0)
 METER = "sensor.ashp_energy_total"
+LOCAL = "sensor.ashp_outdoor_temperature"
+LOCAL_OFFSET = 1.5
 
 
 def _check(failed, condition, message):
@@ -71,12 +75,12 @@ class _Components:
 class MockHeatPumpForecast(HeatPumpForecast):
     """HeatPumpForecast without ComponentBase's start-up, on a stand-in base."""
 
-    def __init__(self, base, enable=True, entities=METER, shadow=False, load_exclude_energy=None):
+    def __init__(self, base, enable=True, entities=METER, shadow=False, load_exclude_energy=None, local=None):
         self.base = base
         self.prefix = "predbat"
         self.logs = []
         self.published = {}
-        self.initialize(heat_pump_forecast_enable=enable, heat_pump_energy=entities, heat_pump_forecast_shadow=shadow, load_exclude_energy=load_exclude_energy)
+        self.initialize(heat_pump_forecast_enable=enable, heat_pump_energy=entities, heat_pump_forecast_shadow=shadow, load_exclude_energy=load_exclude_energy, heat_pump_outdoor_temperature=local)
 
     def log(self, message):
         """Capture log lines."""
@@ -96,11 +100,20 @@ class MockHeatPumpForecast(HeatPumpForecast):
 def _make_base(history_days=60, storage=None):
     """A stand-in base with statistics for history_days, a temperature sensor and recent minute data."""
     rows = []
+    local_rows = []
     for day_offset in range(-history_days, 0):
         hourly = _house_hourly(_house_temp(day_offset))
         for hour, energy in enumerate(hourly):
             stamp = MIDNIGHT + timedelta(days=day_offset, hours=hour)
             rows.append({"start": stamp.timestamp() * 1000.0, "change": energy})
+            # A local outdoor sensor reading LOCAL_OFFSET warmer than the forecast temperature
+            local_rows.append({"start": stamp.timestamp() * 1000.0, "mean": _house_temp(day_offset) + LOCAL_OFFSET})
+
+    def statistics(ids, start, end, period="hour", types=("change",)):
+        """Statistics for the meter (change) or the local sensor (mean) between start and end."""
+        source, entity = (local_rows, LOCAL) if types == ("mean",) else (rows, METER)
+        return {entity: [r for r in source if start.timestamp() * 1000 <= r["start"] < end.timestamp() * 1000]}
+
     temperature_results = {}
     for day_offset in range(-8, 3):
         for hour in range(24):
@@ -109,7 +122,7 @@ def _make_base(history_days=60, storage=None):
     base = SimpleNamespace(
         now_utc=NOW,
         components=_Components(storage),
-        ha_interface=SimpleNamespace(get_statistics=lambda ids, start, end, period="hour", types=("change",): {METER: [r for r in rows if start.timestamp() * 1000 <= r["start"] < end.timestamp() * 1000]}),
+        ha_interface=SimpleNamespace(get_statistics=statistics),
         temperature_results=temperature_results,
         minute_data_import_export=lambda *a, **k: {},
     )
@@ -368,6 +381,57 @@ def _test_statistics_in_chunks():
     return failed
 
 
+def _test_local_temperature_sensor(my_predbat):
+    """
+    A local outdoor sensor reading 1.5 C warm: its offset is learned, the curve is fitted on it (balance point 1.5 C
+    higher), the forecast temperatures are shifted to match, and the forecast comes out the same as without it.
+    """
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        plain = MockHeatPumpForecast(_make_base(history_days=60, storage=make_test_storage(my_predbat, tmpdir)))
+        _archive_for(plain)
+        asyncio.run(plain.run(0, True))
+    with tempfile.TemporaryDirectory() as tmpdir:
+        local = MockHeatPumpForecast(_make_base(history_days=60, storage=make_test_storage(my_predbat, tmpdir)), local=LOCAL)
+        _archive_for(local)
+        asyncio.run(local.run(0, True))
+    plain_attributes = plain.published["sensor.predbat_heat_pump_forecast"]["attributes"]
+    attributes = local.published["sensor.predbat_heat_pump_forecast"]["attributes"]
+    failed = _check(failed, attributes["temperature_source"] == LOCAL, "the local sensor should be the temperature source, got {}".format(attributes.get("temperature_source")))
+    failed = _check(
+        failed, abs(attributes["local_offset"] - LOCAL_OFFSET) < 0.01 and attributes["local_offset_spread"] < 0.01, "the offset should be 1.5 with no spread, got {} {}".format(attributes.get("local_offset"), attributes.get("local_offset_spread"))
+    )
+    failed = _check(failed, abs(attributes["curve_base"] - plain_attributes["curve_base"] - LOCAL_OFFSET) <= 0.5, "the balance point should move up by the offset, got {} against {}".format(attributes["curve_base"], plain_attributes["curve_base"]))
+    for day, kwh in plain_attributes["forecast_days_kwh"].items():
+        failed = _check(failed, abs(attributes["forecast_days_kwh"][day] - kwh) < 0.05 * max(kwh, 1.0), "{} should forecast the same with the local sensor ({} against {})".format(day, attributes["forecast_days_kwh"][day], kwh))
+    failed = _check(failed, any("reads +1.5 C from the forecast temperature" in line for line in local.logs), "the offset should be logged, got {}".format(local.logs))
+    return failed
+
+
+def _test_local_offset():
+    """The offset needs OFFSET_MIN_DAYS days with both temperatures; a day the sensor missed is fitted at forecast + offset."""
+    failed = 0
+    today = MIDNIGHT.date()
+    table = {(today - timedelta(days=n)).isoformat(): {"temp": 5.0, "temp_local": 5.0 + (0.5 if n % 2 else 1.5)} for n in range(1, 4)}
+    failed = _check(failed, local_offset(table, today)[0] is None, "three days should not be enough")
+    table.update({(today - timedelta(days=n)).isoformat(): {"temp": 5.0, "temp_local": 5.0 + (0.5 if n % 2 else 1.5)} for n in range(4, 11)})
+    offset, spread, days = local_offset(table, today)
+    failed = _check(failed, days == 10 and abs(offset - 1.0) < 0.01 and abs(spread - 0.5) < 0.01, "ten days alternating +0.5 and +1.5 should give 1.0 and 0.5, got {} {} {}".format(offset, spread, days))
+    table[(today - timedelta(days=40)).isoformat()] = {"temp": 5.0, "temp_local": 25.0}
+    failed = _check(failed, local_offset(table, today)[2] == 10, "days older than the window should not count")
+
+    component = MockHeatPumpForecast(_make_base(history_days=0), local=LOCAL)
+    component.table = {**table, (today - timedelta(days=11)).isoformat(): {"temp": 3.0, "energy": 10.0, "hourly": None}}
+    component.offset = local_offset(component.table, today)
+    record = {r.day: r for r in component.records()}[today - timedelta(days=11)]
+    failed = _check(failed, abs(record.mean_temp - 4.0) < 0.01, "a day without the sensor should be fitted at forecast + offset (4.0), got {}".format(record.mean_temp))
+
+    rows = [{"start": (MIDNIGHT - timedelta(days=1, hours=-h)).timestamp() * 1000, "mean": 2.0 + h * 0.1} for h in range(24)]
+    means = daily_means_from_statistics(rows, MIDNIGHT)
+    failed = _check(failed, abs(means[today - timedelta(days=1)] - 3.15) < 0.01, "the daily mean of the statistics should be 3.15, got {}".format(means))
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -440,6 +504,8 @@ def run_heat_pump_component_tests(my_predbat):
         ("forecast_check", lambda: _test_forecast_check()),
         ("point_status", lambda: _test_point_status()),
         ("statistics_in_chunks", lambda: _test_statistics_in_chunks()),
+        ("local_offset", lambda: _test_local_offset()),
+        ("local_temperature_sensor", lambda: _test_local_temperature_sensor(my_predbat)),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))

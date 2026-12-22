@@ -10,6 +10,7 @@ It is for houses where heating makes up a large share of the load, so a cold spe
 - [Configuration](#configuration)
 - [Trying it in read-only mode](#trying-it-in-read-only-mode)
 - [How it works](#how-it-works)
+- [Using a local outdoor sensor](#using-a-local-outdoor-sensor)
 - [Using it with ML load prediction or days_previous](#using-it-with-ml-load-prediction-or-days_previous)
 - [Hot water](#hot-water)
 - [The forecast sensor](#the-forecast-sensor)
@@ -56,6 +57,7 @@ predbat:
 | ------ | ---- | ------- | ----------- |
 | `heat_pump_forecast_enable` | Boolean | false | Turns the heat pump forecast on |
 | `heat_pump_energy` | Sensor or list | none | The heat pump's energy meter(s), kWh counting up |
+| `heat_pump_outdoor_temperature` | Sensor | none | Optional local outdoor temperature sensor to fit the curve on, see [Using a local outdoor sensor](#using-a-local-outdoor-sensor) |
 | `heat_pump_forecast_shadow` | Boolean | true | Read-only mode: publish the forecast and its accuracy, but leave the load and the plan unchanged. Set to false to use the forecast |
 
 If you already list your heat pump under [`load_exclude_energy`](apps-yaml.md#excluding-other-loads) with the name `heat_pump` (or `heatpump`, or `heat_pump_2` and so on for more than one), you can leave out `heat_pump_energy`: those entries are used as the meter.
@@ -104,6 +106,26 @@ Until then, or if there is no temperature forecast, the forecast is the heat pum
 
 **During the day.** Each 30-minute run uses the latest temperature forecast for the hours ahead and the recorded temperatures for the hours already past, so a wrongly forecast cold morning corrects itself through the day.
 
+## Using a local outdoor sensor
+
+By default the curve is fitted against the temperature that Predbat's temperature component records, which comes from a weather model for your location.
+If your heat pump has its own outdoor sensor available in Home Assistant, the curve can be fitted on that instead, as it measures the air your heat pump actually works in:
+
+```yaml
+heat_pump_outdoor_temperature: sensor.ashp_outdoor_temperature
+```
+
+The forecast still has to come from the weather forecast, so the component learns how your sensor reads compared with the forecast temperature, from the last 28 days that have both, and adds that offset to the forecast temperatures.
+Its history is read from the sensor's long-term statistics, so the sensor needs a `state_class` of `measurement`.
+Until 5 days with both are available, the forecast temperature is used on its own.
+On a day the sensor missed, the forecast temperature plus the offset is used.
+
+The sensor's attributes show `temperature_source`, the offset (`local_offset`) and how much it varies from day to day (`local_offset_spread`).
+A sensor that tracks the outdoor air closely has a small spread, typically well under 0.5 °C.
+A sensor on a house wall, in a porch or in the sun can read warm by varying amounts, with a spread of a degree or more, and can make the forecast worse; in that case leave this option out.
+
+In testing, a heat pump's own sensor improved the 48-hour forecast a little overall and more on cold days (from 8.2 to 6.2 kWh on one house), while a wall-mounted sensor made it worse.
+
 ## Using it with ML load prediction or days_previous
 
 While the heat pump forecast is on (and not read-only), the heat pump meter is taken out of the load history that both ML load prediction and `days_previous` use.
@@ -141,6 +163,8 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `curve_points` | The curve as [temperature, kWh], for charting |
 | `forecast_hourly` | Yesterday's and today's day-ahead forecast, kWh in each hour from midnight |
 | `days_in_table` | Days of history kept |
+| `temperature_source` | `forecast`, or the local outdoor sensor once its offset is known |
+| `local_offset`, `local_offset_spread`, `local_offset_days` | The local sensor's mean offset from the forecast temperature, its day-to-day spread (°C) and the days it is based on |
 
 The sensor's attributes are larger than Home Assistant's recorder stores, so you will see an "exceed maximum size" warning for it. Its history isn't needed: add it to the recorder `exclude` list as shown in the [FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log).
 

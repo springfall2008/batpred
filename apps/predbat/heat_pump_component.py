@@ -42,6 +42,10 @@ RECENT_DAYS = 8
 REFRESH_DAYS = 2
 # Long-term statistics are fetched this many days at a time, keeping each web socket reply small (about 45 kB a meter)
 STATISTICS_CHUNK_DAYS = 30
+# A local outdoor sensor's offset from the forecast temperature is the mean difference over this many recent days, once
+# at least OFFSET_MIN_DAYS of them have both
+OFFSET_DAYS = 28
+OFFSET_MIN_DAYS = 5
 MIN_HOURS_FOR_MEAN = 18
 FORECAST_HOURS = 48
 STEP_MINUTES = 5
@@ -110,6 +114,38 @@ def hourly_from_statistics(rows, midnight_utc):
     return days
 
 
+def daily_means_from_statistics(rows, midnight_utc, min_hours=MIN_HOURS_FOR_MEAN):
+    """Daily mean temperatures from hourly long-term statistics rows ({"start", "mean"}), as {date: celsius}."""
+    hourly = {}
+    for row in rows or []:
+        start = row.get("start")
+        mean = row.get("mean")
+        if start is None or mean is None:
+            continue
+        try:
+            if isinstance(start, (int, float)):
+                stamp = datetime.fromtimestamp(float(start) / 1000.0, tz=timezone.utc)
+            else:
+                stamp = datetime.fromisoformat(str(start))
+                stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+            hourly[stamp] = float(mean)
+        except (TypeError, ValueError):
+            continue
+    return daily_means_from_hourly(hourly, midnight_utc, min_hours)
+
+
+def local_offset(table, today, days=OFFSET_DAYS, min_days=OFFSET_MIN_DAYS):
+    """
+    (offset, spread, days) of a local outdoor sensor against the forecast temperature: the mean and standard deviation
+    of (local - forecast) over the recent days that have both, or (None, None, count) with fewer than min_days.
+    """
+    start = (today - timedelta(days=days)).isoformat()
+    differences = [entry["temp_local"] - entry["temp"] for key, entry in table.items() if start <= key < today.isoformat() and entry.get("temp_local") is not None and entry.get("temp") is not None]
+    if len(differences) < min_days:
+        return None, None, len(differences)
+    return float(np.mean(differences)), float(np.std(differences)), len(differences)
+
+
 def hourly_from_incrementing(series, minutes_now, days_back):
     """
     Hourly energy per local day from an incrementing series keyed by minutes ago (as minute_data_import_export returns),
@@ -143,9 +179,15 @@ def cumulative_results(steps, start_time, step_minutes=STEP_MINUTES):
 class HeatPumpForecast(ComponentBase):
     """Forecasts the heat pump's energy from the outdoor temperature and publishes it for the load forecast."""
 
-    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_forecast_shadow=True, load_exclude_energy=None):
-        """Set up the component from apps.yaml: the meters are heat_pump_energy, else load_exclude_energy's heat_pump entries."""
+    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_forecast_shadow=True, load_exclude_energy=None, heat_pump_outdoor_temperature=None):
+        """
+        Set up the component from apps.yaml: the meters are heat_pump_energy, else load_exclude_energy's heat_pump entries.
+        heat_pump_outdoor_temperature is an optional local outdoor sensor the curve is fitted on instead.
+        """
         self.enabled = bool(heat_pump_forecast_enable)
+        self.local_temp_entity = heat_pump_outdoor_temperature if isinstance(heat_pump_outdoor_temperature, str) and heat_pump_outdoor_temperature.startswith("sensor.") else None
+        self.offset = (None, None, 0)
+        self.local_bootstrapped = False
         self.shadow = bool(heat_pump_forecast_shadow)
         self.energy_entities = [entity for entity in heat_pump_meters(heat_pump_energy, load_exclude_energy) if entity.startswith("sensor.")]
         self.table = {}
@@ -168,6 +210,21 @@ class HeatPumpForecast(ComponentBase):
 
     # ---------------------------------------------------------------- table
 
+    def use_local(self):
+        """True when a local outdoor sensor is set and its offset against the forecast temperature is known."""
+        return self.local_temp_entity is not None and self.offset[0] is not None
+
+    def day_temp(self, entry):
+        """
+        The temperature a day is fitted at: the local sensor's when it is in use (or the forecast temperature plus its
+        offset on a day the sensor missed), else the forecast temperature.
+        """
+        if self.use_local():
+            if entry.get("temp_local") is not None:
+                return entry["temp_local"]
+            return entry["temp"] + self.offset[0] if entry.get("temp") is not None else None
+        return entry.get("temp")
+
     def records(self):
         """The table as DayRecord objects, oldest first."""
         records = []
@@ -177,15 +234,17 @@ class HeatPumpForecast(ComponentBase):
             energy = entry.get("energy")
             if energy is None and hourly and all(value is not None for value in hourly):
                 energy = float(sum(hourly))
-            records.append(DayRecord(day=datetime.strptime(key, "%Y-%m-%d").date(), mean_temp=entry.get("temp"), energy=energy, hourly=hourly if hourly and all(value is not None for value in hourly) else None))
+            records.append(DayRecord(day=datetime.strptime(key, "%Y-%m-%d").date(), mean_temp=self.day_temp(entry), energy=energy, hourly=hourly if hourly and all(value is not None for value in hourly) else None))
         return records
 
-    def set_day(self, day, temp=None, hourly=None):
-        """Record a day's temperature and/or hourly energy, keeping what is already there for anything not given."""
+    def set_day(self, day, temp=None, hourly=None, temp_local=None):
+        """Record a day's temperature, local sensor temperature and/or hourly energy, keeping what is already there for anything not given."""
         key = day.strftime("%Y-%m-%d")
         entry = self.table.setdefault(key, {"temp": None, "energy": None, "hourly": None})
         if temp is not None:
             entry["temp"] = round(float(temp), 2)
+        if temp_local is not None:
+            entry["temp_local"] = round(float(temp_local), 2)
         if hourly is not None:
             if all(value is not None for value in hourly):
                 entry["hourly"] = [round(float(value), 3) for value in hourly]
@@ -325,8 +384,9 @@ class HeatPumpForecast(ComponentBase):
             out[datetime.fromisoformat(time_str).replace(tzinfo=timezone.utc)] = float(value)
         return out
 
-    def fetch_statistics(self, start, end):
-        """Hourly energy rows for the heat-pump meters from HA long-term statistics, summed across meters, or None."""
+    def fetch_statistics(self, start, end, entities=None, stat_type="change"):
+        """Hourly rows (stat_type change for the meters, mean for a temperature) from HA long-term statistics, or None."""
+        entities = entities or self.energy_entities
         ha_interface = getattr(self.base, "ha_interface", None)
         if not ha_interface or not hasattr(ha_interface, "get_statistics"):
             return None
@@ -335,10 +395,10 @@ class HeatPumpForecast(ComponentBase):
         chunk_start = start
         while chunk_start < end:
             chunk_end = min(end, chunk_start + timedelta(days=STATISTICS_CHUNK_DAYS))
-            result = ha_interface.get_statistics(self.energy_entities, chunk_start, chunk_end, period="hour", types=("change",))
+            result = ha_interface.get_statistics(entities, chunk_start, chunk_end, period="hour", types=(stat_type,))
             if isinstance(result, dict):
                 answered = True
-                for entity in self.energy_entities:
+                for entity in entities:
                     rows.extend(result.get(entity, []) or [])
             elif not answered:
                 # No web socket (or no recorder): stop rather than wait out a timeout for every chunk
@@ -365,6 +425,20 @@ class HeatPumpForecast(ComponentBase):
                     self.set_day(day, temp=mean)
         self.bootstrapped = True
 
+    def update_local_temperatures(self, today, days):
+        """Fill the local outdoor sensor's daily means for the last `days` days from its hourly long-term statistics."""
+        if not self.local_temp_entity:
+            return
+        start = self.midnight_utc - timedelta(days=days)
+        rows = self.fetch_statistics(start, self.midnight_utc, entities=[self.local_temp_entity], stat_type="mean")
+        if rows is None:
+            if days > REFRESH_DAYS:
+                self.log("Warn: HeatPumpForecast: no long-term statistics for {}; using the forecast temperature".format(self.local_temp_entity))
+            return
+        for day, mean in daily_means_from_statistics(rows, self.midnight_utc).items():
+            if day < today:
+                self.set_day(day, temp_local=mean)
+
     def update_recent(self, today, days=RECENT_DAYS):
         """Refresh the last few complete days (days of them) from the recent history and the temperature sensor."""
         series = self.base.minute_data_import_export(days + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
@@ -378,13 +452,17 @@ class HeatPumpForecast(ComponentBase):
     # ---------------------------------------------------------------- forecast
 
     def forecast_targets(self, today):
-        """(date, mean temperature) for today and the next two days, from sensor.<prefix>_temperature."""
+        """
+        (date, mean temperature) for today and the next two days, from sensor.<prefix>_temperature, plus the local
+        sensor's offset when the curve is fitted on a local sensor, so the forecast is in the local sensor's terms.
+        """
         means = daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc, min_hours=12)
+        shift = self.offset[0] if self.use_local() else 0.0
         targets = []
-        for offset in range(3):
-            day = today + timedelta(days=offset)
+        for days_ahead in range(3):
+            day = today + timedelta(days=days_ahead)
             if day in means:
-                targets.append((day, means[day]))
+                targets.append((day, means[day] + shift))
         return targets
 
     def build_forecast(self, today):
@@ -416,6 +494,7 @@ class HeatPumpForecast(ComponentBase):
             "points": self.chart_points(today, curve),
             "forecast_hourly": self.forecast_hourly(today),
             "days_in_table": len(self.table),
+            "temperature_source": self.local_temp_entity if self.use_local() else "forecast",
             "forecast_days_kwh": {day.isoformat(): dp2(float(np.sum(hourly))) for day, hourly in sorted(hourly_by_day.items())},
         }
         if curve:
@@ -433,6 +512,9 @@ class HeatPumpForecast(ComponentBase):
                     "curve_outliers": [day.isoformat() for day in curve.outliers],
                 }
             )
+        if self.local_temp_entity:
+            offset, spread, days = self.offset
+            attributes.update({"local_offset": dp2(offset) if offset is not None else None, "local_offset_spread": dp2(spread) if spread is not None else None, "local_offset_days": days})
         rows, mae = check if check else ([], None)
         attributes["forecast_check"] = rows
         attributes["forecast_check_mae"] = mae
@@ -452,7 +534,18 @@ class HeatPumpForecast(ComponentBase):
             if not self.bootstrapped:
                 await self.bootstrap(today)
             await asyncio.to_thread(self.update_recent, today, RECENT_DAYS if first else REFRESH_DAYS)
+            if self.local_temp_entity:
+                await asyncio.to_thread(self.update_local_temperatures, today, BOOTSTRAP_DAYS if not self.local_bootstrapped else REFRESH_DAYS + 1)
+                self.local_bootstrapped = True
             self.prune_table(today)
+            previous_offset = self.offset
+            self.offset = local_offset(self.table, today)
+            if self.local_temp_entity and (first or (previous_offset[0] is None) != (self.offset[0] is None)):
+                offset, spread, days = self.offset
+                if offset is None:
+                    self.log("HeatPumpForecast: {} has {} days alongside the forecast temperature, needs {}; using the forecast temperature until then".format(self.local_temp_entity, days, OFFSET_MIN_DAYS))
+                else:
+                    self.log("HeatPumpForecast: fitting on {}, which reads {:+.1f} C from the forecast temperature (spread {:.1f} C over {} days)".format(self.local_temp_entity, offset, spread, days))
             steps, curve, hourly_by_day = self.build_forecast(today)
             if curve and (self.curve is None or curve.days != self.curve.days):
                 self.log(

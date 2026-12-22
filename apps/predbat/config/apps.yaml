@@ -75,6 +75,8 @@ pred_bat:
   #heat_pump_forecast_enable: true
   #heat_pump_energy: sensor.ashp_energy_today
   #heat_pump_forecast_shadow: false
+  # Optional: fit the curve on the heat pump's own outdoor temperature sensor
+  #heat_pump_outdoor_temperature: sensor.ashp_outdoor_temperature
   #
   # If you enable ge_cloud_data then the load/import and export data will be fetched from the GE cloud instead of from GivTCP
   # this is usually less efficient and of course prone to internet downtime, but could be useful if you lost your GivTCP data
