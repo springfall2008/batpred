@@ -66,7 +66,7 @@ If you already list your heat pump under [`load_exclude_energy`](apps-yaml.md#ex
 
 The heat pump forecast starts in read-only mode (`heat_pump_forecast_shadow` is true unless you set it to false), so using it in your plan is a deliberate step.
 In read-only mode the forecast is worked out and published as normal, but your load history and plan stay exactly as they were.
-Each day's forecast is kept and compared with what the heat pump actually used, so you can see how well it does on your house before you rely on it.
+Each day's forecast is kept and compared with what the heat pump actually used, so you can see how well it does on your house before you rely on it. This record is only for you to check: the forecast doesn't need it, and works from your meter's history from the start.
 
 1. Turn on `heat_pump_forecast_enable` and restart Predbat.
 2. Leave it for a few days, ideally including some change in the weather.
@@ -98,7 +98,7 @@ If on cold days it ran through the night despite the setback, the forecast for a
 Timed hot water and anything else that happens at the same time each day are kept in the same way.
 After you change your schedule, the shape follows within a few weeks as days with the new schedule build up.
 
-**Recent changes.** If the last 7 days used more or less than the curve says, for example after you raised the flow temperature, the forecast is scaled by half the difference (between 0.7 and 1.4) until the curve catches up. This is published as `curve_bias`.
+**Recent changes.** If the last 7 days used more or less than the curve says, for example after you raised the flow temperature, the forecast is scaled by half the difference (between 0.7 and 1.4) until the curve catches up. This is published as `curve_bias`. It compares what the heat pump actually used on each of the last 7 days with the curve's value for that day's temperature, from the meter's history, so it works from the first run and needs at least 3 usable days among the 7.
 
 **Colder than you've seen.** The curve is followed down to 5 °C below the coldest day in its history, then held flat. A house that has only seen a mild autumn gets a sensible forecast for its first cold snap, and the limit moves down as colder days are recorded.
 
