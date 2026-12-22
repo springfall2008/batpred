@@ -177,8 +177,8 @@ class MockBase:
         print(f"Set arg {key}{'' if index is None else f'[{index}]'} = {value} (state={state})")
 
     def get_ha_config(self, name, default):
-        """Return the caller's default - a standalone run has no Home Assistant config."""
-        return default
+        """Return (None, default) - a standalone run has no Home Assistant config, so as PredBat does for a name it does not know."""
+        return None, default
 
     def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
         """Return None - a standalone run has no Home Assistant recorder, matching PredBat's no-interface path."""

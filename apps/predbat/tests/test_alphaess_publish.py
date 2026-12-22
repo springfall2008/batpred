@@ -932,7 +932,6 @@ def test_alphaess_car_settings_stay_ours_after_restoring_a_template():
     base, client = _car_site((SN_A,), apps_yaml={"charger": "wallbox", "car_charging_energy": ["sensor.{charger}_energy"]})
     base.get_arg = types.MethodType(UserInterface.get_arg, base)
     base.resolve_arg = types.MethodType(UserInterface.resolve_arg, base)
-    base.get_ha_config = lambda name, default: (None, default)  # PredBat's gives the pair, no HA config here
     _unbind_and_run(client, SN_A, (SN_B,), ())
     assert _car_args(base) == {"car_charging_energy": ["sensor.{charger}_energy"]}, _car_args(base)
     assert base.get_arg("car_charging_energy", indirect=False) == ["sensor.wallbox_energy"], base.get_arg("car_charging_energy", indirect=False)
@@ -962,9 +961,10 @@ def test_alphaess_car_settings_keep_a_system_whose_templated_load_apps_yaml_coun
     base, client = _car_site((SN_A,), apps_yaml=apps_yaml)
     base.get_arg = types.MethodType(UserInterface.get_arg, base)
     base.resolve_arg = types.MethodType(UserInterface.resolve_arg, base)
-    base.get_ha_config = lambda name, default: (None, default)  # PredBat's gives the pair, no HA config here
     _unbind_and_run(client, SN_A, (SN_B,), ())
     assert "{house_load}" in base.args["load_today"], base.args["load_today"]
+    # A get_arg that raises leaves the settings untouched, which the check below alone would pass
+    assert load_sensor in base.get_arg("load_today", indirect=False), base.get_arg("load_today", indirect=False)
     assert _car_args(base) == _car(client, SN_A), _car_args(base)
     return False
 
