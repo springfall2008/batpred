@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -6,6 +8,7 @@ import {
   LineController,
   LineElement,
   PointElement,
+  Ticks,
   Tooltip,
   type ChartConfiguration,
   type ChartDataset
@@ -41,7 +44,7 @@ function latest(points: ChartPoint[]): number | null {
 export default function BatteryDegradationChart({ data }: { data: BatteryDegradationChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeDays, setRangeDays] = useStoredState<number>('predbat-chart-degradation-range', 28, [7, 14, 28])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => ({
     start: Date.parse(data.generated_at) - rangeDays * 24 * 60 * 60 * 1000,
     end: Date.parse(data.generated_at)
@@ -53,11 +56,6 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
     degradation: pointsInWindow(toChartPoints(inverter.degradation), window)
   })), [data.inverters, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -101,20 +99,33 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
             ticks: {
               color: textColour,
               maxTicksLimit: 10,
-              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' })
+              // Points are Predbat's YYYY-MM-DD day keys, which parse as UTC midnight, so read the calendar date back in UTC.
+              callback: (value) => formatChartTimestamp(value, { day: 'numeric', month: 'short' }, 'UTC')
             }
           },
           y: {
             beginAtZero: false,
             grid: { color: gridColour },
-            ticks: { color: textColour, callback: (value) => `${Number(value).toFixed(1)} kWh` },
+            ticks: {
+              color: textColour,
+              format: { minimumFractionDigits: 0, useGrouping: false },
+              callback(value, index, ticks) {
+                return `${Ticks.formatters.numeric.call(this, Number(value), index, ticks)} kWh`
+              }
+            },
             title: { display: true, text: 'Capacity', color: textColour }
           },
           y1: {
             position: 'right',
             beginAtZero: true,
             grid: { drawOnChartArea: false },
-            ticks: { color: textColour, callback: (value) => `${Number(value).toFixed(1)}%` },
+            ticks: {
+              color: textColour,
+              format: { minimumFractionDigits: 0, useGrouping: false },
+              callback(value, index, ticks) {
+                return `${Ticks.formatters.numeric.call(this, Number(value), index, ticks)}%`
+              }
+            },
             title: { display: true, text: 'Degradation', color: textColour }
           }
         },
@@ -122,7 +133,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
           legend: { display: false },
           tooltip: {
             callbacks: {
-              title: (items) => new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).format(Number(items[0]?.parsed.x)),
+              title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC'),
               label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)}${item.dataset.yAxisID === 'y1' ? '%' : ' kWh'}`
             }
           }
@@ -170,7 +181,7 @@ export default function BatteryDegradationChart({ data }: { data: BatteryDegrada
             <span className="battery-chart-legend-item is-line" tabIndex={0} key={`${inverter.id}-${key}`}>
               <span className="battery-chart-legend-marker" style={{ '--battery-chart-legend-colour': colours[index % colours.length][colourIndex] } as React.CSSProperties} aria-hidden="true" />
               <span>{key === 'calculated' ? 'Estimated capacity' : key[0].toUpperCase() + key.slice(1)}{suffix}</span>
-              <span className="battery-chart-help-popup" role="tooltip">{descriptions[key]}</span>
+              <Popup className="battery-chart-help-popup">{descriptions[key]}</Popup>
             </span>
           ))
         })}

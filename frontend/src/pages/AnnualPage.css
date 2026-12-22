@@ -49,7 +49,7 @@
 
 @media (width < 1080px) {
   .app-content > main:has(> .annual-page) {
-    height: calc(100dvh - 52px);
+    height: calc(100dvh - var(--mobile-app-header-height, 52px));
   }
 }
 
