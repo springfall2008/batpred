@@ -42,7 +42,7 @@ def charge_hold_windows(minutes_now, evening=8, night=16, day=32):
     return windows
 
 
-def setup_charge_hold(my_predbat, charge_window_best, peak_rate=PEAK_RATE, calculate_best_charge=True, set_charge_freeze_only=False):
+def setup_charge_hold(my_predbat, charge_window_best, peak_rate=PEAK_RATE, calculate_best_charge=True, set_charge_freeze_only=False, best_soc_max=0):
     """Configure my_predbat for a charge-and-hold test from an empty battery and an empty plan, returning the starting metric and cost."""
     reset_inverter(my_predbat)
     end_record = my_predbat.forecast_minutes
@@ -56,6 +56,7 @@ def setup_charge_hold(my_predbat, charge_window_best, peak_rate=PEAK_RATE, calcu
     my_predbat.soc_kw = RESERVE
     my_predbat.reserve = RESERVE
     my_predbat.best_soc_min = 0
+    my_predbat.best_soc_max = best_soc_max
     my_predbat.metric_battery_cycle = 0
     clear_manual_times(my_predbat)
     my_predbat.iboost_enable = False
@@ -214,6 +215,20 @@ def run_optimise_charge_hold_tests(my_predbat):
         failed = True
     if not all(limits[n] > RESERVE for n in day[: len(day) // 2]):
         print("ERROR: the morning windows should hold the charge, limits {}".format([limits[n] for n in day]))
+        failed = True
+
+    # ---------------------------------------------------------------------------------------------
+    # best_soc_max caps the target, as it does in the detailed pass, and the pass still finds a plan under it
+    # ---------------------------------------------------------------------------------------------
+    capped_soc = 4.0
+    start_metric, _ = setup_charge_hold(my_predbat, windows, best_soc_max=capped_soc)
+    end_metric = run_pass(my_predbat, start_metric)
+    my_predbat.best_soc_max = 0
+    if max(my_predbat.charge_limit_best) > capped_soc:
+        print("ERROR: best_soc_max {} should cap the target, got limits {}".format(capped_soc, my_predbat.charge_limit_best))
+        failed = True
+    if not end_metric < start_metric:
+        print("ERROR: charge and hold under best_soc_max expected to improve the metric, start {} end {}".format(start_metric, end_metric))
         failed = True
 
     # ---------------------------------------------------------------------------------------------

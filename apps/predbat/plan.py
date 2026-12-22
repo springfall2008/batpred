@@ -6233,7 +6233,9 @@ class Plan:
         their current limits. A hold here is a charge window whose target has already been reached, so
         it works on inverters without charge freeze.
         """
-        usable = self.soc_max - self.reserve
+        # best_soc_max caps the target here as it does in optimise_charge_limit
+        top = min(self.soc_max, self.best_soc_max) if self.best_soc_max > 0 else self.soc_max
+        usable = top - self.reserve
         if usable <= 0 or self.battery_rate_max_charge <= 0:
             return []
         candidates = []
