@@ -1,0 +1,427 @@
+# fmt: off
+# pylint: disable=line-too-long
+"""Unit tests for the coordinator's car pass: chargers opting in, the car settings written, and what each charger is told.
+
+The coordinator is real; the base and the component registry are the small stubs of test_discovery_automatic.py.
+"""
+
+import copy
+from datetime import datetime, timedelta, timezone
+
+from component_base import ComponentBase
+from coordinator import charger_record, charger_with_stub_car, validate_report
+from fetch import Fetch
+from tests.test_discovery_automatic import _Base, _Components, _record
+
+START = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+HAND_WIRED = {
+    "car_charging_planned": "binary_sensor.hand_connected",
+    "car_charging_plugged": "binary_sensor.hand_plugged",
+    "car_charging_now": "binary_sensor.hand_charging",
+    "car_charging_energy": "sensor.hand_energy",
+    "car_charging_power": "sensor.hand_power",
+}
+
+
+class _CarBase(_Base):
+    """A _Base with the cycle's clock and the set of apps.yaml entries discovery has replaced, and optionally a setting whose write fails."""
+
+    def __init__(self, args=None, apps_yaml=None):
+        """Seed as _Base, at the start of a cycle."""
+        super().__init__(args=args, apps_yaml=apps_yaml)
+        self.now_utc = START
+        self.apps_yaml_overridden = set()
+        self.fail_arg = None
+
+    def set_arg(self, arg, value, index=None):
+        """As _Base.set_arg, raising for the one setting a test wants to fail."""
+        if arg == self.fail_arg:
+            raise RuntimeError("cannot write " + arg)
+        super().set_arg(arg, value, index=index)
+
+
+class _Component(ComponentBase):
+    """The smallest component, for the ComponentBase wrappers."""
+
+    def initialize(self, **kwargs):
+        """Nothing to set up."""
+
+    async def run(self, seconds, first):
+        """Never run."""
+        return True
+
+
+def _setup(args=None, apps_yaml=None):
+    """(base, coordinator) with a real Coordinator on a _CarBase."""
+    base = _CarBase(args=args, apps_yaml=apps_yaml)
+    registry = _Components(base, {})
+    return base, registry.coordinator
+
+
+def _entities(name):
+    """The car bindings of one charger of `name`."""
+    ids = {
+        "car_charging_planned": "binary_sensor.{}_connected",
+        "car_charging_plugged": "binary_sensor.{}_plugged",
+        "car_charging_energy": "sensor.{}_energy",
+        "car_charging_power": "sensor.{}_power",
+    }
+    return {setting: {"entity_id": entity_id.format(name), "access": "r"} for setting, entity_id in ids.items()}
+
+
+def _charger_report(name, serial=None, connection=None, entities=None):
+    """A report of one charger, `name`:1, with its stub car."""
+    charger, car = charger_with_stub_car(name + ":1", hardware_ids={"serial": serial or name + "-serial"}, entities=_entities(name) if entities is None else entities, connection=connection)
+    return {"automatic": True, "chargers": [charger], "cars": [car]}
+
+
+def _energy_report(name):
+    """A report of one charger that knows its energy and power but no car."""
+    entities = {key: value for key, value in _entities(name).items() if key in ("car_charging_energy", "car_charging_power")}
+    return {"automatic": True, "chargers": [charger_record(name + ":1", entities=entities)]}
+
+
+def _join(coordinator, name, report=None, **options):
+    """Opt `name` in for its chargers and report them."""
+    coordinator.allow_automatic_chargers(name, **options)
+    coordinator.report(name, _charger_report(name) if report is None else report)
+
+
+def _car_writes(base):
+    """The settings written so far."""
+    return [arg for arg, _, _ in base.set_calls]
+
+
+def test_two_integrations_both_added():
+    """Whichever reports first, both chargers are in every list at the same number and num_cars is 2."""
+    for order in (("wallbox", "hypervolt"), ("hypervolt", "wallbox")):
+        base, coordinator = _setup(args={"num_cars": 1})
+        for name in order:
+            _join(coordinator, name, keep_user_settings=("car_charging_now",))
+        assert base.args["car_charging_planned"] == ["binary_sensor.hypervolt_connected", "binary_sensor.wallbox_connected"], base.args
+        assert base.args["car_charging_plugged"] == ["binary_sensor.hypervolt_plugged", "binary_sensor.wallbox_plugged"], base.args
+        assert base.args["car_charging_now"] == ["sensor.hypervolt_power", "sensor.wallbox_power"], base.args
+        assert base.args["car_charging_energy"] == ["sensor.hypervolt_energy", "sensor.wallbox_energy"], base.args
+        assert base.args["car_charging_power"] == ["sensor.hypervolt_power", "sensor.wallbox_power"], base.args
+        assert base.args["num_cars"] == 2
+        assert coordinator.charger_car("hypervolt", "hypervolt:1")[0] == 0
+        assert coordinator.charger_car("wallbox", "wallbox:1")[0] == 1
+        assert base.log_messages.count("Coordinator: num_cars raised from 1 to 2") == 1, base.log_messages
+        assert "Coordinator: car 1 is charger wallbox:1 (wallbox)" in base.log_messages, base.log_messages
+    print("PASS: two integrations both added")
+    return 0
+
+
+def test_unchanged_report_writes_nothing():
+    """A repeated report, and an explicit pass, write nothing and log nothing new."""
+    base, coordinator = _setup(args={"num_cars": 1})
+    _join(coordinator, "wallbox")
+    calls, lines = list(base.set_calls), len(base.log_messages)
+    assert calls
+    coordinator.report("wallbox", _charger_report("wallbox"))
+    coordinator.configure()
+    assert base.set_calls == calls, base.set_calls[len(calls):]
+    assert base.log_messages[lines:] == ["Coordinator: wallbox reported 1 chargers, 1 cars"], base.log_messages[lines:]
+    # A single value written by something else, the same as the list of one, is left as it is
+    base.args["car_charging_planned"] = "binary_sensor.wallbox_connected"
+    coordinator.configure()
+    assert base.set_calls == calls, base.set_calls[len(calls):]
+    print("PASS: unchanged report writes nothing")
+    return 0
+
+
+def test_number_change_updates_its_time():
+    """A charger's time is when its own answer last changed, on the cycle's clock."""
+    base, coordinator = _setup()
+    _join(coordinator, "wallbox")
+    assert coordinator.charger_car("wallbox", "wallbox:1") == (0, START)
+    base.now_utc = START + timedelta(minutes=5)
+    coordinator.configure()
+    assert coordinator.charger_car("wallbox", "wallbox:1") == (0, START)
+    _join(coordinator, "hypervolt")
+    assert coordinator.charger_car("wallbox", "wallbox:1") == (1, START + timedelta(minutes=5))
+    assert coordinator.charger_car("hypervolt", "hypervolt:1") == (0, START + timedelta(minutes=5))
+    base.now_utc = START + timedelta(minutes=10)
+    _join(coordinator, "zappi")
+    assert coordinator.charger_car("wallbox", "wallbox:1") == (1, START + timedelta(minutes=5))
+    assert coordinator.charger_car("zappi", "zappi:1") == (2, START + timedelta(minutes=10))
+    # A car to no car is a change of answer too
+    base.now_utc = START + timedelta(minutes=15)
+    coordinator.allow_automatic_chargers("zappi", device_ids=())
+    assert coordinator.charger_car("zappi", "zappi:1") == (None, START + timedelta(minutes=15))
+    print("PASS: a number change updates its time")
+    return 0
+
+
+def test_charger_car_answers():
+    """None for not told (not opted in, not reported, waiting); (None, time) for no car (standby, over the limit, not offered, energy only)."""
+    base, coordinator = _setup()
+    coordinator.report("wallbox", _charger_report("wallbox"))
+    assert coordinator.charger_car("wallbox", "wallbox:1") is None, "not opted in"
+    coordinator.allow_automatic_chargers("wallbox")
+    assert coordinator.charger_car("wallbox", "wallbox:2") is None, "not in the report"
+
+    # Waiting for an entity: not told yet
+    waiting = {key: value for key, value in _entities("zappi").items() if key != "car_charging_plugged"}
+    _join(coordinator, "zappi", report=_charger_report("zappi", entities=waiting))
+    assert coordinator.charger_car("zappi", "zappi:1") is None
+    assert "Coordinator: charger zappi:1 (zappi) is waiting for its entities before it is given a car" in base.log_messages, base.log_messages
+
+    # Standby: the same serial from a source that drives it
+    _join(coordinator, "gecloud", report=_charger_report("gecloud", serial="SAME-SERIAL", connection="cloud"))
+    _join(coordinator, "gateway", report=_charger_report("gateway", serial="same-serial", connection="local"))
+    assert coordinator.charger_car("gecloud", "gecloud:1") == (None, START)
+    assert coordinator.charger_car("gateway", "gateway:1")[0] == 0
+    assert "Coordinator: charger gecloud:1 (gecloud) is also reported by gateway - configured through gateway" in base.log_messages, base.log_messages
+    assert len(base.args["car_charging_planned"]) == 2, base.args
+
+    # Reported but not one the component offers
+    _join(coordinator, "ohme", device_ids=("ohme:other",))
+    assert coordinator.charger_car("ohme", "ohme:1") == (None, START)
+
+    # No car to plan
+    _join(coordinator, "sigenergy", report=_energy_report("sigenergy"))
+    assert coordinator.charger_car("sigenergy", "sigenergy:1") == (None, START)
+
+    # Gone from the report
+    coordinator.report("wallbox", {"automatic": True})
+    assert coordinator.charger_car("wallbox", "wallbox:1") is None
+    print("PASS: charger_car answers")
+    return 0
+
+
+def test_over_limit_warns():
+    """A ninth charger gets no car, with a warning."""
+    base, coordinator = _setup()
+    records = [_charger_report("c{}".format(n))["chargers"][0] for n in range(9)]
+    _join(coordinator, "many", report={"automatic": True, "chargers": records})
+    assert base.args["num_cars"] == 8 and len(base.args["car_charging_planned"]) == 8, base.args
+    assert coordinator.charger_car("many", "c8:1") == (None, START)
+    assert base.log_messages.count("Warn: Coordinator: charger c8:1 (many) is over the limit of 8 cars - not configured") == 1, base.log_messages
+    print("PASS: over the limit warns")
+    return 0
+
+
+def test_not_opted_in_writes_nothing():
+    """A charger report from a component that has not opted in changes nothing."""
+    base, coordinator = _setup(args={"num_cars": 1})
+    coordinator.report("wallbox", _charger_report("wallbox"))
+    coordinator.configure()
+    assert base.set_calls == [] and base.args == {"num_cars": 1}, base.args
+    assert "car" not in coordinator.assemble()["chargers"][0]
+    # Nor does an inverter opt-in bring the car pass with it
+    coordinator.allow_automatic("gecloud")
+    coordinator.report("gecloud", {"automatic": True, "inverters": [_record("ce1111g111")]})
+    assert not [arg for arg in _car_writes(base) if arg.startswith("car_") or arg == "num_cars"], base.set_calls
+    print("PASS: not opted in writes nothing")
+    return 0
+
+
+def test_octopus_raising_num_cars_keeps_no_extra_entry():
+    """apps.yaml says 1 car and lists a heat pump second; Octopus raising num_cars does not make that entry a car."""
+    apps_yaml = {"num_cars": 1, "car_charging_energy": ["sensor.old_charger", "sensor.heat_pump"]}
+    base, coordinator = _setup(args=dict(apps_yaml, num_cars=2), apps_yaml=apps_yaml)
+    _join(coordinator, "wallbox")
+    assert base.args["car_charging_energy"] == ["sensor.wallbox_energy"], base.args
+    assert base.args["num_cars"] == 2, "never lowered"
+    assert "num_cars" not in _car_writes(base)
+    print("PASS: octopus raising num_cars keeps no extra entry")
+    return 0
+
+
+def test_hand_wired_car_kept():
+    """A car wired by hand keeps its number, and each entry kept is logged once."""
+    apps_yaml = dict({setting: ["sensor.old", entity_id] for setting, entity_id in HAND_WIRED.items()}, num_cars=2)
+    base, coordinator = _setup(args=apps_yaml)
+    _join(coordinator, "wallbox")
+    coordinator.configure()
+    for setting, entity_id in HAND_WIRED.items():
+        assert base.args[setting][1:] == [entity_id], base.args
+        line = "Coordinator: keeping your apps.yaml {} entry for car 1: {}".format(setting, entity_id)
+        assert base.log_messages.count(line) == 1, base.log_messages
+    assert base.args["num_cars"] == 2 and "num_cars" not in _car_writes(base)
+    print("PASS: hand-wired car kept")
+    return 0
+
+
+def test_car_failure_keeps_inverters():
+    """A car pass that fails is undone on its own; the inverter pass's writes stand."""
+    base, coordinator = _setup(args={"num_cars": 0})
+    base.fail_arg = "num_cars"
+    _join(coordinator, "wallbox")
+    coordinator.allow_automatic("gecloud")
+    coordinator.report("gecloud", {"automatic": True, "inverters": [_record("ce1111g111")]})
+    assert base.args["inverter_type"] == ["GEC"], base.args
+    assert base.args["num_cars"] == 0 and not [key for key in base.args if key.startswith("car_")], base.args
+    assert coordinator.charger_car("wallbox", "wallbox:1") is None
+    assert "Warn: Coordinator: automatic car configuration failed: cannot write num_cars" in base.log_messages, base.log_messages
+    print("PASS: car failure keeps inverters")
+    return 0
+
+
+def test_inverter_failure_keeps_cars():
+    """An inverter pass that fails is undone on its own; the car pass still runs."""
+    base, coordinator = _setup()
+    base.fail_arg = "inverter_type"
+    coordinator.allow_automatic("gecloud")
+    coordinator.report("gecloud", {"automatic": True, "inverters": [_record("ce1111g111")]})
+    _join(coordinator, "wallbox")
+    assert "Warn: Coordinator: automatic configuration failed: cannot write inverter_type" in base.log_messages, base.log_messages
+    assert base.args["car_charging_planned"] == ["binary_sensor.wallbox_connected"], base.args
+    assert base.args["num_cars"] == 1 and "inverter_type" not in base.args, base.args
+    assert coordinator.charger_car("wallbox", "wallbox:1")[0] == 0
+    print("PASS: inverter failure keeps cars")
+    return 0
+
+
+def test_user_now_kept():
+    """A car_charging_now the user wrote stays, a blank included, when every charger would keep it."""
+    for value in ("binary_sensor.mine", [None]):
+        base, coordinator = _setup(args={"car_charging_now": value})
+        _join(coordinator, "wallbox", keep_user_settings=("car_charging_now",))
+        assert base.args["car_charging_now"] == value, base.args
+        assert base.args["car_charging_planned"] == ["binary_sensor.wallbox_connected"]
+        assert [line for line in base.log_messages if "keeping your apps.yaml setting" in line and "car_charging_now" in line], base.log_messages
+    print("PASS: user car_charging_now kept")
+    return 0
+
+
+def test_kept_setting_restored_when_keepers_remain():
+    """When the only charger that would not keep the user's value goes, the user's value comes back."""
+    base, coordinator = _setup(args={"car_charging_now": "binary_sensor.mine"})
+    _join(coordinator, "wallbox", keep_user_settings=("car_charging_now",))
+    _join(coordinator, "gateway")
+    assert base.args["car_charging_now"] == ["sensor.gateway_power", "sensor.wallbox_power"], base.args
+    coordinator.report("gateway", {"automatic": True})
+    assert base.args["car_charging_now"] == "binary_sensor.mine", base.args
+    assert "car_charging_now" not in base.apps_yaml_overridden
+    print("PASS: kept setting restored when only keepers remain")
+    return 0
+
+
+def test_replaced_energy_still_warns():
+    """A heat pump listed with the old charger in car_charging_energy is still recorded as replaced, so Fetch names it."""
+    base, coordinator = _setup(args={"car_charging_energy": ["sensor.old_charger", "sensor.heat_pump"]})
+    _join(coordinator, "wallbox")
+    assert base.args["car_charging_energy"] == ["sensor.wallbox_energy"], base.args
+    assert "car_charging_energy" in base.apps_yaml_overridden
+    base.num_cars = 1
+    base.car_charging_energy_check_logged = None
+    Fetch.car_charging_energy_check(base)
+    assert "sensor.heat_pump" in base.log_messages[-1] and "load_exclude_energy" in base.log_messages[-1], base.log_messages[-1]
+    print("PASS: replaced energy still warns")
+    return 0
+
+
+def test_last_charger_gone_leaves_values():
+    """With no chargers left nothing is written, so the last values stay."""
+    base, coordinator = _setup(args={"car_charging_energy": "sensor.mine"})
+    _join(coordinator, "wallbox")
+    calls, args = list(base.set_calls), copy.deepcopy(base.args)
+    coordinator.report("wallbox", {"automatic": True})
+    assert base.set_calls == calls and base.args == args, base.args
+    print("PASS: last charger gone leaves values")
+    return 0
+
+
+def test_energy_only_gone_restores_user_value():
+    """When only chargers with no car were placed, their energy and power go back to apps.yaml, or are removed, once they go."""
+    base, coordinator = _setup(args={"car_charging_energy": "sensor.mine"})
+    _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+    assert base.args["car_charging_energy"] == ["sensor.alphaess_energy"] and base.args["car_charging_power"] == ["sensor.alphaess_power"], base.args
+    assert "num_cars" not in base.args, "a charger with no car raises nothing"
+    assert "car_charging_energy" in base.apps_yaml_overridden
+    coordinator.report("alphaess", {"automatic": True})
+    assert base.args == {"car_charging_energy": "sensor.mine"}, base.args
+    assert "car_charging_energy" not in base.apps_yaml_overridden
+    print("PASS: energy-only chargers gone restores the user value")
+    return 0
+
+
+def test_energy_only_gone_leaves_later_writes():
+    """A setting something else has written since is not taken back."""
+    base, coordinator = _setup()
+    _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+    base.args["car_charging_energy"] = ["sensor.other"]
+    coordinator.report("alphaess", {"automatic": True})
+    assert base.args == {"car_charging_energy": ["sensor.other"]}, base.args
+    print("PASS: energy-only chargers gone leaves later writes")
+    return 0
+
+
+def test_catalogue_carries_cars():
+    """A placed charger's catalogue entry names its car."""
+    base, coordinator = _setup()
+    _join(coordinator, "wallbox")
+    _join(coordinator, "hypervolt")
+    _join(coordinator, "sigenergy", report=_energy_report("sigenergy"))
+    cars = {entry["device_id"]: entry.get("car") for entry in coordinator.assemble()["chargers"]}
+    assert cars == {"hypervolt:1": 0, "wallbox:1": 1, "sigenergy:1": None}, cars
+    print("PASS: catalogue carries cars")
+    return 0
+
+
+def test_connection_validated():
+    """A charger's connection is local or cloud, checked as an inverter's is."""
+    lines = []
+    for connection in ("local", "cloud"):
+        cleaned = validate_report(_charger_report("wallbox", connection=connection), "wallbox", lines.append)
+        assert cleaned["chargers"][0]["connection"] == connection
+    assert charger_record("x:1", connection="local")["connection"] == "local"
+    cleaned = validate_report({"chargers": [charger_record("x:1", connection="usb")]}, "x", lines.append)
+    assert "connection" not in cleaned["chargers"][0]
+    assert lines == ["Warn: Coordinator: x chargers connection 'usb' is not local or cloud - dropped"], lines
+    print("PASS: connection validated")
+    return 0
+
+
+def test_component_wrappers():
+    """A component opts in and reads its car under its own name; with no coordinator it is told nothing."""
+    base, coordinator = _setup()
+    component = _Component.__new__(_Component)
+    component.base, component.log, component.component_name = base, base.log, "wallbox"
+    assert component.allow_automatic_charger_config(keep_user_settings=("car_charging_now",)) is True
+    coordinator.report("wallbox", _charger_report("wallbox"))
+    assert component.discovery_charger_car("wallbox:1") == (0, START)
+    base.components = None
+    assert component.allow_automatic_charger_config() is False
+    assert component.discovery_charger_car("wallbox:1") is None
+    print("PASS: component wrappers")
+    return 0
+
+
+def test_car_plan_published_is_cycle_start(my_predbat):
+    """car_plan_published is None until a plan is published, then the start of the cycle that published it."""
+    assert my_predbat.car_plan_published is None
+    my_predbat.num_cars = 0
+    my_predbat.publish_car_plan()
+    assert my_predbat.car_plan_published == my_predbat.now_utc
+    print("PASS: car_plan_published is the cycle start")
+    return 0
+
+
+def run_discovery_cars_tests(my_predbat=None):
+    """Run every car pass test, returning the number of failures."""
+    failures = 0
+    failures += test_two_integrations_both_added()
+    failures += test_unchanged_report_writes_nothing()
+    failures += test_number_change_updates_its_time()
+    failures += test_charger_car_answers()
+    failures += test_over_limit_warns()
+    failures += test_not_opted_in_writes_nothing()
+    failures += test_octopus_raising_num_cars_keeps_no_extra_entry()
+    failures += test_hand_wired_car_kept()
+    failures += test_car_failure_keeps_inverters()
+    failures += test_inverter_failure_keeps_cars()
+    failures += test_user_now_kept()
+    failures += test_kept_setting_restored_when_keepers_remain()
+    failures += test_replaced_energy_still_warns()
+    failures += test_last_charger_gone_leaves_values()
+    failures += test_energy_only_gone_restores_user_value()
+    failures += test_energy_only_gone_leaves_later_writes()
+    failures += test_catalogue_carries_cars()
+    failures += test_connection_validated()
+    failures += test_component_wrappers()
+    failures += test_car_plan_published_is_cycle_start(my_predbat)
+    return failures

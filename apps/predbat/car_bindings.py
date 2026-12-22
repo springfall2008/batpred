@@ -114,6 +114,21 @@ def desired_car_settings(placement: dict, resolved: dict, user_num_cars: int) ->
     return desired
 
 
+def hand_wired_entries(placement: dict, desired: dict) -> list[tuple[str, int, str]]:
+    """(setting, car number, entry) for each hand-wired car entry desired_car_settings() carried over."""
+    entries = []
+    for setting, values in desired.items():
+        start = len(placement["cars"])
+        end = len(values) - sum(1 for entry in placement["energy_only"] if setting in entry["entities"])
+        entries.extend((setting, number, values[number]) for number in range(start, end))
+    return entries
+
+
+def same_setting(value, desired: list) -> bool:
+    """Whether an args value already says what discovery would write; a single value equals a list of that one value."""
+    return value is not None and _as_list(value) == desired
+
+
 def desired_num_cars(placement: dict, live) -> int | None:
     """The num_cars to set: the number of chargers with a car when that is more than the live value, else None to leave it alone."""
     count = len(placement["cars"])
@@ -152,7 +167,7 @@ def _as_list(value):
 
 def _written(value, desired):
     """Whether apps.yaml writes something other than what discovery would, a blank included; a single value equals a list of that one value."""
-    return value is not None and _as_list(value) != desired
+    return value is not None and not same_setting(value, desired)
 
 
 def _resolved_set(value, desired):

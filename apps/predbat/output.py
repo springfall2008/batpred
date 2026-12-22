@@ -440,6 +440,7 @@ class Output:
                         "icon": "mdi:home-lightning-bolt-outline",
                     },
                 )
+        self.car_plan_published = self.now_utc
 
     def publish_car_cancelled(self, postfix, cancelled_slots, cancelled_for_export):
         """

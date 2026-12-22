@@ -379,6 +379,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
+        # When the car plan was last published (the cycle's start), for a charger whose car number has just changed
+        self.car_plan_published = None
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
