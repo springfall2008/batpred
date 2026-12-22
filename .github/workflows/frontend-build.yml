@@ -176,9 +176,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: rebuild Modern UI bundle"
-          # Same files as the branch already holds (two merges close together build the same main):
+          # Same bundle as the branch already holds (two merges close together, or a tests-only change):
           # leave it, since a new commit would make the owner approve the PR again for no change
-          if git fetch --depth=1 origin "$BUNDLE_BRANCH" && git diff --quiet FETCH_HEAD HEAD; then
+          if git fetch --depth=1 origin "$BUNDLE_BRANCH" && git diff --quiet FETCH_HEAD HEAD -- 'apps/predbat/predbat_ui*'; then
             echo "The rebuild branch already holds this bundle"
           else
             # The branch only ever holds main plus this one commit, so replacing it is safe
