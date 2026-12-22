@@ -88,7 +88,12 @@ The last 365 days are used, with recent days counting more (weighting halves abo
 **Meter faults and unusual days.** A day with next to no energy while it was cold enough to heat (below 10 °C) is taken as a meter that stopped counting, and left out.
 Days far from the curve (more than 3 kWh, four times the typical spread and half the curve's value), such as a catch-up spike when a meter comes back or a day away, are left out of a second fit. They are listed in `curve_outliers`.
 
-**The daily shape.** Each forecast day's energy is spread across the hours using days in the last 28 that had a similar temperature, so your heating schedule, setbacks and hot water timing are kept.
+**The daily shape.** Each forecast day's energy is spread across the hours the way your heat pump actually used it on days in the last 28 that had a similar temperature.
+The component doesn't need to know your thermostat's schedule: it learns it from when your heat pump ran.
+If your heating is set back overnight and on mild days the heat pump stays off until the morning, the forecast for a mild day does the same.
+If on cold days it ran through the night despite the setback, the forecast for a cold day includes that too.
+Timed hot water and anything else that happens at the same time each day are kept in the same way.
+After you change your schedule, the shape follows within a few weeks as days with the new schedule build up.
 
 **Recent changes.** If the last 7 days used more or less than the curve says, for example after you raised the flow temperature, the forecast is scaled by half the difference (between 0.7 and 1.4) until the curve catches up. This is published as `curve_bias`.
 
@@ -201,7 +206,8 @@ The card editor reports that it can't show this card in the visual editor; edit 
 
 ## Charting the forecast against what was used
 
-With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used.
+With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used, and the outdoor temperature on a second axis.
+The header shows today's energy so far, used against forecast, for the hours completed.
 Replace `sensor.ashp_energy_today` with your `heat_pump_energy` sensor:
 
 ```yaml
@@ -209,25 +215,42 @@ type: custom:apexcharts-card
 header:
   show: true
   title: Heat pump forecast against actual
+  show_states: true
 graph_span: 2d
 span:
   start: day
   offset: -1d
 yaxis:
-  - min: 0
+  - id: energy
+    min: 0
     decimals: 1
+    apex_config:
+      title:
+        text: kWh per hour
+  - id: temperature
+    opposite: true
+    decimals: 0
+    apex_config:
+      title:
+        text: Outdoor temperature (°C)
 series:
   - entity: sensor.ashp_energy_today
     name: Actual
     type: column
+    yaxis_id: energy
     statistics:
       type: change
       period: hour
       align: start
+    show:
+      in_header: false
   - entity: sensor.predbat_heat_pump_forecast
     name: Day-ahead forecast
     type: line
     curve: stepline
+    yaxis_id: energy
+    show:
+      in_header: false
     data_generator: |
       const out = [];
       const days = entity.attributes.forecast_hourly || {};
@@ -236,6 +259,47 @@ series:
         days[day].forEach((value, hour) => out.push([start + hour * 3600000, value]));
       }
       return out;
+  - entity: sensor.ashp_energy_today
+    name: Used today
+    yaxis_id: energy
+    statistics:
+      type: change
+      period: day
+      align: start
+    show:
+      in_chart: false
+  - entity: sensor.predbat_heat_pump_forecast
+    name: Forecast so far
+    yaxis_id: energy
+    show:
+      in_chart: false
+    data_generator: |
+      const d = new Date();
+      const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      const hours = (entity.attributes.forecast_hourly || {})[key] || [];
+      return [[Date.now(), hours.slice(0, d.getHours()).reduce((a, b) => a + b, 0)]];
+  - entity: sensor.predbat_temperature
+    name: Temperature
+    type: line
+    yaxis_id: temperature
+    extend_to: false
+    show:
+      in_header: false
+    data_generator: |
+      const now = Date.now();
+      return Object.entries(entity.attributes.results || {}).map(([t, v]) => [new Date(t).getTime(), v]).filter(p => p[0] <= now);
+  - entity: sensor.predbat_temperature
+    name: Temperature forecast
+    type: line
+    stroke_dash: 4
+    yaxis_id: temperature
+    extend_to: false
+    show:
+      in_header: false
+      in_legend: false
+    data_generator: |
+      const now = Date.now();
+      return Object.entries(entity.attributes.results || {}).map(([t, v]) => [new Date(t).getTime(), v]).filter(p => p[0] >= now);
 ```
 
 ## Troubleshooting
