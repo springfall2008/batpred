@@ -2957,7 +2957,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         One record per system, in automatic_config()'s order, keyed by the system's first inverter (or
         AIO) serial with every inverter's serial in serials when there is more than one. The system id is
         not secret, so it is reported in hardware_ids beside the serial and stays readable, as do the
-        entity ids built from it. A system detect_ac_coupled() has found to be AC coupled - third-party PV,
+        entity ids built from it. The system's entity slug (_system_slug(), the last 12 characters of the id,
+        lowercased, as every predbat_sigenergy_<system>_* entity carries it) is its account id, so a slot
+        configured by hand with those entities is taken over (match_account_ids in automatic_config()).
+        A system detect_ac_coupled() has found to be AC coupled - third-party PV,
         no native PV - is battery only; otherwise it is a hybrid with solar and battery.
 
         hybrid is the inverse of detect_ac_coupled(): False when AC coupled, True when the lifetime totals
@@ -2990,6 +2993,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     flags=["third_party_gen"],
                     extra_entities=self._discovery_extra_entities(system_id),
                     hardware_ids=hardware_ids,
+                    account_ids={"system": self._system_slug(system_id)},
                     info={"vendor": "Sigenergy"},
                     ratings=self._discovery_ratings(system_id),
                     entities=self._discovery_entities(system_id),
@@ -3001,10 +3005,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     async def automatic_config(self):
         """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Sigenergy writes no inverter binding itself: it opts in with SIGENERGY_KEEP_USER_SETTINGS. export_limit and
-        battery_min_soc retain the previous overwrite=False behaviour. The coordinator binds what each record names - the third-party PV lifetime
-        through its extra_entities. Inverter slots configured by hand in apps.yaml keep their place. No match_account_ids:
-        no record carries an account id.
+        Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit and
+        battery_min_soc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
+        the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
+        slots configured by hand in apps.yaml keep their place, except one whose entities name a system's slug as a whole word
+        (match_account_ids: the record's account id is that slug), which is the old automatic configuration saved into apps.yaml
+        and is taken over rather than counted twice.
 
         Once opted in it binds car_charging_energy (bind_car_charging_energy(), the car stays with the integration until
         the coordinator gives out car slots) and logs any system still undecided between hybrid and AC coupled.
@@ -3014,7 +3020,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         """
         if not self.automatic or not self.systems:
             return False
-        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS):
+        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS, match_account_ids=True):
             if not self.automatic_unavailable_warned:
                 self.automatic_unavailable_warned = True
                 self.log("Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
@@ -3116,12 +3122,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     def _check_manual_sigenergy_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as a Sigenergy inverter beside the systems discovery configures.
 
-        Discovery takes over a hand-written slot only when its entities name a serial of the record (bindings._matches()),
-        and no Sigenergy entity does: the Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names
-        its own integration's entities, and Sigenergy Cloud's are named by the system id's slug. Such a slot may be the
-        same system, counted twice and driven twice until it is removed from apps.yaml; the previous automatic
-        configuration overwrote it. Never taken over (maintainer, 8 Dec 2026). Keep this warning when the rest of the
-        checker is retired.
+        Discovery takes over a hand-written slot whose entities name a serial of the record or the system's slug as a whole
+        word (bindings._matches(): the slug is the record's account id), so one naming Sigenergy Cloud's own
+        predbat_sigenergy_<system>_* entities is taken over and not warned about here. A slot still here names neither: the
+        Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names its own integration's entities. Such a
+        slot may be the same system, counted twice and driven twice until it is removed from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):

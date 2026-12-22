@@ -6339,7 +6339,7 @@ def test_sigenergy_catalogue_none_before_discovery(my_predbat):
 
 
 def test_sigenergy_record_shape(my_predbat):
-    """One record per system: inverter serial, readable system id, read-only reserve, third-party PV flag, reported ratings."""
+    """One record per system: inverter serial, readable system id, its entity slug as the account id, read-only reserve, third-party PV flag, reported ratings."""
     report = _discovery_sigenergy().build_discovery()
     record = report["inverters"][0]
     sid = DISCOVERY_SYSTEM[:-1] + "0"
@@ -6347,7 +6347,8 @@ def test_sigenergy_record_shape(my_predbat):
     assert record["device_id"] == "sigenergy:110A00010", record
     assert record["inverter_type"] == "SIGCLOUD" and record["composition"] == "direct"
     assert record["hardware_ids"] == {"serial": "110A00010", "system_id": sid}, record["hardware_ids"]
-    assert "account_ids" not in record
+    # The slug every predbat_sigenergy_<system>_* entity carries (the last 12 characters, lowercased), so a hand-written slot naming it is taken over
+    assert record["account_ids"] == {"system": "ta1700000000"}, record.get("account_ids")
     assert record["flags"] == ["third_party_gen"]
     assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
     assert record["entities"]["soc_kw"]["unit"] == "kWh"
@@ -6545,7 +6546,7 @@ def test_sigenergy_automatic_config_opts_in(my_predbat):
     api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
     opt_ins, refreshes = _sig_opt_in_only(api)
     assert run_async(api.automatic_config()) is True
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], opt_ins
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}], opt_ins
     assert refreshes == [1], refreshes
     assert set(api.set_args) == {"car_charging_energy"}, api.set_args
     return False
@@ -6623,12 +6624,14 @@ def test_accept_sigenergy_two_systems(my_predbat):
 
 
 def test_accept_sigenergy_apps_yaml_holds_old_config(my_predbat):
-    """An apps.yaml holding the previous configuration names the system slug, never a serial: its SIGCLOUD slot is kept beside the discovered one, with the hand-slot Warn (spec decision A)."""
+    """An apps.yaml holding the previous configuration names the system slug, never a serial: the slug is the record's account id (match_account_ids), so its SIGCLOUD slot is taken over and the system is one slot, not two."""
     old = _discovery_sigenergy()._legacy_bindings()
     base, api, harness = _sigenergy_site(apps_yaml=old)
     lines = _sig_site_lines(api, harness)
-    assert base.args["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
-    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")]) == 1, lines
+    assert base.args["inverter_type"] == ["SIGCLOUD"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert [line for line in lines if "Inverter slot 0: sigenergy account id ta1700000000 is also configured manually in apps.yaml - discovery is taking over this slot" in line], lines
+    assert not [line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")], lines
+    _assert_sig_matches_legacy(base, api)
     return False
 
 
@@ -8413,7 +8416,7 @@ def test_sigenergy_run_first_automatic_config(my_predbat):
     api.fetch_system_list = AsyncMock(return_value=True)
     opt_ins, _ = _sig_opt_in_only(api)
     run_async(api.run(seconds=0, first=True))
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], "opted in, got {}".format(opt_ins)
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}], "opted in, got {}".format(opt_ins)
     assert api.automatic_config_done is True
     assert "num_inverters" not in api.set_args and "inverter_type" not in api.set_args, "the coordinator writes these, got {}".format(api.set_args)
     return failed
