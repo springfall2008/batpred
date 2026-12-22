@@ -180,6 +180,7 @@ def _fake_execute(stubs):
     execute.set_charge_window = True
     execute.set_export_window = True
     execute.dispatch_intent = {}
+    execute.dispatch_applied_rate = {}
     return execute
 
 
@@ -1284,8 +1285,80 @@ def test_dispatch_follows_a_rebalance_hold(my_predbat=None):
         print("ERROR: the block is still tracked as running after the hold stopped it")
         failed = True
 
+    # A second poll with the same hold must not re-apply: every apply_dispatch() re-stages master
+    # and the mode select and presses Apply, and a Solis Apply is a non-volatile write, so an
+    # unconditional poll re-apply would take a 5-minute plan's ~12 an hour to ~72. The block is
+    # stopped here, so the disable path is idempotent - the applying case is covered by
+    # test_dispatch_poll_does_not_repress_apply().
+    presses_after_hold = len(_services(base, "button/press", "button.solax_disable_remote_dispatch"))
+    execute.rebalance_inverter_rates()
+    if len(_services(base, "button/press", "button.solax_disable_remote_dispatch")) != presses_after_hold:
+        print("ERROR: an unchanged poll re-applied dispatch after the hold")
+        failed = True
+
+    # Releasing the hold changes the rate back, so this poll does re-arm the block - the comment
+    # in rebalance_inverter_rates() says so, and releasing must not wait for the next plan run.
+    execute.balance_inverter_rates = lambda intent: intent[0].update({"discharge_rate": 1000})
+    execute.apply_rate_intent = lambda intent: setattr(stub, "requested_discharge_w", 1000)
+    execute.rebalance_inverter_rates()
+    if not stub.dispatch.active:
+        print("ERROR: releasing the hold did not re-arm the block from the poll path")
+        failed = True
+
     if not failed:
-        print("PASS: a rebalance hold stops the dispatch block from the poll path")
+        print("PASS: a hold reaches the block from the poll, and only a changed rate re-applies it")
+    return 1 if failed else 0
+
+
+def test_dispatch_poll_does_not_repress_apply(my_predbat=None):
+    """
+    The 60s poll must not re-apply a dispatch block whose rate has not changed.
+
+    rebalance_inverter_rates() runs every INVERTER_QUICK_UPDATE_SECONDS for any install with
+    balance_inverters_enable on, and balance_inverters() returns without touching a rate once the
+    fleet is in balance. apply_dispatch() force-writes the master, re-writes the mode select
+    (write_and_poll_option always writes) and presses Apply every call, and the Solis Apply is a
+    non-volatile write: re-applying every poll takes a default 5-minute plan's ~12 applies an hour
+    to ~72 per inverter, wearing the flash this RAM block exists to spare.
+    """
+    failed = False
+    print("**** Testing an unchanged poll does not press Apply again ****")
+
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+    execute.inverter_rate_intent = {0: {"discharge_rate": 1000}}
+    execute.dispatch_intent = {0: 35}
+    execute.balance_inverters_enable = True
+    execute.set_read_only = False
+
+    # The plan run applies the block and records the rate it was told.
+    stub.requested_discharge_w = 1000
+    execute.apply_dispatch_intent(execute.dispatch_intent, execute.inverter_rate_intent)
+    if not stub.dispatch.active:
+        print("ERROR: the plan run did not apply the block")
+        return 1
+    applies = len(_services(base, "button/press", "button.solax_apply_remote_dispatch"))
+
+    # Three polls with the fleet already in balance: the balancer leaves the intent alone.
+    execute.balance_inverter_rates = lambda intent: None
+    execute.apply_rate_intent = lambda intent: setattr(stub, "requested_discharge_w", 1000)
+    for _ in range(3):
+        execute.rebalance_inverter_rates()
+    if len(_services(base, "button/press", "button.solax_apply_remote_dispatch")) != applies:
+        print("ERROR: an unchanged poll pressed Apply again, wearing the inverter flash")
+        failed = True
+
+    # A rate the balancer did change is applied on the poll.
+    execute.apply_rate_intent = lambda intent: setattr(stub, "requested_discharge_w", 800)
+    execute.rebalance_inverter_rates()
+    if len(_services(base, "button/press", "button.solax_apply_remote_dispatch")) == applies:
+        print("ERROR: a changed rate did not reach the block from the poll")
+        failed = True
+
+    if not failed:
+        print("PASS: the poll re-applies dispatch only when the rate changed")
     return 1 if failed else 0
 
 
@@ -1603,6 +1676,7 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_blank_entry_is_not_a_misconfiguration(my_predbat)
     failed += test_dispatch_monitor_mode_writes_nothing(my_predbat)
     failed += test_dispatch_follows_a_rebalance_hold(my_predbat)
+    failed += test_dispatch_poll_does_not_repress_apply(my_predbat)
     failed += test_dispatch_warns_without_soc_floor(my_predbat)
     failed += test_dispatch_through_execute_plan(my_predbat)
     return failed

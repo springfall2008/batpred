@@ -646,7 +646,8 @@ class Execute:
                 # dispatch the user started - or one whose status vocabulary
                 # DISPATCH_IDLE_STATUS does not know.
                 if dispatch.active or self.set_charge_window or self.set_export_window:
-                    dispatch.disable_dispatch()
+                    if dispatch.disable_dispatch():
+                        self.dispatch_applied_rate[inverter.id] = 0
                 continue
             # The rate that actually reached the inverter, not the intent: adjust_discharge_rate()
             # floors the write off the ceiling, so the two can differ by a rate step. And on the
@@ -658,13 +659,19 @@ class Execute:
             if rate_w is None:
                 rate_w = entry.get("discharge_rate")
             if not rate_w:
-                dispatch.disable_dispatch()
+                if dispatch.disable_dispatch():
+                    self.dispatch_applied_rate[inverter.id] = 0
                 continue
-            dispatch.apply_dispatch(
+            applied = dispatch.apply_dispatch(
                 power_w=dispatch_power_for_rate(rate_w),
                 soc_min=dispatch_intent[inverter.id],
                 soc_max=100,
             )
+            if applied:
+                # What the block was last told, so the 60s poll can skip a re-apply that would
+                # only re-stage master/mode and press Apply again (see rebalance_inverter_rates()).
+                # A failed Apply is deliberately not recorded: the next poll retries it.
+                self.dispatch_applied_rate[inverter.id] = rate_w
 
     def record_control_expectations(self, status_per_inverter, monitor_slots, now=None):
         """
@@ -2197,6 +2204,7 @@ class Execute:
             self.log("Balance: an inverter is calibrating, discarding the stored rate intent")
             self.inverter_rate_intent = {}
             self.dispatch_intent = {}
+            self.dispatch_applied_rate = {}
             return
         intent = {inverter_id: dict(value) for inverter_id, value in self.inverter_rate_intent.items()}
 
@@ -2216,12 +2224,23 @@ class Execute:
 
         self.balance_inverter_rates(intent)
         self.apply_rate_intent(intent)
-        # Re-apply dispatch from the same point as the plan run, with the stored depths: a hold
-        # the balancer just took is already on the rate register, and leaving the RAM block on
-        # the previous cycle's power would keep exporting for up to RUN_EVERY against it. A hold
-        # writes 0, which apply_dispatch_intent() stops the block for; releasing the hold on a
-        # later poll has no export intent of its own, so the next plan run re-arms it.
-        self.apply_dispatch_intent(self.dispatch_intent, intent)
+        # Feed dispatch from this poll only when it changed what the block should be doing. A hold
+        # the balancer just took is already on the rate register, and the block would otherwise
+        # keep exporting at the previous cycle's power until the next plan run; but apply_dispatch()
+        # re-stages master and the mode select and presses Apply on every call, and a Solis Apply is
+        # a non-volatile write, so re-applying with the fleet in balance would take a default
+        # 5-minute plan's ~12 applies an hour to ~72 and wear the flash this RAM block exists to
+        # spare. The plan run still re-applies every cycle to feed the failsafe.
+        for inverter in self.inverters:
+            entry = intent.get(inverter.id)
+            if not inverter.dispatch.enabled() or entry is None:
+                continue
+            rate_w = inverter.requested_discharge_w
+            if rate_w is None:
+                rate_w = entry.get("discharge_rate")
+            if self.dispatch_applied_rate.get(inverter.id) != (rate_w or 0):
+                self.apply_dispatch_intent(self.dispatch_intent, intent)
+                break
 
     def update_car_charging_power(self):
         """
