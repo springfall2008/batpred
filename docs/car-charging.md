@@ -17,8 +17,9 @@ There are different configuration options that have to be set in Predbat dependi
 
 Start by configuring the car charging settings in `apps.yaml` with the following car-charging related configuration items:
 
-- **num_cars** should be set in `apps.yaml` to the number of cars you want Predbat to plan for.
+- **num_cars** is the number of cars you want Predbat to plan for. With Predbat's Wallbox or Hypervolt integration, discovery manages it for you: it is raised to the number of chargers, and a value in `apps.yaml` is a minimum that is never lowered. Otherwise set it in `apps.yaml` (it is 1 if you leave it out).
 Set to 0 if you don't have an EV or don't want Predbat to plan for your EV charging (and the remaining car sensors in `apps.yaml` can safely be commented out or deleted as they won't be required).<BR>
+To wire up another car by hand, set **num_cars** to include it and put its entry in each car list after the discovered chargers - a hand-wired car listed before them is lost or counted twice. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.<BR>
 NB: num_cars must be set correctly regardless of whether you are using Octopus Intelligent Go to control your EV charging or Predbat to control the charging;
 or else Predbat could start discharging your battery when the EV is charging.
 
@@ -363,7 +364,7 @@ For multiple cars, set it to a list with one sensor per car.
 
 ### Multiple Electric Cars
 
-Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan.
+Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan (Wallbox and Hypervolt chargers are [counted for you](#configure-appsyaml-for-your-car-charging)).
 
 - **car_charging_limit**, **car_charging_planned**, **car_charging_battery_size** and **car_charging_soc** must then be a list of values (i.e. 2 entries for 2 cars), and so should **car_charging_now** if you set it
 

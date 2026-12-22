@@ -9,9 +9,16 @@ import copy
 from datetime import datetime, timedelta, timezone
 
 from component_base import ComponentBase
+from config import CONFIG_ITEMS
 from coordinator import charger_record, charger_with_stub_car, validate_report
 from fetch import Fetch
+from hypervolt import HypervoltAPI
+from mock_base import CoordinatorHarness, MockBase
+from tests import test_hypervolt as hypervolt_stubs
+from tests import test_wallbox as wallbox_stubs
 from tests.test_discovery_automatic import _Base, _Components, _record
+from tests.test_infra import run_async
+from wallbox import WallboxAPI
 
 START = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
 
@@ -401,6 +408,100 @@ def test_car_plan_published_is_cycle_start(my_predbat):
     return 0
 
 
+def _both_components(order):
+    """A real WallboxAPI and HypervoltAPI with stub transports on one base with a real Coordinator, first run in `order`."""
+    base = MockBase()
+    base.local_tz = wallbox_stubs.CONTROL_TZ
+    # No car plan has been published yet
+    base.car_plan_published = None
+    harness = CoordinatorHarness(base)
+    wallbox = WallboxAPI(base, username="user@example.com", password="secret", wallbox_control=True)
+    wallbox.transport = wallbox_stubs._StubTransport({101: wallbox_stubs._status(status_id=182, power=0)})
+    charger = hypervolt_stubs._charger(release_state="released", pilot_status="B")
+    hypervolt = HypervoltAPI(base, username="user@example.com", password="secret", hypervolt_control=True)
+    hypervolt.transport = hypervolt_stubs._StubTransport([charger])
+    hypervolt.first_wait_seconds = 0
+    components = {"wallbox": wallbox, "hypervolt": hypervolt}
+    for name, component in components.items():
+        component.component_name = name
+        component.local_tz = wallbox_stubs.CONTROL_TZ
+        harness.register(name, component)
+    for name in order:
+        assert run_async(components[name].run(0, True)) is True
+    return base, wallbox, hypervolt
+
+
+def _publish_plans(base, inside_car):
+    """Publish both cars' plans, only inside_car's holding CONTROL_NOW."""
+    for car_n, postfix in enumerate(("", "_1")):
+        windows = wallbox_stubs.PLAN_INSIDE if car_n == inside_car else wallbox_stubs.PLAN_OUTSIDE
+        base.set_state_wrapper("binary_sensor.predbat_car_charging_slot" + postfix, "off", {"planned": windows})
+
+
+def _commands(wallbox, hypervolt):
+    """What each charger is sent by one control tick: (wallbox starts and stops, hypervolt release flags)."""
+    wallbox.transport.calls = []
+    hypervolt.transport.calls = []
+    run_async(wallbox.control_tick(wallbox_stubs.CONTROL_NOW))
+    run_async(hypervolt.control_tick(wallbox_stubs.CONTROL_NOW))
+    return (
+        [call[0] for call in wallbox.transport.calls if call[0] in ("pause", "resume")],
+        [call[3]["release"] for call in hypervolt.transport.calls if call[0] == "request"],
+    )
+
+
+def test_wallbox_and_hypervolt_end_to_end():
+    """In either start order both chargers are in every list, and each is started only in its own car's window."""
+    hyper = "predbat_hypervolt_{}".format(hypervolt_stubs.V3_ID)
+    for order in (("wallbox", "hypervolt"), ("hypervolt", "wallbox")):
+        base, wallbox, hypervolt = _both_components(order)
+        for setting, kind, suffix in (
+            ("car_charging_planned", "binary_sensor", "connected"),
+            ("car_charging_plugged", "binary_sensor", "plugged"),
+            ("car_charging_now", "sensor", "power"),
+            ("car_charging_energy", "sensor", "session_energy"),
+            ("car_charging_power", "sensor", "power"),
+        ):
+            assert base.args[setting] == ["{}.{}_{}".format(kind, hyper, suffix), "{}.predbat_wallbox_101_{}".format(kind, suffix)], (order, setting, base.args)
+        assert base.args["num_cars"] == 2, base.args
+
+        # A plan from before the numbers were given is not acted on
+        _publish_plans(base, 0)
+        assert _commands(wallbox, hypervolt) == ([], []), order
+
+        # Car 0 is the Hypervolt: it alone is started (release False)
+        base.car_plan_published = base.now_utc + timedelta(minutes=1)
+        assert _commands(wallbox, hypervolt) == ([], [False]), order
+
+        # Car 1 is the Wallbox: it alone is started, and the Hypervolt stopped
+        hypervolt.transport.chargers[hypervolt_stubs.V3_ID].release_state = "default"
+        _publish_plans(base, 1)
+        assert _commands(wallbox, hypervolt) == (["resume"], [True]), order
+    print("PASS: wallbox and hypervolt end to end")
+    return 0
+
+
+def test_num_cars_left_out_is_one_car(my_predbat):
+    """With num_cars left out of apps.yaml the car settings are offered and the car lists checked for the one car the plan models."""
+    args, errors = dict(my_predbat.args), dict(my_predbat.arg_errors)
+    items = [item for item in CONFIG_ITEMS if item.get("enable") == "num_cars"]
+    try:
+        my_predbat.args["num_cars"] = 1
+        one_car = [item["name"] for item in items if my_predbat.user_config_item_enabled(item)]
+        assert one_car
+        del my_predbat.args["num_cars"]
+        assert [item["name"] for item in items if my_predbat.user_config_item_enabled(item)] == one_car
+        my_predbat.args["car_charging_planned"] = []
+        my_predbat.validate_config()
+        assert my_predbat.arg_errors.get("car_charging_planned") == "Invalid number of entries, expected 1", my_predbat.arg_errors.get("car_charging_planned")
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(args)
+        my_predbat.arg_errors = errors
+    print("PASS: num_cars left out is one car")
+    return 0
+
+
 def run_discovery_cars_tests(my_predbat=None):
     """Run every car pass test, returning the number of failures."""
     failures = 0
@@ -424,4 +525,6 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_connection_validated()
     failures += test_component_wrappers()
     failures += test_car_plan_published_is_cycle_start(my_predbat)
+    failures += test_wallbox_and_hypervolt_end_to_end()
+    failures += test_num_cars_left_out_is_one_car(my_predbat)
     return failures

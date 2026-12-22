@@ -2199,7 +2199,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 matches = False
                 if entries is not None:
                     if isinstance(entries, str):
-                        required_entries = self.get_arg(entries, 0, indirect=False)
+                        # num_cars left out is one car, as the plan reads it
+                        required_entries = self.get_arg(entries, 1 if entries == "num_cars" else 0, indirect=False)
                     else:
                         required_entries = int(entries)
 

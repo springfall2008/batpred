@@ -1247,7 +1247,8 @@ class UserInterface:
         enabled = True
 
         if enable:
-            enabled_value = self.get_arg(enable, default=False)
+            # num_cars may be left to discovery, and the plan models one car until something says otherwise
+            enabled_value = self.get_arg(enable, default=1 if enable == "num_cars" else False)
             if enable_condition:
                 # Evaluate the condition in python
                 try:

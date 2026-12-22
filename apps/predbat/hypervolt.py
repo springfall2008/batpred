@@ -887,7 +887,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.hypervolt_control = parse_control_setting(hypervolt_control)
         # The control switch is saved by save_control_state(), alongside the released list
         self.charger_control_setup("hypervolt", "Hypervolt", control=self.hypervolt_control, switch_prefix="hypervolt", control_setting="hypervolt_control")
-        # Charger ids in car order: entry N is car N. Append-only, so a car never changes number while Predbat runs
+        # Charger ids in the order they are reported to discovery, which numbers the cars by it. Append-only, so the order holds
         self.car_order = []
         self.listed = False
         self.queued_events = []
@@ -898,6 +898,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.auth_backoff_seconds = 0
         self.auth_retry_at = 0
         self._auto_configured_order = None
+        self.no_coordinator_warned = False
         self.api_2_noted = set()
         # Chargers Predbat stopped and still owes a release
         self.released_by_predbat = set()
@@ -918,7 +919,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         return "{}_hypervolt_{}".format(self.prefix, charger.charger_id)
 
     def update_car_order(self, listed_ids):
-        """Give every listed charger a car number, keeping the numbers already handed out; new chargers are appended in id order."""
+        """Give every listed charger a place in the car order, keeping the places already handed out; new chargers are appended in id order."""
         for charger_id in sorted((str(listed_id) for listed_id in listed_ids), key=charger_sort_key):
             if charger_id not in self.car_order:
                 self.car_order.append(charger_id)
@@ -927,15 +928,21 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """The chargers with a state record, in car order."""
         return [self.transport.chargers[charger_id] for charger_id in self.car_order if charger_id in self.transport.chargers]
 
+    def discovery_device_id(self, charger_id):
+        """A charger's device_id in the discovery report."""
+        return "hypervolt:{}".format(charger_id)
+
     def build_discovery(self):
         """Describe each charger, and the car it charges, for the discovery catalogue.
 
-        One charger record per charger in car order (ordered_chargers()), keyed "hypervolt:{id}". The
-        Hypervolt charger id is the device's own hardware id - its length even encodes the generation,
-        see charger_major_version() - so it is reported as the serial. Hypervolt knows nothing about the
-        vehicle, so each car is a stub. The entities are the four automatic_config() binds, filtered to
-        those Home Assistant has seen; car_charging_now is left out because it only re-binds the power
-        sensor. Neither the 32A maximum nor the live current setting is a device-reported rating, so no
+        One charger record per charger in car_order, read or not, so that a charger not heard from cannot
+        move the cars after it, keyed "hypervolt:{id}". The Hypervolt charger id is the device's own
+        hardware id - its length even encodes the generation, see charger_major_version() - so it is
+        reported as the serial. Hypervolt knows nothing about the vehicle, so each car is a stub. The
+        entities are the four the coordinator writes the car settings from (car_charging_now follows the
+        power sensor). Their names are fixed by the charger id, so none is left out for not having been
+        published yet. car_charging_soc is not among them: the charger cannot know the car's state of
+        charge. Neither the 32A maximum nor the live current setting is a device-reported rating, so no
         ratings are reported.
 
         Never reported: the charger's name, which the user chooses.
@@ -944,24 +951,26 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         chargers = []
         cars = []
-        for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
-            descriptors = {
+        for charger_id in self.car_order:
+            charger = self.transport.chargers.get(charger_id)
+            prefix = "{}_hypervolt_{}".format(self.prefix, charger_id)
+            entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_energy": {"entity_id": "sensor.{}_session_energy".format(prefix), "domain": "sensor", "access": "r"},
                 "car_charging_power": {"entity_id": "sensor.{}_power".format(prefix), "domain": "sensor", "access": "r"},
             }
             info = {"vendor": "Hypervolt"}
-            if charger.model:
+            if charger and charger.model:
                 info["model"] = charger.model
-            if charger.firmware_version:
+            if charger and charger.firmware_version:
                 info["firmware"] = charger.firmware_version
             record, car = charger_with_stub_car(
-                "hypervolt:{}".format(charger.charger_id),
-                hardware_ids={"serial": str(charger.charger_id)},
+                self.discovery_device_id(charger_id),
+                hardware_ids={"serial": charger_id},
                 info=info,
-                entities=self.discovery_entities(descriptors),
+                entities=entities,
+                connection="cloud",
             )
             chargers.append(record)
             cars.append(car)
@@ -1011,6 +1020,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                 # Once per car order: at start-up, and again only when a charger is added
                 self.automatic_config()
                 self._auto_configured_order = list(self.car_order)
+            # Before control, which asks about each charger in the report
+            self.refresh_discovery()
             await self.control_tick(self.now_utc_exact)
         except HypervoltAuthError as exc:
             self.log("Error: hypervolt: sign in failed, check hypervolt_username and hypervolt_password: {}".format(exc))
@@ -1032,34 +1043,17 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         return True
 
     def automatic_config(self):
-        """Wire the charger entities into Predbat's car charging inputs, as per-car lists in car order.
+        """Hand the chargers to the discovery coordinator, which writes the car settings and num_cars from every integration's chargers.
 
-        car_charging_now takes the power sensors, which count as charging from
-        CAR_CHARGING_NOW_POWER_W; a value the user set in apps.yaml is kept. car_charging_soc is
-        not set: the charger cannot know the car's state of charge.
+        The report is filed first, so the coordinator has the chargers when it opts them in. A
+        car_charging_now the user set in apps.yaml is kept. Charge control then follows the car
+        numbers the coordinator gives.
         """
-        prefixes = ["{}_hypervolt_{}".format(self.prefix, charger_id) for charger_id in self.car_order]
-        energy_entities = ["sensor.{}_session_energy".format(prefix) for prefix in prefixes]
-        planned_entities = ["binary_sensor.{}_connected".format(prefix) for prefix in prefixes]
-        plugged_entities = ["binary_sensor.{}_plugged".format(prefix) for prefix in prefixes]
-        power_entities = ["sensor.{}_power".format(prefix) for prefix in prefixes]
-
-        self.log("Info: hypervolt: setting car_charging_energy to {}".format(energy_entities))
-        self.set_arg_auto("car_charging_energy", energy_entities)
-        self.log("Info: hypervolt: setting car_charging_planned to {}".format(planned_entities))
-        self.set_arg_auto("car_charging_planned", planned_entities)
-        self.log("Info: hypervolt: setting car_charging_plugged to {}".format(plugged_entities))
-        self.set_arg_auto("car_charging_plugged", plugged_entities)
-        self.log("Info: hypervolt: setting car_charging_power and car_charging_now to {}".format(power_entities))
-        self.set_arg_auto("car_charging_power", power_entities)
-        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
-        try:
-            num_cars = int(self.get_arg("num_cars", 0) or 0)
-        except (TypeError, ValueError):
-            num_cars = 0
-        if num_cars < len(self.car_order):
-            self.log("Info: hypervolt: setting num_cars to {}".format(len(self.car_order)))
-            self.set_arg("num_cars", len(self.car_order))
+        self.refresh_discovery()
+        self.charger_control_discovery = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+        if not self.charger_control_discovery and not self.no_coordinator_warned:
+            self.no_coordinator_warned = True
+            self.log("Warn: hypervolt: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
         for charger in self.ordered_chargers():
             if charger.api_version < 3 and charger.charger_id not in self.api_2_noted:
                 self.api_2_noted.add(charger.charger_id)
@@ -1247,7 +1241,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     def enable_control(self):
         """Decide whether Predbat-led charging can run, and say why when it cannot.
 
-        Control needs automatic configuration, because it is that which makes charger N car N.
+        Control needs automatic configuration, because it is that which gives each charger its car.
         """
         self.charger_control_active = False
         if not self.hypervolt_control:
@@ -1340,12 +1334,16 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         return bool(self.get_arg("set_read_only", False)) or bool(getattr(self.base, "set_read_only_axle", False))
 
     def charger_control_chargers(self):
-        """The chargers in car order, keyed by charger id, so charger N follows car N."""
+        """The chargers in car order, keyed by charger id."""
         return [(charger.charger_id, charger) for charger in self.ordered_chargers()]
 
     def charger_control_car_count(self):
-        """One car per charger: automatic configuration raises num_cars to match."""
+        """One car per charger, used only when discovery is not giving the chargers their cars."""
         return len(self.car_order)
+
+    def charger_control_device_id(self, key, handle):
+        """The charger's device_id as build_discovery() reports it."""
+        return self.discovery_device_id(key)
 
     def charger_control_connected(self, charger):
         """Can Predbat act on this charger now: fresh, not unplugged, and with a car known to be there.
