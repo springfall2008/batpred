@@ -315,6 +315,17 @@ class TestHAInterface:
             # HA behaviour for a registered service call.
             return None if service in self.service_store_fail else True
 
+        domain = service.split("/")[0]
+        # Buttons are excluded: they carry no state, so the harness never has one in dummy_items.
+        if domain in ("number", "switch", "input_boolean", "select", "time", "input_datetime"):
+            entity_id = kwargs.get("entity_id", None)
+            if entity_id not in self.dummy_items:
+                # A real HA rejects a call for an entity that does not exist. Returning True here
+                # reported a misconfigured entity as an accepted write, hiding exactly the failure
+                # a caller's write-and-poll exists to catch.
+                print("Warn: Service for entity {} not found".format(entity_id))
+                return None
+
         if service == "number/set_value":
             entity_id = kwargs.get("entity_id", None)
             if not entity_id.startswith("number."):
@@ -363,7 +374,9 @@ class TestHAInterface:
         # True, as HAInterface.call_service() returns on success: returning None here made an
         # ordinary successful call indistinguishable from the None it returns on a real failure,
         # so a caller checking truthiness would look broken in tests and work in production (and
-        # the reverse: a `result is False` failure check could never fire).
+        # the reverse: a `result is False` failure check could never fire). The consequence is that
+        # call_service_template() now records its dedupe hash on a real call rather than treating
+        # every call as rejected - that is the production path, not a dispatch-specific change.
         return True
 
     def set_state(self, entity_id, state, attributes=None):

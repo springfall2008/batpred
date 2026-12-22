@@ -144,11 +144,17 @@ def _stub_inverter(base, inv_id=0):
     stub.inv_write_backoff = False
     stub.reserve_percent = 20
     stub.reserve_min = 4
+    # Rate ceilings in the per-minute unit the executor stores them in (6000W / MINUTE_WATT);
+    # rebalance_inverter_rates() clamps the stored intent against them.
+    stub.battery_rate_max_charge = 6000 / 60000
+    stub.battery_rate_max_discharge = 6000 / 60000
     # Written by apply_inverter_rates() in a real execute_plan(); None means "no rate pass ran",
     # so apply_dispatch_intent() falls back to the intent.
     stub.requested_discharge_w = None
     # Set by _init_attribute_defaults() on a real Inverter; the disarm path reads them directly.
     stub.inv_time_button_press = False
+    # refresh_config() reads calibration from HA; rebalance_inverter_rates() consults it directly.
+    stub.in_calibration = False
     # refresh_config() reads it from the inverter type's write_and_poll_sleep; 0.0 keeps this
     # fixture free of the 30-second discharge-window service workaround sleep.
     stub.inv_discharge_window_service_write_delay = 0.0
@@ -169,6 +175,11 @@ def _fake_execute(stubs):
     execute = Execute.__new__(Execute)
     execute.inverters = stubs
     execute.log = stubs[0].log
+    # Control mode unless a test says otherwise: apply_dispatch_intent() only stops a block it
+    # does not own when Predbat is allowed to write.
+    execute.set_charge_window = True
+    execute.set_export_window = True
+    execute.dispatch_intent = {}
     return execute
 
 
@@ -1198,6 +1209,86 @@ def test_dispatch_blank_entry_is_not_a_misconfiguration(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_monitor_mode_writes_nothing(my_predbat=None):
+    """
+    In Monitor mode Predbat must not stop a dispatch it did not start.
+
+    set_charge_window and set_export_window are both off, but the per-inverter loop still records
+    an intent entry, so every dispatch-enabled inverter reaches the no-intent branch every cycle.
+    With dispatch_status reading hot - a dispatch the user started, or a status vocabulary the
+    idle list does not know - an unconditional disable_dispatch() presses Disable and turns the
+    master off every cycle. A block Predbat applied itself is still stopped.
+    """
+    failed = False
+    print("**** Testing monitor mode does not stop a dispatch it did not start ****")
+
+    for active in (False, True):
+        args = dict(DISPATCH_ARGS)
+        args["dispatch_status"] = "sensor.solax_dispatch_status"
+        base = _DispatchBase(args, dict(INITIAL_STATES))
+        base.states["sensor.solax_dispatch_status"] = "running"
+        stub = _stub_inverter(base)
+        stub.dispatch.active = active
+        base.inverters = [stub]
+        execute = _fake_execute([stub])
+        execute.set_charge_window = False
+        execute.set_export_window = False
+
+        execute.apply_dispatch_intent({}, {0: {"discharge_rate": 0}})
+
+        presses = _services(base, "button/press", "button.solax_disable_remote_dispatch")
+        if active and not presses:
+            print("ERROR: a block Predbat applied must still be stopped in monitor mode")
+            failed = True
+        if not active and presses:
+            print("ERROR: monitor mode pressed disable for a block Predbat did not start")
+            failed = True
+
+    if not failed:
+        print("PASS: monitor mode leaves a foreign dispatch alone, still stops its own")
+    return 1 if failed else 0
+
+
+def test_dispatch_follows_a_rebalance_hold(my_predbat=None):
+    """
+    A balancing hold taken on the 60s poll must reach the dispatch block, not just the register.
+
+    rebalance_inverter_rates() writes through apply_rate_intent() only, so a cross-charge hold
+    landed on the discharge-rate register while the RAM block kept the previous cycle's power,
+    master on and failsafe fed - the inverter exported for up to RUN_EVERY against the hold. The
+    poll now re-applies dispatch from the same post-rate point as the plan run.
+    """
+    failed = False
+    print("**** Testing a rebalance hold reaches the dispatch block ****")
+
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    stub.dispatch.active = True  # the block this Predbat applied last plan cycle
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+    execute.inverter_rate_intent = {0: {"discharge_rate": 1000}}
+    execute.dispatch_intent = {0: 35}
+    execute.balance_inverters_enable = True
+    execute.set_read_only = False
+    # The balancer takes a discharge hold; apply_rate_intent() leaves the register at 0 and
+    # records that as the requested rate, as adjust_discharge_rate() does.
+    execute.balance_inverter_rates = lambda intent: intent[0].update({"discharge_rate": 0})
+    execute.apply_rate_intent = lambda intent: setattr(stub, "requested_discharge_w", 0)
+
+    execute.rebalance_inverter_rates()
+
+    if not _services(base, "button/press", "button.solax_disable_remote_dispatch"):
+        print("ERROR: the hold did not stop the dispatch block, so it kept exporting")
+        failed = True
+    if stub.dispatch.active:
+        print("ERROR: the block is still tracked as running after the hold stopped it")
+        failed = True
+
+    if not failed:
+        print("PASS: a rebalance hold stops the dispatch block from the poll path")
+    return 1 if failed else 0
+
+
 def test_dispatch_retries_a_discarded_disable(my_predbat=None):
     """
     A press the device accepts but does not apply must be retried from the status sensor.
@@ -1510,6 +1601,8 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_power_for_rate_sign_convention(my_predbat)
     failed += test_dispatch_power_accepts_a_rounded_readback(my_predbat)
     failed += test_dispatch_blank_entry_is_not_a_misconfiguration(my_predbat)
+    failed += test_dispatch_monitor_mode_writes_nothing(my_predbat)
+    failed += test_dispatch_follows_a_rebalance_hold(my_predbat)
     failed += test_dispatch_warns_without_soc_floor(my_predbat)
     failed += test_dispatch_through_execute_plan(my_predbat)
     return failed

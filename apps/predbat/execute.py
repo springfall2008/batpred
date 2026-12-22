@@ -638,7 +638,15 @@ class Execute:
             if entry is None:
                 continue
             if inverter.id not in dispatch_intent:
-                dispatch.disable_dispatch()
+                # Only stop a block Predbat is responsible for. In Monitor mode
+                # (set_charge_window and set_export_window both off) Predbat writes nothing, yet
+                # the per-inverter loop above still records an intent entry, so this branch is
+                # reached on every cycle: disable_dispatch() writes when the block is tracked or
+                # when the status reads hot, which would press Disable every cycle against a
+                # dispatch the user started - or one whose status vocabulary
+                # DISPATCH_IDLE_STATUS does not know.
+                if dispatch.active or self.set_charge_window or self.set_export_window:
+                    dispatch.disable_dispatch()
                 continue
             # The rate that actually reached the inverter, not the intent: adjust_discharge_rate()
             # floors the write off the ceiling, so the two can differ by a rate step. And on the
@@ -1699,6 +1707,11 @@ class Execute:
         # poll would re-apply them every cycle - the balancer returns without touching a rate once
         # the fleet is back in balance, so the hold would stick until the next plan run.
         self.inverter_rate_intent = {inverter_id: dict(value) for inverter_id, value in intent.items()}
+        # The per-inverter dispatch depths this plan chose, kept next to the rate intent so the
+        # 60s poll can re-apply dispatch after a balancing hold. Without it a hold reached the
+        # rate register but not the RAM block, which kept exporting at the previous cycle's
+        # power for up to RUN_EVERY - the cross-charge the hold exists to stop.
+        self.dispatch_intent = dict(dispatch_intent)
 
         self.balance_inverter_rates(intent)
 
@@ -2183,6 +2196,7 @@ class Execute:
         if any(inverter.in_calibration for inverter in self.inverters):
             self.log("Balance: an inverter is calibrating, discarding the stored rate intent")
             self.inverter_rate_intent = {}
+            self.dispatch_intent = {}
             return
         intent = {inverter_id: dict(value) for inverter_id, value in self.inverter_rate_intent.items()}
 
@@ -2202,6 +2216,12 @@ class Execute:
 
         self.balance_inverter_rates(intent)
         self.apply_rate_intent(intent)
+        # Re-apply dispatch from the same point as the plan run, with the stored depths: a hold
+        # the balancer just took is already on the rate register, and leaving the RAM block on
+        # the previous cycle's power would keep exporting for up to RUN_EVERY against it. A hold
+        # writes 0, which apply_dispatch_intent() stops the block for; releasing the hold on a
+        # later poll has no export intent of its own, so the next plan run re-arms it.
+        self.apply_dispatch_intent(self.dispatch_intent, intent)
 
     def update_car_charging_power(self):
         """
