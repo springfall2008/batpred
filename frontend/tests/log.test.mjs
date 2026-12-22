@@ -3,6 +3,12 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 
+const page = fs.readFileSync(new URL('../src/pages/LogPage.tsx', import.meta.url), 'utf8')
+assert.match(page, /href="\.\.\/debug_log">[^<]*<FontAwesomeIcon [^>]+>\s*Download log/)
+assert.match(page, /href="\.\.\/debug_yaml">[^<]*<FontAwesomeIcon [^>]+>\s*Download debug YAML/)
+assert.match(page, /href="\.\.\/debug_history_download_recent">[^<]*<FontAwesomeIcon [^>]+>\s*Download debug history/)
+assert.doesNotMatch(page, /debug_enable/)
+
 const source = fs.readFileSync(new URL('../src/utils/log.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
