@@ -51,7 +51,7 @@ STATE_FIELDS = (
     "io_slot_log_gate",
     "components",
 )
-ARG_FIELDS = ("octopus_slot_low_rate", "octopus_slot_max")
+ARG_FIELDS = ("octopus_slot_low_rate", "octopus_slot_max", "octopus_intelligent_slot")
 
 
 def _check(name, condition, detail=""):
@@ -136,11 +136,27 @@ def _state_tests(my_predbat):
     # Matched whatever the case it is published in
     my_predbat.set_state_wrapper(INTEGRATION_STATE, "smart_control_in_progress")
     failed |= _check("state_integration_lower_case", my_predbat.octopus_smart_state(INTEGRATION_SENSOR) == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS, my_predbat.octopus_smart_state(INTEGRATION_SENSOR))
+    # An integration entity named without the account segment has a state sensor named the same way
+    my_predbat.set_state_wrapper("binary_sensor.octopus_energy_intelligent_dispatching", "off", attributes={})
+    my_predbat.set_state_wrapper("sensor.octopus_energy_intelligent_state", OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
+    failed |= _check("state_integration_no_account", my_predbat.octopus_smart_state("binary_sensor.octopus_energy_intelligent_dispatching") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
     for state in ("unavailable", "unknown"):
         my_predbat.set_state_wrapper(INTEGRATION_STATE, state)
         failed |= _check("state_integration_{}".format(state), my_predbat.octopus_smart_state(INTEGRATION_SENSOR) is None)
     failed |= _check("state_unresolved_regex", my_predbat.octopus_smart_state("re:(binary_sensor.octopus_energy_.*_intelligent_dispatching)") is None)
     failed |= _check("state_no_entity", my_predbat.octopus_smart_state(None) is None)
+    # The component keeps the last known state through a failed dispatch query: read more than 5 minutes ago it is
+    # stale, and neither read nor recorded, so it cannot count as watching a smart charge that ran meanwhile
+    now = my_predbat.midnight_utc + timedelta(minutes=120)
+    for minutes_ago, expect in ((2, "SMART_CONTROL_NOT_AVAILABLE"), (5, "SMART_CONTROL_NOT_AVAILABLE"), (6, None)):
+        read_at = (now - timedelta(minutes=minutes_ago)).strftime(TIME_FORMAT)
+        my_predbat.set_state_wrapper(COMPONENT_SENSOR, "off", attributes={"current_state": "SMART_CONTROL_NOT_AVAILABLE", "current_state_time": read_at})
+        failed |= _check("state_read_{}_minutes_ago".format(minutes_ago), my_predbat.octopus_smart_state(COMPONENT_SENSOR, now) == expect, my_predbat.octopus_smart_state(COMPONENT_SENSOR, now))
+    my_predbat.octopus_smart_record(0, COMPONENT_SENSOR, now)
+    failed |= _check("state_stale_not_recorded", my_predbat.octopus_smart_seen == {}, my_predbat.octopus_smart_seen)
+    my_predbat.set_state_wrapper(COMPONENT_SENSOR, "off", attributes={"current_state": "SMART_CONTROL_NOT_AVAILABLE", "current_state_time": "garbage"})
+    failed |= _check("state_bad_time", my_predbat.octopus_smart_state(COMPONENT_SENSOR, now) is None)
+
     # Any other slot sensor (a charger's) has no Smart Control state, so nothing is recorded for it
     my_predbat.set_state_wrapper("binary_sensor.charger_slot", "off", attributes={})
     my_predbat.octopus_smart_record(0, "binary_sensor.charger_slot", my_predbat.midnight_utc + timedelta(minutes=120))
@@ -299,6 +315,25 @@ def _boost_tests(my_predbat):
     return failed
 
 
+def _fetch_tests(my_predbat):
+    """
+    fetch_sensor_data_cars() fills the record each plan cycle, and notes the sensor octopus_smart_poll() reads between
+    cycles; a compare run (save False) leaves both alone.
+    """
+    failed = False
+    print("\n**** Away Smart Control: filled from the plan cycle ****")
+    _reset(my_predbat)
+    my_predbat.args["octopus_intelligent_slot"] = COMPONENT_SENSOR
+    my_predbat.set_state_wrapper(COMPONENT_SENSOR, "off", attributes={"current_state": OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS})
+    my_predbat.fetch_sensor_data_cars(save=False)
+    failed |= _check("fetch_compare_leaves_record", my_predbat.octopus_smart_seen == {} and my_predbat.octopus_smart_entities == {}, [my_predbat.octopus_smart_seen, my_predbat.octopus_smart_entities])
+    my_predbat.fetch_sensor_data_cars(save=True)
+    failed |= _check("fetch_entity_noted", my_predbat.octopus_smart_entities == {0: COMPONENT_SENSOR}, my_predbat.octopus_smart_entities)
+    record = my_predbat.octopus_smart_seen.get(0, {})
+    failed |= _check("fetch_recorded", len(record.get("charging", ())) == 1 and len(record.get("seen", [])) == 1, my_predbat.octopus_smart_seen)
+    return failed
+
+
 def _storage_tests(my_predbat):
     """
     The record survives a restart through storage.
@@ -367,6 +402,7 @@ def run_octopus_away_smart_control_tests(my_predbat):
         failed |= _eligibility_tests(my_predbat)
         failed |= _rate_tests(my_predbat)
         failed |= _boost_tests(my_predbat)
+        failed |= _fetch_tests(my_predbat)
         failed |= _storage_tests(my_predbat)
     finally:
         for key, value in saved.items():

@@ -353,6 +353,7 @@ OFF_PEAK_REFUSED_NOT_CHARGED = "not_charged"  # Over, reported away, and Smart C
 OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
 OCTOPUS_SMART_BRIDGE_SECONDS = 10 * 60  # Two readings of it this close watched it all the time between them: longer than a plan run holds up the 15 second poll
 OCTOPUS_SMART_UNSEEN_SECONDS = 2 * 60  # A dispatch the state was watched for all of bar this, one refresh of its sensor, was watched throughout
+OCTOPUS_SMART_STALE_SECONDS = 5 * 60  # The component's state read longer ago than this, two missed 2 minute polls, is one kept from before a failed query
 OCTOPUS_SMART_KEEP_DAYS = 6  # That record is kept this long, longer than the 5 days completed dispatches are kept for
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
@@ -3451,6 +3452,9 @@ class OctopusAPI(ComponentBase):
                         if not found:
                             completed.append(dispatch)
                 current_state = self.dispatch_current_state(dispatch_result, IntelligentdeviceID)
+                # When the state was last read from Octopus: a failed query keeps the last known state, and this keeps
+                # its time, so the Smart Control record can tell a fresh reading from a stale one (#6364)
+                current_state_time = self.intelligent_devices.get(IntelligentdeviceID, {}).get("current_state_time")
                 if not dispatch_result or dispatch_result.get("flexPlannedDispatches") is None:
                     # The dispatch query failed (e.g. rate limited), or Octopus answered it without the planned
                     # dispatches: an error on that field (KT-CT-4340, "Unable to fetch planned dispatches") comes
@@ -3465,6 +3469,7 @@ class OctopusAPI(ComponentBase):
                         self.log("Warn: OctopusAPI: Dispatch fetch failed for intelligent device {}, reusing the last known planned dispatches".format(IntelligentdeviceID))
                 else:
                     planned = self.planned_dispatches_for_state(IntelligentdeviceID, planned, current_state)
+                    current_state_time = self.now_utc_exact.strftime(TIME_FORMAT)
 
                 # Sort by start time
                 planned = sorted([x for x in planned if x.get("start")], key=lambda x: parse_date_time(x.get("start")))
@@ -3473,7 +3478,7 @@ class OctopusAPI(ComponentBase):
                 # Prune completed dispatches for results older than 5 days
                 completed = [x for x in completed if x.get("start") and parse_date_time(x.get("start")) > self.now_utc_exact - timedelta(days=5)]
                 # Store results
-                result = {**intelligent_device, **device_setting_result, "current_state": current_state, "planned_dispatches": planned, "completed_dispatches": completed}
+                result = {**intelligent_device, **device_setting_result, "current_state": current_state, "current_state_time": current_state_time, "planned_dispatches": planned, "completed_dispatches": completed}
                 results[IntelligentdeviceID] = result
         return results
 
@@ -4345,20 +4350,33 @@ class Octopus:
         """
         return int(when.timestamp() // OCTOPUS_SMART_PERIOD_SECONDS * OCTOPUS_SMART_PERIOD_SECONDS)
 
-    def octopus_smart_state(self, entity_id):
+    def octopus_smart_state(self, entity_id, now=None):
         """
         Octopus's Smart Control state for the car whose dispatches come from entity_id (its octopus_intelligent_slot),
         e.g. SMART_CONTROL_IN_PROGRESS, or None when it cannot be read.
 
-        Predbat's own Octopus component carries it as the current_state attribute of that sensor. The Octopus Energy
-        integration has a sensor of its own for it, named after the dispatching sensor:
-        binary_sensor.octopus_energy_<account>_intelligent_dispatching has sensor.octopus_energy_<account>_intelligent_state.
+        Predbat's own Octopus component carries it as the current_state attribute of that sensor, with the time it was
+        read in current_state_time. A failed dispatch query keeps the last known state, so given now, a state read more
+        than OCTOPUS_SMART_STALE_SECONDS before it is None: a stale SMART_CONTROL_NOT_AVAILABLE must not count as
+        watching a smart charge that ran meanwhile.
+
+        The Octopus Energy integration has a sensor of its own for it, named after the dispatching sensor:
+        binary_sensor.octopus_energy_<account>_intelligent_dispatching has sensor.octopus_energy_<account>_intelligent_state,
+        and binary_sensor.octopus_energy_intelligent_dispatching has sensor.octopus_energy_intelligent_state.
         """
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return None
         state = self.get_state_wrapper(entity_id=entity_id, attribute="current_state")
+        if state and now is not None:
+            read_at = self.get_state_wrapper(entity_id=entity_id, attribute="current_state_time")
+            if read_at:
+                try:
+                    if (now - strptime_aware(read_at, TIME_FORMAT)).total_seconds() > OCTOPUS_SMART_STALE_SECONDS:
+                        return None
+                except (ValueError, TypeError):
+                    return None
         if not state:
-            match = re.match(r"^binary_sensor\.(octopus_energy_.+)_intelligent_dispatching$", entity_id)
+            match = re.match(r"^binary_sensor\.(octopus_energy(?:_.+)?)_intelligent_dispatching$", entity_id)
             if match:
                 state = self.get_state_wrapper(entity_id="sensor.{}_intelligent_state".format(match.group(1)))
         if not isinstance(state, str) or not state or state.lower() in ("unknown", "unavailable"):
@@ -4390,7 +4408,7 @@ class Octopus:
 
         :return: True when this reading is the first to show a smart charge in its half hour, so it is worth saving now
         """
-        state = self.octopus_smart_state(entity_id)
+        state = self.octopus_smart_state(entity_id, now)
         if state is None:
             return False
         when = int(now.timestamp())

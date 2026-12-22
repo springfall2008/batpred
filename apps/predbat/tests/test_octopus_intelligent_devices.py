@@ -423,15 +423,23 @@ async def test_planned_dispatches_follow_device_state(my_predbat):
     else:
         print("PASS: A planned list in between restarts the hold")
 
-    # A failed dispatch query keeps the last known state as well as the plan
+    # A failed dispatch query keeps the last known state as well as the plan, and the time it was read, so the Smart
+    # Control record can tell the kept state from a fresh one (#6364)
+    read_at = (ref_now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    if device.get("current_state_time") != read_at:
+        print(f"ERROR: Expected current_state_time {read_at} from a working dispatch query, got {device.get('current_state_time')}")
+        failed += 1
     answer["fail"] = True
     clock["now"] = ref_now + timedelta(minutes=21)
     device = await poll(api)
     if device.get("current_state") != "SMART_CONTROL_IN_PROGRESS":
         print(f"ERROR: Expected the last known state kept through a failed dispatch query, got {device.get('current_state')}")
         failed += 1
+    elif device.get("current_state_time") != read_at:
+        print(f"ERROR: Expected the time the kept state was read kept through a failed dispatch query, got {device.get('current_state_time')}")
+        failed += 1
     else:
-        print("PASS: The last known state is kept through a failed dispatch query")
+        print("PASS: The last known state, and when it was read, are kept through a failed dispatch query")
 
     # An answer without the device's state is unknown - the car might be plugged in - so a stale
     # SMART_CONTROL_NOT_AVAILABLE from an earlier poll must not go on dropping the plan
