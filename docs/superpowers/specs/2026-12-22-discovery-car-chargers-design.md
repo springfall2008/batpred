@@ -60,6 +60,9 @@ second integration connects later, and the old plan still showing just after a r
   a real charger; if not, a home with both turned on would count that charger twice.
 - **A hand-wired car must come after the chargers.** If the list in `apps.yaml` has the hand-wired car first and the discovered charger second,
   the charger's own old entry is kept as car 1 and counted twice. The log names each kept entry.
+- **A charger without a car can stand in for a missing energy sensor.** Its energy goes after the cars' entries, so if a hand-wired or supplier's car
+  has a plugged-in sensor but no energy or charge level sensor, Predbat can track that car's level from the wrong charger. Giving the car its own
+  energy sensor avoids it.
 - **A Zappi with `num_cars: 0`** now gets a car, as other chargers already do. Needs a release note.
 
 ## Templates

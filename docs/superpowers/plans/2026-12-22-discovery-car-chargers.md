@@ -90,10 +90,10 @@ from `main` once that has merged. Pushing a branch and opening a PR need the mai
 - Two sources' car chargers with the same serial (compared case-insensitively, at least `MIN_SERIAL_LENGTH` characters) are one car: `connection`
   local before cloud, then source name. The other is `standby`.
 - `desired_car_settings()`: the chargers in order; then the user's hand-wired cars, which are the entries of `resolved` (the baseline) from the number of chargers up to
-  `user_num_cars`, stopping at the first blank and leaving out an entity a charger already binds; then, for energy and power, the energy-only entries.
+  `user_num_cars` (at most `PREDBAT_MAX_CARS`), stopping at the first blank or entity a charger already binds, as going past it would move later cars down a number; then, for energy and power, the energy-only entries.
   `user_num_cars` is what `apps.yaml` gives (0 when missing or not a number), not the live value, which Octopus may have raised. A setting with no charger entry is left out, so it is not written.
 - `kept_settings()`: a setting is kept only if every source with a placed entry binding it keeps it. For `keep_user_settings` the user has set it when
-  `raw` (`args_from_apps_yaml`) has it and it differs from `desired`, as `set_arg_auto(overwrite=False)` decides. For `keep_resolved_user_settings`
+  `raw` (`args_from_apps_yaml`) has it (not None; a blank the user wrote counts) and it differs from `desired`, as `set_arg_auto(overwrite=False)` decides. For `keep_resolved_user_settings`
   the user has set it when `resolved` (the baseline, unmatched `re:` dropped) has it and it is not `desired`. When energy is kept by a
   `keep_resolved_user_settings` source, power is kept too.
 
