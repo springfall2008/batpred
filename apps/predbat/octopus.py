@@ -61,6 +61,8 @@ from utils import (
     GRAPHQL_RATE_LIMIT_BACKOFF_BASE_SECONDS,
     GRAPHQL_RATE_LIMIT_BACKOFF_MAX_SECONDS,
     strptime_aware,
+    rate_slot_keys,
+    rate_sources_below_octopus,
     migrate_octopus_url,
 )
 from component_base import ComponentBase, new_http_session
@@ -2057,9 +2059,12 @@ class OctopusAPI(ComponentBase):
         self.set_arg("octopus_saving_session_join", self.get_entity_name("select", "saving_session_join"))
         self.set_arg("octopus_free_electricity", self.get_entity_name("sensor", "free_electricity"))
         for tariff in tariffs:
-            self.set_arg("metric_octopus_{}".format(tariff), self.get_entity_name("sensor", tariff + "_rates"))
+            # A rate source the user chose in apps.yaml that ranks below metric_octopus_xxx is kept, not out-ranked
+            self.set_arg_unless_user_set("metric_octopus_{}".format(tariff), self.get_entity_name("sensor", tariff + "_rates"), rate_sources_below_octopus(tariff))
             if tariff == "import":
-                self.set_arg("metric_standing_charge", self.get_entity_name("sensor", tariff + "_standing"))
+                # The standing charge is not a rate source, so it is wired whichever rate source the user chose; only a fixed value of their own (not the template's "re:" pattern) wins
+                if not self.user_fixed_arg("metric_standing_charge"):
+                    self.set_arg("metric_standing_charge", self.get_entity_name("sensor", tariff + "_standing"))
         devices = self.get_intelligent_devices()
         # Also enter this block when the device set has emptied, so the slot args are cleared rather
         # than left pointing at a device that no longer exists. Only once real devices have actually
@@ -5408,7 +5413,7 @@ class Octopus:
         """
         if minute_exact is None:
             minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, location = self.decode_octopus_slot(car_n, slot, raw=True)
             if start_minutes == end_minutes or not self.dispatch_billed_off_peak(car_n, source, location, start_minutes, end_minutes):
                 continue
@@ -5489,13 +5494,18 @@ class Octopus:
                 continue
             planned = self.octopus_slots_planned.get(car_n, [])
             running = self.octopus_planned_running(car_n, planned, minute_exact)
+            # As in dynamic_load_car_poll, an old plan cannot establish a new half hour (#6876).
+            # An unlisted smart charge can still be seen from the live device state.
+            if running is not None and period_minute > self.minutes_now:
+                continue
             source = None
             if running is not None:
                 source, end_minutes = running
                 held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
             if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
                 held_charged.add(period_start)
-            if running is None and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
+            # A fetch that never reached this car is not an empty supplier response.
+            if running is None and car_n in self.octopus_slots_planned and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
                 self.log("Octopus Intelligent: car {} dispatch was withdrawn before the car charged in it, no longer keeping the dispatch rate for the half hour from {}".format(car_n, self.time_abs_str(period_minute)))
                 held.pop(period_start, None)
                 held_until.pop(period_start, None)
@@ -5539,6 +5549,9 @@ class Octopus:
         minute_exact is the minute to judge it at on the exact clock, from the 15 second poll; None for this cycle's.
         Reads state only, so octopus_held_dispatches() can leave the half hour out in the same cycle.
         """
+        # Both the fetch and the monitor ask this. Only a readable plan can show that a dispatch disappeared.
+        if planned is None:
+            return False
         poll = minute_exact is not None
         until = self.octopus_slots_held_until.get(car_n, {}).get(period_start)
         if until is None or period_start not in self.octopus_slots_held.get(car_n, {}):
@@ -5640,7 +5653,7 @@ class Octopus:
         entity_id = self.get_arg("octopus_intelligent_slot", None, index=car_n, indirect=False)
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return False
-        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS
+        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS and self.get_state_wrapper(entity_id=entity_id) not in ("unavailable", "unknown")
 
     def octopus_held_state(self):
         """
@@ -5818,7 +5831,7 @@ class Octopus:
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 covered.append(round_out_to_period(start_minutes, end_minutes))
         planned_spans = []
-        for slot in planned:
+        for slot in planned or []:
             start_minutes, end_minutes, _, source, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
             if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 planned_spans.append((start_minutes, end_minutes))
@@ -6111,16 +6124,20 @@ class Octopus:
         self.dynamic_load_car_stripped = stripped
         return rates
 
-    def fetch_octopus_rates(self, entity_id, adjust_key=None):
+    def fetch_octopus_rates(self, entity_id, adjust_key=None, spot_arg=None):
         """
         Fetch the Octopus rates from the sensor
 
         :param entity_id: The entity_id of the sensor
         :param adjust_key: The key use to find Octopus Intelligent adjusted rates. self.io_adjusted is only
             replaced when this is given, so a fetch without it (export, gas) keeps the import's markers
+        :param spot_arg: The metric_spot_xxx apps.yaml name that replaces this call's metric_octopus_xxx setting for sensors
+            that supply raw_today / raw_tomorrow. When given and the rates came from those attributes a one-off
+            deprecation warning is logged
         """
         data_all = []
         rate_data = {}
+        raw_used = False  # True when the rates came from raw_today / raw_tomorrow
         if entity_id:
             # From 9.0.0 of the Octopus plugin the data is split between previous rate, current rate and next rate
             # and the sensor is replaced with an event - try to support the old settings and find the new events
@@ -6144,7 +6161,12 @@ class Octopus:
             else:
                 current_rate_id = entity_id
 
-            data_import = self.get_state_wrapper(entity_id=current_rate_id, attribute="rates") or self.get_state_wrapper(entity_id=current_rate_id, attribute="raw_today") or self.get_state_wrapper(entity_id=current_rate_id, attribute="prices")
+            data_import = self.get_state_wrapper(entity_id=current_rate_id, attribute="rates")
+            if not data_import:
+                data_import = self.get_state_wrapper(entity_id=current_rate_id, attribute="raw_today")
+                raw_used = bool(data_import)
+            if not data_import:
+                data_import = self.get_state_wrapper(entity_id=current_rate_id, attribute="prices")
 
             if data_import:
                 data_all += data_import
@@ -6164,29 +6186,20 @@ class Octopus:
                     data_all += data_import
 
         if data_all:
-            rate_key = "rate"
-            from_key = "from"
-            to_key = "to"
-            scale = 1.0
-            if rate_key not in data_all[0]:
-                rate_key = "value_inc_vat"
-                from_key = "valid_from"
-                to_key = "valid_to"
-            if from_key not in data_all[0]:
-                from_key = "start"
-                to_key = "end"
-                scale = 100.0
-            if rate_key not in data_all[0]:
-                rate_key = "value"
-            if rate_key not in data_all[0]:
-                rate_key = "price"
-                from_key = "from"
-                to_key = "till"
+            rate_key, from_key, to_key, scale = rate_slot_keys(data_all[0])
             rate_data, io_adjusted = minute_data(data_all, self.forecast_days + 1, self.midnight_utc, rate_key, from_key, backwards=False, to_key=to_key, adjust_key=adjust_key, scale=scale)
             # A fetch without adjust_key has no markers to give, so it must not wipe the ones an earlier
             # import fetch found (#5286)
             if adjust_key:
                 self.io_adjusted = io_adjusted
+
+            if raw_used and spot_arg and rate_data:
+                self.spot_rates_warn_once(
+                    "deprecated:" + spot_arg,
+                    "Warn: Sensor {} supplies its rates in raw_today / raw_tomorrow attributes. Reading these through metric_octopus_import / metric_octopus_export is deprecated, please change apps.yaml to use {} for this sensor instead".format(
+                        entity_id, spot_arg
+                    ),
+                )
 
         return rate_data
 

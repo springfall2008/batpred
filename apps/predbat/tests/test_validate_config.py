@@ -842,6 +842,7 @@ def test_validate_config_retry(my_predbat):
     saved_args = my_predbat.args.copy()
     saved_retries_remaining = my_predbat.validate_config_retries_remaining
     saved_next_retry_time = my_predbat.validate_config_next_retry_time
+    saved_slow_retries_done = getattr(my_predbat, "validate_config_slow_retries_done", 0)
     saved_now_utc = my_predbat.now_utc
     saved_validate_config = my_predbat.validate_config
 
@@ -875,17 +876,52 @@ def test_validate_config_retry(my_predbat):
         assert my_predbat.validate_config_retries_remaining == 1, f"Expected 1 retry remaining, got {my_predbat.validate_config_retries_remaining}"
         assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(minutes=1)
 
-        # Exhausting the final retry while still failing stops the sequence cleanly
+        # Exhausting the final quick retry while still failing moves to the slow re-check (#6881):
+        # every 15 minutes for the first hour, then hourly, rather than giving up until a restart
         my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=1)
         my_predbat.validate_config_check_retry()
-        assert my_predbat.validate_config_retries_remaining == 0, "Should give up after the last retry"
-        assert my_predbat.validate_config_next_retry_time is None
+        assert my_predbat.validate_config_retries_remaining == 0, "Quick retries should be used up after the last one"
+        assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(minutes=15), f"Expected a slow re-check in 15 minutes, got {my_predbat.validate_config_next_retry_time}"
+        assert my_predbat.validate_config_slow_retries_done == 0
 
-        # No further retries happen once the sequence has stopped, however much time passes
-        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=10)
+        # Nothing happens before the slow re-check is due
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=14)
         my_predbat.validate_config = _should_not_be_called
         my_predbat.validate_config_check_retry()
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=1)
+
+        # Four 15-minute re-checks cover the first hour, then it drops to hourly
+        validate_calls = []
+
+        def _still_failing():
+            """Record the call and report validation still failing."""
+            validate_calls.append(my_predbat.now_utc)
+            return 1
+
+        my_predbat.validate_config = _still_failing
+        for expected_gap in [15, 15, 15, 60, 60, 60]:
+            my_predbat.validate_config_check_retry()
+            assert my_predbat.validate_config_next_retry_time == my_predbat.now_utc + timedelta(
+                minutes=expected_gap
+            ), f"Expected next re-check in {expected_gap} minutes after {len(validate_calls)} slow checks, got {my_predbat.validate_config_next_retry_time}"
+            my_predbat.now_utc = my_predbat.validate_config_next_retry_time
+        assert len(validate_calls) == 6, f"Expected 6 slow re-checks, got {len(validate_calls)}"
         assert my_predbat.validate_config_retries_remaining == 0
+
+        # A slow re-check that passes - the sensor recovered hours later - clears the warning and stops re-checking
+        my_predbat.validate_config = lambda: 0
+        my_predbat.validate_config_check_retry()
+        assert my_predbat.validate_config_next_retry_time is None, "A passing slow re-check should stop the sequence"
+        assert my_predbat.validate_config_slow_retries_done == 0
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(hours=10)
+        my_predbat.validate_config = _should_not_be_called
+        my_predbat.validate_config_check_retry()
+
+        # A fresh failure (e.g. on the 8-hour config refresh) re-arms the quick retries and restarts the slow schedule from 15 minutes
+        my_predbat.validate_config_slow_retries_done = 7
+        my_predbat.validate_config_schedule_retry(1)
+        assert my_predbat.validate_config_retries_remaining == 2
+        assert my_predbat.validate_config_slow_retries_done == 0
 
         # A retry that succeeds clears the sequence immediately, not just decrements it
         my_predbat.validate_config = lambda: 1
@@ -918,4 +954,5 @@ def test_validate_config_retry(my_predbat):
         my_predbat.validate_config = saved_validate_config
         my_predbat.validate_config_retries_remaining = saved_retries_remaining
         my_predbat.validate_config_next_retry_time = saved_next_retry_time
+        my_predbat.validate_config_slow_retries_done = saved_slow_retries_done
         my_predbat.now_utc = saved_now_utc
