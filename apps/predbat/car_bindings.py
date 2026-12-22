@@ -77,8 +77,8 @@ def kept_settings(placement: dict, sources: list[dict], raw: dict, resolved: dic
     resolved_energy = False
     for setting in CAR_SETTINGS:
         binders = {entry["source"] for entry in placed if setting in entry["entities"]}
-        by_raw = {name for name in binders if setting in options[name].get("keep_user_settings", ()) and _user_set(raw.get(setting), desired.get(setting))}
-        by_resolved = {name for name in binders if setting in options[name].get("keep_resolved_user_settings", ()) and _user_set(resolved.get(setting), desired.get(setting))}
+        by_raw = {name for name in binders if setting in options[name].get("keep_user_settings", ()) and _written(raw.get(setting), desired.get(setting))}
+        by_resolved = {name for name in binders if setting in options[name].get("keep_resolved_user_settings", ()) and _resolved_set(resolved.get(setting), desired.get(setting))}
         if binders and binders == by_raw | by_resolved:
             kept.add(setting)
             resolved_energy = resolved_energy or (setting == "car_charging_energy" and bool(by_resolved))
@@ -91,11 +91,12 @@ def kept_settings(placement: dict, sources: list[dict], raw: dict, resolved: dic
 def desired_car_settings(placement: dict, resolved: dict, user_num_cars: int) -> dict[str, list[str]]:
     """The car lists: the chargers in car order, then the user's hand-wired cars, then the energy of the chargers with no car.
 
-    user_num_cars is the num_cars apps.yaml gives: the resolved entries from the last charger up to it are cars the user
-    wired by hand. A setting no charger binds is left out, so it is not written.
+    user_num_cars is the num_cars apps.yaml gives: the resolved entries from the last charger up to it (at most
+    PREDBAT_MAX_CARS) are cars the user wired by hand, ending at a blank or at an entity a charger binds. A setting no
+    charger binds is left out, so it is not written.
     """
     cars = placement["cars"]
-    user_cars = _as_int(user_num_cars)
+    user_cars = min(_as_int(user_num_cars), PREDBAT_MAX_CARS)
     desired = {}
     for setting in CAR_SETTINGS:
         charging = [entry["entities"][setting] for entry in cars if setting in entry["entities"]]
@@ -105,11 +106,10 @@ def desired_car_settings(placement: dict, resolved: dict, user_num_cars: int) ->
         hand_wired = []
         if cars:
             for value in _as_list(resolved.get(setting))[len(cars) : max(user_cars, len(cars))]:
-                # Going past a blank would move the later entries to a lower number
-                if value in (None, ""):
+                # Going past a blank or a charger's own entity would move the later cars to a lower number
+                if value in (None, "") or value in charging + others:
                     break
-                if value not in charging + others:
-                    hand_wired.append(value)
+                hand_wired.append(value)
         desired[setting] = charging + hand_wired + others
     return desired
 
@@ -150,10 +150,14 @@ def _as_list(value):
     return [] if value is None else [value]
 
 
-def _user_set(value, desired):
-    """Whether the user's value says something other than what discovery would write; a single value equals a list of that one value."""
-    entries = _as_list(value)
-    return any(entry not in (None, "") for entry in entries) and entries != desired
+def _written(value, desired):
+    """Whether apps.yaml writes something other than what discovery would, a blank included; a single value equals a list of that one value."""
+    return value is not None and _as_list(value) != desired
+
+
+def _resolved_set(value, desired):
+    """Whether the resolved value says something other than what discovery would write; here a blank is no value."""
+    return any(entry not in (None, "") for entry in _as_list(value)) and _written(value, desired)
 
 
 def _as_int(value):

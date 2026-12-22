@@ -175,11 +175,32 @@ def test_hand_wired_stops_at_a_blank():
     print("PASS: hand-wired stops at a blank")
 
 
-def test_hand_wired_skips_a_charger_entity():
-    """An entry a charger already binds is left out, so it is not counted twice."""
+def test_hand_wired_stops_at_a_charger_entity():
+    """An entry a charger already binds ends the hand-wired cars, as going past it would move the later ones to a lower number."""
     resolved = {"car_charging_planned": ["binary_sensor.old", "binary_sensor.wallbox_connected", "binary_sensor.car_2"]}
-    assert desired_car_settings(ONE_CAR, resolved, 3)["car_charging_planned"] == ["binary_sensor.wallbox_connected", "binary_sensor.car_2"]
-    print("PASS: hand-wired skips a charger entity")
+    assert desired_car_settings(ONE_CAR, resolved, 3)["car_charging_planned"] == ["binary_sensor.wallbox_connected"]
+    print("PASS: hand-wired stops at a charger entity")
+
+
+def test_hand_wired_capped():
+    """The cars in a list never go past eight, however large the user's num_cars."""
+    entries = ["binary_sensor.car_{}".format(n) for n in range(12)]
+    desired = desired_car_settings(ONE_CAR, {"car_charging_planned": entries}, 100)
+    assert desired["car_charging_planned"] == ["binary_sensor.wallbox_connected"] + entries[1:8]
+    print("PASS: hand-wired capped")
+
+
+def test_two_chargers_all_lists():
+    """Two chargers are in all five lists, each at its car's number."""
+    placement = place_chargers([_source("wallbox", _car("wallbox:1")), _source("hypervolt", _car("hypervolt:1"))])
+    assert desired_car_settings(placement, {}, 0) == {
+        "car_charging_planned": ["binary_sensor.hypervolt_connected", "binary_sensor.wallbox_connected"],
+        "car_charging_plugged": ["binary_sensor.hypervolt_plugged", "binary_sensor.wallbox_plugged"],
+        "car_charging_now": ["sensor.hypervolt_power", "sensor.wallbox_power"],
+        "car_charging_energy": ["sensor.hypervolt_energy", "sensor.wallbox_energy"],
+        "car_charging_power": ["sensor.hypervolt_power", "sensor.wallbox_power"],
+    }
+    print("PASS: two chargers in all lists")
 
 
 def test_hand_wired_before_energy_only():
@@ -212,6 +233,16 @@ def test_kept_needs_every_source():
     # An energy-only charger does not bind car_charging_now, so it has no say in it
     assert _kept([wallbox, _source("alphaess", _energy("alphaess:1"))], raw) == {"car_charging_now"}
     print("PASS: kept needs every source")
+
+
+def test_blank_is_the_users_by_the_apps_yaml_rule():
+    """A blank the user wrote is kept by the apps.yaml rule; nothing written is not."""
+    wallbox = _source("wallbox", _car("wallbox:1"), keep_user_settings=frozenset({"car_charging_now"}))
+    for blank in ("", [], [None]):
+        assert _kept([wallbox], {"car_charging_now": blank}) == {"car_charging_now"}, blank
+    for raw in ({"car_charging_now": None}, {}):
+        assert _kept([wallbox], raw) == frozenset(), raw
+    print("PASS: a blank is the user's by the apps.yaml rule")
 
 
 def test_ohme_energy_kept_leaves_power():
