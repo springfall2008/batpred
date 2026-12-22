@@ -920,7 +920,8 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         car settings. run() calls this each cycle once opted in, as Predbat subtracts car_charging_energy from the load
         history, so the list must follow load_today: a system's charger is in it while the system is in device_list,
         or while the live load_today still names its load sensor (an unbound system apps.yaml itself configures). A
-        charger seen once is remembered, as the energy totals are. Nothing is written unless the list changes, and a
+        charger seen once is remembered, as the energy totals are, but not over a restart, after which an unbound system
+        is no longer polled. Nothing is written unless the list changes, and a
         setting something else has set since this instance wrote it is left alone (_car_setting_is_ours()).
         """
         # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a

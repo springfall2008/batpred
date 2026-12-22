@@ -954,6 +954,22 @@ def test_alphaess_car_settings_keep_a_system_whose_load_apps_yaml_counts():
     return False
 
 
+def test_alphaess_car_settings_keep_a_system_whose_templated_load_apps_yaml_counts():
+    """A load_today entry written as a template still names the unbound system's load sensor, so its charger is kept."""
+    load_sensor = _ready_client()._sensor_name(SN_A, "load_today")
+    single = _ready_client()
+    single.device_list = [SN_A]
+    apps_yaml = dict(single._legacy_bindings(), house_load=load_sensor, load_today=["{house_load}"])
+    base, client = _car_site((SN_A,), apps_yaml=apps_yaml)
+    base.get_arg = types.MethodType(UserInterface.get_arg, base)
+    base.resolve_arg = types.MethodType(UserInterface.resolve_arg, base)
+    base.get_ha_config = lambda name, default: (None, default)  # PredBat's gives the pair, no HA config here
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert "{house_load}" in base.args["load_today"], base.args["load_today"]
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    return False
+
+
 def test_alphaess_car_settings_arrive_with_a_late_energy_poll():
     """A charger whose first energy poll fails is bound once the counter arrives, and is never reported as missing."""
     client = _car_client()
@@ -1218,6 +1234,7 @@ def run_alphaess_publish_tests(my_predbat):
         ("car_settings_resolve_the_apps_yaml_pattern", test_alphaess_car_settings_resolve_the_apps_yaml_pattern),
         ("car_settings_stay_ours_after_restoring_a_template", test_alphaess_car_settings_stay_ours_after_restoring_a_template),
         ("car_settings_keep_a_system_whose_load_apps_yaml_counts", test_alphaess_car_settings_keep_a_system_whose_load_apps_yaml_counts),
+        ("car_settings_keep_a_system_whose_templated_load_apps_yaml_counts", test_alphaess_car_settings_keep_a_system_whose_templated_load_apps_yaml_counts),
         ("car_settings_arrive_with_a_late_energy_poll", test_alphaess_car_settings_arrive_with_a_late_energy_poll),
         ("car_settings_add_a_system_found_later", test_alphaess_car_settings_add_a_system_found_later),
         ("car_settings_unchanged_by_a_partial_poll", test_alphaess_car_settings_unchanged_by_a_partial_poll),
