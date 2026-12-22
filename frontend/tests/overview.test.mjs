@@ -25,7 +25,14 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+
+test('car names fall back to each car position when empty or missing', () => {
+  assert.equal(formatCarName('  Family car  ', 0), 'Family car')
+  assert.equal(formatCarName('', 1), 'Car 2')
+  assert.equal(formatCarName('  ', 2), 'Car 3')
+  assert.equal(formatCarName(undefined, 3), 'Car 4')
+})
 
 test('scene selection covers day, night, car and heat pump combinations', () => {
   assert.equal(getOverviewSceneKey('above_horizon', false, false), 'day-house')
@@ -149,6 +156,104 @@ test('Home Assistant weather condition codes are expanded into readable labels',
 test('charger and Predbat states are expanded into readable labels', () => {
   assert.equal(formatCarStatus('EV connected', false), 'Connected')
   assert.equal(formatCarStatus('disconnected', false), 'Unplugged')
+  assert.equal(formatCarStatus('not_charging', false), 'Not charging')
+  assert.equal(formatCarStatus('not_connected', false), 'Unplugged')
+  assert.equal(formatCarStatus('Not plugged in', false), 'Unplugged')
+  assert.equal(formatCarStatus('Connected', true), 'Charging')
   assert.equal(formatCarStatus('waiting_for_charge', true), 'Charging')
   assert.equal(formatOverviewAction('Hold for car'), 'Hold for Car')
+})
+
+test('Solar & Weather card picks two-hourly slots from now and four days from today', () => {
+  const hourly = Array.from({ length: 24 }, (_, hour) => ({ datetime: new Date(2026, 11, 16, hour).toISOString(), condition: 'rainy', temperature: hour }))
+  const daily = Array.from({ length: 7 }, (_, day) => ({ datetime: new Date(2026, 11, 15 + day, 12).toISOString(), condition: 'cloudy', temperature: 10, templow: 4 }))
+  const { hours, days } = getOverviewForecast({ hourly, daily, temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40))
+  assert.deepEqual(hours.map((item) => item.temperature), [9, 11, 13, 15, 17, 19])
+  // Yesterday's entry, which some providers keep until midnight UTC, is skipped
+  assert.deepEqual(days.map((item) => new Date(item.datetime).getDate()), [16, 17, 18, 19])
+
+  // A provider whose daily forecast starts tomorrow has no entry for today, so nothing is labelled Today
+  const fromTomorrow = getOverviewForecast({ hourly: [], daily: daily.filter((item) => new Date(item.datetime).getDate() > 16), temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40))
+  assert.equal(fromTomorrow.today, null)
+  assert.equal(new Date(fromTomorrow.days[0].datetime).getDate(), 17)
+  assert.equal(getOverviewForecast({ hourly, daily, temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40)).today, days[0])
+
+  const empty = getOverviewForecast({ hourly: [], daily: [], temperature_unit: '' }, new Date(2026, 11, 16, 9, 40))
+  assert.equal(empty.hours.length + empty.days.length, 0)
+})
+
+test('developer preview swaps the sun and weather only when asked', () => {
+  const live = { sun_state: 'below_horizon', weather: { state: 'cloudy', temperature: 4, temperature_unit: '°C' } }
+  assert.equal(applyOverviewPreview(live, { sun: 'live', weather: 'live' }), live)
+  const day = applyOverviewPreview(live, { sun: 'day', weather: 'hail' })
+  assert.deepEqual([day.sun_state, day.weather.state, day.weather.temperature], ['above_horizon', 'hail', 4])
+  assert.equal(live.weather.state, 'cloudy')
+  assert.equal(applyOverviewPreview({ ...live, weather: null }, { sun: 'night', weather: 'fog' }).weather.state, 'fog')
+})
+
+test('clouds follow the reported cover, falling back to the condition', () => {
+  assert.deepEqual([5, 20, 50, 90].map((cover) => getOverviewCloudCover('sunny', cover)), [null, 'few', 'some', 'many'])
+  assert.equal(getOverviewCloudCover('cloudy', null), 'many')
+  assert.equal(getOverviewCloudCover('windy-variant', null), 'many')
+  assert.equal(getOverviewCloudCover('windy', null), null)
+  assert.equal(getOverviewCloudCover('partlycloudy', undefined), 'some')
+  assert.equal(getOverviewCloudCover('sunny', null), null)
+  // Rain and snow draw their own effects
+  assert.equal(getOverviewCloudCover('rainy', 100), null)
+})
+
+test('sun and moon positions follow the date and place', () => {
+  const noon = getOverviewSkyBodies(51.5, 0, new Date('2026-06-21T12:00:00Z')).sun
+  assert.ok(Math.abs(noon.elevation - 62) < 1.5 && Math.abs(noon.azimuth - 180) < 3, JSON.stringify(noon))
+  const morning = getOverviewSkyBodies(51.5, 0, new Date('2026-12-21T09:00:00Z')).sun
+  assert.ok(morning.azimuth > 120 && morning.azimuth < 150 && morning.elevation > 3 && morning.elevation < 10, JSON.stringify(morning))
+  assert.ok(getOverviewSkyBodies(51.5, 0, new Date('2026-12-21T00:00:00Z')).sun.elevation < -50)
+  // Full moon 24 December 2026, new moon 9 December 2026
+  const full = getOverviewSkyBodies(51.5, 0, new Date('2026-12-24T01:00:00Z')).moon
+  assert.ok(full.illumination > 0.97 && full.elevation > 40, JSON.stringify(full))
+  const fresh = getOverviewSkyBodies(51.5, 0, new Date('2026-12-09T12:00:00Z')).moon
+  assert.ok(fresh.illumination < 0.03, JSON.stringify(fresh))
+  assert.equal(getOverviewSkyBodies(51.5, 0, new Date('2026-12-15T18:00:00Z')).moon.waxing, true)
+})
+
+test('sky points rise from the image edges towards the top, mirrored south of the equator', () => {
+  assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 180, elevation: 60 }, 51.5) }, { x: 50, y: 3 })
+  assert.deepEqual({ ...getOverviewSkyPoint({ azimuth: 45, elevation: -5 }, 51.5) }, { x: 6, y: 12 })
+  assert.ok(getOverviewSkyPoint({ azimuth: 90, elevation: 10 }, -33.9).x > 75)
+})
+
+test('rain leans with the wind, the way it blows', () => {
+  assert.equal(getOverviewRainAngle(null, 51.5), 90)
+  assert.equal(getOverviewRainAngle({ wind_speed: 10, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), 90)
+  // A strong westerly blows towards the east, which is on the left in the northern hemisphere
+  assert.equal(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), 115)
+  assert.equal(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 270 }, -33.9), 65)
+  assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 20, wind_speed_unit: 'm/s', wind_bearing: 90 }, 51.5) - 65) < 0.001)
+  // Wind along the line of sight doesn't lean the rain
+  assert.ok(Math.abs(getOverviewRainAngle({ wind_speed: 60, wind_speed_unit: 'km/h', wind_bearing: 0 }, 51.5) - 90) < 0.001)
+})
+
+test('rain speed follows this hour\'s forecast rainfall', () => {
+  const SLOW = 0.55
+  const FAST = 0.6875
+  const now = new Date('2026-12-20T21:20:00Z')
+  const forecast = (precipitation, precipitation_unit = 'mm') => ({ hourly: [{ datetime: '2026-12-20T20:00:00Z', condition: 'rainy', temperature: 6, precipitation: 9 }, { datetime: '2026-12-20T21:00:00Z', condition: 'rainy', temperature: 6, precipitation }], daily: [], temperature_unit: '°C', precipitation_unit })
+  assert.equal(getOverviewRainSpeed(false, null, now), SLOW)
+  assert.equal(getOverviewRainSpeed(true, null, now), FAST)
+  assert.equal(getOverviewRainSpeed(true, forecast(0.4), now), SLOW)
+  assert.ok(Math.abs(getOverviewRainSpeed(false, forecast(2.5), now) - (SLOW + FAST) / 2) < 1e-9)
+  assert.equal(getOverviewRainSpeed(false, forecast(12), now), FAST)
+  assert.equal(getOverviewRainSpeed(false, forecast(0.2, 'in'), now), FAST)
+  // No amount for this hour falls back to the condition
+  assert.equal(getOverviewRainSpeed(true, forecast(null), now), FAST)
+})
+
+test('wind strength grows from 15 to 60 km/h and keeps its direction across the view', () => {
+  assert.equal(getOverviewWind({ wind_speed: null, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5), null)
+  const calm = getOverviewWind({ wind_speed: 10, wind_speed_unit: 'km/h', wind_bearing: 270 }, 51.5)
+  assert.equal(calm.strength, 0)
+  const gale = getOverviewWind({ wind_speed: 50, wind_speed_unit: 'mph', wind_bearing: 270 }, 51.5)
+  assert.equal(gale.strength, 1)
+  // A westerly blows towards the east, on the left in the northern hemisphere
+  assert.ok(gale.rightward < -0.99)
 })

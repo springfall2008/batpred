@@ -26,10 +26,19 @@
   color: var(--color-text-muted);
 }
 
-/* Preserve readable columns on narrow screens by scrolling the table horizontally. */
+/*
+ * Preserve readable columns on narrow screens by scrolling the table horizontally.
+ * The box scrolls vertically too, inside a viewport-high window, because sticky
+ * headers stick to their nearest scroll container: without a height limit this box
+ * never scrolls and the column names scroll away with the page (#6862).
+ */
 .plan-table-scroll {
   width: 100%;
-  overflow-x: auto;
+  /* iOS automatic text sizing enlarges the zoomed text past its table cells */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  max-height: calc(100dvh - 5rem);
+  overflow: auto;
 }
 
 .plan-table {
@@ -37,7 +46,7 @@
   min-width: 100%;
   table-layout: auto;
   border-collapse: collapse;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
 }
 
 .plan-debug-notice {
@@ -52,31 +61,6 @@
   color: var(--color-text-secondary);
   font-size: 0.75rem;
   line-height: 1.4;
-}
-
-.plan-colour-style {
-  display: inline-flex;
-  flex: 0 0 auto;
-  padding: 0.12rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-surface);
-}
-
-.plan-colour-style button {
-  padding: 0.25rem 0.45rem;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.plan-colour-style button.is-active {
-  background: var(--color-current);
-  color: white;
 }
 
 .plan-table thead th {
@@ -97,7 +81,7 @@
 }
 
 .plan-table td {
-  padding: 0.55rem 0.7rem;
+  padding: 0.4rem 0.55rem;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
   color: var(--color-text-secondary);
   vertical-align: middle;
@@ -246,8 +230,7 @@
 .plan-action,
 .plan-rate-button,
 .plan-load-button,
-.plan-target-button,
-.plan-colour-style button {
+.plan-target-button {
   min-height: 32px;
   min-width: 32px;
 }
@@ -256,8 +239,7 @@
   .plan-action,
   .plan-rate-button,
   .plan-load-button,
-  .plan-target-button,
-  .plan-colour-style button {
+  .plan-target-button {
     min-height: 44px;
     min-width: 44px;
   }
@@ -349,6 +331,11 @@
 }
 
 .plan-column-heading .plan-tooltip-trigger {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1;
   font-size: 0.75rem;
   color: var(--color-text-muted);
   opacity: 1;
@@ -361,14 +348,28 @@
 }
 
 /*
- * Column-header tooltips open downwards.
- *
- * Opening upwards causes them to be clipped by the table/card
- * overflow because the headings sit at the very top.
+ * Rates that are not the tariff's published price.
+ * Estimated (not published yet): italic, like the legacy plan.
+ * Adjusted (changed by the configuration): upright, with a marker.
  */
-.plan-column-heading .plan-tooltip-trigger::after {
-  top: calc(100% + 0.6rem);
-  bottom: auto;
+.plan-rate-value.is-estimated {
+  font-style: italic;
+}
+
+.plan-rate-source {
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.plan-rate-source.is-estimated {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.plan-rate-source.is-adjusted {
+  color: var(--color-current);
 }
 
 /*
@@ -378,7 +379,6 @@
  * individual Predbat actions.
  */
 .plan-tooltip-trigger {
-  position: relative;
   outline: none;
 }
 
@@ -386,78 +386,6 @@
   border-radius: 4px;
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-
-.plan-tooltip-trigger::after {
-  display: none;
-  content: attr(data-tooltip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 0.6rem);
-  z-index: 50;
-  width: max-content;
-  max-width: 320px;
-  padding: 0.55rem 0.65rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--color-surface) 96%, var(--color-text) 4%);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text) 16%, transparent);
-  font-size: 0.75rem;
-  font-weight: 400;
-  line-height: 1.4;
-  text-align: left;
-  text-transform: none;
-  letter-spacing: normal;
-  white-space: normal;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(-50%, 4px);
-  transition:
-    opacity 0.12s ease,
-    transform 0.12s ease,
-    visibility 0.12s ease;
-}
-
-.plan-tooltip-trigger:hover::after,
-.plan-tooltip-trigger:focus::after {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-  transform: translate(-50%, 0);
-}
-
-/*
- * Edge column tooltips must stay inside the horizontally
- * scrollable table container.
- *
- * The normal tooltip is centred over its info icon, which means
- * the first and last column tooltips can extend beyond the
- * scroll container and be clipped.
- */
-
-/* First column: align tooltip's left edge with the trigger. */
-.plan-table thead th:first-child .plan-tooltip-trigger::after {
-  left: 0;
-  right: auto;
-  transform: translate(0, 4px);
-}
-
-.plan-table thead th:first-child .plan-tooltip-trigger:hover::after,
-.plan-table thead th:first-child .plan-tooltip-trigger:focus::after {
-  transform: translate(0, 0);
-}
-
-/* Last column: align tooltip's right edge with the trigger. */
-.plan-table thead th:last-child .plan-tooltip-trigger::after {
-  left: auto;
-  right: 0;
-  transform: translate(0, 4px);
-}
-
-.plan-table thead th:last-child .plan-tooltip-trigger:hover::after,
-.plan-table thead th:last-child .plan-tooltip-trigger:focus::after {
-  transform: translate(0, 0);
 }
 
 @media (max-width: 700px) {
@@ -500,47 +428,26 @@
   color: #dc2626;
 }
 
+/*
+ * Fit to width zooms the table, so its pop-ups undo the zoom to stay readable.
+ * Popups are placed in viewport pixels too (position: fixed), so they must not be zoomed with the table.
+ */
+.plan-table .popup,
+.plan-action-menu,
+.plan-cell-popover {
+  zoom: calc(1 / var(--plan-fit-zoom, 1));
+}
+
 .plan-action-tooltip {
-  position: absolute;
-  bottom: calc(100% + 0.6rem);
-  left: 50%;
-  z-index: 50;
-  display: block;
-  width: max-content;
-  max-width: calc(100vw - 1rem);
-  padding: 0.55rem 0.65rem;
+  --popup-width: 520px;
+}
+
+.plan-table .popup {
   border: 1px solid var(--color-border);
-  border-radius: 7px;
   background: color-mix(in srgb, var(--color-surface) 96%, var(--color-text) 4%);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text) 16%, transparent);
   color: var(--color-text-secondary);
-  font-size: 0.75rem;
   font-weight: 400;
-  line-height: 1.4;
-  text-align: left;
-  text-transform: none;
-  letter-spacing: normal;
-  white-space: normal;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(calc(-50% + var(--plan-action-tooltip-shift, 0px)), 4px);
-  transition:
-    opacity 0.12s ease,
-    visibility 0.12s ease;
-  overflow-wrap: anywhere;
-}
-
-.plan-action-control:hover .plan-action-tooltip,
-.plan-action-control:focus-within .plan-action-tooltip {
-  opacity: 1;
-  visibility: visible;
-  transform: translate(calc(-50% + var(--plan-action-tooltip-shift, 0px)), 0);
-}
-
-.plan-action-control.is-open .plan-action-tooltip {
-  opacity: 0;
-  visibility: hidden;
 }
 
 /*
@@ -933,6 +840,17 @@
 
   to {
     transform: translateY(0);
+  }
+}
+
+/*
+ * A device that cannot hover opens the explanation with a tap instead (the menu or
+ * the explanation sheet). Popup also opens on any non-mouse tap, so without this
+ * rule a tap would show the tooltip as well as the menu. Keep it.
+ */
+@media (hover: none) {
+  .plan-action-tooltip {
+    display: none;
   }
 }
 

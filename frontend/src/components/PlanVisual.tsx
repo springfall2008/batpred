@@ -1,27 +1,15 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
-
-import {
-  faArrowTrendUp,
-  faArrowRight,
-  faBan,
-  faBolt,
-  faCar,
-  faHouse,
-  faPause,
-  faSnowflake,
-  faWater
-} from '@fortawesome/free-solid-svg-icons'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+import { faBolt } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
-import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { formatSmallMoney, resolveCurrencySymbols } from '../utils/currency'
+import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getEffectivePlanState, getSocColour, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanVisual.css'
+import { formatPlanTime, planDateKey, planHour } from '../utils/planTime'
 
 type PlanVisualProps = {
   plan: Plan
@@ -30,19 +18,9 @@ type PlanVisualProps = {
 
 type PlanRow = Plan['rows'][number]
 
-type TimelineAction =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-car-export'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
+
+// Actions whose popup shows the export summary
+const EXPORT_ACTIONS: TimelineAction[] = ['export', 'freeze-export', 'hold-export', 'hold-car-export']
 
 type TimelineEvent = {
   id: string
@@ -61,6 +39,11 @@ type TimelineEvent = {
   carCharging: number
 
   solarGeneration: number
+
+  // Grid export over the event and what it earns, in the major currency unit; null when the plan has no export_kwh
+  exportedKwh: number | null
+  exportIncome: number
+  batteryCycleCost: number
 
   target: number | null
   targetSocStart: number | null
@@ -181,51 +164,6 @@ function getTimelineBlockLabel(action: TimelineAction, width: number): string | 
   }
 }
 
-/*
- * Predbat's detailed states are converted into the
- * user-facing action windows we want on the timeline.
- *
- * Hold states stay distinct from active charging/exporting. Event grouping
- * combines consecutive rows only while this action remains unchanged.
- */
-function getTimelineAction(state: string): TimelineAction {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 function getTimelineActionForRow(row: PlanRow): TimelineAction {
   return hasCarHoldBeforeExport(row)
@@ -234,113 +172,9 @@ function getTimelineActionForRow(row: PlanRow): TimelineAction {
 }
 
 function getActionLabel(action: TimelineAction) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
-
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-car-export':
-      return 'Hold for Car → Export'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Other'
-  }
+  return getPlanActionLabel(action, 'Other')
 }
 
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: TimelineAction) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-    case 'hold-car-export':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
-
-function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
-  if (soc <= boundaries.low) {
-    return 'var(--color-battery-low)'
-  }
-
-  if (soc <= boundaries.medium) {
-    return 'var(--color-battery-medium)'
-  }
-
-  return 'var(--color-battery-high)'
-}
 
 /*
  * Parse state_target safely.
@@ -407,6 +241,14 @@ function inferSlotDuration(rows: PlanRow[]) {
   return differences[Math.floor(differences.length / 2)]
 }
 
+function buildSocPoints(plan: Plan, timelineEnd: number): SocPoint[] {
+  // Each row carries the SOC at its start; totals carry the final boundary.
+  const points = plan.rows.map((row) => ({ time: Date.parse(row.time), soc: row.soc_percent }))
+  const last = points.at(-1)
+  if (last) points.push({ time: timelineEnd, soc: plan.totals?.soc_percent ?? last.soc })
+  return points
+}
+
 function formatReason(template: string, params: Record<string, unknown>) {
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
     const value = params[key]
@@ -431,8 +273,7 @@ function parseTargetSoc(value: string | number | null | undefined): number | nul
  */
 function buildTimelineEvents(
   plan: Plan,
-  slotDuration: number,
-  initialSoc: number
+  slotDuration: number
 ): TimelineEvent[] {
   const rows = plan.rows
   const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
@@ -472,9 +313,6 @@ function buildTimelineEvents(
         ? new Date(rows[endIndex + 1].time)
         : new Date(new Date(last.time).getTime() + slotDuration)
 
-    // Row SOC is the end-of-slot forecast; an event starts at the previous boundary.
-    const startSoc = startIndex === 0 ? initialSoc : rows[startIndex - 1].soc_percent
-
     const targets = eventRows
       .map((row) => parseTarget(row.state_target))
       .filter((target): target is number => target !== null)
@@ -503,6 +341,22 @@ function buildTimelineEvents(
     // energy forecast for one slot, so summing it gives the useful total for
     // the selected action window.
     const solarGeneration = eventRows.reduce((total, row) => total + (row.pv_forecast ?? 0), 0)
+
+    // Each slot's export is paid at that slot's rate; rates are in the minor unit
+    const exportedKwh = eventRows.some((row) => row.export_kwh !== undefined)
+      ? eventRows.reduce((total, row) => total + (row.export_kwh ?? 0), 0)
+      : null
+
+    const exportIncome = eventRows.reduce((total, row) => total + (row.export_kwh ?? 0) * row.export_rate, 0) / 100
+
+    // Wear only on battery energy that reached the grid, slot by slot: not discharge that fed the house, nor solar
+    // exported directly. A freeze or held export never sends the battery to the grid, so its drop all went to the house
+    const batteryExported = currentAction === 'freeze-export' || currentAction === 'hold-export'
+      ? 0
+      : eventRows.reduce((total, row) => total + Math.min(row.export_kwh ?? 0, Math.max(0, -(row.soc_change ?? 0))), 0)
+
+    // Predbat charges the cycle cost on both legs, so exported battery energy paid it once going in and once coming out
+    const batteryCycleCost = (2 * batteryExported * (plan.metric_battery_cycle ?? 0)) / 100
 
     /*
      * Use the first reason as the event explanation.
@@ -551,9 +405,9 @@ function buildTimelineEvents(
 
       end,
 
-      startSoc,
+      startSoc: first.soc_percent,
 
-      endSoc: last.soc_percent,
+      endSoc: rows[endIndex + 1]?.soc_percent ?? plan.totals?.soc_percent ?? last.soc_percent,
 
       targetSocStart,
       targetSocEnd,
@@ -579,6 +433,12 @@ function buildTimelineEvents(
       carCharging,
 
       solarGeneration,
+
+      exportedKwh,
+
+      exportIncome,
+
+      batteryCycleCost,
 
       explanation,
 
@@ -697,13 +557,10 @@ function formatDuration(start: Date, end: Date) {
   return `${hours}h ${remainingMinutes}m`
 }
 
-function formatEventRange(start: Date, end: Date) {
-  const sameDay =
-    start.getFullYear() === end.getFullYear() &&
-    start.getMonth() === end.getMonth() &&
-    start.getDate() === end.getDate()
+function formatEventRange(start: Date, end: Date, timezone?: string) {
+  const sameDay = planDateKey(start, timezone) === planDateKey(end, timezone)
 
-  const startText = start.toLocaleString('en-GB', {
+  const startText = formatPlanTime(start, timezone, {
     weekday: 'short',
 
     day: 'numeric',
@@ -715,8 +572,9 @@ function formatEventRange(start: Date, end: Date) {
     minute: '2-digit'
   })
 
-  const endText = end.toLocaleString(
-    'en-GB',
+  const endText = formatPlanTime(
+    end,
+    timezone,
     sameDay
       ? {
         hour: '2-digit',
@@ -739,6 +597,12 @@ function formatEventRange(start: Date, end: Date) {
   return `${startText} → ${endText}`
 }
 
+/** The timeline's width: its natural width for the plan's duration, widened to fill the card when that is wider. */
+function timelineWidthFor(durationMs: number, availableWidth: number) {
+  const naturalTimelineWidth = Math.min(2800, Math.max(960, (durationMs / (60 * 60 * 1000)) * 26))
+  return Math.max(naturalTimelineWidth, availableWidth)
+}
+
 /*
  * Build an uncomplicated three-hour time scale.
  *
@@ -746,7 +610,7 @@ function formatEventRange(start: Date, end: Date) {
  * landmarks in between.
  */
 // oxlint-disable-next-line react/only-export-components -- exported for the timeline spacing test
-export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
+export function buildTimeTicks(startMs: number, endMs: number, timezone?: string, minimumLabelGap = 0): TimelineTick[] {
   const ticks: TimelineTick[] = []
   const minimumDateLabelGap = 6 * 60 * 60 * 1000
 
@@ -763,13 +627,13 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
   ticks.push({
     time: startMs,
 
-    label: start.toLocaleTimeString('en-GB', {
+    label: formatPlanTime(start, timezone, {
       hour: '2-digit',
 
       minute: '2-digit'
     }),
 
-    dateLabel: start.toLocaleDateString('en-GB', {
+    dateLabel: formatPlanTime(start, timezone, {
       weekday: 'short',
 
       day: 'numeric',
@@ -780,18 +644,31 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
     edge: 'start'
   })
 
-  const cursor = new Date(startMs)
+  const minute = Number(formatPlanTime(start, timezone, { minute: '2-digit' }))
+  let cursorMs = startMs + (60 - minute) * 60_000 - start.getUTCSeconds() * 1000 - start.getUTCMilliseconds()
 
-  cursor.setMinutes(0, 0, 0)
-
-  const nextHour = (Math.floor(cursor.getHours() / 3) + 1) * 3
-
-  cursor.setHours(nextHour)
-
-  while (cursor.getTime() < endMs) {
-    const midnight = cursor.getHours() === 0
+  while (cursorMs < endMs) {
+    const cursor = new Date(cursorMs)
+    const cursorMinute = Number(formatPlanTime(cursor, timezone, { minute: '2-digit' }))
+    if (cursorMinute !== 0) {
+      cursorMs += (60 - cursorMinute) * 60_000
+      continue
+    }
+    const hour = planHour(cursor, timezone)
+    // A clock set back onto a 3-hour mark (e.g. America/Havana 01:00 -> 00:00) repeats that hour; keep only the first.
+    const previousTick = ticks[ticks.length - 1]
+    if (hour % 3 !== 0 || (previousTick.edge === 'middle' && cursorMs - previousTick.time < 2 * 60 * 60 * 1000)) {
+      cursorMs += 60 * 60 * 1000
+      continue
+    }
+    // The start label sits to the right of its tick, so a landmark too close to it would overlap it
+    if (cursorMs - startMs < minimumLabelGap) {
+      cursorMs += 60 * 60 * 1000
+      continue
+    }
+    const midnight = hour === 0
     const dateLabel = midnight
-      ? cursor.toLocaleDateString('en-GB', {
+      ? formatPlanTime(cursor, timezone, {
         weekday: 'short',
 
         day: 'numeric',
@@ -801,13 +678,13 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
       : undefined
 
     if (dateLabel) {
-      makeRoomForDateLabel(cursor.getTime())
+      makeRoomForDateLabel(cursorMs)
     }
 
     ticks.push({
-      time: cursor.getTime(),
+      time: cursorMs,
 
-      label: cursor.toLocaleTimeString('en-GB', {
+      label: formatPlanTime(cursor, timezone, {
         hour: '2-digit',
 
         minute: '2-digit'
@@ -818,7 +695,7 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
       edge: 'middle'
     })
 
-    cursor.setHours(cursor.getHours() + 3)
+    cursorMs += 60 * 60 * 1000
   }
 
   const end = new Date(endMs)
@@ -828,9 +705,9 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
    */
   const lastTick = ticks[ticks.length - 1]
 
-  if (!lastTick || endMs - lastTick.time > 60 * 60 * 1000) {
-    const dateLabel = end.getHours() === 0
-      ? end.toLocaleDateString('en-GB', {
+  if (!lastTick || endMs - lastTick.time > Math.max(60 * 60 * 1000, minimumLabelGap)) {
+    const dateLabel = planHour(end, timezone) === 0
+      ? formatPlanTime(end, timezone, {
         weekday: 'short',
 
         day: 'numeric',
@@ -846,7 +723,7 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
     ticks.push({
       time: endMs,
 
-      label: end.toLocaleTimeString('en-GB', {
+      label: formatPlanTime(end, timezone, {
         hour: '2-digit',
 
         minute: '2-digit'
@@ -865,7 +742,8 @@ export function buildTimeTicks(startMs: number, endMs: number): TimelineTick[] {
 
 export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+  const currencySymbols = resolveCurrencySymbols(plan.currency_symbols)
+  const currencyMinor = currencySymbols.minor
 
   const [availableWidth, setAvailableWidth] = useState(0)
 
@@ -906,38 +784,26 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const rows = plan.rows
 
+  const slotDuration = inferSlotDuration(rows)
+  const timelineStart = rows.length ? new Date(rows[0].time).getTime() : 0
+  const timelineEnd = rows.length ? new Date(rows[rows.length - 1].time).getTime() + slotDuration : 0
+  // About two time labels' width, so neighbouring labels never touch however compressed the timeline is
+  const ticks = useMemo(() => {
+    if (timelineEnd <= timelineStart) return []
+    const duration = timelineEnd - timelineStart
+    const plotWidth = timelineWidthFor(duration, availableWidth) - PLOT_LEFT - PLOT_RIGHT
+    return buildTimeTicks(timelineStart, timelineEnd, plan.timezone, (64 / plotWidth) * duration)
+  }, [timelineStart, timelineEnd, plan.timezone, availableWidth])
+
   if (rows.length === 0) {
     return null
   }
 
-  const slotDuration = inferSlotDuration(rows)
-
-  const timelineStart = new Date(rows[0].time).getTime()
-
-  const timelineEnd = new Date(rows[rows.length - 1].time).getTime() + slotDuration
-
   const timelineDuration = Math.max(1, timelineEnd - timelineStart)
 
-  /*
-   * Use actual current battery SOC as the first point
-   * where possible rather than the end-of-first-slot SOC.
-   */
-  const initialSoc =
-    plan.soc_max > 0 ? clamp((plan.soc / plan.soc_max) * 100, 0, 100) : rows[0].soc_percent
+  const events = buildTimelineEvents(plan, slotDuration)
 
-  const events = buildTimelineEvents(plan, slotDuration, initialSoc)
-
-  const durationHours = timelineDuration / (60 * 60 * 1000)
-
-  /*
-   * Natural width is based on the duration of the plan.
-   *
-   * If the card is wider than that, expand the timeline to
-   * fill the card instead of leaving unused space.
-   */
-  const naturalTimelineWidth = Math.min(2800, Math.max(960, durationHours * 26))
-
-  const timelineWidth = Math.max(naturalTimelineWidth, availableWidth)
+  const timelineWidth = timelineWidthFor(timelineDuration, availableWidth)
 
   const plotWidth = timelineWidth - PLOT_LEFT - PLOT_RIGHT
 
@@ -978,31 +844,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     ? RATE_EVENT_DETAILS[activeEvent.rateEventType]
     : null
 
-  const ticks = buildTimeTicks(timelineStart, timelineEnd)
-
-  /*
-   * SOC data is plotted at the END of each plan slot.
-   *
-   * The first point is the battery's current SOC at the
-   * beginning of the timeline.
-   */
-  const socPoints: SocPoint[] = [
-    {
-      time: timelineStart,
-
-      soc: initialSoc
-    },
-
-    ...rows.map((row, index) => {
-      const time = index < rows.length - 1 ? new Date(rows[index + 1].time).getTime() : timelineEnd
-
-      return {
-        time,
-
-        soc: row.soc_percent
-      }
-    })
-  ]
+  const socPoints = buildSocPoints(plan, timelineEnd)
 
   const SOC_HEIGHT = 132
 
@@ -1014,7 +856,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     return SOC_BOTTOM - (clamp(soc, 0, 100) / 100) * (SOC_BOTTOM - SOC_TOP)
   }
 
-  function updateSocHover(event: ReactPointerEvent<SVGSVGElement>) {
+  function updateSocHover(event: ReactMouseEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
     const x = clamp(((event.clientX - bounds.left) / bounds.width) * timelineWidth, PLOT_LEFT, timelineWidth - PLOT_RIGHT)
     const time = timelineStart + ((x - PLOT_LEFT) / plotWidth) * timelineDuration
@@ -1040,7 +882,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     {
       time: timelineStart,
 
-      soc: initialSoc
+      soc: rows[0].soc_percent
     },
 
     ...events.map((event) => ({
@@ -1104,7 +946,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             <div>
               <strong>{getEventTitle(activeEvent)}</strong>
 
-              <span>{formatEventRange(activeEvent.start, activeEvent.end)}</span>
+              <span>{formatEventRange(activeEvent.start, activeEvent.end, plan.timezone)}</span>
             </div>
 
             {activeRateEvent && (
@@ -1131,14 +973,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                   {Math.round(activeEvent.startSoc)}%{' → '}
                   {Math.round(activeEvent.endSoc)}%
                 </strong>
-              </div>
-            )}
-
-            {activeEvent.target !== null && (
-              <div>
-                <span>Target</span>
-
-                <strong>{activeEvent.target}%</strong>
               </div>
             )}
 
@@ -1170,6 +1004,36 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
                 <strong>{activeEvent.solarGeneration.toFixed(2)} kWh</strong>
               </div>
+            )}
+
+            {EXPORT_ACTIONS.includes(activeEvent.action) && activeEvent.exportedKwh !== null && (
+              <>
+                <div>
+                  <span>Exported</span>
+
+                  <strong>{activeEvent.exportedKwh.toFixed(2)} kWh</strong>
+                </div>
+
+                <div>
+                  <span>Income</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome, currencySymbols, plan.currency_code)}</strong>
+                </div>
+
+                {activeEvent.batteryCycleCost > 0 && (
+                  <div>
+                    <span>Battery cycle cost</span>
+
+                    <strong>{formatSmallMoney(-activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                  </div>
+                )}
+
+                <div>
+                  <span>Net of battery wear</span>
+
+                  <strong>{formatSmallMoney(activeEvent.exportIncome - activeEvent.batteryCycleCost, currencySymbols, plan.currency_code)}</strong>
+                </div>
+              </>
             )}
 
             {plan.carbon_enable && activeEvent.carbonIntensityMin !== null && (
@@ -1271,17 +1135,30 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                   }}
                   aria-label={
                     `${rateEvent ? `${rateEvent.label}, ` : ''}${getEventTitle(event)}, ` +
-                    `${formatEventRange(event.start, event.end)}`
+                    `${formatEventRange(event.start, event.end, plan.timezone)}`
                   }
                   aria-pressed={selectedEventId === event.id}
-                  onMouseEnter={() => {
-                    setHoveredEventId(event.id)
+                  /*
+                   * Only a mouse or pen hover, or keyboard focus, previews an action.
+                   * A tap also fires hover and focus before its click; acting
+                   * on them resized the detail panel, which moved the ribbon
+                   * under the finger, so the click missed the tapped action
+                   * and the panel fell back to the current one.
+                   */
+                  onPointerEnter={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(event.id)
+                    }
                   }}
-                  onMouseLeave={() => {
-                    setHoveredEventId(null)
+                  onPointerLeave={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(null)
+                    }
                   }}
-                  onFocus={() => {
-                    setHoveredEventId(event.id)
+                  onFocus={(focusEvent) => {
+                    if (focusEvent.currentTarget.matches(':focus-visible')) {
+                      setHoveredEventId(event.id)
+                    }
                   }}
                   onBlur={() => {
                     setHoveredEventId(null)
@@ -1316,7 +1193,15 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             role="img"
             aria-label="Predicted battery state of charge"
             onPointerMove={updateSocHover}
-            onPointerLeave={() => setSocHover(null)}
+            // A completed tap places the readout; a swipe that scrolls the timeline ends in pointercancel instead.
+            onClick={updateSocHover}
+            onPointerCancel={() => setSocHover(null)}
+            onPointerLeave={(pointerEvent) => {
+              // A touch "leaves" as soon as the finger lifts: keep the tapped value on screen.
+              if (pointerEvent.pointerType !== 'touch') {
+                setSocHover(null)
+              }
+            }}
           >
             <defs>
               {/*
@@ -1492,7 +1377,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                 <g transform={`translate(${clamp(socHover.x - 57, PLOT_LEFT, timelineWidth - PLOT_RIGHT - 114)} ${yForSoc(socHover.soc) < 48 ? yForSoc(socHover.soc) + 10 : yForSoc(socHover.soc) - 30})`}>
                   <rect width="114" height="22" rx="4" />
                   <text x="57" y="14" textAnchor="middle">
-                    {new Date(socHover.time).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {socHover.soc.toFixed(1)}%
+                    {formatPlanTime(socHover.time, plan.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {socHover.soc.toFixed(1)}%
                   </text>
                 </g>
               </g>
@@ -1526,7 +1411,8 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected.
+        <span className="plan-timeline-hint-hover">Hover or focus an action for details. </span>
+        <span className="plan-timeline-hint-touch">Tap an action to keep it selected, or tap the SOC chart to read its value.</span>
       </p>
     </section>
   )

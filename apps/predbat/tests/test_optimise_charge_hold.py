@@ -43,7 +43,7 @@ def charge_hold_windows(minutes_now, evening=8, night=16, day=32):
 
 
 def setup_charge_hold(my_predbat, charge_window_best, peak_rate=PEAK_RATE, calculate_best_charge=True, set_charge_freeze_only=False):
-    """Configure my_predbat for a charge-and-hold test from an empty battery and an empty plan, returning the starting metric."""
+    """Configure my_predbat for a charge-and-hold test from an empty battery and an empty plan, returning the starting metric and cost."""
     reset_inverter(my_predbat)
     end_record = my_predbat.forecast_minutes
     my_predbat.end_record = end_record

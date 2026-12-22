@@ -24,11 +24,13 @@ import os
 import shutil
 import tempfile
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import numpy as np
 
 from const import TIME_FORMAT, PREDICT_STEP
+from fetch import Fetch
 from load_ml_component import LoadMLComponent, DATABASE_VERSION
 from load_predictor import MODEL_VERSION, FEATURE_Z_LIMIT, LOOKBACK_STEPS, OUTPUT_STEPS, HIDDEN_SIZES
 from mock_base import MockBase
@@ -67,7 +69,7 @@ def _make_base(config_root=None, **args):
     base.minute_data_import_export = MagicMock(return_value=None)
     base.fetch_pv_forecast = MagicMock(return_value=({}, {}, {}))
     base.car_rate_capped = MagicMock(side_effect=lambda car_n, rate: rate)
-    base.fill_load_from_power = MagicMock(side_effect=lambda load, power: load)
+    base.fill_load_from_power = MagicMock(side_effect=lambda load, power, **kwargs: load)
     return base
 
 
@@ -253,6 +255,30 @@ def _test_fetch_load_data_variants():
     assert load_now >= 0
     assert any("Car charging hold False, car energy reported load False" in message for message in base.log_messages)
 
+    # A prediction tick during the load read must not shift the power peak or the warning by five minutes.
+    base = _make_base(load_today=["sensor.load_today"], load_power=["sensor.load_power"])
+    load_time = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    base.now_utc = load_time
+
+    def history(entity_id, days):
+        """Advance the shared clock before ML requests power, keeping the sensor timestamps fixed."""
+        if entity_id == "sensor.load_today":
+            base.now_utc = load_time + timedelta(minutes=5)
+            unit, samples = "kWh", [(1440, 0), (0, 12)]
+        else:
+            unit, samples = "W", [(1440, 300), (15, 300), (10, 1800), (5, 300), (0, 300)]
+        return [[{"state": str(value), "last_updated": (load_time - timedelta(minutes=ago)).isoformat(), "attributes": {"unit_of_measurement": unit}} for ago, value in samples]]
+
+    base.get_history_wrapper = history
+    base.minute_data_load = partial(Fetch.minute_data_load, base)
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=1)
+    _run_async(component._fetch_load_data())
+    base.fill_load_from_power.assert_called_once()
+    assert base.fill_load_from_power.call_args.kwargs["load_time"] == load_time
+    power = base.fill_load_from_power.call_args.args[1]
+    readings = [power[5], power[10], power[15]]
+    assert readings == [300, 1800, 300], readings
+
     # A configured PV sensor adds a historical PV channel
     base = _make_base(load_today=["sensor.load_today"], pv_today=["sensor.pv_today"])
     base.minute_data_load = MagicMock(return_value=(load_minutes, 7))
@@ -261,15 +287,26 @@ def _test_fetch_load_data_variants():
     assert pv_data is not None and len(pv_data) > 0
     assert all(value >= 0 for value in pv_data.values())
 
-    # A non-empty PV forecast adds negative (future) keys at the forecast offsets
+    # A non-empty PV forecast adds negative (future) keys, each holding the energy of the whole 5-minute step.
+    # fetch_pv_forecast() returns kWh per minute, so step -5 (now .. now+4) is the sum of five minutes, not one (GH#6588)
     base = _make_base(load_today=["sensor.load_today"])
     base.minute_data_load = MagicMock(return_value=(load_minutes, 7))
     component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
-    forecast_minutes = {component.minutes_now + PREDICT_STEP: 0.5, component.minutes_now + 2 * PREDICT_STEP: 0.25}
+    now = component.minutes_now
+    forecast_minutes = {now - 1: 9.0}  # the minute before now is history, never part of a future step
+    for offset in range(0, PREDICT_STEP):
+        forecast_minutes[now + offset] = 0.1  # step -5: 5 x 0.1 = 0.5 kWh
+        forecast_minutes[now + PREDICT_STEP + offset] = 0.05  # step -10: 5 x 0.05 = 0.25 kWh
+    forecast_minutes[now + 2 * PREDICT_STEP] = 0.2  # a lone final minute still lands in step -15
     base.fetch_pv_forecast = MagicMock(return_value=(forecast_minutes, {}, {}))
     pv_data = _run_async(component._fetch_load_data())[3]
-    assert pv_data[-PREDICT_STEP] == 0.5
-    assert pv_data[-2 * PREDICT_STEP] == 0.25
+    assert pv_data[-PREDICT_STEP] == 0.5, pv_data[-PREDICT_STEP]
+    assert pv_data[-2 * PREDICT_STEP] == 0.25, pv_data[-2 * PREDICT_STEP]
+    assert pv_data[-3 * PREDICT_STEP] == 0.2, pv_data.get(-3 * PREDICT_STEP)
+    assert -4 * PREDICT_STEP not in pv_data
+    # The future steps carry the forecast's total energy, nothing more and nothing less
+    future_total = sum(value for key, value in pv_data.items() if key < 0)
+    assert abs(future_total - 0.95) < 1e-9, future_total
 
 
 def _test_get_predictions_guards():
