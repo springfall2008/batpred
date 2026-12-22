@@ -721,6 +721,8 @@ or for just one branch:
 - Branch names can contain letters, numbers, `.`, `_`, `-` and `/`. A branch with any other character in its name is not offered, and a warning is written to the Predbat log.
 - The drop-down holds a maximum of 25 entries in total. This includes **main**, your branches and then as many of the most recent Predbat releases as will fit.
 At most 10 branches are shown, any more are ignored (with a warning in the log), and the more branches you add the fewer older releases appear in the drop-down.
+- A branch doesn't include its own changes to the modern web interface: the built interface files (`predbat_ui*`) are only rebuilt after a pull request is merged, so you see the interface as it was when the branch was made or last brought up to date.
+To try interface changes, build them and use `./deploy` (see [running your code in the app](developing.md#running-your-code-against-a-live-home-assistant-system-not-codespaces)), or copy the files from the `predbat-ui-bundle` artefact of the pull request's **Frontend build** check over the ones in the Predbat folder.
 - The branch is downloaded when you select it, so if you push more changes to the branch, select the entry again to pick them up.
 - The drop-down is built when Predbat starts, so restart Predbat after changing `predbat_branch`.
 - If `switch.predbat_auto_update` is on, Predbat may re-install the latest release a few minutes after a branch is installed. Turn auto update off while testing a branch.

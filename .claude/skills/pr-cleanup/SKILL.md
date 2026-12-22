@@ -23,6 +23,15 @@ Work on the PR's own branch, not a new one — you're pushing back to it directl
 
 ## 2. Sync with main and resolve conflicts
 
+First drop any generated Modern UI files the PR carries, because main's rebuilt ones would conflict with them. Do it before the merge: during one, `HEAD` is still the PR's old commit and this would bring an old bundle back. Skip this on the `ci/rebuild-ui-bundle` branch: that PR is only the rebuilt files, so it would empty it.
+
+```bash
+git restore --source=origin/main...HEAD --staged --worktree -- 'apps/predbat/predbat_ui*'
+git status --short
+```
+
+`origin/main...HEAD` is the merge base, and `git restore` also deletes bundle files the PR added. If the status lists `predbat_ui*` files, commit them (`git commit -m "chore: drop the generated Modern UI bundle"`); if not, the PR carries none. The error "did not match any file(s) known to git" means the same on a PR older than these files, so carry on. Then merge:
+
 ```bash
 git merge --no-edit origin/main
 ```
@@ -87,7 +96,7 @@ git commit -m "<one-line summary of the fixes>"
 git push
 ```
 
-Never stage the generated Modern UI files `apps/predbat/predbat_ui*`: CI fails a PR that changes them and rebuilds them in a separate PR after the merge. If the PR already changes them (the `frontend-build` check says so), restore them with `git restore --source="$(git merge-base HEAD origin/main)" --staged --worktree -- 'apps/predbat/predbat_ui*'` (unlike `git checkout`, it also deletes bundle files the PR added; the merge base, not `origin/main`, so the PR never carries a newer bundle as its own change) and commit that.
+Never stage the generated Modern UI files `apps/predbat/predbat_ui*`: CI fails a PR that changes them and rebuilds them in a separate PR after the merge. Step 2 drops the ones a PR already carries. If a frontend build changed them since, run that `git restore` again before committing.
 
 `git push` with no arguments, and nothing else. The branch already has an upstream from `gh pr checkout`, so naming a remote or a ref is never necessary — and if a bare push fails, that is information, not something to route around. **Do not retry with a different target.** A push that fails because the PR's head branch lives in a fork cannot be made to work: the credential can only write to `springfall2008/batpred`, and retrying against `origin` means pushing to *this* repo, whose default branch is `main`. That is exactly how an unreviewed commit reached upstream `main` on 2026-09-06. Stop at step 7 and report the failure instead; the daemon now filters fork-head PRs out before they reach you, so hitting this at all means something is wrong.
 

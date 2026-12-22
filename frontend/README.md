@@ -34,6 +34,24 @@ and opens or updates one "Rebuild Modern UI bundle" pull request with them. Each
 pull request's CI run also uploads its build as the `predbat-ui-bundle` artefact,
 for trying the change without building it.
 
+After testing, put the built files back. Left in place, they can stop you merging
+`main` into your branch:
+
+```bash
+git restore -- '../apps/predbat/predbat_ui*'
+git clean -f -- '../apps/predbat/predbat_ui*'
+```
+
+Until the rebuild pull request is merged, `main` holds the new backend with the
+previous UI. Keep an API change working with the previous bundle, or ask for the
+rebuild pull request to be merged straight after yours.
+
+The rebuild pull request needs the repository setting "Allow GitHub Actions to create
+and approve pull requests" (Settings, Actions, General), or a `UI_BUNDLE_TOKEN` secret:
+a fine-grained token from the repository owner's account that can write contents and
+pull requests. Without the token, the owner closes and reopens the pull request to
+start its required checks.
+
 Assets are served with conditional caching and compression for text files.
 Stable filenames overwrite older versions during Predbat updates.
 

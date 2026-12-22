@@ -208,6 +208,8 @@ Use `./standalone_ha` instead to run with the app's own `apps.yaml` and `secrets
 The scripts then create and cd to a `predbat_standalone` (or `predbat_standalone_ha`) sub-directory, and run `python3 hass.py` from there. `hass.py` will open `predbat.log` in that sub-directory, so the standalone run log is `coverage/standalone/predbat.log`.
 
 To copy your code into the app instead, run `./deploy`, which doesn't need the Python environment. Predbat restarts itself when it sees the new files.
+If you changed the modern web interface in `frontend/`, run `npm run build` there first, because `./deploy` copies the built `predbat_ui*` files and your checkout doesn't have your changes in them until you build.
+Don't commit the built files, see the [frontend README](https://github.com/springfall2008/batpred/blob/main/frontend/README.md).
 
 When Predbat runs from a deploy or a git checkout, its version includes the commit, and the modern interface's Overview page shows two extra menus beside its settings button. Use them to preview the page by day or night and in any weather condition, without changing Home Assistant. The preview only lasts until you leave or reload the page, and release installs never show these menus.
 
@@ -592,6 +594,16 @@ Resolve them in Codespaces, so that you can run the tests afterwards:
     ```
 
 The pull request updates by itself, and the conflict message goes away.
+
+If the clashes are in the built web interface files (`apps/predbat/predbat_ui*`), don't fix them by hand. Your branch shouldn't change those files, so undo the merge,
+take them out of your branch, and merge again:
+
+```bash
+git merge --abort
+git restore --source=upstream/main...HEAD --staged --worktree -- 'apps/predbat/predbat_ui*'
+git commit -m "Drop the built web interface files"
+git merge upstream/main
+```
 
 If you get stuck, `git merge --abort` puts your branch back exactly as it was before the merge. If you aren't sure how to resolve a clash,
 ask on the pull request and paste the clash (the text between the `<<<<<<<` and `>>>>>>>` lines).

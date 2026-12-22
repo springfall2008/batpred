@@ -11,11 +11,10 @@ on:
   pull_request:
   push:
     branches: [main]
-    # Release tags too, for release-bundle-check. GitHub ignores the paths filter for tag pushes
+    # Release tags too, for release-bundle-check
     tags: ["v*"]
-    paths:
-      - "frontend/**"
-      - ".github/workflows/frontend-build.yml"
+    # No paths filter: the frontend tests also read backend files and templates, so a fix there has to
+    # start the rebuild that a failing test held back
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,10 +44,11 @@ jobs:
             echo "$changed"
             echo "Change only the source in frontend/. After the merge, CI rebuilds apps/predbat/predbat_ui* in a separate PR."
             # restore, unlike checkout, also deletes bundle files the base branch doesn't have. From the merge
-            # base, not the base tip: a branch behind main would otherwise carry main's newer bundle as its own change
+            # base (what A...B means here), not the base tip: a branch behind main would otherwise carry main's
+            # newer bundle as its own change
             echo "To drop them from your branch, then commit the result:"
             echo "  git fetch https://github.com/${{ github.repository }}.git ${{ github.base_ref }}"
-            echo '  git restore --source="$(git merge-base HEAD FETCH_HEAD)" --staged --worktree -- '"'apps/predbat/predbat_ui*'"
+            echo "  git restore --source=FETCH_HEAD...HEAD --staged --worktree -- 'apps/predbat/predbat_ui*'"
             exit 1
           fi
       - uses: actions/setup-node@v4
@@ -88,9 +88,12 @@ jobs:
   # workflow token opened or updated, GitHub holds the first two for approval and never starts the
   # pull_request_target workflows behind the other two. The owner closing and reopening the PR starts all
   # of them. A UI_BUNDLE_TOKEN from the owner's account starts them without that step.
+  # Without that token, the repository setting "Allow GitHub Actions to create and approve pull requests"
+  # (Settings, Actions, General) has to be on, or opening the PR fails.
   # The build runs dependency code, so it gets no write token; publish-bundle has one and runs no npm code.
   rebuild-bundle:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Not on a fork: syncing its main would open a rebuild PR there, and merging that takes it off upstream's main
+    if: github.repository == 'springfall2008/batpred' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -171,11 +174,16 @@ jobs:
       - name: Open or update the rebuild PR
         if: steps.fresh.outputs.publish == 'true'
         run: |
+          find_open_pr() {
+            # --head matches a fork's branch of the same name too
+            gh pr list --repo "$GITHUB_REPOSITORY" --head "$BUNDLE_BRANCH" --state open --json number,isCrossRepository \
+              --jq 'map(select(.isCrossRepository | not))[0].number // empty'
+          }
           # Only the bundle is staged, whatever else the artefact held
           git add -A -- 'apps/predbat/predbat_ui*'
           if git diff --cached --quiet; then
             echo "Modern UI bundle matches main"
-            open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BUNDLE_BRANCH" --state open --json number --jq '.[0].number // empty')
+            open_pr=$(find_open_pr)
             if [ -n "$open_pr" ]; then
               gh pr close "$open_pr" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "main's bundle already matches its source."
             fi
@@ -189,11 +197,23 @@ jobs:
           if git fetch --depth=1 origin "$BUNDLE_BRANCH" && git diff --quiet FETCH_HEAD HEAD -- 'apps/predbat/predbat_ui*'; then
             echo "The rebuild branch already holds this bundle"
           else
+            # The owner's go-ahead covers the bundle they saw, and owner-gate.yml doesn't revoke it for this
+            # push, so clear it first. A failure here stops the step before the new bundle is pushed
+            open_pr=$(find_open_pr)
+            if [ -n "$open_pr" ]; then
+              approval=$(gh pr view "$open_pr" --repo "$GITHUB_REPOSITORY" --json labels,autoMergeRequest)
+              if jq -e 'any(.labels[]; .name == "owner-approved")' <<< "$approval" > /dev/null; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$open_pr/labels/owner-approved" > /dev/null
+              fi
+              if jq -e '.autoMergeRequest' <<< "$approval" > /dev/null; then
+                gh pr merge "$open_pr" --repo "$GITHUB_REPOSITORY" --disable-auto
+              fi
+            fi
             # The branch only ever holds main plus this one commit, so replacing it is safe
             git push --force origin "HEAD:refs/heads/$BUNDLE_BRANCH"
           fi
           # Looked up after the push: an open PR merged in the meantime must not stop a new one opening
-          open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BUNDLE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          open_pr=$(find_open_pr)
           if [ -z "$open_pr" ]; then
             gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUNDLE_BRANCH" \
               --title "chore: rebuild Modern UI bundle" \

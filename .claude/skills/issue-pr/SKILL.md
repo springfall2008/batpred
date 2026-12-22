@@ -104,7 +104,7 @@ git push -u origin fix/<slug>-<issue-number>
 
 Never push to `main`, and never force-push.
 
-Don't stage the generated Modern UI files `apps/predbat/predbat_ui*`, even if a frontend build changed them: a PR changes only the source in `frontend/`, CI fails a PR that changes them, and CI rebuilds them in a separate pull request after the merge. Restore them with `git restore --source="$(git merge-base HEAD origin/main)" --staged --worktree -- 'apps/predbat/predbat_ui*'` (unlike `git checkout`, it also deletes bundle files the PR added; the merge base, not `origin/main`, so the PR never carries a newer bundle as its own change) before committing.
+Don't stage the generated Modern UI files `apps/predbat/predbat_ui*`, even if a frontend build changed them: a PR changes only the source in `frontend/`, CI fails a PR that changes them, and CI rebuilds them in a separate pull request after the merge. Restore them with `git restore --source=origin/main...HEAD --staged --worktree -- 'apps/predbat/predbat_ui*'` (it also deletes bundle files the PR added, and `origin/main...HEAD` is the merge base, so the PR never carries a newer bundle as its own change) before committing.
 
 ## 7. Open the draft PR
 
