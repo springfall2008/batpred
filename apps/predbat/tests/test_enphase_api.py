@@ -3170,7 +3170,7 @@ def test_request_retry_backoff_sleeps_on_the_clock():
             assert run_async(api.request_json("GET", "/some/data.json")) is None
         assert clock.sleeps == [1 + retry * 5 for retry in range(ENPHASE_RETRIES)], "connection error backoff, got {}".format(clock.sleeps)
 
-        # A throttled or failing server waits (retry + 1) * 5 seconds, capped at 30
+        # A failing server (5xx) waits (retry + 1) * 5 seconds, capped at 30
         api = MockEnphaseAPI()
         clock = InstantClock()
         api.set_http_response("/some/data.json", 503, None)
