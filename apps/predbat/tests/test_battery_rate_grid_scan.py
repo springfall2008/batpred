@@ -623,6 +623,14 @@ def _held_rate_tests():
     inv.publish_held_rates()
     published = {entity: my_predbat.dashboard_values.get(entity, {}).get("state") for entity in ("predbat.charge_rate_held", "predbat.discharge_rate_held")}
     failed |= _check("t17b published each cycle", published == {"predbat.charge_rate_held": inv.get_current_charge_rate(), "predbat.discharge_rate_held": inv.get_current_discharge_rate()}, published)
+    # The status update is the only place the cycle publishes from: from start-up, before any rate has been set, it
+    # must create both entities holding the maximum rate
+    my_predbat, inv, logs, install = _make_script()
+    my_predbat.dashboard_values.clear()
+    inv.update_status(my_predbat.minutes_now)
+    published = {entity: my_predbat.dashboard_values.get(entity, {}).get("state") for entity in ("predbat.charge_rate_held", "predbat.discharge_rate_held")}
+    expected = {"predbat.charge_rate_held": inv.get_current_charge_rate(), "predbat.discharge_rate_held": inv.get_current_discharge_rate()}
+    failed |= _check("t17b published by update_status", published == expected and None not in published.values(), (published, expected))
     inv.id = 1
     failed |= _check("t17b inverter 1 has its own entity", inv.held_rate_entity("discharge") == "predbat.discharge_rate_held_1", inv.held_rate_entity("discharge"))
     inv.id = 0

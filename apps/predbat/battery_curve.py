@@ -117,7 +117,7 @@ class BatteryCurve:
         direction = "discharge" if discharge else "charge"
         rate_name = direction + "_rate"
         # Without battery_rate_grid_auto nothing the plan uses depends on the evidence, so a missing setting is not a warning
-        missing_level = "Warn" if getattr(self.base, "battery_rate_grid_auto", True) else "Info"
+        missing_level = "Warn" if self.base.battery_rate_grid_auto else "Info"
         predbat_status_sensor = self.base.prefix + ".status"
         predbat_status_data = self.base.get_history_wrapper(entity_id=predbat_status_sensor, days=days, required=False, tracked=tracked)
 
