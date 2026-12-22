@@ -364,6 +364,7 @@ hainterface
 halfhourly
 haléř
 hanchu
+hanchucloud
 hanchuess
 Hanchus
 hanres

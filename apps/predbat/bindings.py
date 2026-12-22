@@ -153,6 +153,23 @@ def slot_value(value, index):
     return value if index == 0 else None
 
 
+def user_named_totals(apps_yaml, settings) -> tuple:
+    """The members of settings apps_yaml gives a value with any entry: totals a component leaves to the user as a whole (skip_settings). Pure.
+
+    Such a list is the user's whole total, as set_arg_auto(overwrite=False) kept it before discovery: the coordinator's
+    kept-setting rule is per slot, so keeping it would pad a list shorter than the inverter count with the other
+    inverters' own counters - one whole-house load_today on a two-inverter plant gained the second inverter's load (#6562).
+    """
+    snapshot = apps_yaml or {}
+    found = []
+    for setting in settings:
+        value = snapshot.get(setting)
+        entries = value if isinstance(value, (list, tuple)) else [value]
+        if any(entry is not None for entry in entries):
+            found.append(setting)
+    return tuple(found)
+
+
 def _num_inverters(apps_yaml):
     """The num_inverters the snapshot gives, as an int; 1 when it is missing or not a number."""
     try:

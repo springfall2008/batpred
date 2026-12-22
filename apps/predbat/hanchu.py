@@ -49,8 +49,10 @@ import statistics
 import time
 from datetime import datetime
 import aiohttp
+from bindings import COMPACT_SETTINGS, slot_value, user_named_totals
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
+from discovery_config import DiscoveryConfigMixin
 from hanchu_const import (
     HANCHU_ACK_MAP,
     HANCHU_ACK_OK,
@@ -162,8 +164,12 @@ HANCHU_CAPABILITIES = {
 }
 
 
-class HanchuAPI(ComponentBase):
-    """Hanchu ESS cloud component."""
+class HanchuAPI(DiscoveryConfigMixin, ComponentBase):
+    """Hanchu ESS cloud component. The discovery coordinator configures its inverters from build_discovery() (DiscoveryConfigMixin)."""
+
+    DISCOVERY_NAME = "Hanchu"
+    DISCOVERY_PREFIX = "hanchu"
+    DISCOVERY_INVERTER_TYPES = ("hanchucloud",)
 
     # Trace every request and response. On by default, because this API is undocumented and the trace is
     # what a customer's log needs to show when something goes wrong. It writes up to 2000 characters per
@@ -596,8 +602,8 @@ class HanchuAPI(ComponentBase):
         """Start a tier's clock. Called ONLY on a successful refresh.
 
         Marking unconditionally would defeat the first-cycle checks in run(): a retry after a
-        deferred startup would find the tier "fresh", skip the poll entirely and then run
-        automatic_config() with no data after all - the very thing those checks exist to prevent.
+        deferred startup would find the tier "fresh", skip the poll entirely and then opt in
+        to automatic configuration with no data after all - the very thing those checks exist to prevent.
         """
         self._tier_refreshed[tier] = time.time()
 
@@ -1118,20 +1124,38 @@ class HanchuAPI(ComponentBase):
                     app="hanchu",
                 )
 
-    async def automatic_config(self):
-        """Register every discovered device as a HanchuCloud Predbat inverter."""
+    def user_energy_totals(self):
+        """The energy totals apps.yaml names, which are the user's as a whole.
+
+        Their recorder HISTORY is what Predbat reads (the load model and the day's cost), so a sensor the user named wins
+        and keeps its history. The case that needs it: a load wired outside the Hanchu grid meter that the user wants in
+        the day's import, measured by their smart meter instead. Not an EV charger: with
+        switch.predbat_car_energy_reported_load off, today_cost() already adds the car from car_charging_energy, so a
+        smart meter import_today would count it twice (batpred#6149).
+        """
+        return user_named_totals({total: self.apps_yaml_value(total) for total in COMPACT_SETTINGS}, COMPACT_SETTINGS)
+
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what it bound, one entry per inverter.
+
+        Pure: it writes nothing, and {} with no devices. An energy total and each rating were bound only when every
+        device reported it, and a total apps.yaml named was left as it was (user_energy_totals()).
+        inverter_reserve_max is the single fleet-wide lowest value. With log (a callable) it logs the lines the previous
+        automatic configuration logged for the ratings it could not bind and for export_limit; the energy total lines are
+        DiscoveryConfigMixin's.
+        """
+        log = log if callable(log) else (lambda message: None)
         devices = list(self.device_list)
         if not devices:
-            self.log("Warn: Hanchu automatic_config found no devices")
-            return
-        self.set_arg_auto("inverter_type", ["HanchuCloud" for _ in devices])
-        self.set_arg_auto("num_inverters", len(devices))
-        self.set_arg_auto("soc_percent", [self._sensor_name(sn, "soc") for sn in devices])
-        self.set_arg_auto("battery_power", [self._sensor_name(sn, "battery_power") for sn in devices])
-        self.set_arg_auto("grid_power", [self._sensor_name(sn, "grid_power") for sn in devices])
-        self.set_arg_auto("load_power", [self._sensor_name(sn, "load_power") for sn in devices])
+            log("Warn: Hanchu automatic_config found no devices")
+            return {}
+        bindings = {"inverter_type": ["HanchuCloud" for _ in devices], "num_inverters": len(devices)}
+        bindings["soc_percent"] = [self._sensor_name(sn, "soc") for sn in devices]
+        bindings["battery_power"] = [self._sensor_name(sn, "battery_power") for sn in devices]
+        bindings["grid_power"] = [self._sensor_name(sn, "grid_power") for sn in devices]
+        bindings["load_power"] = [self._sensor_name(sn, "load_power") for sn in devices]
         if not self.automatic_ignore_pv:
-            self.set_arg_auto("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
 
         # Own the sign flags rather than leaving them to whatever else configured this install.
         # base.args is shared and NOT namespaced per inverter type, so a component that
@@ -1141,80 +1165,70 @@ class HanchuAPI(ComponentBase):
         # import. All three are False because _apply_status_payload already emits Predbat's
         # conventions.
         for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg_auto(flag, [False for _ in devices])
+            bindings[flag] = [False for _ in devices]
 
         # Only map an arg when EVERY device reports the underlying value.
-        #
-        # overwrite=False: these four are the daily energy totals whose recorder HISTORY Predbat
-        # reads (the load model and the day's cost), so a sensor the user named in apps.yaml wins and
-        # keeps its history - set_arg_auto still fills the key in when they named nothing. Claimed
-        # per key, as GivTCP does. The case that needs it: a load wired outside the Hanchu grid
-        # meter that the user wants in the day's import, measured by their smart meter instead.
-        # Not an EV charger: with switch.predbat_car_energy_reported_load off, today_cost() already
-        # adds the car from car_charging_energy, so a smart meter import_today would count it twice
-        # (batpred#6149).
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
+        for leaf in COMPACT_SETTINGS:
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
             if all(leaf in self.device_energy.get(sn, {}) for sn in devices):
-                self.set_arg_auto(leaf, [self._sensor_name(sn, leaf) for sn in devices], overwrite=False)
-            else:
-                self.log("Warn: Hanchu not every device reports {}, it must be set manually in apps.yaml".format(leaf))
+                bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
 
-        if all(self.battery_capacity(sn) > 0 for sn in devices):
-            self.set_arg_auto("soc_max", [self._sensor_name(sn, "battery_capacity") for sn in devices])
-        else:
-            self.log("Warn: Hanchu no battery capacity reported for every device, soc_max must be set manually in apps.yaml")
-        if all(self.battery_rate_max(sn) > 0 for sn in devices):
-            self.set_arg_auto("battery_rate_max", [self._sensor_name(sn, "battery_rate_max") for sn in devices])
-        else:
-            self.log("Warn: Hanchu no battery power limit available, battery_rate_max must be set manually in apps.yaml")
-        if all(self.inverter_limit(sn) > 0 for sn in devices):
-            self.set_arg_auto("inverter_limit", [self._sensor_name(sn, "inverter_limit") for sn in devices])
-        else:
-            self.log("Warn: Hanchu no inverter power limit available, inverter_limit must be set manually in apps.yaml")
+        # Ratings are per inverter, and a single apps.yaml value reaches the first inverter only, so name those without one
+        for setting, rating, leaf, what in (
+            ("soc_max", self.battery_capacity, "battery_capacity", "battery capacity"),
+            ("battery_rate_max", self.battery_rate_max, "battery_rate_max", "battery power limit"),
+            ("inverter_limit", self.inverter_limit, "inverter_limit", "inverter power limit"),
+        ):
+            without = ", ".join(sn for sn in devices if not rating(sn) > 0)
+            if without:
+                log("Warn: Hanchu no {} reported by {}, set {} in apps.yaml for it, as a list with one entry per inverter".format(what, without, setting))
+            else:
+                bindings[setting] = [self._sensor_name(sn, leaf) for sn in devices]
 
         # Deliberately NOT auto-mapped. The discharge power bound is the inverter's own limit, not
         # the site's grid connection cap, and a G98/G99-capped site can sit well below it. Nothing
         # measures and reports this error back, so a guess would over-export silently.
-        self.log("Warn: Hanchu does not report an export power limit; set export_limit in apps.yaml if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
+        log("Warn: Hanchu does not report an export power limit; set export_limit in apps.yaml if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
         # battery_min_soc is deliberately NOT mapped: the discharge floor key is a field Predbat
         # writes, so reading it back as the floor would be circular.
 
         # The reserve lands on the discharge floor key, which only goes up to 45% on this hardware.
         # Predbat decides whether it can hold the battery on the reserve against inverter_reserve_max
         # (execute.py, Hold Charging), so left at its default of 100 it would hold at 80% by writing
-        # 81 - clamped to 45 - and drain the battery to 45% before re-charging from the grid. One
-        # value for every inverter (a per-inverter list is also accepted, #5369); the lowest device ceiling governs.
-        self.set_arg_auto("inverter_reserve_max", self.reserve_max(devices))
+        # 81 - clamped to 45 - and drain the battery to 45% before re-charging from the grid.
+        bindings["inverter_reserve_max"] = self.reserve_max(devices)
 
-        self.set_arg_auto("reserve", [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices])
-        self.set_arg_auto("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg_auto("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg_auto("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg_auto("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg_auto("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg_auto("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg_auto("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg_auto("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg_auto("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg_auto("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+        bindings["reserve"] = [self._control_name("number", sn, "battery_schedule_reserve") for sn in devices]
+        bindings["charge_start_time"] = [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices]
+        bindings["charge_end_time"] = [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices]
+        bindings["charge_limit"] = [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices]
+        bindings["charge_rate"] = [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices]
+        bindings["scheduled_charge_enable"] = [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices]
+        bindings["discharge_start_time"] = [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices]
+        bindings["discharge_end_time"] = [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices]
+        bindings["discharge_target_soc"] = [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices]
+        bindings["discharge_rate"] = [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices]
+        bindings["scheduled_discharge_enable"] = [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices]
+        bindings["schedule_write_button"] = [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices]
+        return bindings
 
     # ------------------------------------------------------------------
     # Discovery catalogue
     # ------------------------------------------------------------------
 
-    def _discovery_entities(self, sn):
-        """The settings automatic_config() binds for one device, as discovery entity descriptors.
+    def _discovery_entities(self, sn, complete_totals):
+        """The entity map for one device: every setting the coordinator configures, as this device has it.
 
-        Each entity id is formed with the same _sensor_name()/_control_name() call
-        automatic_config() makes, so the two cannot drift apart. The record describes THIS device
-        alone: a setting automatic_config() binds only when every device reports a figure is still
-        described whenever this one does. pv_power and pv_today are described even under
-        automatic_ignore_pv, which is the user's opt-out rather than a fact about the hardware. The
-        three *_power_invert settings are always False, which is the descriptor's default, so none
-        carries invert. export_limit and battery_min_soc are never bound.
+        Each entity id is formed with the same _sensor_name()/_control_name() call _legacy_bindings()
+        makes, so the two cannot drift apart. A rating is described whenever this device has a figure
+        for it. An energy total is described only when it is in complete_totals
+        (complete_energy_totals()): every device has reported it at some time, because the coordinator
+        adds the inverters' totals together. inverter_reserve_max is this device's own limit, as a
+        value. pv_power and pv_today are described even under automatic_ignore_pv, which is the user's
+        opt-out rather than a fact about the hardware. The three *_power_invert settings are always
+        False, which is the descriptor's default, so none carries invert. export_limit and
+        battery_min_soc are never bound (see _legacy_bindings()).
         """
         entities = {
             "soc_percent": {"entity_id": self._sensor_name(sn, "soc"), "access": "r", "unit": "%"},
@@ -1223,9 +1237,8 @@ class HanchuAPI(ComponentBase):
             "load_power": {"entity_id": self._sensor_name(sn, "load_power"), "access": "r", "unit": "W"},
             "pv_power": {"entity_id": self._sensor_name(sn, "pv_power"), "access": "r", "unit": "W"},
         }
-        energy = self.device_energy.get(sn, {})
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
-            if leaf in energy:
+        for leaf in COMPACT_SETTINGS:
+            if leaf in complete_totals:
                 entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
         if self.battery_capacity(sn) > 0:
             entities["soc_max"] = {"entity_id": self._sensor_name(sn, "battery_capacity"), "access": "r", "unit": "kWh"}
@@ -1233,6 +1246,8 @@ class HanchuAPI(ComponentBase):
             entities["battery_rate_max"] = {"entity_id": self._sensor_name(sn, "battery_rate_max"), "access": "r", "unit": "W"}
         if self.inverter_limit(sn) > 0:
             entities["inverter_limit"] = {"entity_id": self._sensor_name(sn, "inverter_limit"), "access": "r", "unit": "W"}
+
+        entities["inverter_reserve_max"] = {"value": self.reserve_max([sn]), "access": "r", "unit": "%"}
 
         ranges = self.ranges_for(sn)
         charge_low, charge_high = ranges.get(HANCHU_KEY_GRID_CHARGE_SOC, (0, 100))
@@ -1258,7 +1273,7 @@ class HanchuAPI(ComponentBase):
 
         Deliberately NOT reported:
         - export_limit: the API reports no export power limit, and the discharge power bound is the
-          inverter rating rather than the grid connection's cap (automatic_config() warns).
+          inverter rating rather than the grid connection's cap (_legacy_bindings() logs a warning).
         - a firmware version: the plain-JSON surface carries none. The model name is reported, as
           info.model, only where getDeviceStatus's devModel is one HANCHU_MODELS names.
         - the work mode: it changes, and refresh_discovery() compares whole reports, so a changing
@@ -1279,6 +1294,7 @@ class HanchuAPI(ComponentBase):
         """
         if not self.device_list:
             return None
+        complete_totals = self.complete_energy_totals()
         inverters = []
         for sn in self.device_list:
             values = self.device_values.get(sn, {})
@@ -1295,8 +1311,7 @@ class HanchuAPI(ComponentBase):
             capacity = self.battery_capacity(sn)
             if capacity > 0:
                 ratings["soc_max"] = capacity
-            # Site-wide in apps.yaml, so every record carries the value automatic_config() binds.
-            ratings["inverter_reserve_max"] = self.reserve_max()
+            ratings["inverter_reserve_max"] = self.reserve_max([sn])
 
             account_ids = {"station": detail["station_id"]} if detail.get("station_id") else {}
             info = {"model": detail["model"]} if detail.get("model") else {}
@@ -1314,11 +1329,25 @@ class HanchuAPI(ComponentBase):
                     account_ids=account_ids,
                     info=info,
                     ratings=ratings,
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, complete_totals),
                     hybrid=(not ac_coupled) if isinstance(ac_coupled, bool) else None,
                 )
             )
         return {"automatic": self.automatic, "inverters": inverters}
+
+    def _check_extra(self, warnings, slots):
+        """Warn when a device's slot has no inverter_reserve_max, or one above what that device can hold.
+
+        DiscoveryConfigMixin does not compare the setting with the previous configuration's fleet-wide value: the
+        coordinator gives each inverter the lower of its own limit and the user's value.
+        """
+        live = self.args.get("inverter_reserve_max")
+        for sn, slot in slots.items():
+            limit = self.reserve_max([sn])
+            actual = slot_value(live, slot)
+            value = self._as_float(actual, None)
+            if value is None or value > limit:
+                self._warn_check(warnings, "Warn: Hanchu: discovery left inverter_reserve_max[{}] as {}, but inverter {} can hold a reserve of no more than {}%".format(slot, actual, sn, limit))
 
     # ------------------------------------------------------------------
     # Control entities
@@ -2237,19 +2266,18 @@ class HanchuAPI(ComponentBase):
 
         # Filed right after this cycle's publish and BEFORE the deferred-startup return below,
         # which is the branch that fires on exactly the installs whose dump most needs to say what
-        # hardware was found. refresh_discovery() owns the compare/retry/guard loop and never raises.
-        self.refresh_discovery()
+        # hardware was found. file_discovery_report() keeps the coordinator's options in step and
+        # never raises.
+        self.file_discovery_report()
 
         if first and not live_ok:
-            # Startup has not really succeeded without telemetry: automatic_config() runs on the
-            # first cycle ALONE, so it would map only the args backed by cached values and
-            # permanently skip soc_max and the energy args for the whole session. Returning False
-            # leaves ComponentBase's `first` flag set, so the startup path is retried on backoff.
+            # Startup has not really succeeded without telemetry: opting in now would have the
+            # coordinator configure from a report holding only what cached values back. Returning
+            # False leaves ComponentBase's `first` flag set, so the startup path is retried on backoff.
             self.log("Warn: Hanchu first telemetry poll returned nothing, deferring startup; it will be retried after a backoff")
             return False
 
-        if first and self.automatic:
-            await self.automatic_config()
+        await self.configure_until_done()
         # An offline datalogger means stale readings and writes that cannot land, so the component is
         # not reported healthy while any device is offline; health_message() then says why.
         if not any(self.device_online.get(sn) is False for sn in self.device_list):
@@ -2625,11 +2653,15 @@ def _build_hanchu_cli(args, automatic=False):  # pragma: no cover
     control_enable is always off: the harness writes through _write_payload() directly, after asking,
     and must never have run() or the reconcile loop write on its behalf. Pacing is off because each
     harness write is deliberate and the restore must not be held back.
+    With automatic, a real discovery coordinator is attached, so the run shows what it would configure.
     """
-    from mock_base import MockBase
+    from mock_base import CoordinatorHarness, MockBase
 
+    # The harness is built before the component, which copies base.log at construction
+    mock_base = MockBase()
+    harness = CoordinatorHarness(mock_base) if automatic else None
     client = HanchuAPI(
-        MockBase(),
+        mock_base,
         account=args.account,
         password=args.password,
         inverter_sn=args.serial,
@@ -2639,6 +2671,9 @@ def _build_hanchu_cli(args, automatic=False):  # pragma: no cover
         min_write_interval=0,
     )
     client.api_debug = not args.no_trace
+    if harness:
+        client.component_name = "hanchu"
+        harness.register("hanchu", client)
     # Recorded on args so _cli_main() can close its HTTP session however the driver returns.
     args.client = client
     return client

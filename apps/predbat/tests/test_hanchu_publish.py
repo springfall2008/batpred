@@ -3,21 +3,27 @@
 # Copyright Trefor Southwell 2026 - All Rights Reserved
 # This application maybe used for personal use only and not for commercial use
 # -----------------------------------------------------------------------------
-# Test Hanchu ESS cloud publishing, automatic_config and discovery
+# Test Hanchu ESS cloud publishing, automatic configuration and discovery
 # -----------------------------------------------------------------------------
 
 """Tests for what the Hanchu component publishes, binds and reports to the catalogue."""
 
 import predbat  # noqa: F401  (import first - avoids circular import: config.py does `from predbat import THIS_VERSION`)
+import copy
+from unittest.mock import AsyncMock, MagicMock, patch
+from bindings import COMPACT_SETTINGS
 from config import INVERTER_DEF
 from coordinator import CAPABILITY_KEYS
 from hanchu import HANCHU_CAPABILITIES
 from hanchu_const import HANCHU_KEY_CHARGE_END, HANCHU_KEY_CHARGE_POWER, HANCHU_KEY_CHARGE_START, HANCHU_KEY_DISCHARGE_SOC
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from mock_base import CoordinatorHarness, MockBase
+from tests.discovery_config_helpers import apply_legacy, assert_matches_legacy, attach_coordinator, checker_warnings, opt_in_only, site_lines
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_hanchu_api import MockHanchu, STATISTICS_SAMPLE, STATUS_SAMPLE
 from tests.test_infra import run_async as run_async_local
 
 SN = "HC240100001"
+SN2 = "HC240100002"
 
 
 def populated(automatic=True, automatic_ignore_pv=False):
@@ -153,12 +159,12 @@ def test_hanchu_schedule_controls_advertise_the_narrow_soc_ranges():
 
 
 def test_hanchu_automatic_config_binds_the_expected_args():
-    """automatic_config registers the inverter type and points every arg at a published entity."""
+    """The previous automatic configuration registers the inverter type and points every arg at a published entity."""
     failed = False
     client = populated()
     run_async_local(client.publish_data())
     run_async_local(client.publish_schedule_settings_ha(SN))
-    run_async_local(client.automatic_config())
+    apply_legacy(client, keep=COMPACT_SETTINGS)
     args = client.base.args
     if args.get("inverter_type") != ["HanchuCloud"] or args.get("num_inverters") != 1:
         print(f"ERROR: inverter registration {args.get('inverter_type')} {args.get('num_inverters')}")
@@ -215,18 +221,18 @@ def test_hanchu_automatic_config_caps_the_reserve_at_the_device_floor():
     """
     failed = False
     client = populated()
-    run_async_local(client.automatic_config())
-    if client.base.args.get("inverter_reserve_max") != 45:
-        print(f"ERROR: inverter_reserve_max {client.base.args.get('inverter_reserve_max')}, expected the default ceiling 45")
+    legacy = client._legacy_bindings()
+    if legacy.get("inverter_reserve_max") != 45:
+        print(f"ERROR: inverter_reserve_max {legacy.get('inverter_reserve_max')}, expected the default ceiling 45")
         failed = True
     client = populated()
     client.device_list = [SN, "HC240100002"]
     client._apply_status_payload("HC240100002", STATUS_SAMPLE)
     client.device_energy["HC240100002"] = dict(client.device_energy[SN])
     client.device_ranges["HC240100002"] = {HANCHU_KEY_DISCHARGE_SOC: (5, 40)}
-    run_async_local(client.automatic_config())
-    if client.base.args.get("inverter_reserve_max") != 40:
-        print(f"ERROR: inverter_reserve_max {client.base.args.get('inverter_reserve_max')}, expected the lower device ceiling 40")
+    legacy = client._legacy_bindings()
+    if legacy.get("inverter_reserve_max") != 40:
+        print(f"ERROR: inverter_reserve_max {legacy.get('inverter_reserve_max')}, expected the lower device ceiling 40")
         failed = True
     assert not failed, "test_hanchu_automatic_config_caps_the_reserve_at_the_device_floor"
 
@@ -237,7 +243,7 @@ def test_hanchu_automatic_ignore_pv_skips_the_pv_args():
     client = populated(automatic_ignore_pv=True)
     run_async_local(client.publish_data())
     run_async_local(client.publish_schedule_settings_ha(SN))
-    run_async_local(client.automatic_config())
+    apply_legacy(client, keep=COMPACT_SETTINGS)
     for arg in ("pv_power", "pv_today"):
         if arg in client.base.args:
             print(f"ERROR: {arg} was bound despite hanchu_automatic_ignore_pv")
@@ -249,7 +255,7 @@ def test_hanchu_automatic_ignore_pv_skips_the_pv_args():
 
 
 def test_hanchu_energy_args_keep_the_users_own_sensors():
-    """An apps.yaml entry for one of the day's energy totals wins over automatic_config, per key.
+    """An apps.yaml entry for one of the day's energy totals wins over automatic configuration, per key.
 
     These four are the keys automatic_config claims whose recorder HISTORY Predbat reads. The case
     that needs it: an EV charger wired outside the Hanchu grid meter, so Hanchu's import_today
@@ -264,7 +270,7 @@ def test_hanchu_energy_args_keep_the_users_own_sensors():
     client.base.args["soc_percent"] = ["sensor.users_own_soc"]
     run_async_local(client.publish_data())
     run_async_local(client.publish_schedule_settings_ha(SN))
-    run_async_local(client.automatic_config())
+    apply_legacy(client, keep=COMPACT_SETTINGS)
     args = client.base.args
     if args.get("import_today") != own_import:
         print(f"ERROR: the user's own import_today was replaced by {args.get('import_today')}")
@@ -288,22 +294,17 @@ def test_hanchu_energy_args_keep_the_users_own_sensors():
 
 def test_hanchu_energy_args_need_every_device_to_report():
     """Binding an arg for only some inverters would silently under-report the whole site."""
-    failed = False
-    client = populated()
-    second = "HC240100002"
-    client.device_list.append(second)
-    client._apply_status_payload(second, STATUS_SAMPLE)
-    # The second device reports no energy counters at all.
-    run_async_local(client.publish_data())
-    run_async_local(client.automatic_config())
-    for arg in ("load_today", "import_today", "export_today", "pv_today"):
-        if arg in client.base.args:
-            print(f"ERROR: {arg} was bound although only one of two devices reports it")
-            failed = True
-    if not any("not every device reports" in message for message in client.log_messages):
-        print("ERROR: the unbound energy args were not explained")
-        failed = True
-    assert not failed, "test_hanchu_energy_args_need_every_device_to_report"
+
+    def no_counters_for_second(client):
+        """The second device reports no energy counters at all."""
+        del client.device_energy[SN2]
+
+    base, client, harness = _site(setup=no_counters_for_second)
+    lines = site_lines(client, harness)
+    for total in COMPACT_SETTINGS:
+        assert total not in base.args and total not in client._legacy_bindings(), (total, base.args.get(total))
+        expected = "Warn: Hanchu: not every inverter reports {} (missing from {}), so it is not configured from discovery - set it in apps.yaml if it never arrives".format(total, SN2)
+        assert lines.count(expected) == 1, lines
 
 
 def test_hanchu_capabilities_match_the_inverter_def_row():
@@ -330,7 +331,7 @@ def test_hanchu_discovery_record_is_complete_and_agrees_with_automatic_config():
     client = populated()
     run_async_local(client.publish_data())
     run_async_local(client.publish_schedule_settings_ha(SN))
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     report = client.build_discovery()
     if report is None:
         print("ERROR: build_discovery returned None for a fully polled device")
@@ -449,11 +450,316 @@ def test_hanchu_discovery_record_reports_hybrid_from_the_ac_coupled_field():
             written[entity_id] = state
 
         client.set_state_external = capture_external
+        opt_in_only(client)
         run_async_local(client.automatic_config())
         if "switch.predbat_inverter_hybrid" in written:
             print(f"ERROR: {label}: Hanchu wrote inverter_hybrid, which is discovery's to set")
             failed = True
     assert not failed, "test_hanchu_discovery_record_reports_hybrid_from_the_ac_coupled_field"
+
+
+# Automatic configuration through the discovery coordinator
+
+
+def _fleet(serials=(SN, SN2), automatic=True, automatic_ignore_pv=False):
+    """A MockHanchu holding serials, each fully polled."""
+    client = MockHanchu(automatic=automatic, automatic_ignore_pv=automatic_ignore_pv)
+    client.device_list = list(serials)
+    for sn in serials:
+        client._apply_status_payload(sn, STATUS_SAMPLE)
+        client.device_energy[sn] = {total: 1.0 for total in COMPACT_SETTINGS}
+    return client
+
+
+def _site(serials=(SN, SN2), apps_yaml=None, setup=None, automatic_ignore_pv=False):
+    """_fleet() on a real Coordinator after one cycle of run()'s two calls: (base, client, harness). setup(client) runs before it."""
+    client = _fleet(serials, automatic_ignore_pv=automatic_ignore_pv)
+    if setup:
+        setup(client)
+    base, harness = attach_coordinator(client, "hanchu", apps_yaml)
+    client.file_discovery_report()
+    run_async_local(client.configure_until_done())
+    client.file_discovery_report()
+    return base, client, harness
+
+
+def _floors(*ceilings):
+    """A setup giving each device in turn the discharge floor range 5 to its ceiling."""
+
+    def setup(client):
+        """Set the ranges."""
+        for sn, ceiling in zip(client.device_list, ceilings):
+            client.device_ranges[sn] = {HANCHU_KEY_DISCHARGE_SOC: (5, ceiling)}
+
+    return setup
+
+
+def _run_patches(client, serials=(SN, SN2), energy=None, live=True):
+    """Patch the network calls run() makes: discovery of serials, the live poll (failing unless live) and the totals in energy[serial]."""
+    energy = {sn: COMPACT_SETTINGS for sn in serials} if energy is None else energy
+
+    async def fake_static():
+        """Discover the devices."""
+        client.device_list = list(serials)
+
+    async def fake_power():
+        """A live reading for each device, or nothing when the poll fails."""
+        if live:
+            for sn in client.device_list:
+                client._apply_status_payload(sn, STATUS_SAMPLE)
+        return live
+
+    async def fake_energy():
+        """The totals in energy, or nothing for a device not named there."""
+        for sn, totals in energy.items():
+            client.device_energy[sn] = {total: 1.0 for total in totals}
+        return bool(energy)
+
+    return patch.multiple(
+        client,
+        restore_state=AsyncMock(),
+        ensure_token=AsyncMock(return_value=True),
+        refresh_static=fake_static,
+        refresh_config=AsyncMock(),
+        refresh_power=fake_power,
+        refresh_energy=fake_energy,
+        publish_data=AsyncMock(),
+        publish_schedule_settings_ha=AsyncMock(),
+        get_schedule_settings_ha=AsyncMock(),
+        _reconcile_control=AsyncMock(),
+    )
+
+
+def _poll(client, first=True, **patches):
+    """One run() cycle that polls every tier again; returns what run() returned."""
+    client._tier_refreshed.clear()
+    with _run_patches(client, **patches):
+        return run_async_local(client.run(0 if first else 60, first))
+
+
+def test_hanchu_legacy_bindings():
+    """The previous automatic configuration for two inverters: types, count, invert flags and lower-case serials in entity ids."""
+    client = _fleet()
+    legacy = client._legacy_bindings()
+    assert legacy["inverter_type"] == ["HanchuCloud", "HanchuCloud"] and legacy["num_inverters"] == 2, legacy
+    for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
+        assert legacy[flag] == [False, False], (flag, legacy[flag])
+    assert legacy["soc_percent"] == ["sensor.predbat_hanchu_hc240100001_soc", "sensor.predbat_hanchu_hc240100002_soc"], legacy["soc_percent"]
+    assert legacy["reserve"] == [client._control_name("number", sn, "battery_schedule_reserve") for sn in (SN, SN2)], legacy["reserve"]
+    assert MockHanchu()._legacy_bindings() == {}, "nothing with no inverter"
+
+
+def test_hanchu_legacy_bindings_write_no_none():
+    """Drift guard: the previous configuration never wrote None, so Hanchu needs no reset_settings."""
+    for serials in ((SN,), (SN, SN2)):
+        legacy = _fleet(serials)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+
+
+def test_hanchu_record_keeps_total_through_partial_poll():
+    """A total an inverter has reported stays in its record when a later poll leaves the counters out."""
+    client = _fleet()
+    client.build_discovery()
+    client.device_energy[SN] = {}
+    record = validated_inverters(client.build_discovery())[0]
+    for total in COMPACT_SETTINGS:
+        assert record["entities"][total]["entity_id"] == client._sensor_name(SN, total), (total, record["entities"].get(total))
+
+
+def test_hanchu_record_binds_a_total_only_when_every_inverter_reports_it():
+    """A total one inverter has never reported is in no record, and both records bind it once it arrives."""
+    client = _fleet()
+    del client.device_energy[SN2]["load_today"]
+    records = validated_inverters(client.build_discovery())
+    assert not [record for record in records if "load_today" in record["entities"]], records
+    client.device_energy[SN2]["load_today"] = 1.0
+    records = validated_inverters(client.build_discovery())
+    assert all("load_today" in record["entities"] for record in records), records
+
+
+def test_hanchu_record_binds_its_own_reserve_limit():
+    """Each record carries its own device's discharge floor ceiling, as the entity's value and the rating."""
+    client = _fleet()
+    _floors(45, 40)(client)
+    records = validated_inverters(client.build_discovery())
+    assert [record["entities"]["inverter_reserve_max"]["value"] for record in records] == [45, 40], records
+    assert [record["ratings"]["inverter_reserve_max"] for record in records] == [45, 40], records
+
+
+def test_hanchu_run_configures_through_discovery():
+    """run() with automatic on configures args through the coordinator, making no set_arg call of its own."""
+    client = MockHanchu(automatic=True)
+    base, _ = attach_coordinator(client, "hanchu")
+    client.set_arg = MagicMock()
+    client.set_arg_auto = MagicMock()
+    assert _poll(client) is True
+    assert not client.set_arg.call_count and not client.set_arg_auto.call_count, (client.set_arg.call_args_list, client.set_arg_auto.call_args_list)
+    assert base.args["inverter_type"] == ["HanchuCloud", "HanchuCloud"] and base.args["num_inverters"] == 2, base.args
+
+
+def test_accept_hanchu_one_inverter():
+    """Through the real Coordinator: args equal the previous configuration for one inverter and the checker is quiet."""
+    base, client, harness = _site((SN,))
+    lines = site_lines(client, harness)
+    assert_matches_legacy(base, client)
+    assert base.args["inverter_reserve_max"] == [45], base.args.get("inverter_reserve_max")
+    assert checker_warnings(lines, "Hanchu") == [], lines
+    assert "Hanchu: discovery configuration matches the previous automatic configuration" in lines, lines
+    assert len([line for line in lines if "export_limit" in line]) == 1, lines
+
+
+def test_accept_hanchu_two_inverters():
+    """Two inverters configure as the previous automatic configuration did and the checker is quiet."""
+    base, client, harness = _site()
+    lines = site_lines(client, harness)
+    assert_matches_legacy(base, client)
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_apps_yaml_holds_old_config():
+    """An apps.yaml holding the previous configuration names each serial, so discovery takes both slots over."""
+    base, client, harness = _site(apps_yaml=_fleet()._legacy_bindings())
+    lines = site_lines(client, harness)
+    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["HanchuCloud", "HanchuCloud"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert len(base.args["load_today"]) == 2, base.args["load_today"]
+    assert_matches_legacy(base, client)
+    assert checker_warnings(lines, "Hanchu") == [], lines
+    assert not [line for line in lines if "configured by hand" in line], lines
+
+
+def test_accept_hanchu_manual_slot_kept():
+    """A hand-written GivTCP slot stays slot 0 and the two inverters take slots 1 and 2."""
+    base, client, harness = _site(apps_yaml={"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]})
+    lines = site_lines(client, harness)
+    assert base.args["inverter_type"] == ["GE", "HanchuCloud", "HanchuCloud"] and base.args["num_inverters"] == 3, base.args
+    assert_matches_legacy(base, client, offset=1)
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_rating_falls_back_per_slot():
+    """B reports no capacity: A's soc_max is bound, B keeps the user's apps.yaml value at its slot and is named."""
+
+    def no_capacity_for_b(client):
+        """B reports no capacity."""
+        client.device_detail[SN2].pop("capacity_kwh")
+
+    base, client, harness = _site(apps_yaml={"soc_max": [10, 12]}, setup=no_capacity_for_b)
+    lines = site_lines(client, harness)
+    assert base.args["soc_max"] == [client._sensor_name(SN, "battery_capacity"), 12], base.args.get("soc_max")
+    expected = "Warn: Hanchu no battery capacity reported by {}, set soc_max in apps.yaml for it, as a list with one entry per inverter".format(SN2)
+    assert lines.count(expected) == 1, lines
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_record_wins_over_user_rating():
+    """An apps.yaml soc_max is replaced by the inverter's own sensor, as the previous configuration did."""
+    base, client, harness = _site((SN,), apps_yaml={"soc_max": [10]})
+    lines = site_lines(client, harness)
+    assert base.args["soc_max"] == [client._sensor_name(SN, "battery_capacity")], base.args.get("soc_max")
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_ignore_pv():
+    """automatic_ignore_pv leaves pv_power and pv_today as apps.yaml has them."""
+    base, client, harness = _site(apps_yaml={"pv_today": ["sensor.my_pv"]}, automatic_ignore_pv=True)
+    lines = site_lines(client, harness)
+    assert base.args["pv_today"] == ["sensor.my_pv"] and "pv_power" not in base.args, (base.args.get("pv_today"), base.args.get("pv_power"))
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_reserve_limit():
+    """Each inverter gets the lower of its own limit and the user's value, with a quiet checker."""
+    for serials, apps_yaml, ceilings, expected in (
+        ((SN,), {"inverter_reserve_max": 98}, (45,), [45]),
+        ((SN,), {"inverter_reserve_max": 30}, (45,), [30]),
+        ((SN, SN2), None, (45, 40), [45, 40]),
+    ):
+        base, client, harness = _site(serials, apps_yaml=apps_yaml, setup=_floors(*ceilings))
+        lines = site_lines(client, harness)
+        assert base.args["inverter_reserve_max"] == expected, (apps_yaml, base.args.get("inverter_reserve_max"))
+        assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_beside_hand_configured():
+    """A hand-written GivTCP slot keeps the user's reserve maximum and the Hanchu gets its own limit."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"], "inverter_reserve_max": 98}
+    base, client, harness = _site((SN,), apps_yaml=apps_yaml)
+    lines = site_lines(client, harness)
+    assert base.args["inverter_reserve_max"] == [98, 45], base.args.get("inverter_reserve_max")
+    assert checker_warnings(lines, "Hanchu") == [], lines
+
+
+def test_accept_hanchu_user_total_is_whole():
+    """A total apps.yaml names is the user's for the whole site: no inverter's counter is added to it."""
+    base, client, harness = _site(apps_yaml={"import_today": ["sensor.meter"]})
+    lines = site_lines(client, harness)
+    assert base.args["import_today"] == ["sensor.meter"], base.args["import_today"]
+    assert base.args["load_today"] == [client._sensor_name(sn, "load_today") for sn in (SN, SN2)], base.args["load_today"]
+    assert lines.count("Info: Hanchu: import_today keeps your apps.yaml value, as the previous automatic configuration did") == 1, lines
+    assert checker_warnings(lines, "Hanchu") == [] and not [line for line in lines if "not every inverter reports" in line], lines
+
+
+def _restart(first_poll):
+    """Configure two inverters, then restart: a new client on the same Coordinator whose first poll is first_poll (_run_patches keywords).
+
+    The totals must be untouched by that cycle and, after a complete poll, bound for both inverters with the checker quiet.
+    """
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = {}
+    base.apps_yaml_override_warned = set()
+
+    def new_client():
+        """A new component on the same Coordinator."""
+        client = MockHanchu(automatic=True)
+        client.base = base
+        client.component_name = "hanchu"
+        harness.register("hanchu", client)
+        return client
+
+    assert _poll(new_client()) is True
+    before = {total: copy.deepcopy(base.args.get(total)) for total in COMPACT_SETTINGS}
+    assert all(len(value or []) == 2 for value in before.values()), before
+
+    writes = []
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Record the write, then make it."""
+        writes.append((key, copy.deepcopy(value)))
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    client = new_client()
+    _poll(client, **first_poll)
+    assert {total: base.args.get(total) for total in COMPACT_SETTINGS} == before, ({total: base.args.get(total) for total in COMPACT_SETTINGS}, before)
+
+    assert _poll(client, first=not client.automatic_config_done) is True
+    for total in COMPACT_SETTINGS:
+        assert base.args.get(total) == [client._sensor_name(sn, total) for sn in (SN, SN2)], (total, base.args.get(total))
+    assert not [write for write in writes if write[0] in COMPACT_SETTINGS and write[1] is None], writes
+    assert checker_warnings(client.log_messages + harness.log_lines, "Hanchu") == [], client.log_messages + harness.log_lines
+
+
+def test_accept_hanchu_restart_with_a_failed_first_poll():
+    """The first poll after a restart returns nothing, and no energy total is lost."""
+    _restart({"live": False, "energy": {}})
+
+
+def test_accept_hanchu_restart_missing_a_total():
+    """One inverter leaves load_today out of the first poll after a restart, and it stays bound."""
+    _restart({"energy": {SN: COMPACT_SETTINGS, SN2: tuple(total for total in COMPACT_SETTINGS if total != "load_today")}})
+
+
+def test_hanchu_checker_warns_on_reserve_limit():
+    """A reserve maximum above what the inverter can hold, or missing, is one Warn naming it."""
+    for value in ([98], None):
+        base, client, _ = _site((SN,))
+        base.args["inverter_reserve_max"] = value
+        warnings = client.check_automatic_config([])
+        assert len(warnings) == 1 and warnings[0].startswith("Warn: Hanchu: discovery") and "inverter_reserve_max[0]" in warnings[0], (value, warnings)
 
 
 def run_hanchu_publish_tests(my_predbat):
@@ -474,6 +780,25 @@ def run_hanchu_publish_tests(my_predbat):
         ("discovery_none", test_hanchu_discovery_returns_none_before_discovery),
         ("discovery_model", test_hanchu_discovery_record_names_a_known_model),
         ("discovery_hybrid", test_hanchu_discovery_record_reports_hybrid_from_the_ac_coupled_field),
+        ("hanchu_legacy_bindings", test_hanchu_legacy_bindings),
+        ("hanchu_legacy_bindings_write_no_none", test_hanchu_legacy_bindings_write_no_none),
+        ("hanchu_record_keeps_total_through_partial_poll", test_hanchu_record_keeps_total_through_partial_poll),
+        ("hanchu_record_binds_a_total_only_when_every_inverter_reports_it", test_hanchu_record_binds_a_total_only_when_every_inverter_reports_it),
+        ("hanchu_record_binds_its_own_reserve_limit", test_hanchu_record_binds_its_own_reserve_limit),
+        ("hanchu_run_configures_through_discovery", test_hanchu_run_configures_through_discovery),
+        ("accept_hanchu_one_inverter", test_accept_hanchu_one_inverter),
+        ("accept_hanchu_two_inverters", test_accept_hanchu_two_inverters),
+        ("accept_hanchu_apps_yaml_holds_old_config", test_accept_hanchu_apps_yaml_holds_old_config),
+        ("accept_hanchu_manual_slot_kept", test_accept_hanchu_manual_slot_kept),
+        ("accept_hanchu_rating_falls_back_per_slot", test_accept_hanchu_rating_falls_back_per_slot),
+        ("accept_hanchu_record_wins_over_user_rating", test_accept_hanchu_record_wins_over_user_rating),
+        ("accept_hanchu_ignore_pv", test_accept_hanchu_ignore_pv),
+        ("accept_hanchu_reserve_limit", test_accept_hanchu_reserve_limit),
+        ("accept_hanchu_beside_hand_configured", test_accept_hanchu_beside_hand_configured),
+        ("accept_hanchu_user_total_is_whole", test_accept_hanchu_user_total_is_whole),
+        ("accept_hanchu_restart_with_a_failed_first_poll", test_accept_hanchu_restart_with_a_failed_first_poll),
+        ("accept_hanchu_restart_missing_a_total", test_accept_hanchu_restart_missing_a_total),
+        ("hanchu_checker_warns_on_reserve_limit", test_hanchu_checker_warns_on_reserve_limit),
     ]:
         try:
             if fn():
