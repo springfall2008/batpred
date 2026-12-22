@@ -645,6 +645,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_max_rate_saved = None  # the held caps last written to storage, so a write only happens on a change
         self.spot_rates_warned = set()  # one-off spot rate warnings already logged, keyed by message type
         self.car_charging_loss = 1.0
+        self.car_charging_plan_date = None  # Day every car should be ready by, or None for the next car_charging_plan_time
         self.export_window = []
         self.export_limits = []
         self.export_limits_best = []

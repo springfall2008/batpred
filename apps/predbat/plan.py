@@ -7274,8 +7274,10 @@ class Plan:
 
         ready_minutes = ready_time.hour * 60 + ready_time.minute
 
-        # Ready minutes wrap?
-        if ready_minutes < self.minutes_now:
+        # Ready on a chosen day, otherwise wrap to tomorrow if the time has passed
+        if self.car_charging_plan_date:
+            ready_minutes += (self.car_charging_plan_date - self.midnight_utc.date()).days * 24 * 60
+        elif ready_minutes < self.minutes_now:
             ready_minutes += 24 * 60
 
         # car_charging_now never adds a slot here: this plan drives binary_sensor.predbat_car_charging_slot,

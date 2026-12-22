@@ -248,6 +248,10 @@ DEBUG_ENABLE_MAX_HOURS = 2  # Auto-disable switch.predbat_debug_enable after thi
 MANUAL_TIME_MAX_MINUTES = 48 * 60
 MANUAL_RATE_MAX_MINUTES = 7 * 24 * 60
 
+# Options of select.predbat_car_charging_plan_date: no date chosen, or a day such as "Fri 09 May 2026"
+CAR_PLAN_DATE_DEFAULT = "Default"
+CAR_PLAN_DATE_FORMAT = "%a %d %b %Y"
+
 # 240v x 100 amps x 3 phases / 1000 to kW / 60 minutes in an hour is the maximum kWh in a 1 minute period
 MAX_INCREMENT = 240 * 100 * 3 / 1000 / 60
 MINUTE_WATT = 60 * 1000

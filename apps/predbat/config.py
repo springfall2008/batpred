@@ -19,7 +19,7 @@ and calculation options.
 """
 
 from predbat import THIS_VERSION
-from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE
+from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE, CAR_PLAN_DATE_DEFAULT
 
 # Predbat update options
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
@@ -1492,6 +1492,17 @@ CONFIG_ITEMS = [
         "options": OPTIONS_TIME,
         "icon": "mdi:clock-end",
         "default": "07:00:00",
+        "enable": "num_cars",
+        "enable_condition": "num_cars > 0",
+    },
+    {
+        "name": "car_charging_plan_date",
+        "friendly_name": "Car charging planned ready date",
+        "description": "Day by which planned EV charging should be completed, for a car that is not needed for a day or more. Default uses the next time the planned ready time comes round.",
+        "type": "select",
+        "options": [CAR_PLAN_DATE_DEFAULT],
+        "icon": "mdi:calendar-end",
+        "default": CAR_PLAN_DATE_DEFAULT,
         "enable": "num_cars",
         "enable_condition": "num_cars > 0",
     },

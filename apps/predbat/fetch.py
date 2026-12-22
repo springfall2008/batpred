@@ -2326,13 +2326,14 @@ class Fetch:
             elif self.car_charging_planned[car_n] or self.car_charging_now[car_n]:
                 limit_percent = dp1(self.car_charging_limit[car_n] / self.car_charging_battery_size[car_n] * 100) if self.car_charging_battery_size[car_n] else 0
                 self.log(
-                    "Car {} plan charging from {}kWh to {}% ({}kWh), with slots {}, ready by {}".format(
+                    "Car {} plan charging from {}kWh to {}% ({}kWh), with slots {}, ready by {}{}".format(
                         car_n,
                         self.car_charging_soc[car_n],
                         limit_percent,
                         self.car_charging_limit[car_n],
                         self.low_rates_tariff,
                         self.car_charging_plan_time[car_n],
+                        " on {}".format(self.car_charging_plan_date) if self.car_charging_plan_date else "",
                     )
                 )
                 # The tariff's own windows: a car cannot export, so the plan's pre-event windows are no use to it
@@ -5732,6 +5733,7 @@ class Fetch:
         self.manual_freeze_charge_times = self.manual_times("manual_freeze_charge")
         self.manual_freeze_export_times = self.manual_times("manual_freeze_export")
         self.manual_demand_times = self.manual_times("manual_demand")
+        self.car_charging_plan_date = self.car_plan_date_update()
         self.manual_api = self.api_select_update("manual_api")
         self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api")
         self.manual_import_rates = self.manual_rates("manual_import_rates", default_rate=self.get_arg("manual_import_value"))

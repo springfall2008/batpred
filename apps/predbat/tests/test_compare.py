@@ -33,6 +33,7 @@ import copy
 import inspect
 import os
 import tempfile
+from datetime import date
 from unittest.mock import MagicMock, patch
 
 from compare import Compare, check_compare_list, valid_compare_list, COMPARE_HARDWARE_STATE, COMPARE_PLAN_STATE, COMPARE_RESTORED_STATE, COMPARE_RESTORED_COPIES
@@ -1781,10 +1782,14 @@ def test_compare(my_predbat):
     pb.car_charging_exclusive = [True, False]
     pb.car_charging_plan_smart = [False, False]
     pb.low_rates_tariff = {}
+    pb.car_charging_plan_date = date(2026, 5, 9)
     plan_calls = []
-    pb.plan_car_charging = lambda car_n, rates: plan_calls.append((car_n, rates)) or [{"start": 0, "end": 30, "kwh": 5.0}]
+    plan_dates = []
+    pb.plan_car_charging = lambda car_n, rates: plan_dates.append(pb.car_charging_plan_date) or plan_calls.append((car_n, rates)) or [{"start": 0, "end": 30, "kwh": 5.0}]
     cmp.recompute_car_charging([[{"kwh": 5.0}], []])
     t43_errors = []
+    if plan_dates != [None]:
+        t43_errors.append("a chosen ready date should be ignored, as tariffs are costed over 24 hours, got {}".format(plan_dates))
     if pb.car_charging_limit != [5.0, 50.0]:
         t43_errors.append("car limits should be [5.0, 50.0] (the second car untouched by the exclusive break), got {}".format(pb.car_charging_limit))
     if pb.car_charging_plan_smart != [True, False]:

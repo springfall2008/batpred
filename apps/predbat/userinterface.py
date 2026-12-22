@@ -19,7 +19,7 @@ service calls) to the appropriate handlers.
 
 import asyncio
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
 import functools
@@ -38,6 +38,8 @@ from const import (
     DEBUG_SCHEMA_VERSION,
     MANUAL_RATE_MAX_MINUTES,
     MANUAL_TIME_MAX_MINUTES,
+    CAR_PLAN_DATE_DEFAULT,
+    CAR_PLAN_DATE_FORMAT,
     REPEAT_FULL_LOG_SECONDS,
 )
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
@@ -2450,6 +2452,38 @@ class UserInterface:
             for minute in time_overrides:
                 time_txt.append(self.time_abs_str(minute))
         return time_overrides
+
+    def car_plan_date_update(self):
+        """
+        Refresh the days offered by car_charging_plan_date and return the chosen one, or None for Default
+
+        The days run from tomorrow to the end of the forecast, which is as far as the car plan has rates for.
+        A chosen day goes back to Default once it arrives: Default then means the same deadline, the next
+        car_charging_plan_time.
+        """
+        item = self.config_index.get("car_charging_plan_date")
+        if item is None:
+            return None
+
+        # The shared time origin, see manual_time_origin()
+        today = self.manual_time_origin()[0].date()
+        value = self.get_arg("car_charging_plan_date", CAR_PLAN_DATE_DEFAULT)
+        try:
+            plan_date = datetime.strptime(value, CAR_PLAN_DATE_FORMAT).date()
+        except (ValueError, TypeError):
+            plan_date = None
+        if plan_date is None or plan_date <= today:
+            plan_date = None
+            value = CAR_PLAN_DATE_DEFAULT
+
+        options = [CAR_PLAN_DATE_DEFAULT] + [(today + timedelta(days=day)).strftime(CAR_PLAN_DATE_FORMAT) for day in range(1, self.forecast_days + 1)]
+        if value not in options:
+            # Chosen before the forecast was shortened
+            options.append(value)
+        if options != item["options"] or value != item.get("value"):
+            item["options"] = options
+            self.expose_config("car_charging_plan_date", value, force_ha=True)
+        return plan_date
 
     async def update_event(self, event, data, kwargs):
         """
