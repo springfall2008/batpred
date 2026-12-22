@@ -5,14 +5,22 @@ import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 
+/** Compile TypeScript or TSX source to CommonJS. */
+export const compile = source => ts.transpileModule(source, {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
+}).outputText
+
+/** Run TypeScript or TSX source with only the given globals, and return what it exports. */
+export function runTs(source, globals = {}) {
+  const module = { exports: {} }
+  vm.runInNewContext(compile(source), { module, exports: module.exports, ...globals })
+  return module.exports
+}
+
 /** Load a source module for a test. Its own imports load too, except those whose path ends with a key of mocks. */
 export function loadTs(url, { mocks = {}, ...globals } = {}) {
-  const compiled = ts.transpileModule(fs.readFileSync(url, 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports, ...globals,
+  return runTs(fs.readFileSync(url, 'utf8'), {
+    ...globals,
     require(specifier) {
       const mock = Object.keys(mocks).find(key => specifier.endsWith(key))
       if (mock) return mocks[mock]
@@ -22,7 +30,6 @@ export function loadTs(url, { mocks = {}, ...globals } = {}) {
       return loadTs(path, { mocks, ...globals })
     }
   })
-  return module.exports
 }
 
 /** Every element in a rendered tree. */

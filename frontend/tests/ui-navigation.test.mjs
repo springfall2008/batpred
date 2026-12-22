@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8')
-const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 
 function navigate(current, href, options = {}) {
   let prevented = false, pushed, dispatched, scrolled = false, focused = false, closed = false
@@ -13,9 +12,8 @@ function navigate(current, href, options = {}) {
   const link = { href, target: options.linkTarget ?? '', hasAttribute: name => name === 'download' && !!options.download, closest: selector => selector === 'details[name]' ? dropdown : null }
   const event = { button: 0, target: { closest: () => link }, preventDefault: () => { prevented = true }, ...options }
   const window = { location: { href: current }, history: { pushState: (_state, _title, url) => { pushed = url } }, dispatchEvent: event => { dispatched = event.type }, scrollTo: (x, y) => { scrolled = x === 0 && y === 0 } }
-  const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, URL, URLSearchParams, window, document: { getElementById: id => id === 'main-content' ? { focus: options => { focused = options.preventScroll === true } } : null }, PopStateEvent: class { constructor(type) { this.type = type } } })
-  module.exports.navigatePlanPage(event)
+  const loaded = runTs(source, { URL, URLSearchParams, window, document: { getElementById: id => id === 'main-content' ? { focus: options => { focused = options.preventScroll === true } } : null }, PopStateEvent: class { constructor(type) { this.type = type } } })
+  loaded.navigatePlanPage(event)
   return options.dropdown ? { prevented, pushed, closed } : { prevented, pushed, dispatched, scrolled, focused }
 }
 
@@ -40,11 +38,8 @@ test('editors, external links and modified clicks retain normal browser navigati
   }
 })
 
-
 test('page resolution handles ingress, trailing slashes, queries and plugin pages', () => {
-  const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, URLSearchParams })
-  const resolve = module.exports.resolvePage
+  const resolve = runTs(source, { URLSearchParams }).resolvePage
   for (const [path, search, expected] of [
     ['/ui/', '', 'dash'], ['/ingress/token/ui/plan/', '', 'plan'],
     ['/ui/', '?page=charts', 'charts'], ['/ui/plugin', '?id=x&page=2', 'plugin'],
@@ -80,9 +75,7 @@ async function loadChunk(load, stored = {}) {
   const storage = { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value }, removeItem: key => { delete stored[key] } }
   const window = { location: { reload: () => { reloaded = true } } }
   Object.defineProperty(window, 'sessionStorage', { get() { if (stored === null) throw new Error('SecurityError'); return storage } })
-  const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, window })
-  const outcome = await Promise.race([module.exports.reloadOnChunkError(load)().then(value => ({ value }), error => ({ error: error.message })), new Promise(resolve => setTimeout(() => resolve({ pending: true }), 20))])
+  const outcome = await Promise.race([runTs(source, { window }).reloadOnChunkError(load)().then(value => ({ value }), error => ({ error: error.message })), new Promise(resolve => setTimeout(() => resolve({ pending: true }), 20))])
   return { ...outcome, reloaded, stored }
 }
 

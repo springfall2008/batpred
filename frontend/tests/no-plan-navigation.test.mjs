@@ -5,12 +5,13 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import ts from 'typescript'
 
+import { runTs } from './load-ts.mjs'
+
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 
 // Runs App with real hook state, fake timers and a fake fetch, so tests don't depend on hook order.
-function mount(respond) {
+function mount(respond, page = 'dash') {
   const state = []
   const refs = []
   const effects = []
@@ -18,7 +19,6 @@ function mount(respond) {
   let stateIndex = 0
   let refIndex = 0
   const component = name => Object.assign(() => null, { displayName: name })
-  const module = { exports: {} }
   const react = {
     useState(initial) {
       const index = stateIndex++
@@ -29,8 +29,8 @@ function mount(respond) {
     useEffect(effect) { effects.push(effect) },
     lazy: () => component('Lazy'), Suspense: component('Suspense'), Component: class {}
   }
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports, URLSearchParams, AbortSignal, console: { error() {} },
+  const exported = runTs(source, {
+    URLSearchParams, AbortSignal, console: { error() {} },
     window: {
       location: { pathname: '/ui/', search: '' },
       setInterval(callback, delay) { timers.set(delay, [...(timers.get(delay) ?? []), callback]); return delay }, clearInterval() {},
@@ -47,14 +47,14 @@ function mount(respond) {
       if (name.includes('useThemePreference')) return { useThemePreference: () => ['auto', () => {}, 'light'] }
       if (name.includes('useThemeSettings')) return { useThemeSettings: () => ({ draft: { socBoundaries: {} } }) }
       if (name.includes('dataFreshness')) return { snapshotState: () => 'unavailable' }
-      if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => 'dash' }
+      if (name.includes('uiNavigation')) return { navigatePlanPage() {}, reloadOnChunkError: load => load, resolvePage: () => page }
       if (name.includes('planData')) return { planDataQuery: () => '', resolvePlanData: (response, cached) => response.unchanged ? cached : response.plan ? response : null }
       return { __esModule: true, default: component(name), PlanDescription: component('PlanDescription') }
     }
   })
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const app = {
-    render() { stateIndex = 0; refIndex = 0; return module.exports.default() },
+    render() { stateIndex = 0; refIndex = 0; return exported.default() },
     async tick(delay) { for (const callback of timers.get(delay)) callback(); await settle() },
     async start() { app.render(); for (const effect of effects.splice(0)) effect(); await settle(); return app.render() }
   }
@@ -159,4 +159,12 @@ test('polling clears a startup failure after both endpoints recover without a pl
   assert.doesNotMatch(oneMissedPoll, /Unable to load Predbat data/)
   await app.tick(5000)
   assert.match(text(app.render()), /Unable to load Predbat data/)
+})
+
+test('only the known pages open without dashboard data', async () => {
+  const log = await mount(offline, 'log').start()
+  assert.doesNotMatch(text(log), /Unable to load Predbat data/)
+  assert.ok(nodes(log).some(node => node.type?.displayName === 'Lazy'))
+  // The page name comes from the address bar, so it can match a name every object has
+  assert.match(text(await mount(offline, 'constructor').start()), /Unable to load Predbat data/)
 })

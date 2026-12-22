@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = readFileSync(new URL('../src/utils/planTime.ts', import.meta.url), 'utf8')
-const module = { exports: {} }
-vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module, exports: module.exports })
-const { formatPlanTime, planDateKey } = module.exports
+const loaded = runTs(source)
+const { formatPlanTime, planDateKey } = loaded
 
 test('plan labels use the configured zone across a daylight-saving change', () => {
   const options = { hour: '2-digit', minute: '2-digit' }
@@ -21,7 +20,7 @@ test('plan labels use the configured zone across a daylight-saving change', () =
 test('unsupported plan zones fall back to browser time for labels, dates and ticks', () => {
   const value = '2026-12-07T23:30:00Z'
   const options = { hour: '2-digit', minute: '2-digit' }
-  const { planHour, resolvePlanTimeZone } = module.exports
+  const { planHour, resolvePlanTimeZone } = loaded
   const zone = 'Invalid/Zone'
   assert.equal(resolvePlanTimeZone(zone), undefined)
   assert.equal(formatPlanTime(value, zone, options), formatPlanTime(value, undefined, options))
@@ -33,11 +32,9 @@ test('unsupported plan zones fall back to browser time for labels, dates and tic
 test('chart times use the plan zone, and every chart and the Overview clock are given it', () => {
   const chartSource = readFileSync(new URL('../src/utils/chartZoom.ts', import.meta.url), 'utf8')
   const Chart = { defaults: { events: [], plugins: {} }, register() {} }
-  const chartModule = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(chartSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, {
-    module: chartModule, exports: chartModule.exports, require: name => name === 'chart.js' ? { Chart } : name === './planTime' ? module.exports : {}
+  const { formatChartTimestamp } = runTs(chartSource, {
+    require: name => name === 'chart.js' ? { Chart } : name === './planTime' ? loaded : {}
   })
-  const { formatChartTimestamp } = chartModule.exports
   const options = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
   assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), options, 'Europe/Madrid'), '00:30')
   assert.equal(formatChartTimestamp(Date.parse('2026-12-07T23:30:00Z'), options, 'Europe/London'), '23:30')

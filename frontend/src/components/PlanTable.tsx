@@ -230,6 +230,110 @@ function getManualRateOverride(slotMinute: number, type: RateType, overrides: Pl
   return rates.find((override) => override.minutes === slotMinute) ?? null
 }
 
+type CellEditorOptions = {
+  row: PlanRow
+  timezone?: string
+  isPast: boolean
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  onOverrideSubmitted: () => void
+  /** What a failed save could not update, for the error message. */
+  subject: string
+}
+
+/** Open, close and save behaviour shared by the rate, load and target boxes. */
+function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject }: CellEditorOptions) {
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const controlRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
+        onClose()
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        onClose()
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open, onClose])
+
+  function toggleEditor(initialValue: number) {
+    if (isPast) {
+      return
+    }
+
+    if (open) {
+      onToggle()
+      return
+    }
+
+    // The input must be focused within this tap gesture for mobile browsers
+    // to show their keyboard. Flush the sheet into the DOM first.
+    flushSync(() => {
+      setValue(String(initialValue))
+      setError(null)
+      onToggle()
+    })
+    inputRef.current?.focus()
+  }
+
+  /** Predbat calls the value "rate" for every kind of override. */
+  async function sendOverride(action: string, rate: number) {
+    setSaving(true)
+    setError(null)
+
+    const formData = buildOverrideForm(row.time, timezone, action)
+    formData.append('rate', String(rate))
+
+    try {
+      const response = await fetch('../rate_override', {
+        method: 'POST',
+        body: formData
+      })
+      const result = (await response.json()) as { success?: boolean; message?: string }
+
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || `HTTP ${response.status}`)
+      }
+
+      onClose()
+
+      /*
+       * App immediately refreshes status.
+       * Predbat then recalculates and the global
+       * calculating overlay takes over.
+       */
+      onOverrideSubmitted()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      setError(`Unable to update ${subject}: ${message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
+}
+
 type RateCellProps = {
   row: PlanRow
   timezone?: string
@@ -272,113 +376,11 @@ function RateCell({
 
   const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
 
-  const [value, setValue] = useState('')
-
-  const [saving, setSaving] = useState(false)
-
-  const [error, setError] = useState<string | null>(null)
-
-  const controlRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
+  })
   const predictedPointerType = useRef('')
   const predictedHelpId = useId()
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
-        onClose()
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
-
-  function openEditor() {
-    if (isPast) {
-      return
-    }
-
-    /*
-     * Only initialise the input when opening,
-     * otherwise clicking the current editor closed
-     * would unnecessarily reset its value.
-     */
-    if (!open) {
-      // The input must be focused within this tap gesture for mobile browsers
-      // to show their keyboard. Flush the sheet into the DOM first.
-      flushSync(() => {
-        setValue(String(override?.rate ?? rate))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
-      return
-    }
-
-    onToggle()
-  }
-
-  async function sendOverride(
-    action: 'Set Import' | 'Clear Import' | 'Set Export' | 'Clear Export',
-    overrideRate: number
-  ) {
-    setSaving(true)
-    setError(null)
-
-    const formData = buildOverrideForm(row.time, timezone, action)
-
-    formData.append('rate', String(overrideRate))
-
-    try {
-      const response = await fetch('../rate_override', {
-        method: 'POST',
-        body: formData
-      })
-
-      const result = (await response.json()) as {
-        success?: boolean
-        message?: string
-      }
-
-      if (!response.ok || result.success === false) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      onClose()
-
-      /*
-       * App immediately refreshes status.
-       * Predbat then recalculates and the global
-       * calculating overlay takes over.
-       */
-      onOverrideSubmitted()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-
-      setError(`Unable to update rate: ${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function setRate(event: React.FormEvent) {
     event.preventDefault()
@@ -424,7 +426,7 @@ function RateCell({
         <button
           type="button"
           className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
+          onClick={() => toggleEditor(override?.rate ?? rate)}
           aria-disabled={isPast}
           aria-label={
             override
@@ -576,84 +578,9 @@ function LoadCell({
   onOverrideSubmitted
 }: LoadCellProps) {
   const override = (overrides.manual_load_adjust ?? []).find((item) => item.minutes === row.slot_minute) ?? null
-  const [value, setValue] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const controlRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
-        onClose()
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
-
-  function openEditor() {
-    if (isPast) {
-      return
-    }
-
-    if (!open) {
-      flushSync(() => {
-        setValue(String(override?.adjustment ?? row.load_forecast))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
-      return
-    }
-
-    onToggle()
-  }
-
-  async function sendOverride(action: 'Set Load' | 'Clear Load', adjustment: number) {
-    setSaving(true)
-    setError(null)
-
-    const formData = buildOverrideForm(row.time, timezone, action)
-    formData.append('rate', String(adjustment))
-
-    try {
-      const response = await fetch('../rate_override', {
-        method: 'POST',
-        body: formData
-      })
-      const result = (await response.json()) as { success?: boolean; message?: string }
-
-      if (!response.ok || result.success === false) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      onClose()
-      onOverrideSubmitted()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      setError(`Unable to update load forecast: ${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'load forecast'
+  })
 
   async function setLoad(event: React.FormEvent) {
     event.preventDefault()
@@ -676,7 +603,7 @@ function LoadCell({
         <button
           type="button"
           className={['plan-load-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
+          onClick={() => toggleEditor(override?.adjustment ?? row.load_forecast)}
           aria-disabled={isPast}
           aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
         >
@@ -755,14 +682,9 @@ function TargetCell({
   onClose,
   onOverrideSubmitted
 }: TargetCellProps) {
-  const controlRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  const [value, setValue] = useState('')
-
-  const [saving, setSaving] = useState(false)
-
-  const [error, setError] = useState<string | null>(null)
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'target SOC'
+  })
 
   const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
 
@@ -775,74 +697,6 @@ function TargetCell({
    */
   const displayedTarget = override?.target ?? plannedTarget
   const debugLimit = row.show_limit?.match(/\(([^)]+)\)$/)?.[1]
-
-  function openEditor() {
-    if (isPast) {
-      return
-    }
-
-    if (!open) {
-      /*
-       * Prefer the existing manual target,
-       * then Predbat's target.
-       *
-       * If this slot doesn't currently have a
-       * target, use its predicted SOC as a useful
-       * starting point.
-       */
-      const initialValue = override?.target ?? plannedTarget ?? row.soc_percent
-
-      flushSync(() => {
-        setValue(String(initialValue))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
-      return
-    }
-
-    onToggle()
-  }
-
-  async function sendOverride(action: 'Set SOC' | 'Clear SOC', target: number) {
-    setSaving(true)
-    setError(null)
-
-    const formData = buildOverrideForm(row.time, timezone, action)
-
-    /*
-     * Predbat calls this field "rate" even for
-     * SOC overrides.
-     */
-    formData.append('rate', String(target))
-
-    try {
-      const response = await fetch('../rate_override', {
-        method: 'POST',
-        body: formData
-      })
-
-      const result = (await response.json()) as {
-        success?: boolean
-        message?: string
-      }
-
-      if (!response.ok || result.success === false) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      onClose()
-
-      onOverrideSubmitted()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-
-      setError(`Unable to update target SOC: ${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
@@ -866,34 +720,6 @@ function TargetCell({
     await sendOverride('Clear SOC', override.target)
   }
 
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
-        onClose()
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
-
   const action = getActionType(row.state)
 
   return (
@@ -911,7 +737,8 @@ function TargetCell({
         <button
           type="button"
           className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
+          // Without a target, the slot's predicted SOC is a useful starting point.
+          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
           aria-disabled={isPast}
           aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
         >

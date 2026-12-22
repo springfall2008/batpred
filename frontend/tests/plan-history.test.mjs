@@ -1,29 +1,26 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
 
 function render(states, fetch, props = {}) {
   let index = 0
   const updates = []
   let effect
   let deps
-  const module = { exports: {} }
   const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback, effectDeps) { effect = callback; deps = effectDeps } }
-  vm.runInNewContext(compiled, { module, exports: module.exports, fetch, AbortController, encodeURIComponent, require(name) {
+  const tree = runTs(source, { fetch, AbortController, encodeURIComponent, require(name) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return require(name)
     if (name.endsWith('.css')) return {}
     if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
     return { __esModule: true, default: () => null }
-  } })
-  const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
+  } }).default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
   return { tree, effect, deps, updates }
 }
 

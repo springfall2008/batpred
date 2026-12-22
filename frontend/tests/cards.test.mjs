@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = readFileSync(new URL('../src/utils/cards.ts', import.meta.url), 'utf8')
-const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-const module = { exports: {} }
-vm.runInNewContext(output, { module, exports: module.exports })
-const { buildGlanceSummaryYaml, buildPlanSummaryYaml, getPlanSummaryEntities } = module.exports
+const { buildGlanceSummaryYaml, buildPlanSummaryYaml, getPlanSummaryEntities } = runTs(source)
 
 test('uses the entity IDs exposed by the running Predbat instance', () => {
   const entities = [

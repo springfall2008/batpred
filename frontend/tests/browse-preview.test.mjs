@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
-const transpile = (path) => ts.transpileModule(fs.readFileSync(new URL(path, import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
+const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
 
-const utils = { exports: {} }
-vm.runInNewContext(transpile('../src/utils/browsePreview.ts'), { module: utils, exports: utils.exports, Uint8Array })
-const { mergeListing, PREVIEW_MAX_BYTES, previewBlockedByContent, previewBlockedBySize } = utils.exports
+const utils = runTs(read('../src/utils/browsePreview.ts'), { Uint8Array })
+const { mergeListing, PREVIEW_MAX_BYTES, previewBlockedByContent, previewBlockedBySize } = utils
 
 test('the preview limit uses the same 1024-based megabytes as the file list', () => {
   assert.equal(PREVIEW_MAX_BYTES, 1024 * 1024)
@@ -56,20 +52,19 @@ function filePreview(file, respond) {
     useEffect(effect) { const index = cursor++; if (!(index in slots)) { slots[index] = true; effects.push(effect) } },
     useCallback: (callback) => callback,
   }
-  const module = { exports: {} }
-  vm.runInNewContext(transpile('../src/pages/BrowsePage.tsx'), {
-    module, exports: module.exports, AbortController, Uint8Array, TextDecoder,
+  const loaded = runTs(read('../src/pages/BrowsePage.tsx'), {
+    AbortController, Uint8Array, TextDecoder,
     fetch: (url, init) => { requests.push({ url, signal: init?.signal }); return Promise.resolve(respond()) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
       if (specifier === '@cubone/react-file-manager') return { FileManager: () => null }
-      if (specifier === '../utils/browsePreview') return utils.exports
+      if (specifier === '../utils/browsePreview') return utils
       return require(specifier)
     }
   })
   const text = (node) => !node || typeof node !== 'object' ? (node == null ? '' : String(node)) : [node.props?.children].flat(Infinity).map(text).join('')
-  const render = () => { cursor = 0; const tree = module.exports.FilePreview({ file }); effects.splice(0).forEach((effect) => cleanups.push(effect())); return tree }
+  const render = () => { cursor = 0; const tree = loaded.FilePreview({ file }); effects.splice(0).forEach((effect) => cleanups.push(effect())); return tree }
   return { requests, render, text, unmount: () => cleanups.forEach((cleanup) => cleanup?.()), settle: () => new Promise((resolve) => setTimeout(resolve, 0)) }
 }
 

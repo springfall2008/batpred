@@ -1,35 +1,21 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
-
-import { loadTs } from './load-ts.mjs'
+import { loadTs, runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/overview.ts', import.meta.url), 'utf8')
 const planSource = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const compiledPlan = ts.transpileModule(planSource, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const planModule = { exports: {} }
-vm.runInNewContext(compiledPlan, { module: planModule, exports: planModule.exports })
+const planModule = runTs(planSource)
 const planTime = loadTs(new URL('../src/utils/planTime.ts', import.meta.url))
-const module = { exports: {} }
-vm.runInNewContext(compiled, {
-  module,
-  exports: module.exports,
+
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = runTs(source, {
   require(specifier) {
     if (specifier === './planTime') return planTime
-    if (specifier === './plan') return planModule.exports
+    if (specifier === './plan') return planModule
     throw new Error(`Unexpected module: ${specifier}`)
   }
 })
-
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
 
 test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('  Family car  ', 0), 'Family car')

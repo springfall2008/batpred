@@ -1,25 +1,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const utilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 
 function loadCurrencyUtilities() {
   const source = fs.readFileSync(utilityPath, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-  const module = { exports: {} }
-
-  vm.runInNewContext(compiled, { module, exports: module.exports })
-  return module.exports
+  return runTs(source)
 }
 
 test('currency symbols support configured arrays and legacy strings', () => {

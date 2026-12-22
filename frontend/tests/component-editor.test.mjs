@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/components/ComponentEditor.tsx', import.meta.url), 'utf8')
 const utilsSource = fs.readFileSync(new URL('../src/utils/componentConfig.ts', import.meta.url), 'utf8')
-const utils = { exports: {} }
-vm.runInNewContext(ts.transpileModule(utilsSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: utils, exports: utils.exports, isFinite })
+const utils = runTs(utilsSource, { isFinite })
 
 // Stand-in for the dialog shell, so the tree holds the editor's own content
 function Modal() { return null }
@@ -28,18 +27,15 @@ function componentEditor() {
     useCallback(callback) { return callback },
     useEffect(effect) { if (!tree) effects.push(effect) }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, Error, Object, String, Boolean, JSON, encodeURIComponent,
+  const loaded = runTs(source, {
+    Error, Object, String, Boolean, JSON, encodeURIComponent,
     fetch(url, options) { return new Promise(resolve => requests.push({ url, body: options?.body, resolve })) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/ConfirmDialog')) return { __esModule: true, default: ConfirmDialog }
       if (specifier.endsWith('/Modal')) return { __esModule: true, default: Modal }
-      if (specifier.endsWith('/componentConfig')) return utils.exports
+      if (specifier.endsWith('/componentConfig')) return utils
       return require(specifier)
     }
   })
@@ -47,7 +43,7 @@ function componentEditor() {
   const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : [node?.props?.children].flat(Infinity).map(child => child ? text(child) : '').join('')
   const render = () => {
     cursor = 0
-    tree = module.exports.default({ componentId: 'wallbox', componentName: 'Wallbox Charger', onClose() { closed.count++ }, onSaved() {} })
+    tree = loaded.default({ componentId: 'wallbox', componentName: 'Wallbox Charger', onClose() { closed.count++ }, onSaved() {} })
     effects.splice(0).forEach(effect => effect())
     return nodes(tree)
   }

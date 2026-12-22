@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
@@ -19,42 +19,17 @@ const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-spli
 
 function loadTypeScriptModule(path) {
   const source = fs.readFileSync(path, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-  const module = { exports: {} }
-
-  vm.runInNewContext(compiled, { module, exports: module.exports })
-  return module.exports
+  return runTs(source)
 }
 
 function loadPopup() {
   const source = fs.readFileSync(fileURLToPath(new URL('../src/components/Popup.tsx', import.meta.url)), 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, { module, exports: module.exports, require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
-  return module.exports
+  return runTs(source, { require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
 }
 
 function loadPlanTable(globals = {}) {
   const source = fs.readFileSync(componentPath, 'utf8')
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      jsx: ts.JsxEmit.ReactJSX,
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023
-    }
-  }).outputText
-
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module,
-    exports: module.exports,
+  return runTs(source, {
     FormData,
     console,
     ...globals,
@@ -85,10 +60,7 @@ function loadPlanTable(globals = {}) {
 
       if (specifier === './planActionIcon') {
         const iconSource = fs.readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
-        const iconModule = { exports: {} }
-        const iconCode = ts.transpileModule(iconSource, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
-        vm.runInNewContext(iconCode, { module: iconModule, exports: iconModule.exports, require })
-        return iconModule.exports
+        return runTs(iconSource, { require })
       }
 
       if (specifier === './rateSource') {
@@ -102,8 +74,6 @@ function loadPlanTable(globals = {}) {
       return require(specifier)
     }
   })
-
-  return module.exports
 }
 
 const row = {

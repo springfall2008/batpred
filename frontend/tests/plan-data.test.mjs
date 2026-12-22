@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/planData.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports, URLSearchParams })
 
-const { planDataQuery, resolvePlanData } = module.exports
+const { planDataQuery, resolvePlanData } = runTs(source, { URLSearchParams })
 
 test('an unchanged response keeps the last complete plan', () => {
   const cached = { unchanged: false, plan: { num_cars: 1 }, overrides_hash: 'old' }

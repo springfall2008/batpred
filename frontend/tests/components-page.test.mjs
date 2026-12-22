@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ComponentsPage.tsx', import.meta.url), 'utf8')
@@ -24,11 +24,8 @@ function componentsPage() {
     useCallback(callback) { return callback },
     useEffect(effect) { if (!tree) effects.push(effect) }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, Error, URLSearchParams,
+  const loaded = runTs(source, {
+    Error, URLSearchParams,
     document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     window: { sessionStorage: { getItem: () => null, setItem() {} }, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0 },
     fetch(url) { return new Promise(resolve => requests.push({ url, resolve })) },
@@ -45,7 +42,7 @@ function componentsPage() {
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => {
     cursor = 0
-    tree = module.exports.default()
+    tree = loaded.default()
     effects.splice(0).forEach(effect => effect())
     return nodes(tree)
   }

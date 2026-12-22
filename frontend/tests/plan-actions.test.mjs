@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports })
-const { getActionType, getActionLabel } = module.exports
+const { getActionType, getActionLabel } = runTs(source)
 
 test('plan actions preserve state mappings and view-specific unknown labels', () => {
   const cases = {

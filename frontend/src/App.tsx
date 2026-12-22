@@ -610,12 +610,38 @@ function App() {
     )
   }
 
-  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+  // Pages that don't wait for the dashboard's data. Object.hasOwn below, as currentPage comes from the address bar.
+  const standalonePages: Record<string, ReactNode> = {
+    theme: (
+      <ThemePage
+        {...themeSettings}
+        appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }}
+        hasCar={planData ? planData.plan.num_cars > 0 : undefined}
+        hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}
+      />
+    ),
+    apps_editor: <AppsEditorPage />,
+    docs: <DocsPage />,
+    log: <LogPage />,
+    components: <ComponentsPage />,
+    discovery: <DiscoveryPage />,
+    cards: <CardsPage />,
+    browse: <BrowsePage />,
+    kraken_key: <KrakenKeyPage />,
+    internals: <InternalsPage />,
+    config: <ConfigPage onUpdatePendingChange={setConfigUpdatePending} />,
+    compare: <ComparePage socBoundaries={themeSettings.draft.socBoundaries} />,
+    annual: <AnnualPage />,
+    chat: <ChatPage />,
+    apps: <AppsPage />,
+    entity: <EntitiesPage />,
+    plugin: <PluginPage pages={pluginPages} />
+  }
+
+  if (Object.hasOwn(standalonePages, currentPage)) {
     return renderShell(
       <main id="main-content" tabIndex={-1} onClick={navigatePlanPage}>
-        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-          {currentPage === 'theme' ? <ThemePage {...themeSettings} appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
-        </Suspense>
+        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>{standalonePages[currentPage]}</Suspense>
       </main>
     )
   }

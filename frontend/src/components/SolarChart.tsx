@@ -11,11 +11,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { SolarChartData } from '../types/charts'
+import { chartNowMarker } from '../utils/chartNowMarker'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
 import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
@@ -121,39 +121,6 @@ function formatDifference(value: number | null): string {
 
 function formatPercentage(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(0)}%`
-}
-
-function makeSolarOverlayPlugin(now: number, nowColour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-solar-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, Math.max(0, nowPixel - chartArea.left), chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.strokeStyle = nowColour
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
 }
 
 /** Render measured solar power and Predbat's current and historical forecasts. */
@@ -312,7 +279,7 @@ export default function SolarChart({ data, timezone }: SolarChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makeSolarOverlayPlugin(generatedAt, nowColour)],
+      plugins: [chartNowMarker('predbat-solar-overlays', generatedAt, nowColour)],
       options: {
         animation: false,
         responsive: true,

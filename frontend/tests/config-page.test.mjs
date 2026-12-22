@@ -3,14 +3,12 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { loadTs, runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ConfigPage.tsx', import.meta.url), 'utf8')
-const numberInput = { exports: {} }
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/numberInput.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText, numberInput)
+const numberInput = loadTs(new URL('../src/utils/numberInput.ts', import.meta.url))
 const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
 function configPage(onUpdatePendingChange = () => {}) {
@@ -26,17 +24,14 @@ function configPage(onUpdatePendingChange = () => {}) {
     useMemo(callback) { return callback() },
     useEffect(effect) { if (!tree) effects.push(effect) }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, Error, URLSearchParams,
+  const exported = runTs(source, {
+    Error, URLSearchParams,
     fetch(url, options) { return new Promise(resolve => requests.push({ url, body: String(options?.body ?? ''), resolve })) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/Popup')) return { default: () => null }
-      if (specifier.endsWith('/numberInput')) return numberInput.exports
+      if (specifier.endsWith('/numberInput')) return numberInput
       if (specifier.endsWith('/configGroups')) return { CONFIG_GROUPS: ['System'], configGroup: () => 'System' }
       if (specifier.endsWith('/tariffHelper')) return { analyseTariff: () => ({ profile: 'Test tariff', importMin: 1, importMax: 2, exportMin: null, suggestions: [] }) }
       return require(specifier)
@@ -45,7 +40,7 @@ function configPage(onUpdatePendingChange = () => {}) {
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => {
     cursor = 0
-    tree = module.exports.default({ onUpdatePendingChange })
+    tree = exported.default({ onUpdatePendingChange })
     effects.splice(0).forEach(effect => effect())
     return nodes(tree)
   }
