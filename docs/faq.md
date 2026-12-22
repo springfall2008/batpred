@@ -298,6 +298,7 @@ recorder:
       - sensor.predbat_pv_d2
       - sensor.predbat_pv_d3
       - sensor.predbat_temperature
+      - sensor.predbat_heat_pump_forecast
   include:
     entity_globs: #The history of these entities is used by Predbat's Compare tab
       - predbat.compare_tariff_*

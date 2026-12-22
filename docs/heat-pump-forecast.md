@@ -137,6 +137,8 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `forecast_hourly` | Yesterday's and today's day-ahead forecast, kWh in each hour from midnight |
 | `days_in_table` | Days of history kept |
 
+The sensor's attributes are larger than Home Assistant's recorder stores, so you will see an "exceed maximum size" warning for it. Its history isn't needed: add it to the recorder `exclude` list as shown in the [FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log).
+
 ## Charting the curve
 
 With the [Plotly graph card](https://github.com/dbuezas/lovelace-plotly-graph-card) you can plot each day against the fitted curve.

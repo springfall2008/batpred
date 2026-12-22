@@ -398,7 +398,6 @@ class HeatPumpForecast(ComponentBase):
             "friendly_name": "Heat pump energy forecast",
             "icon": "mdi:heat-pump-outline",
             "unit_of_measurement": "kWh",
-            "state_class": "measurement",
             "results": results,
             "mode": "curve" if curve else "fallback",
             "applied": not self.shadow,
