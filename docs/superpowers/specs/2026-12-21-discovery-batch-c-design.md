@@ -110,7 +110,8 @@ components already behave this way. So `blank_entries` is not added to the ratin
   `load_today`, which now follows the fleet, and Predbat subtracts the car energy from that load: an unbound system's
   charging would come off another's, and a late counter or system would be missed. A charger seen once is remembered; it
   is listed while its system is in `device_list` or `load_today` names its load sensor. An emptied list goes back to the
-  `apps.yaml` value, or is removed; an instance that has written nothing clears nothing. `log_undecided_hybrid()` stays
+  `apps.yaml` value, or is removed; an instance that has written nothing clears nothing, and a setting something else
+  has set since is left alone. `log_undecided_hybrid()` stays
   at the opt-in.
 - The two "set `export_limit` yourself" and rating Warns stay, logged once.
 - A system unbound with the unbind switch leaves `device_list`. With others still present, its slot is now released and

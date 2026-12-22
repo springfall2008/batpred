@@ -186,10 +186,11 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         # signal, so a serial that starts life demoted would otherwise never learn it.
         self._ev_present = {}
         # EV charger settings (_bind_car_charging()): the serials seen with a charger and its energy counter, the list
-        # this instance last wrote (empty until it writes one, so it never clears a previous instance's settings) and
-        # whether "no charger" has been logged
+        # this instance last wrote (empty until it writes one, so it never clears a previous instance's settings, and None
+        # while a write is unfinished), the value it last wrote to each setting, and whether "no charger" has been logged
         self._car_chargers_seen = set()
         self._car_written = []
+        self._car_values = {}
         self._car_none_logged = False
         # Per-serial hybrid verdict for the discovery record: the last True/False hybrid_verdict() saw from
         # detect_ac_coupled(), absent until one is seen. Held, and cached with _ev_present, because the
@@ -917,7 +918,8 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         car settings. run() calls this each cycle once opted in, as Predbat subtracts car_charging_energy from the load
         history, so the list must follow load_today: a system's charger is in it while the system is in device_list,
         or while the live load_today still names its load sensor (an unbound system apps.yaml itself configures). A
-        charger seen once is remembered, as the energy totals are. Nothing is written unless the list changes.
+        charger seen once is remembered, as the energy totals are. Nothing is written unless the list changes, and a
+        setting something else has set since this instance wrote it is left alone (_car_setting_is_ours()).
         """
         # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a
         # permanent 0.0 and pointing Predbat at it would look identical to a charger that is never used
@@ -934,21 +936,53 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         if chargers == self._car_written:
             return
 
+        # Unfinished until every write below succeeds, so a failure is retried even if the list then empties
+        self._car_written = None
         if chargers:
             # A list is correct here even though APPS_SCHEMA types this as a single "sensor" - the validator accepts a
             # list for that type (predbat.py) and minute_data_import_export sums however many entities it is given,
             # which is what a household with two charger-equipped inverters needs. car_charging_hold, on by default,
             # takes this energy out of the load history
-            self.set_arg_auto("car_charging_energy", [self._sensor_name(sn, "ev_energy_today") for sn in chargers])
+            if self._car_setting_is_ours("car_charging_energy"):
+                self._write_car_setting("car_charging_energy", [self._sensor_name(sn, "ev_energy_today") for sn in chargers])
+                self.log("Info: AlphaESS mapped car_charging_energy to the EV charger energy of {} inverter(s): {}. car_charging_hold (on by default) takes it out of the load history.".format(len(chargers), chargers))
             # The live power reading of the same chargers. Display only - it feeds the web power
             # flow diagram and the predbat.car_charging_power sensor, never the plan.
-            self.set_arg_auto("car_charging_power", [self._sensor_name(sn, "ev_power") for sn in chargers])
-            self.log("Info: AlphaESS mapped car_charging_energy to the EV charger energy of {} inverter(s): {}. car_charging_hold (on by default) takes it out of the load history.".format(len(chargers), chargers))
+            if self._car_setting_is_ours("car_charging_power"):
+                self._write_car_setting("car_charging_power", [self._sensor_name(sn, "ev_power") for sn in chargers])
         else:
-            self._restore_car_setting("car_charging_energy")
-            self._restore_car_setting("car_charging_power")
-            self.log("Info: AlphaESS has no EV charger left among the systems whose load is counted, so the car settings are back to apps.yaml")
+            # Only what this instance wrote is taken back
+            restored = [setting for setting in ("car_charging_energy", "car_charging_power") if setting in self._car_values and self._car_setting_is_ours(setting)]
+            for setting in restored:
+                self._restore_car_setting(setting)
+            if restored:
+                self.log("Info: AlphaESS has no EV charger left among the systems whose load is counted, so {} is back to apps.yaml".format(" and ".join(restored)))
         self._car_written = chargers
+
+    def _car_setting_is_ours(self, setting):
+        """Whether this instance may write setting: it has not written it yet, or it still holds exactly what it wrote.
+
+        Ohme, Wallbox, Myenergi, Hypervolt, GE Cloud and the gateway write the car settings too, and theirs is left alone.
+        """
+        if setting not in self._car_values or self.base.args.get(setting) == self._car_values[setting]:
+            return True
+        self._log_automatic_once("Info: AlphaESS is leaving {} as it is, as it has been set since AlphaESS wrote it".format(setting))
+        return False
+
+    def _write_car_setting(self, setting, value):
+        """Write a car setting with set_arg_auto(), remembering what was stored."""
+        self._store_car_setting(setting, value, self.set_arg_auto)
+
+    def _store_car_setting(self, setting, value, writer):
+        """writer(setting, value), remembering value if args hold it afterwards, even when the writer then failed.
+
+        A copy is remembered, as another component may change one entry of the stored list in place.
+        """
+        try:
+            writer(setting, value)
+        finally:
+            if self.base.args.get(setting) == value:
+                self._car_values[setting] = copy.deepcopy(value)
 
     def _restore_car_setting(self, setting):
         """Put a car setting back to the user's apps.yaml value, or remove it when apps.yaml gives none.
@@ -962,7 +996,7 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
             matched, value = resolve(setting, value, (self.base.get_state_wrapper() or {}).keys())
             if not matched:
                 value = None
-        self.set_arg(setting, value)
+        self._store_car_setting(setting, value, self.set_arg)
         # set_arg_auto() recorded that discovery had replaced the user's value, which it no longer has
         overridden = getattr(self.base, "apps_yaml_overridden", None)
         if overridden is not None:

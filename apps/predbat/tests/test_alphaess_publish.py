@@ -1027,6 +1027,118 @@ def test_alphaess_car_settings_failure_does_not_stop_the_cycle():
     return False
 
 
+def test_alphaess_car_settings_leave_another_components_value():
+    """A car setting something else has set since survives a list change and an emptied list, and is reported once."""
+    for chargers, remaining in (((SN_A, SN_B), (SN_B,)), ((SN_A,), ())):
+        base, client = _car_site(chargers)
+        base.set_arg("car_charging_energy", ["sensor.zappi_energy"])
+        base.set_arg("car_charging_power", ["sensor.zappi_power"])
+        writes = _record_car_writes(base)
+        _unbind_and_run(client, SN_A, (SN_B,), remaining)
+        assert _poll(client, first=False, serials=(SN_B,), energy=_energy((SN_B,), remaining)) is True
+        assert writes == [], (remaining, writes)
+        assert _car_args(base) == {"car_charging_energy": ["sensor.zappi_energy"], "car_charging_power": ["sensor.zappi_power"]}, _car_args(base)
+        assert not [line for line in client.log_messages if "back to apps.yaml" in line], client.log_messages
+        assert len([line for line in client.log_messages if "leaving car_charging_energy" in line]) == 1, client.log_messages
+    return False
+
+
+def test_alphaess_car_settings_judged_one_at_a_time():
+    """With one setting replaced, the other is still ours and follows the list."""
+    for foreign, ours in (CAR_SETTINGS, CAR_SETTINGS[::-1]):
+        for chargers, remaining in (((SN_A, SN_B), (SN_B,)), ((SN_A,), ())):
+            base, client = _car_site(chargers)
+            base.set_arg(foreign, ["sensor.other"])
+            _unbind_and_run(client, SN_A, (SN_B,), remaining)
+            expected = {foreign: ["sensor.other"]}
+            if remaining:
+                expected[ours] = _car(client, SN_B)[ours]
+            assert _car_args(base) == expected, (foreign, remaining, _car_args(base))
+    return False
+
+
+def test_alphaess_car_settings_see_an_entry_changed_in_place():
+    """Another component writing one entry of our list by index makes the list no longer ours."""
+    base, client = _car_site((SN_A, SN_B))
+    base.set_arg("car_charging_energy", "sensor.zappi_energy", index=0)
+    changed = list(base.args["car_charging_energy"])
+    _unbind_and_run(client, SN_A, (SN_B,), (SN_B,))
+    assert base.args["car_charging_energy"] == changed, base.args["car_charging_energy"]
+    assert base.args["car_charging_power"] == _car(client, SN_B)["car_charging_power"], base.args["car_charging_power"]
+    return False
+
+
+def test_alphaess_car_settings_retry_a_half_failed_write():
+    """A write that fails on the second setting is finished later, whether the list still holds chargers or has emptied."""
+    for stored in (False, True):
+        for remaining in ((SN_B,), ()):
+            base, client = _car_site((SN_A,) + remaining)
+            real_set_arg = base.set_arg
+
+            def set_arg(key, value, index=None, real=real_set_arg, stored=stored):
+                """Fail on car_charging_power, before or after storing it."""
+                if key == "car_charging_power":
+                    if stored:
+                        real(key, value, index=index)
+                    raise ValueError("boom")
+                real(key, value, index=index)
+
+            base.set_arg = set_arg
+            _unbind_and_run(client, SN_A, (SN_B,), remaining)
+            base.set_arg = real_set_arg
+            assert _poll(client, first=False, serials=(SN_B,), energy=_energy((SN_B,), remaining)) is True
+            expected = _car(client, *remaining) if remaining else {}
+            assert _car_args(base) == expected, (stored, remaining, _car_args(base))
+            # Both are still ours, so a later change reaches both
+            client._car_chargers_seen = set()
+            client._ev_present = {}
+            assert _poll(client, first=False, serials=(SN_B,), energy=_energy((SN_B,))) is True
+            assert _car_args(base) == {}, (stored, remaining, _car_args(base))
+    return False
+
+
+def _failing_set_arg(base, setting):
+    """Make base.set_arg fail on setting without storing it; returns the real one to put back."""
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Fail on setting."""
+        if key == setting:
+            raise ValueError("boom")
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    return real_set_arg
+
+
+def test_alphaess_car_settings_put_back_a_half_write_when_the_list_reverts():
+    """A change that half fails and is then reversed still puts the written setting back to the earlier list."""
+    base, client = _car_site((SN_A,))
+    real_set_arg = _failing_set_arg(base, "car_charging_power")
+    client._ev_present[SN_B] = True
+    assert _poll(client, first=False, energy=_energy(chargers=(SN_A, SN_B))) is True
+    base.set_arg = real_set_arg
+    assert _car_args(base)["car_charging_energy"] == _car(client, SN_A, SN_B)["car_charging_energy"], _car_args(base)
+    _unbind_and_run(client, SN_B, (SN_A,), (SN_A,))
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_never_take_back_what_was_not_written():
+    """A setting this instance never managed to write is not restored when the list empties."""
+    base, client = _car_site((), serials=(SN_A,))
+    base.set_arg("car_charging_power", ["sensor.previous_power"])
+    real_set_arg = _failing_set_arg(base, "car_charging_energy")
+    client._ev_present[SN_A] = True
+    assert _poll(client, first=False, serials=(SN_A,), energy=_energy((SN_A,), (SN_A,))) is True
+    base.set_arg = real_set_arg
+    client._car_chargers_seen = set()
+    client._ev_present = {}
+    assert _poll(client, first=False, serials=(SN_A,), energy=_energy((SN_A,))) is True
+    assert _car_args(base) == {"car_charging_power": ["sensor.previous_power"]}, _car_args(base)
+    return False
+
+
 def test_alphaess_unbind_log_line_follows_automatic():
     """With automatic off the unbind line does not say discovery drops the system."""
     for automatic in (True, False):
@@ -1093,6 +1205,12 @@ def run_alphaess_publish_tests(my_predbat):
         ("car_settings_kept_over_a_restart", test_alphaess_car_settings_kept_over_a_restart),
         ("no_charger_line_logged_once", test_alphaess_no_charger_line_logged_once),
         ("car_settings_failure_does_not_stop_the_cycle", test_alphaess_car_settings_failure_does_not_stop_the_cycle),
+        ("car_settings_leave_another_components_value", test_alphaess_car_settings_leave_another_components_value),
+        ("car_settings_judged_one_at_a_time", test_alphaess_car_settings_judged_one_at_a_time),
+        ("car_settings_see_an_entry_changed_in_place", test_alphaess_car_settings_see_an_entry_changed_in_place),
+        ("car_settings_retry_a_half_failed_write", test_alphaess_car_settings_retry_a_half_failed_write),
+        ("car_settings_put_back_a_half_write_when_the_list_reverts", test_alphaess_car_settings_put_back_a_half_write_when_the_list_reverts),
+        ("car_settings_never_take_back_what_was_not_written", test_alphaess_car_settings_never_take_back_what_was_not_written),
         ("unbind_log_line_follows_automatic", test_alphaess_unbind_log_line_follows_automatic),
         ("unbind_saves_the_static_cache", test_alphaess_unbind_saves_the_static_cache),
         ("accept_rebound_system", test_accept_alphaess_rebound_system),
