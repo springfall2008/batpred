@@ -2,6 +2,8 @@
 
 The Predbat Web Interface provides an easy to use way to see and change different aspects of your Predbat system including viewing the current plan, adjusting the configuration, viewing the charts, checking your apps.yaml and viewing the logfiles.
 
+The modern Plan view, the Overview clock and the charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. The Solar chart still uses your browser’s time zone, and the Savings and Battery degradation charts show calendar dates, which don’t depend on a time zone. Overrides still use the local time recorded in the selected plan slot.
+
 ![image](images/web-interface-plan-view.png)
 
 ## Accessing the Web Interface
@@ -33,6 +35,12 @@ You can optionally require a login for the pages that change settings by setting
 
 A number of different views of Predbat are available and you can change your view using the top menu bar.
 
+Some views reload themselves to stay current: Config, Discovery and Components every minute, and Plan, Charts, Apps and Compare every 5 minutes.
+They only reload while the browser tab is visible, and first check that Predbat answers.
+If it doesn't (usually because the Home Assistant session ended while the tab was in the background), the page stays as it is and shows **Predbat could not be reached** with a **Reload** button.
+Click **Reload** to reload the whole Home Assistant page, which starts a new session; the page also reloads by itself once Predbat answers again.
+The modern interface shows the same **Reload** button on its warning when it can't refresh its data. It also stops polling Predbat while its tab is hidden, and refreshes as soon as you return to it.
+
 ### Dash View
 
 The initial view is the Dash view which gives a summary of Predbat's status and mode, some easy-to-access debug options (see below), a power flow diagram showing power flowing in and out of your home, a text summary of Predbat's plan, and then all the output entities that Predbat creates.
@@ -46,12 +54,11 @@ and its power is subtracted from the House figure, which then shows the rest of 
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
 These flow paths are representative of the configured connections; individual energy sources and routes are estimates, not direct measurements.
 
-The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
+In the classic interface, the Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
-all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
-This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
+- **Create predbat_debug.yaml** - downloads `predbat_debug.yaml.txt` with your Predbat Home Assistant configuration, all input settings and all output data, including the current HTML plan and the `best_*` entities.
+  Developers can use this file to reproduce bugs and diagnose configuration issues. Predbat redacts confidential information such as Solcast and GECloud API keys.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
 - **History** - a **Download recent** link that downloads the 16 most recent automatically-captured [debug history snapshots](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
@@ -78,8 +85,9 @@ The System Health row includes a **Data Age** card, showing how many days of his
 - **Energy Today** - shows total energy today for house load, grid import, grid export and PV generation
 - **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
 A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
-A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
-The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
+A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is adjusted for the value of the charge left in the battery at the end of the day, so a day that ends with a fuller battery is not counted against Predbat; it is the same figure as the `savings_yesterday_predbat` sensor. The running total in `savings_total_predbat` still adds up the unadjusted daily saving, so it will not always equal the sum of these daily figures.
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured.
+The Cost and savings cards on the Modern UI Dashboard follow the same colour rules, and label the savings and actual cost as yesterday's figures. Their PredBat saving is not yet adjusted for the change in battery charge, so it can differ from this page.
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -120,6 +128,8 @@ The 'History' view also shows a **Debug** column with a download link on any tim
 You can easily change Predbat's planned activity for a slot by clicking on the slot time, then selecting Manual Demand, Manual Charge, Manual Export, Manual Freeze Charge or Manual Freeze Export to set the activity.
 If you have previously changed Predbat's planned activity for a slot, choose Clear to return Predbat to its planned activity.
 
+To change several slots at once in the classic interface, click a slot time and choose **Batch select**, then click each further slot you want; each selected slot is outlined, and clicking a selected slot again removes it. To select a run of slots, choose **Select period** on the first slot and then click the last one. While batching, shift-click a slot to add every slot from the last one you clicked. Choose an action from the menu of the last slot you selected to apply it to every selected slot, or **Cancel Batch** to stop. Batch selection is not yet available in the modern interface.
+
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
 
 You can also [create a Predbat Plan card](predbat-plan-card.md) to show Predbat's plan on your own custom dashboard.
@@ -133,7 +143,10 @@ The chart also shows where charging is planned under the Base and Best scenarios
 If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
-- **Power** - Shows predicted Power for the plan duration. This includes battery charge and discharge, solar generation (PV), house load, iBoost load, car charging load, and grid import/export
+- **Power** - Shows actual power so far today and the Best plan's forecast power for the plan duration. The forecast lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.
+The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the forecast line they lead into.
+Battery is positive when discharging and grid is positive when importing, on both the actual and the forecast lines.
+An actual line only appears if Home Assistant's recorder keeps that sensor's history: if you use a `recorder:` filter that excludes the `predbat` domain, include all four sensors again as shown in the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
@@ -319,7 +332,13 @@ The Errors tab shows a filtered list of logfile Errors, the Info tab shows a fil
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
-The Download tab gives the ability to download the logfile.
+In the classic interface, use the Download tab to save the log file.
+
+In the modern interface, open **Log** to download files for a [bug report](customisation.md#sending-debug-information-with-a-bug-report). All three downloads work with debug mode off.
+
+- **Download log** saves `predbat.log`.
+- **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
+- **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 
@@ -388,6 +407,8 @@ The Browse view gives a simple file system browser to enable you to view any of 
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 
+Previews are limited to 1 MB. A larger file, such as a long `predbat.log` or a debug dump, or a binary file shows a notice with a download link instead.
+
 #### Internals View
 
 The Internals view gives a view of Predbat's internal operations.
@@ -428,7 +449,25 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
+Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
+
+### Restart Predbat and use the Debug panel
+
+To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
+
+The **Debug** panel is always shown at the foot of the Dashboard. It has downloads for `apps.yaml`, `predbat_debug.yaml`, `predbat.log`, the plan and the debug history, and a **Restart Predbat** button. None of these need debug mode.
+
+The `apps.yaml` **Live** and **File** buttons ask whether to download the file **Masked** (credentials redacted, the one to attach to a bug report) or **With credentials**. **Cancel** downloads nothing.
+
+The panel has no debug switch: `switch.predbat_debug_enable` is a developer tool and isn't needed for any of these (see [Developer debug mode](customisation.md#developer-debug-mode)).
+
+The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_debug`, an expert mode setting), as the classic plan does (see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan)).
+
+The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
+
 ### Read the Dashboard Power Flow diagram
+
+The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
 
 **Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
 
@@ -440,9 +479,11 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
 
+With carbon enabled, the Grid card shows the current carbon intensity and the carbon of today's imports. If no carbon forecast has arrived (for example while the Carbon Intensity API is down), it hides those figures and shows **Carbon data unavailable** in orange under the grid power instead.
+
 For all forecast sources, **Forecast today** on the solar card shows Predbat's published forecast (`sensor.<prefix>_pv_today`). If that forecast is unavailable, the card uses the Home Assistant sensor configured in `pv_forecast_today`.
 
-The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
+The solar card can display the current weather, and optional weather effects can be shown on the house view. To enable, add a weather entity:
 
 ```yaml
 pred_bat:
@@ -469,10 +510,12 @@ pred_bat:
   car_charging_soc:
     - sensor.your_ev_battery_percentage
 
-  # Daily incrementing charger energy in kWh.
+  # Incrementing charger energy (session, daily or lifetime; Wh or kWh).
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+The EV card's **Energy today** is the energy charged since midnight, worked out from the `car_charging_energy` history Predbat already loads for planning, so its units and `car_charging_energy_scale` are applied and a session, daily or lifetime sensor all work. A per-session sensor that resets from below 1 kWh outside midnight is read as a small dip rather than a reset, so the start of that new session can be missed. It updates with each 5-minute fetch cycle rather than live, and while a newly added sensor has less than a day of history it shows everything recorded so far.
 
 With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
 
@@ -527,23 +570,33 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
 
-Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading, weather effects and their toggle.
+Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
+
+#### Overview display options
+
+Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
+
+- **Weather effects** (on by default): rain, snow, fog and storm effects over the house. Clouds drift over the sky to match the weather entity's `cloud_coverage` attribute (few, some or many clouds), or follow the condition (partly cloudy, cloudy, or windy and cloudy) when the entity has no coverage. The sun and moon (with its current phase) sit above the roof, moving left to right through the day from their real positions, worked out from the `zone.home` location. They are hidden in rain, snow, fog and storms. In wind of 15 km/h or more the rain leans the way the wind blows, using the entity's `wind_speed` and `wind_bearing` attributes. The rain falls faster the more rain is forecast for the current hour (from 1 mm/h up to 4 mm/h), or by the condition (pouring is faster) when the forecast has no amount. Snow and rain shows the snow with slow rain over it. When it's dry and the wind is 15 km/h or more, faint horizontal lines sweep across the scene the way the wind blows, more and faster as it strengthens.
+- **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
+- **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
+
+The forecast comes from Home Assistant's `weather.get_forecasts` action on the same weather entity. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
 The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 
 ### Customise the Overview house
 
-You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+You can replace the house artwork on Overview from the modern interface's **Theme & UI** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
 
 Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
 
-The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; for any variation without a custom image, Overview continues to show the original artwork and its original line positions.
+The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. The editor lists only the four variations Overview can show for your system (day or night, with or without snow, matching whether Predbat has a car or heat pump configured), plus any variation you have already uploaded an image for. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; any variation without a custom image shows the original artwork. Until you upload an image, saved line positions also apply to the original artwork. Once you have uploaded any image, the positions are assumed to fit your images, so variations without a custom image go back to the original line positions.
 
 Images are displayed without stretching or cropping. The original artwork uses a 5:4 aspect ratio (1500 × 1200 pixels), which is recommended but not required. All custom images share one set of line positions, so keep the house, solar panels, battery, car and heat pump in the same relative positions across your variations. Different image shapes or layouts may make this harder to achieve.
 
 In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
 
-You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation. Removing images keeps the saved line positions, so if you remove every custom image, those positions apply to the original artwork again. Use **Reset positions** if they no longer line up.
 
 ### Currency
 

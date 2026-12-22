@@ -21,10 +21,12 @@ import math
 import os
 import tempfile
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pytz
 
 from dummy_inverter import DummyInverter
+from inverter import Inverter
 from predbat import PredBat
 from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats, outcome_summary
 from tests.test_single_debug import rescan_rate_windows, rebuild_load_pv_models
@@ -206,7 +208,10 @@ def record_live(start, cycles, load_profile, pv_profile, battery, folder):
         dummy.publish()
         # The inverter's clock is checked against the real one, not the simulated one
         my_predbat.ha_interface.set_state(dummy.entity("sensor", "time"), datetime.now(pytz.timezone(TIMEZONE)).strftime("%Y-%m-%d %H:%M:%S"))
-        my_predbat.update_pred(scheduled=True)
+        # The harness steps the clock itself, so the inverter's settle and poll waits must not pass in real time: the 30s
+        # settle after each export window change alone left the day's run idle for many minutes
+        with patch.object(Inverter, "sleep", lambda self, seconds: None):
+            my_predbat.update_pred(scheduled=True)
         yaml_at = os.environ.get("REPLAY_ROUNDTRIP_YAML_AT")
         if (cycle == 0 and not yaml_at) or (yaml_at and my_predbat.now_utc.strftime("%H:%M") == yaml_at and yaml_path is None):
             my_predbat.create_debug_yaml()

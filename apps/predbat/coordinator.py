@@ -537,7 +537,7 @@ class Coordinator:
         if changed:
             self.apply_hybrid()
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Opt a component in to automatic configuration by the coordinator; returns True, as the coordinator will configure it.
 
         The options are stored under the component's name and a pass runs at once. skip_settings are left exactly
@@ -547,7 +547,9 @@ class Coordinator:
         apps.yaml gives. match_account_ids is for a component whose entities are named by an account id (a SolaX plant,
         an Enphase site) rather than a serial: an inverter slot configured by hand that names one of its records' account
         ids is taken over, as one naming the serial is. Off by default, so a component's account_ids never take a slot over
-        unless it says they name its entities.
+        unless it says they name its entities. match_own_entities is for a component whose entities carry no serial or account
+        id at all (Teslemetry's predbat_teslemetry_*): an inverter slot configured by hand that binds one of the entity ids its
+        record binds is taken over, as only that component publishes them. Off by default.
         """
         options = {
             "skip_settings": frozenset(skip_settings or ()),
@@ -555,6 +557,7 @@ class Coordinator:
             "include_pv_only": bool(include_pv_only),
             "reset_settings": frozenset(reset_settings or ()),
             "match_account_ids": bool(match_account_ids),
+            "match_own_entities": bool(match_own_entities),
         }
         with self.lock:
             self.automatic[component_name] = options

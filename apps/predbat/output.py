@@ -1549,6 +1549,7 @@ class Output:
         raw_plan["reserve"] = self.reserve
         raw_plan["metric_battery_cycle"] = self.metric_battery_cycle
         raw_plan["time"] = self.midnight_utc.strftime(TIME_FORMAT)
+        raw_plan["timezone"] = getattr(self.local_tz, "zone", self.args.get("timezone", "Europe/London"))
         raw_plan["mode"] = mode
         raw_plan["plan_debug"] = plan_debug
         raw_plan["plan_daily_cost"] = self.get_arg("plan_daily_cost", False)
@@ -1997,7 +1998,7 @@ class Output:
 
             # Alert
             if in_alert:
-                soc_sym = "&#9888; " + soc_sym
+                soc_sym = "&#127785; " + soc_sym
             if in_manual_soc:
                 soc_sym = "&#9998; " + soc_sym
             if in_manual_soc_max:
@@ -2012,7 +2013,7 @@ class Output:
                 rate_str_import = "%02.02f" % (rate_value_import)
 
             if plan_debug:
-                rate_str_import += " (%02.02f)" % (rate_value_import / self.battery_loss / self.inverter_loss + self.metric_battery_cycle)
+                rate_str_import += " (%02.02f)" % (self.loss_adjusted_import_rate(rate_value_import))
 
             if charge_window_n >= 0:
                 rate_str_import = "<b>" + rate_str_import + "</b>"
@@ -2025,7 +2026,7 @@ class Output:
                 rate_str_export = "%02.02f" % (rate_value_export)
 
             if plan_debug:
-                rate_str_export += " (%02.02f)" % (rate_value_export * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle)
+                rate_str_export += " (%02.02f)" % (self.loss_adjusted_export_rate(rate_value_export))
 
             if export_window_n >= 0:
                 rate_str_export = "<b>" + rate_str_export + "</b>"
@@ -2216,8 +2217,8 @@ class Output:
             if import_rate_adjust_type == "saving" or export_rate_adjust_type == "saving":
                 json_row["rate_event_type"] = plan_rate_event_type(self, minute_start)
             # Add adjusted rates (always included for client-side debug toggle)
-            json_row["import_rate_adjusted"] = dp2(rate_value_import / self.battery_loss / self.inverter_loss + self.metric_battery_cycle)
-            json_row["export_rate_adjusted"] = dp2(rate_value_export * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle)
+            json_row["import_rate_adjusted"] = dp2(self.loss_adjusted_import_rate(rate_value_import))
+            json_row["export_rate_adjusted"] = dp2(self.loss_adjusted_export_rate(rate_value_export))
             json_row["state"] = raw_state
             json_row["state_target"] = raw_state_target
             json_row["state_override"] = raw_state_override
@@ -2295,6 +2296,7 @@ class Output:
             json_row["soc_percent"] = soc_percent
             json_row["soc_change"] = dp2(soc_change)
             json_row["soc_sym"] = soc_sym
+            json_row["alert"] = in_alert
             json_row["cost_change"] = dp2(metric_change / 100.0)
             json_row["total_cost"] = dp2(metric_start / 100.0)
             if row_scenarios:
@@ -4178,6 +4180,7 @@ class Output:
             )
         )
         self.savings_today_predbat = saving
+        self.savings_today_predbat_adjusted = saving_adjusted
         self.savings_today_predbat_soc = final_soc
         self.savings_today_actual = cost_yesterday
         self.cost_yesterday_car = cost_yesterday_car
@@ -4965,6 +4968,7 @@ class Output:
         opts += "calculate_export_oncharge({}), ".format(self.calculate_export_oncharge)
         opts += "calculate_export_on_pv({}), ".format(self.calculate_export_on_pv)
         opts += "set_export_freeze_only({}), ".format(self.set_export_freeze_only)
+        opts += "set_export_block_cheap_import({}), ".format(self.set_export_block_cheap_import)
         opts += "set_charge_freeze_only({}), ".format(self.set_charge_freeze_only)
         opts += "set_discharge_during_charge({}), ".format(self.set_discharge_during_charge)
         opts += "combine_charge_slots({}), ".format(self.combine_charge_slots)
