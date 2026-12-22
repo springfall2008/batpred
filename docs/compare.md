@@ -47,8 +47,12 @@ Look through that page to find the right URL for usage charges in your DNO area
 
 Check the tariff results for the final URL, and in particular the *valid_from* and *valid_to* dates in the first few records returned.  These should be showing tariff prices for a few days in the future and for today.  If they do not, and the records are all for dates in the past then Octopus have expired the tariff and you'll need to repeat the process to find the correct tariff URL.
 
-As well as Octopus rate URLs (rates_import_octopus_url/rates_export_octopus_url) you can use manual rates (rates_import/rates_export),
-Octopus integration rates (metric_octopus_import/metric_octopus_export) and Energi Data service rates (metric_energidataservice_import/metric_energidataservice_export).
+As well as [Octopus rate URLs](energy-rates.md#octopus-rates-url) you can use [manual rates](energy-rates.md#manually-over-riding-energy-rates), [Octopus integration rates](energy-rates.md#configuring-predbat-to-use-the-octopus-energy-integration),
+[rates from any other supplier held in a sensor with raw_today/raw_tomorrow attributes](energy-rates.md#other-energy-spot-rate-sensor-integrations), [Energi Data service rates](energy-rates.md#energidataservice-integration) or [Stromligning rates](energy-rates.md#stromligning-integration).
+
+Import and export rates can be configured separately.
+
+If a tariff sets more than one of these for the same side (import or export), Predbat uses the same order as for your main rates - see [Which rate source is used](energy-rates.md#which-rate-source-is-used).
 
 Each tariff must be given an ID which will be used to create a sensor to track predicted cost over time, the full name is used in the description of that sensor and on the web page.
 The ID can contain alphanumeric characters or underscores; do not use slashes, commas, spaces or other special characters in the ID or Predbat will crash when running the compare!
@@ -145,6 +149,11 @@ The predicted cost is also shown, but keep in mind ending the day with an empty 
 A tariff whose rates match the ones you are on now is marked **Existing**. The match is made against your underlying tariff, so a saving session,
 free electricity session, Axle event or Intelligent dispatch does not stop your own tariff being recognised, and neither does a
 `rates_import_override`/`rates_export_override` or manual rate override on the live rates.
+
+Axle VPP events are applied to every tariff in the comparison, because Axle is independent of your energy supplier: on an event day the
+event payment is added to each compared tariff's rates for the event period, as it is to your own (see [Axle VPP](energy-rates.md#axle-vpp)).
+Octopus saving sessions, free electricity sessions and Intelligent dispatch slots are specific to your current tariff, so they are only
+applied to your own rates and to a compared tariff that reuses them.
 
 ![image](images/web-interface-compare-view.png)
 

@@ -95,6 +95,8 @@ def test_carbon(my_predbat=None):
         ("timeout", _test_fetch_carbon_data_timeout, "Timeout handling"),
         ("json_error", _test_fetch_carbon_data_json_error, "JSON parsing error"),
         ("empty_data", _test_fetch_carbon_data_empty, "Empty data response"),
+        ("falsy_body", _test_fetch_carbon_data_falsy_body, "200 response with a falsy body counts as a failure"),
+        ("unparseable_time", _test_fetch_carbon_data_unparseable_time, "Point with unparseable time strings is dropped"),
         ("cache_skip", _test_fetch_carbon_data_cache_skip, "Cache skip (<4 hours)"),
         ("cache_refresh", _test_fetch_carbon_data_cache_refresh, "Cache refresh (>4 hours)"),
         ("publish_current", _test_publish_carbon_data_current, "Publish current intensity"),
@@ -165,8 +167,8 @@ def _test_carbon_initialization(my_predbat=None):
     failed = 0
 
     api = MockCarbonAPI()
-    api.postcode = "SW1A 1AA"
-    api.automatic = True
+    # Exercise the real component initialise() contract the component registry uses at startup
+    api.initialize("SW1A 1AA", True)
 
     if api.postcode != "SW1A 1AA":
         print("  ✗ ERROR: Postcode not set correctly")
@@ -340,6 +342,73 @@ def _test_fetch_carbon_data_empty(my_predbat=None):
             return 1
 
     print("  ✓ Empty data handled correctly")
+    return 0
+
+
+def _test_fetch_carbon_data_falsy_body(my_predbat=None):
+    """Test a 200 response whose body is falsy is counted as a failure, not silent success"""
+    print("Test: Carbon API falsy body response")
+
+    api = MockCarbonAPI()
+    api.postcode = "BS16"
+    initial_failures = api.failures_total
+
+    # No json_data: the mock response's json() returns an empty dict, which is falsy
+    mock_response = create_aiohttp_mock_response(status=200)
+    mock_session = create_aiohttp_mock_session(mock_response)
+
+    with patch("carbon.aiohttp.ClientSession") as mock_session_class:
+        mock_session_class.return_value = mock_session
+        run_async(api.fetch_carbon_data())
+
+        if api.failures_total != initial_failures + 1:
+            print(f"ERROR: Expected failures_total to increment by 1, got {api.failures_total}")
+            return 1
+
+        has_error_log = any("No carbon data returned" in msg for msg in api.log_messages)
+        if not has_error_log:
+            print("ERROR: Should log the no-carbon-data error")
+            return 1
+
+        if len(api.carbon_data_points) != 0:
+            print("ERROR: Should not have collected data on a falsy body")
+            return 1
+
+    print("  ✓ Falsy body handled correctly")
+    return 0
+
+
+def _test_fetch_carbon_data_unparseable_time(my_predbat=None):
+    """Test a point whose time strings cannot be parsed is dropped, the parseable points survive"""
+    print("Test: Carbon API unparseable time strings")
+
+    api = MockCarbonAPI()
+    api.postcode = "BS16"
+
+    response = {
+        "data": {
+            "data": [
+                {"from": "not-a-time", "to": "2025-12-20T14:30Z", "intensity": {"forecast": 265}},
+                {"from": "2025-12-20T14:00Z", "to": "2025-12-20T14:30Z", "intensity": {"forecast": 232}},
+            ]
+        }
+    }
+    mock_response = create_aiohttp_mock_response(status=200, json_data=response)
+    mock_session = create_aiohttp_mock_session(mock_response)
+
+    with patch("carbon.aiohttp.ClientSession") as mock_session_class:
+        mock_session_class.return_value = mock_session
+        run_async(api.fetch_carbon_data())
+
+        if len(api.carbon_data_points) != 1:
+            print(f"ERROR: Expected only the parseable point, got {api.carbon_data_points}")
+            return 1
+
+        if api.carbon_data_points[0]["intensity"] != 232:
+            print(f"ERROR: Expected the parseable point's intensity 232, got {api.carbon_data_points[0]['intensity']}")
+            return 1
+
+    print("  ✓ Unparseable time strings dropped correctly")
     return 0
 
 

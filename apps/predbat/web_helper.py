@@ -10,6 +10,7 @@
 #
 # Helper functions for web pages
 
+import html
 
 """Web UI component generators for CSS and JavaScript.
 
@@ -18,6 +19,88 @@ all web dashboard UI components including charts (ApexCharts), entity
 selectors, form controls, code editors (CodeMirror), modals, and responsive
 navigation menus.
 """
+
+from web_money import MONEY_JS
+
+
+def get_page_refresh_js(refresh_seconds):
+    """
+    Return a script that reloads the page every refresh_seconds, replacing a <meta http-equiv="refresh">.
+
+    Under Home Assistant ingress an idle tab's session can lapse, and a blind reload then swaps
+    the page for HA's 404 (batpred#6713). So wait until the tab is visible and ./api/ping answers;
+    otherwise keep the page, say so, and retry, as HA renews the session once the tab is back.
+    """
+    return """
+<script>
+(function () {
+    let due = false;
+    let checking = false;
+    let failures = 0;
+    let retryTimer = null;
+    function reloadHomeAssistant() {
+        // Reloading HA's page makes it open a new ingress session; reloading only this frame would reuse the dead one
+        try {
+            window.top.location.reload();
+        } catch (error) {
+            window.location.reload();
+        }
+    }
+    function showUnreachable() {
+        if (document.getElementById('page-refresh-notice')) {
+            return;
+        }
+        const notice = document.createElement('div');
+        notice.id = 'page-refresh-notice';
+        notice.setAttribute('role', 'alert');
+        notice.style.cssText = 'position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 1000; padding: 10px 15px; background: #fff3cd; color: #856404; border: 1px solid #856404; border-radius: 6px;';
+        notice.textContent = 'Predbat could not be reached, so this page has not refreshed. If the Home Assistant session has expired, reload the page. ';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Reload';
+        button.style.cssText = 'margin-left: 10px; padding: 5px 10px; background: #856404; color: white; border: none; border-radius: 4px; cursor: pointer;';
+        button.onclick = reloadHomeAssistant;
+        notice.appendChild(button);
+        document.body.appendChild(notice);
+    }
+    function scheduleCheck(delay) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(refreshWhenReachable, delay);
+    }
+    function refreshWhenReachable() {
+        if (!due || checking || document.hidden) {
+            return;
+        }
+        clearTimeout(retryTimer);
+        checking = true;
+        fetch('./api/ping', {cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined})
+            .then(response => response.json())
+            .then(data => {
+                // Predbat answers JSON even when starting or stopping (500); HA's ingress or auth errors are not JSON
+                if (!data || data.result === undefined) {
+                    throw new Error('Not a Predbat reply');
+                }
+                // replace() fetches the page with GET, so a page shown from a form POST (Compare) is not resubmitted
+                window.location.replace(window.location.href.split('#')[0]);
+            })
+            .catch(() => {
+                checking = false;
+                failures += 1;
+                // HA renews the session a moment after the tab is shown, so retry once before saying anything
+                if (failures >= 2) {
+                    showUnreachable();
+                }
+                scheduleCheck(failures >= 2 ? 15000 : 3000);
+            });
+    }
+    setTimeout(() => {
+        due = true;
+        refreshWhenReachable();
+    }, REFRESH_MS);
+    document.addEventListener('visibilitychange', refreshWhenReachable);
+})();
+</script>
+""".replace("REFRESH_MS", str(int(refresh_seconds) * 1000))
 
 
 def get_refresh_inverter_js():
@@ -155,6 +238,7 @@ def get_entity_detailed_row_js():
             timeCell.innerHTML = timeCell.innerHTML.replace('\u25b6', '\u25bc');
         }
     }
+    // toggleTimeSelection is defined in the plan override JS.
     </script>
     """
     return text
@@ -865,7 +949,7 @@ let pendingChanges = {{}};
 
 // All Home Assistant states for entity dropdown
 const allStates = """
-        + all_states_json
+        + all_states_json.replace("<", "\\u003c")
         + """;
 function showMessage(message, type) {
     const container = document.getElementById('messageContainer');
@@ -1180,8 +1264,8 @@ function populateEntityDropdown(rowId, currentValue, filterText = '') {
         }
 
         option.innerHTML = `
-            <div class="entity-name">${entityId}</div>
-            <div class="entity-value">${entityValue}${unit_of_measurement}</div>
+            <div class="entity-name">${escapeHtml(entityId)}</div>
+            <div class="entity-value">${escapeHtml(entityValue)}${escapeHtml(unit_of_measurement)}</div>
         `;
 
         option.addEventListener('click', () => {
@@ -1399,8 +1483,8 @@ function populateNestedEntityDropdown(rowId, currentValue, filterText = '') {
         }
 
         option.innerHTML = `
-            <div class="entity-name">${entityId}</div>
-            <div class="entity-value">${entityValue}${unit_of_measurement}</div>
+            <div class="entity-name">${escapeHtml(entityId)}</div>
+            <div class="entity-value">${escapeHtml(entityValue)}${escapeHtml(unit_of_measurement)}</div>
         `;
 
         option.addEventListener('click', () => {
@@ -6366,6 +6450,16 @@ def get_plan_css():
         color: #FFFFFF !important;
     }
 
+    /* Keep the plan table's header row in view while scrolling (#6444). The menu bar is
+       position: fixed, so the header sticks just below it: --plan-sticky-top is set from the
+       menu bar's measured height by updatePlanStickyTop(). The z-index lifts the header over
+       the row cells (z-index 1) but keeps it under an open override dropdown's cell (2000). */
+    .plan-table th {
+        position: sticky;
+        top: var(--plan-sticky-top, 65px);
+        z-index: 10;
+    }
+
     /* Timestamp styling for dark mode */
     body.dark-mode #planTimestamp {
         color: #aaaaaa;
@@ -6491,6 +6585,11 @@ def get_plan_css():
     .override-active {
         position: relative;
         background-color: #FFC0CB !important; /* Light pink */
+    }
+    .clickable-time-cell.batch-selected {
+        outline: 2px solid #1976d2;
+        outline-offset: -2px;
+        box-shadow: inset 0 0 0 1px rgba(25, 118, 210, 0.35);
     }
     body.dark-mode .override-active {
         background-color: #93264c !important; /* Dark pink */
@@ -6623,6 +6722,16 @@ def get_plan_css():
     </style>
 
     <script>
+    // Stick the plan table header directly under the fixed menu bar, whatever height it renders at
+    function updatePlanStickyTop() {
+        const menu = document.querySelector('.menu-bar');
+        const height = menu ? Math.ceil(menu.getBoundingClientRect().height) : 0;
+        document.documentElement.style.setProperty('--plan-sticky-top', height + 'px');
+    }
+    updatePlanStickyTop();
+    window.addEventListener('load', updatePlanStickyTop);
+    window.addEventListener('resize', updatePlanStickyTop);
+
     // Function to darken a hex color for dark mode
     function darkenColor(hex, factor = 0.4) {
         // Remove # if present
@@ -6737,6 +6846,50 @@ def get_plan_css():
         } else {
             dropdown.style.display = "block";
         }
+    }
+
+    function openDropdown(id) {
+        closeDropdowns();
+        const dropdown = document.getElementById(id);
+        if (!dropdown) {
+            // As in toggleForceDropdown: a stale id baked into the cell's onclick would otherwise fail silently (batpred#4474)
+            console.warn("openDropdown: no element found for id", id);
+            return;
+        }
+
+        // Keep the batch action in sync with the runtime batch state and
+        // ensure only one action is present at a time.
+        try {
+            const batchActive = getBatchActive();
+            const timeCell = dropdown.closest('td');
+            const timeDisplay = timeCell ? timeCell.getAttribute('data-time-display') || '' : '';
+            dropdown.querySelectorAll('a.batch-select-action, a.period-select-action, a.cancel-batch').forEach(n => n.remove());
+
+            const a = document.createElement('a');
+            if (batchActive) {
+                a.className = 'cancel-batch';
+                a.setAttribute('onclick', 'event.stopPropagation(); clearSelectedTimeOverrides()');
+                a.textContent = 'Cancel Batch';
+            } else {
+                a.className = 'batch-select-action';
+                a.setAttribute('onclick', `event.stopPropagation(); addToBatchSelection('${timeDisplay}', '${id}')`);
+                a.textContent = 'Batch select';
+                dropdown.insertBefore(a, dropdown.firstChild || null);
+
+                const periodAction = document.createElement('a');
+                periodAction.className = 'period-select-action';
+                periodAction.setAttribute('onclick', `event.stopPropagation(); startPeriodSelection('${timeDisplay}')`);
+                periodAction.textContent = 'Select period';
+                dropdown.insertBefore(periodAction, dropdown.firstChild || null);
+                dropdown.style.display = 'block';
+                return;
+            }
+            dropdown.insertBefore(a, dropdown.firstChild || null);
+        } catch (e) {
+            // ignore
+        }
+
+        dropdown.style.display = 'block';
     }
 
     // Function to show error message as a modal popup
@@ -6954,15 +7107,143 @@ def get_plan_css():
     }
 
 
-    // Handle option selection
-    function handleTimeOverride(time, action) {
+    function normalizeSelectedTimeOverrides(times) {
+        if (!Array.isArray(times)) {
+            times = [];
+        }
+        return [...new Set(times.filter(Boolean).map(String))];
+    }
 
-        // Create a form data object to send the override parameters
+    // In-memory batch state (does not persist across page reloads)
+    // Use module-scoped variables so refreshing the page clears the batch.
+    var _predbatSelectedTimeOverrides = null; // null = not initialised
+    var _predbatBatchActive = false;
+    var _predbatPeriodStart = null;
+    var _predbatBatchAnchor = null;
+
+    function getSelectedTimeOverrides() {
+        // If already initialised in-memory, return that.
+        if (Array.isArray(_predbatSelectedTimeOverrides)) {
+            return _predbatSelectedTimeOverrides.slice();
+        }
+
+        // First-time initialisation: prefer data attribute from server-rendered HTML
+        const selectedTimesAttr = document.body.getAttribute('data-selected-times');
+        const attrTimes = selectedTimesAttr ? selectedTimesAttr.split(',').filter(Boolean) : [];
+        _predbatSelectedTimeOverrides = normalizeSelectedTimeOverrides(attrTimes);
+        return _predbatSelectedTimeOverrides.slice();
+    }
+
+    function setSelectedTimeOverrides(times) {
+        const normalizedTimes = normalizeSelectedTimeOverrides(times);
+        _predbatSelectedTimeOverrides = normalizedTimes;
+        document.body.setAttribute('data-selected-times', normalizedTimes.join(','));
+
+        document.querySelectorAll('td.clickable-time-cell[data-time-display]').forEach(cell => {
+            const timeValue = cell.getAttribute('data-time-display');
+            cell.classList.toggle('batch-selected', normalizedTimes.includes(timeValue));
+        });
+    }
+
+    // Batch active flag (true when user started batching)
+    function getBatchActive() {
+        return !!_predbatBatchActive;
+    }
+
+    function setBatchActive(val) {
+        _predbatBatchActive = !!val;
+    }
+
+    function toggleTimeSelection(time, dropdownId, clickEvent) {
+        clickEvent = clickEvent || window.event;
+        if (_predbatPeriodStart !== null) {
+            selectPeriod(_predbatPeriodStart, time);
+            openDropdown(dropdownId);
+            return;
+        }
+        // Only toggle selection when batch mode is active. Otherwise the click
+        // opens or closes the slot's menu, where batching can be started.
+        if (getBatchActive()) {
+            if (clickEvent && clickEvent.shiftKey && _predbatBatchAnchor !== null) {
+                selectPeriod(_predbatBatchAnchor, time, true);
+                openDropdown(dropdownId);
+                return;
+            }
+            const selectedTimes = getSelectedTimeOverrides();
+            const key = time;
+            if (selectedTimes.includes(key)) {
+                // Deselecting a slot doesn't open its menu: an action chosen there would apply
+                // to the other selected slots and not this one
+                setSelectedTimeOverrides(selectedTimes.filter(item => item !== key));
+                closeDropdowns();
+                return;
+            }
+            setSelectedTimeOverrides(selectedTimes.concat(key));
+            _predbatBatchAnchor = time;
+            openDropdown(dropdownId);
+            return;
+        }
+        // Clicking an open slot's time again closes its menu, as it did before batching
+        const dropdown = document.getElementById(dropdownId);
+        if (dropdown && dropdown.style.display === 'block') {
+            closeDropdowns();
+            return;
+        }
+        openDropdown(dropdownId);
+    }
+
+    function clearSelectedTimeOverrides() {
+        setSelectedTimeOverrides([]);
+        setBatchActive(false);
+        _predbatPeriodStart = null;
+        _predbatBatchAnchor = null;
+    }
+
+    function startPeriodSelection(time) {
+        _predbatPeriodStart = time;
+        _predbatBatchAnchor = time;
+        setSelectedTimeOverrides([time]);
+        setBatchActive(true);
+        closeDropdowns();
+    }
+
+    function selectPeriod(startTime, endTime, append) {
+        const cells = Array.from(document.querySelectorAll('td.clickable-time-cell[data-time-display]'));
+        const startIndex = cells.findIndex(cell => cell.getAttribute('data-time-display') === startTime);
+        const endIndex = cells.findIndex(cell => cell.getAttribute('data-time-display') === endTime);
+        if (startIndex < 0 || endIndex < 0) {
+            _predbatPeriodStart = null;
+            return;
+        }
+        const firstIndex = Math.min(startIndex, endIndex);
+        const lastIndex = Math.max(startIndex, endIndex);
+        const periodTimes = cells.slice(firstIndex, lastIndex + 1).map(cell => cell.getAttribute('data-time-display'));
+        const selectedTimes = append ? getSelectedTimeOverrides().concat(periodTimes) : periodTimes;
+        setSelectedTimeOverrides(selectedTimes);
+        _predbatPeriodStart = null;
+        _predbatBatchAnchor = endTime;
+    }
+
+    function addToBatchSelection(time, dropdownId) {
+        const selectedTimes = getSelectedTimeOverrides();
+        const key = time;
+        if (!selectedTimes.includes(key)) {
+            setSelectedTimeOverrides(selectedTimes.concat(key));
+        }
+        setBatchActive(true);
+        _predbatBatchAnchor = time;
+        // Start batching and close the dropdown so the user sees the updated
+        // UI state (other dropdowns will show Cancel Batch when opened).
+        closeDropdowns();
+    }
+
+    function handleTimeOverride(time, action) {
+        const selectedTimes = getSelectedTimeOverrides();
+        const timeValue = selectedTimes.length ? selectedTimes.join(',') : time;
         const formData = new FormData();
-        formData.append('time', time);
+        formData.append('time', timeValue);
         formData.append('action', action);
 
-        // Send the override request to the server
         fetch('./plan_override', {
             method: 'POST',
             body: formData
@@ -6970,9 +7251,9 @@ def get_plan_css():
         .then(response => response.json())
         .then(data => {
             if (data.success) {
-                // Show success message
                 const messageElement = document.createElement('div');
-                messageElement.textContent = `${action} override set for ${time}`;
+                const timesLabel = selectedTimes.length > 1 ? `${selectedTimes.length} slots` : selectedTimes.length === 1 ? selectedTimes[0] : time;
+                messageElement.textContent = `${action} override set for ${timesLabel}`;
                 messageElement.style.position = 'fixed';
                 messageElement.style.top = '65px';
                 messageElement.style.right = '10px';
@@ -6983,14 +7264,13 @@ def get_plan_css():
                 messageElement.style.zIndex = '1000';
                 document.body.appendChild(messageElement);
 
-                // Auto-remove message after 3 seconds
                 setTimeout(() => {
                     messageElement.style.opacity = '0';
                     messageElement.style.transition = 'opacity 0.5s';
                     setTimeout(() => messageElement.remove(), 500);
                 }, 3000);
 
-                // Reload the page to show the updated plan
+                clearSelectedTimeOverrides();
                 setTimeout(() => location.reload(), 1000);
             } else {
                 showErrorMessage(data.message || 'Unknown error');
@@ -7001,7 +7281,6 @@ def get_plan_css():
             showErrorMessage(error.message);
         });
 
-        // Close dropdown after selection
         closeDropdowns();
     }
 
@@ -7101,8 +7380,12 @@ def get_plan_renderer_js():
     JavaScript renderer for client-side plan table generation from JSON data
     Includes timestamp-based change detection, 5-second polling, error handling, and stale data warnings
     """
-    text = """
+    text = (
+        """
     <script>
+"""
+        + MONEY_JS
+        + """
     // State variables
     let currentView = 'plan';
     // The History view's chosen older day (YYYY-MM-DD), or null for the default yesterday + today
@@ -7193,7 +7476,8 @@ def get_plan_renderer_js():
             // the History/Yesterday views publish their own copy alongside their own rows.
             const reasonTemplates = jsonData.reason_templates;
 
-            let html = '<table>';
+            // plan-table scopes the sticky header rule in get_plan_css() to this table only
+            let html = '<table class="plan-table">';
             const cellStyle = 'style="padding: 4px;"';
 
             // Short explanations for each plan-table column header, condensed from the full
@@ -7473,7 +7757,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCost = row.total_cost ? `${jsonData.currency_symbols[0]}${row.total_cost.toFixed(2)}` : '';
+                const totalCost = pbMoney(jsonData.currency_symbols[0], (typeof row.total_cost === 'number') ? row.total_cost * 100 : null) || '';
                 html += `<td id=total_cost bgcolor=#FFFFFF${scenarioTitle(jsonData, row, 'total_cost', row.total_cost || 0)}>${totalCost}</td>`;
 
                 // Carbon (conditional)
@@ -7544,9 +7828,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCostStr = totals.total_cost >= 0 ?
-                    `${jsonData.currency_symbols[0]}${totals.total_cost.toFixed(2)}` :
-                    `-${jsonData.currency_symbols[0]}${Math.abs(totals.total_cost).toFixed(2)}`;
+                const totalCostStr = pbMoney(jsonData.currency_symbols[0], (typeof totals.total_cost === 'number') ? totals.total_cost * 100 : null) || '';
                 html += `<td bgcolor=#FFFFFF><b>${totalCostStr}</b></td>`;
 
                 // Carbon (if enabled)
@@ -7604,29 +7886,35 @@ def get_plan_renderer_js():
             overrideClass = 'override-freeze-export';
         }
 
-        let html = `<td bgcolor=${bgColor} onclick="toggleForceDropdown('${dropdownId}')" class="clickable-time-cell ${overrideClass}">`;
+        let html = `<td bgcolor=${bgColor} onclick="toggleTimeSelection('${timeDisplay}', '${dropdownId}', event)" class="clickable-time-cell ${overrideClass}" data-time-display="${timeDisplay}">`;
         html += timeDisplay;
         html += '<div class="dropdown">';
         html += `<div id="${dropdownId}" class="dropdown-content">`;
 
-        // Add dropdown options
+        const batchActive = getBatchActive();
+        if (batchActive) {
+            html += `<a class="cancel-batch" onclick="event.stopPropagation(); clearSelectedTimeOverrides()">Cancel Batch</a>`;
+        } else {
+            html += `<a class="batch-select-action" onclick="event.stopPropagation(); addToBatchSelection('${timeDisplay}', '${dropdownId}')">Batch select</a>`;
+            html += `<a class="period-select-action" onclick="event.stopPropagation(); startPeriodSelection('${timeDisplay}')">Select period</a>`;
+        }
         if (manualTimes.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Clear')">Clear</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Clear')">Clear</a>`;
         }
         if (!overrides.manual_demand_times.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Manual Demand')">Manual Demand</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Manual Demand')">Manual Demand</a>`;
         }
         if (!overrides.manual_charge_times.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Manual Charge')">Manual Charge</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Manual Charge')">Manual Charge</a>`;
         }
         if (!overrides.manual_export_times.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Manual Export')">Manual Export</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Manual Export')">Manual Export</a>`;
         }
         if (!overrides.manual_freeze_charge_times.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Manual Freeze Charge')">Manual Freeze Charge</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Manual Freeze Charge')">Manual Freeze Charge</a>`;
         }
         if (!overrides.manual_freeze_export_times.includes(minutesFromMidnight)) {
-            html += `<a onclick="handleTimeOverride('${timeDisplay}', 'Manual Freeze Export')">Manual Freeze Export</a>`;
+            html += `<a onclick="event.stopPropagation(); handleTimeOverride('${timeDisplay}', 'Manual Freeze Export')">Manual Freeze Export</a>`;
         }
 
         html += '</div></div></td>';
@@ -7769,9 +8057,9 @@ def get_plan_renderer_js():
         html += `<div id="${dropdownId}" class="dropdown-content">`;
         html += `<label>Override ${type} rate:</label>`;
         html += `<input type="number" id="rate_${dropdownId}" value="${inputValue}" step="0.1">`;
-        html += `<button onclick="handleRateOverride('${timeDisplay}', '${type}', '${dropdownId}')">Set Override</button>`;
+        html += `<button onclick="event.stopPropagation(); handleRateOverride('${timeDisplay}', '${type}', '${dropdownId}')">Set Override</button>`;
         if (isOverride) {
-            html += `<a onclick="handleRateOverride('${timeDisplay}', '${type}', null, true)">Clear</a>`;
+            html += `<a onclick="event.stopPropagation(); handleRateOverride('${timeDisplay}', '${type}', null, true)">Clear</a>`;
         }
         html += '</div></div></td>';
         return html;
@@ -7806,11 +8094,11 @@ def get_plan_renderer_js():
                 const pence = Math.round(value * 100) + 0;
                 return `${pence >= 0 ? '+' : ''}${pence} ${jsonData.currency_symbols[1]}`;
             }
-            // Written as this view's Total column is
-            return `${jsonData.currency_symbols[0]}${Number(value).toFixed(2)}`;
+            // Written as this view's Total column is (unescaped: the caller escapes the whole text)
+            return pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100) || '';
         };
         // The text goes inside a double-quoted attribute, so escape it (a currency symbol could carry a quote)
-        const escape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const escape = pbEscapeHtml;
         const parts = [escape(`Expected ${format(expected)}`)];
         for (const key of keys) {
             const label = (jsonData.scenario_names && jsonData.scenario_names[key]) || `PV${key}`;
@@ -7839,9 +8127,9 @@ def get_plan_renderer_js():
         html += `<div id="${dropdownId}" class="dropdown-content">`;
         html += '<label>Adjust load (kWh):</label>';
         html += `<input type="number" id="load_${dropdownId}" value="${defaultLoadValue}" step="0.1">`;
-        html += `<button onclick="handleLoadOverride('${timeDisplay}', '${dropdownId}')">Set Adjustment</button>`;
+        html += `<button onclick="event.stopPropagation(); handleLoadOverride('${timeDisplay}', '${dropdownId}')">Set Adjustment</button>`;
         if (isOverride) {
-            html += `<a onclick="handleLoadOverride('${timeDisplay}', null, true)">Clear</a>`;
+            html += `<a onclick="event.stopPropagation(); handleLoadOverride('${timeDisplay}', null, true)">Clear</a>`;
         }
         html += '</div></div></td>';
         return html;
@@ -8135,6 +8423,7 @@ def get_plan_renderer_js():
         // future predictions with no corresponding capture.
         const showHistoryLinks = (currentView === 'yesterday');
         container.innerHTML = (currentView === 'yesterday' ? renderBillingSummary(data) : '') + renderPlanTable(data, overrides, showDebug, editable, showHistoryLinks);
+        setSelectedTimeOverrides(getSelectedTimeOverrides());
 
         // Apply dark mode colors if needed
         updateTableColors();
@@ -8207,9 +8496,11 @@ def get_plan_renderer_js():
         const summary = jsonData && jsonData.billing_summary;
         if (!summary) return '';
         const major = (jsonData.currency_symbols && jsonData.currency_symbols[0]) || '';
-        const money = value => (value === null || value === undefined) ? '&mdash;' : (value < 0 ? `-${major}${Math.abs(value).toFixed(2)}` : `${major}${value.toFixed(2)}`);
+        const money = value => pbMoney(major, (typeof value === 'number') ? value * 100 : null) || '&mdash;';
         const kwh = pair => (pair && pair[0] !== null && pair[1] !== null) ? `${pair[0]} vs ${pair[1]}` : (pair && pair[1] !== null ? `? vs ${pair[1]}` : '&mdash;');
-        const diffColor = summary.diff > 0.005 ? '#b00' : (summary.diff < -0.005 ? '#080' : 'inherit');
+        // Sign and colour from the whole penny shown, so a difference that rounds to 0.00 is neither + nor coloured
+        const diffPence = pbMinorUnits((typeof summary.diff === 'number') ? summary.diff * 100 : null) || 0;
+        const diffColor = diffPence > 0 ? '#b00' : (diffPence < 0 ? '#080' : 'inherit');
         const supplier = summary.supplier ? summary.supplier.charAt(0).toUpperCase() + summary.supplier.slice(1) : 'supplier';
         let complete = '';
         if (summary.billed_until) {
@@ -8238,7 +8529,7 @@ def get_plan_renderer_js():
             const awarded = hasAward ? ` (${summary.saving_awarded} awarded${worth(summary.saving_awarded_value)}${summary.saving_awarded_pending > 0 ? ', more to come' : ''})` : (summary.saving_awarded_pending > 0 ? ' (not awarded yet)' : '');
             html += tile('Saving session (est.)&sect;', `${summary.saving_points} pts${worth(summary.saving_points_valued ? summary.saving_value : null)}${awarded}`);
         }
-        html += tile('Difference', (summary.diff > 0 ? '+' : '') + money(summary.diff), `color: ${diffColor};`);
+        html += tile('Difference', (diffPence > 0 ? '+' : '') + money(summary.diff), `color: ${diffColor};`);
         html += tile('Import kWh', kwh(summary.import_kwh));
         html += tile('Export kWh', kwh(summary.export_kwh));
         html += tile('Standing charge&Dagger;', `${money(summary.standing_predbat)} vs ${money(summary.standing_billed)}`);
@@ -8402,10 +8693,11 @@ def get_plan_renderer_js():
     }
     </script>
     """
+    )
     return text
 
 
-def get_header_html(title, calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, refresh=0, codemirror=False, chat_enabled=False):
+def get_header_html(title, calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, refresh=0, codemirror=False, chat_enabled=False, plugin_pages=None):
     """
     Return the HTML header for a page
     """
@@ -8890,7 +9182,7 @@ function toggleSwitch(element, fieldName) {
 </script>
 """
     if refresh:
-        text += '<meta http-equiv="refresh" content="{}" >'.format(refresh)
+        text += get_page_refresh_js(refresh)
 
     if codemirror:
         text += """
@@ -8914,15 +9206,27 @@ function toggleSwitch(element, fieldName) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.9/addon/lint/lint.min.css">
     </head>"""
     text += "</head><body>"
-    text += get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled)
+    text += get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled, plugin_pages)
     return text
 
 
-def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled=False):
+def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled=False, plugin_pages=None):
     """
     Return the Predbat Menu page as HTML
     """
     text = ""
+    plugin_links = ""
+    for page in plugin_pages or []:
+        page_title = html.escape(str(page.get("title", "")), quote=True)
+        page_path = html.escape(str(page.get("path", "")), quote=True)
+        page_icon = page.get("icon")
+        icon_html = ""
+        if page_icon and str(page_icon).replace("-", "").isalnum():
+            icon_html = '<span class="mdi mdi-' + html.escape(str(page_icon), quote=True) + '" aria-hidden="true" style="margin-right: 8px;"></span>'
+        plugin_links += '<a href="./' + page_path.lstrip("/") + '">' + icon_html + page_title + "</a>\n"
+    plugin_menu = ""
+    if plugin_links:
+        plugin_menu = '<div class="menu-dropdown"><button class="menu-dropdown-toggle" type="button" data-menu="plugins-menu" onclick="toggleMenuDropdown(event, \'plugins-menu\')">Plugins &#9662;</button></div>'
     # Check if there are configuration errors
     config_warning = ""
     if arg_errors:
@@ -9467,6 +9771,9 @@ setTimeout(function() {
 """
         + ("<a href='./chat'>Chat</a>\n" if chat_enabled else "")
         + """<a href='./log'>Log</a>
+"""
+        + plugin_menu
+        + """
 <div class="menu-dropdown">
 <button class="menu-dropdown-toggle" type="button" data-menu="settings-menu" onclick="toggleMenuDropdown(event, 'settings-menu')">Settings"""
         + config_warning
@@ -9476,6 +9783,7 @@ setTimeout(function() {
 <button class="menu-dropdown-toggle" type="button" data-menu="advanced-menu" onclick="toggleMenuDropdown(event, 'advanced-menu')">Advanced &#9662;</button>
 </div>
 <a href='https://springfall2008.github.io/batpred/'>Docs</a>
+<a href='./ui/'>Try the new interface</a>
 <div class="dark-mode-toggle">
     """
         + THIS_VERSION
@@ -9484,6 +9792,10 @@ setTimeout(function() {
 </div>
 </div>
 <!-- Sub-menu popups sit outside .menu-bar on purpose: WebKit clips a position: fixed child of the fixed, scrolling bar -->
+<div class="menu-dropdown-content" id="plugins-menu">
+"""
+        + plugin_links
+        + """</div>
 <div class="menu-dropdown-content" id="settings-menu">
 <a href='./apps'>Apps"""
         + config_warning

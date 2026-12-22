@@ -9,10 +9,12 @@
 # pylint: disable=attribute-defined-outside-init
 
 
+from datetime import timedelta
 from tests.test_infra import reset_rates, reset_inverter
 from prediction import Prediction
-from marginal import MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_EXTRA_KWH_LEVEL_NAMES
+from marginal import MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_TIME_OFFSETS, marginal_thresholds
 from utils import dp2
+from web import WebInterface
 
 
 def test_marginal_costs(my_predbat):
@@ -197,6 +199,7 @@ def test_marginal_costs(my_predbat):
                     failed = True
 
     failed |= marginal_costs_battery_value(my_predbat)
+    failed |= marginal_costs_forecast_hours(my_predbat)
     # --- Cheap/moderate thresholds follow the base tariff, not event-distorted rate_min (#5382) ---
     # A free session sets rate_min to 0, which used to make the cheap threshold 0 so nothing read as cheap
     print("*** Running test: marginal_costs cheap threshold during a free session")
@@ -229,10 +232,62 @@ def test_marginal_costs(my_predbat):
                 print("ERROR: saving session: '{}' = '{}' but expected 'off' (20p is above the 15p moderate threshold of a 30p base peak)".format(bs_key, bs_state))
                 failed = True
 
+    failed |= marginal_costs_thresholds_non_positive_min(my_predbat)
+
     if not failed:
         print("*** test_marginal_costs PASSED ***")
     else:
         print("*** test_marginal_costs FAILED ***")
+    return failed
+
+
+def marginal_costs_thresholds_non_positive_min(my_predbat):
+    """
+    A cost at the minimum reads cheap when the forecast window's lowest rate is negative or 0p, and positive minima keep rate_min x 1.2 (#5826).
+    """
+    print("*** Running test: marginal_costs thresholds with a negative or 0p minimum")
+    failed = False
+
+    # A positive minimum keeps exactly the old thresholds, however small it is next to the range
+    for rate_min, rate_max, expected_cheap, expected_moderate in (
+        (10.0, 35.0, 12.0, 17.5),
+        (13.0, 40.0, 15.6, 20.0),
+        (7.0, 30.0, 8.4, 15.0),
+        (25.0, 25.0, 30.0, 37.5),
+        (20.0, 80.0, 24.0, 40.0),
+        (15.0, 100.0, 18.0, 50.0),
+        (3.0, 35.0, 3.6, 17.5),
+        (0.5, 30.0, 0.6, 15.0),
+    ):
+        cheap, moderate = marginal_thresholds(rate_min, rate_max)
+        if abs(cheap - expected_cheap) > 1e-9 or abs(moderate - expected_moderate) > 1e-9:
+            print("ERROR: thresholds for {}..{} are {}/{} but expected the unchanged {}/{}".format(rate_min, rate_max, cheap, moderate, expected_cheap, expected_moderate))
+            failed = True
+
+    # A 0p or negative minimum: cheap is 5% of the range above it, never below 0p. Include a tariff with a zero maximum.
+    for rate_min, rate_max, expected_cheap, expected_moderate in ((0.0, 30.0, 1.5, 15.0), (-1.0, 35.0, 0.8, 17.5), (-5.0, 35.0, 0.0, 17.5), (-20.0, 35.0, 0.0, 17.5), (-20.0, 0.0, 0.0, 0.0)):
+        cheap, moderate = marginal_thresholds(rate_min, rate_max)
+        if abs(cheap - expected_cheap) > 1e-9 or abs(moderate - expected_moderate) > 1e-9:
+            print("ERROR: thresholds for {}..{} are {}/{} but expected {}/{}".format(rate_min, rate_max, cheap, moderate, expected_cheap, expected_moderate))
+            failed = True
+
+    # Published sensors: a marginal cost at the minimum of a plunge-pricing window, or near a 0p minimum, reads cheap; one above
+    # the band reads moderate
+    first_time_label = my_predbat.marginal_time_labels[0]
+    saved = (my_predbat.marginal_costs_matrix, my_predbat.rate_min_base, my_predbat.rate_max_base)
+    for rate_min, cost, expected_cheap in ((-5.0, -5.0, "on"), (0.0, 0.3, "on"), (0.0, 2.0, "off"), (-5.0, 0.5, "off"), (-1.0, 1.0, "off")):
+        my_predbat.marginal_costs_matrix = {kwh: {first_time_label: cost} for kwh in MARGINAL_EXTRA_KWH_LEVELS}
+        my_predbat.rate_min_base = rate_min
+        my_predbat.rate_max_base = 35.0
+        my_predbat.publish_marginal_costs()
+        for state_name in MARGINAL_EXTRA_KWH_LEVEL_NAMES:
+            for kind, expected in (("cheap", expected_cheap), ("moderate", "off" if expected_cheap == "on" else "on")):
+                bs_key = "binary_sensor.{}_marginal_rate_now_{}_is_{}".format(my_predbat.prefix, state_name, kind)
+                bs_state = my_predbat.dashboard_values.get(bs_key, {}).get("state")
+                if bs_state != expected:
+                    print("ERROR: minimum {}p, marginal cost {}p: '{}' = '{}' but expected '{}'".format(rate_min, cost, bs_key, bs_state, expected))
+                    failed = True
+    my_predbat.marginal_costs_matrix, my_predbat.rate_min_base, my_predbat.rate_max_base = saved
     return failed
 
 
@@ -291,4 +346,129 @@ def marginal_costs_battery_value(my_predbat):
             failed = True
 
     my_predbat.soc_kw = 0.0
+    return failed
+
+
+def marginal_costs_forecast_hours(my_predbat):
+    """
+    marginal_forecast_hours sets how far ahead the what-if windows reach (#6484).
+
+    Windows start every 2 hours from now up to and including the configured hours; the default
+    of 12 keeps the original 7 windows, and the value is clamped to 0..23 because a window 24 hours
+    ahead would share its HH:MM matrix key with the "now" window. The MarginalCosts web chart
+    must plot a forward point for every window, not just the first 7.
+    """
+    failed = False
+    print("*** Running test: marginal_costs forecast hours")
+
+    # A fresh instance has the default 12-hour offsets before any plan runs, so the web chart can read them through ComponentBase
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    from unit_test import create_predbat
+
+    fresh_predbat = create_predbat()
+    if fresh_predbat.marginal_time_offsets != MARGINAL_TIME_OFFSETS:
+        print("ERROR: a fresh PredBat has marginal_time_offsets {} but expected the default {}".format(fresh_predbat.marginal_time_offsets, MARGINAL_TIME_OFFSETS))
+        failed = True
+
+    reset_inverter(my_predbat)
+    my_predbat.forecast_minutes = 24 * 60
+
+    pv_step = {}
+    load_step = {}
+    for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes, 5):
+        pv_step[minute] = 0.0
+        load_step[minute] = 0.2
+
+    my_predbat.load_minutes_step = load_step
+    my_predbat.load_minutes_step10 = load_step
+    my_predbat.pv_forecast_minute_step = pv_step
+    my_predbat.pv_forecast_minute10_step = pv_step
+
+    reset_rates(my_predbat, 20.0, 5.0)
+    my_predbat.rate_import_base = my_predbat.rate_import.copy()
+    my_predbat.rate_export_base = my_predbat.rate_export.copy()
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+
+    my_predbat.charge_limit_best = []
+    my_predbat.charge_window_best = []
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+    my_predbat.end_record = 24 * 60
+
+    had_arg = "marginal_forecast_hours" in my_predbat.args
+    saved_arg = my_predbat.args.get("marginal_forecast_hours")
+    try:
+        # (configured value, or None when unset; the expected offset of the last window in hours)
+        for configured, last_hours in ((None, 12), (12, 12), (23, 22), (13, 12), (30, 22), (0, 0), (-4, 0)):
+            if configured is None:
+                my_predbat.args.pop("marginal_forecast_hours", None)
+            else:
+                my_predbat.args["marginal_forecast_hours"] = configured
+            my_predbat.calculate_marginal_costs()
+
+            expected_offsets = [hour * 60 for hour in range(0, last_hours + 1, 2)]
+            expected_labels = [(my_predbat.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in expected_offsets]
+            if getattr(my_predbat, "marginal_time_offsets", None) != expected_offsets:
+                print("ERROR: marginal_forecast_hours {} gave offsets {} but expected {}".format(configured, getattr(my_predbat, "marginal_time_offsets", None), expected_offsets))
+                failed = True
+            if my_predbat.marginal_time_labels != expected_labels:
+                print("ERROR: marginal_forecast_hours {} gave labels {} but expected {}".format(configured, my_predbat.marginal_time_labels, expected_labels))
+                failed = True
+            for kwh in MARGINAL_EXTRA_KWH_LEVELS:
+                row = my_predbat.marginal_costs_matrix.get(kwh, {})
+                if list(row.keys()) != expected_labels:
+                    print("ERROR: marginal_forecast_hours {} matrix row {} has keys {} but expected {}".format(configured, kwh, list(row.keys()), expected_labels))
+                    failed = True
+                # Every window is inside the forecast, so on a flat 20p tariff with an empty battery each cell is 20p
+                for label, cost in row.items():
+                    if abs(cost - 20.0) > 0.01:
+                        print("ERROR: marginal_forecast_hours {} matrix[{}][{}] = {} but expected 20p".format(configured, kwh, label, cost))
+                        failed = True
+            if list(my_predbat.marginal_grid_import.keys()) != expected_labels:
+                print("ERROR: marginal_forecast_hours {} grid_import keys {} but expected {}".format(configured, list(my_predbat.marginal_grid_import.keys()), expected_labels))
+                failed = True
+
+        # run_prediction stops adding up cost at end_record, so a window whose hour of load does not end inside the
+        # recorded plan would read 0p (free); those windows are dropped, but "now" is always kept for the binary sensors
+        my_predbat.args["marginal_forecast_hours"] = 23
+        for end_record, last_hours in ((8 * 60, 6), (7 * 60 + 30, 6), (7 * 60, 6), (6 * 60 + 59, 4), (30, 0)):
+            my_predbat.end_record = end_record
+            my_predbat.calculate_marginal_costs()
+            expected_offsets = [hour * 60 for hour in range(0, last_hours + 1, 2)]
+            if my_predbat.marginal_time_offsets != expected_offsets:
+                print("ERROR: end_record {} gave offsets {} but expected {}".format(end_record, my_predbat.marginal_time_offsets, expected_offsets))
+                failed = True
+            for kwh in MARGINAL_EXTRA_KWH_LEVELS:
+                row = my_predbat.marginal_costs_matrix.get(kwh, {})
+                if len(row) != len(expected_offsets):
+                    print("ERROR: end_record {} matrix row {} has {} cells but expected {}".format(end_record, kwh, len(row), len(expected_offsets)))
+                    failed = True
+                for label, cost in row.items():
+                    if label != my_predbat.marginal_time_labels[0] and abs(cost - 20.0) > 0.01:
+                        print("ERROR: end_record {} matrix[{}][{}] = {} but expected 20p".format(end_record, kwh, label, cost))
+                        failed = True
+        my_predbat.end_record = 24 * 60
+
+        # The MarginalCosts chart's forward series covers every window, including those past +12 h
+        my_predbat.calculate_marginal_costs()
+        web = WebInterface.__new__(WebInterface)
+        web.base = my_predbat
+        web.log = my_predbat.log
+        web.prefix = my_predbat.prefix
+        web.get_history_with_now_attrs = lambda *args, **kwargs: []
+        # get_chart shows "Loading..." until a plan has been published
+        my_predbat.dashboard_values[my_predbat.prefix + ".soc_kw_best"] = {"attributes": {"results": {my_predbat.now_utc.isoformat(): 5.0}}}
+        html = web.get_chart("MarginalCosts")
+        for offset in range(0, 22 * 60 + 1, 2 * 60):
+            stamp = (my_predbat.now_utc + timedelta(minutes=offset)).isoformat()
+            if stamp not in html:
+                print("ERROR: MarginalCosts chart has no forward point at {} (+{} minutes)".format(stamp, offset))
+                failed = True
+    finally:
+        my_predbat.dashboard_values.pop(my_predbat.prefix + ".soc_kw_best", None)
+        if had_arg:
+            my_predbat.args["marginal_forecast_hours"] = saved_arg
+        else:
+            my_predbat.args.pop("marginal_forecast_hours", None)
+
     return failed

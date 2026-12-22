@@ -10,7 +10,9 @@
 
 import asyncio
 import os
-from unittest.mock import MagicMock, patch
+from aiohttp.web import FileResponse, Application
+from tests.test_web_modern_ui import run_web_modern_ui_tests
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from web import WebInterface, is_data_numerical
 from web_helper import get_plan_renderer_js
@@ -36,6 +38,38 @@ def run_web_functions_tests(my_predbat):
 
     web = make_web(my_predbat)
     prefix = my_predbat.prefix
+    failed += run_web_modern_ui_tests()
+
+    modern_response = asyncio.run(web.html_modern_ui(None))
+    if modern_response.status != 200 or not isinstance(modern_response, FileResponse):
+        print("  ERROR: modern interface is unavailable")
+        failed += 1
+
+    print("Test: both interfaces register together without a configuration selector")
+    app = Application()
+    runner = MagicMock(setup=AsyncMock(), cleanup=AsyncMock())
+    site = MagicMock(start=AsyncMock())
+    old_stop = web.api_stop
+    web.api_stop = True
+    try:
+        with patch("web.web.Application", return_value=app), patch("web.web.AppRunner", return_value=runner), patch("web.web.TCPSite", return_value=site):
+            asyncio.run(web.start())
+        routes = {(route.method, route.resource.canonical): route.handler for route in app.router.routes()}
+        for path, handler in (
+            ("/", web.html_default),
+            ("/plan", web.html_plan_legacy),
+            ("/apps", web.html_apps),
+            ("/ui/plan", web.html_modern_ui),
+            ("/ui/apps", web.html_modern_ui),
+            ("/ui/kraken_key", web.html_modern_ui),
+        ):
+            assert routes[("GET", path)] == handler, path
+        assert routes[("GET", "/annual")].__name__ == "html_annual"
+        assert routes[("GET", "/chat")].__name__ == "html_chat"
+        assert routes[("POST", "/apps")] == web.html_apps_post
+        assert not any(path.startswith("/legacy_") for _, path in routes)
+    finally:
+        web.api_stop = old_stop
 
     charging_entity = "binary_sensor." + prefix + "_charging"
     exporting_entity = "binary_sensor." + prefix + "_exporting"
@@ -327,6 +361,15 @@ def run_compare_empty_state_tests(my_predbat, web):
     if "7 day rolling average chart loading (please wait)" in text:
         print(f"  ERROR: should not show the stuck '7 day rolling average' message when nothing is configured")
         failed += 1
+    my_predbat.currency_code = "EUR"
+    data = web.get_compare_data()
+    my_predbat.currency_code = None
+    if data["configured"] or data["ready"] or data["tariffs"]:
+        print(f"  ERROR: modern Compare API should return a clean unconfigured state")
+        failed += 1
+    if data.get("currency_code") != "EUR":
+        print(f"  ERROR: modern Compare API should carry the ISO currency code")
+        failed += 1
 
     # -------------------------------------------------------------------------
     print("Test: a configured but not-yet-computed compare_list keeps the genuine loading message")
@@ -338,6 +381,10 @@ def run_compare_empty_state_tests(my_predbat, web):
         failed += 1
     if "Loading chart (please wait)" not in text:
         print(f"  ERROR: expected the genuine loading message when compare_list is set but not yet computed")
+        failed += 1
+    data = web.get_compare_data()
+    if not data["configured"] or data["ready"] or data["tariffs"][0]["name"] != "Test tariff":
+        print(f"  ERROR: modern Compare API should expose configured tariffs before results exist")
         failed += 1
 
     # -------------------------------------------------------------------------
@@ -685,4 +732,43 @@ def run_web_internals_css_tests(my_predbat):
             failed += 1
 
     print("**** Web internals CSS tests completed ****")
+    return failed
+
+
+def run_web_page_refresh_tests(my_predbat):
+    """Auto-refreshing classic pages reload only when visible and reachable, not by meta refresh (issue #6713)."""
+    failed = 0
+    print("**** Running web page refresh tests ****")
+
+    from web_helper import get_header_html
+
+    print("Test: a refreshing page has no meta refresh and reloads through the ping-checked script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "", refresh=60)
+    if "http-equiv" in header.lower():
+        print("  ERROR: a meta refresh navigates even when the HA ingress session has lapsed")
+        failed += 1
+    expected_parts = [
+        "}, 60000);",
+        "fetch('./api/ping'",
+        "document.hidden",
+        "visibilitychange",
+        "window.top.location.reload()",
+        "AbortSignal.timeout(10000)",
+        "clearTimeout(retryTimer)",
+        "data.result === undefined",
+        "failures >= 2",
+        "window.location.replace(",
+    ]
+    for expected in expected_parts:
+        if expected not in header:
+            print(f"  ERROR: expected {expected!r} in the page refresh script")
+            failed += 1
+
+    print("Test: a page without refresh gets no refresh script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "")
+    if "page-refresh-notice" in header or "http-equiv" in header.lower():
+        print("  ERROR: refresh=0 should not add any page refresh")
+        failed += 1
+
+    print("**** Web page refresh tests completed ****")
     return failed

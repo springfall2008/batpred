@@ -17,7 +17,8 @@ import os
 import math
 from datetime import datetime
 from const import MINUTE_WATT
-from utils import dp0, dp2
+from utils import dp0, dp2, rate_source
+from axle import load_axle_slot
 import yaml
 import copy
 
@@ -104,6 +105,7 @@ COMPARE_PLAN_STATE = (
     "rate_best_cost_threshold_charge",
     "rate_best_cost_threshold_export",
     "io_confirmed_tiebreak",
+    "plan_replace_forced",
     # The live plan's PV10 and PV90 series behind its scenario tooltips (#5871). calculate_plan() replaces them only on a
     # publishing run or a debug-mode pass, and a comparison makes neither, so this is a safeguard - listed because
     # calculate_plan() assigns them, which the compare tests require to be accounted for
@@ -220,13 +222,15 @@ class Compare:
         pb.rate_import_pre_saving = dict(live_saving.get("import_pre_saving", {}))
         pb.rate_export_pre_saving = dict(live_saving.get("export_pre_saving", {}))
 
-        # Fetch rates from Octopus Energy API
-        if "rates_import_octopus_url" in tariff:
+        # Fetch rates from Octopus Energy API, the source is picked in the same order as fetch_sensor_data() does
+        import_source = rate_source(tariff, "import")
+        export_source = rate_source(tariff, "export")
+        if import_source == "rates_import_octopus_url":
             # Fixed URL for rate import
             import_url = pb.resolve_arg("rates_import_octopus_url", tariff["rates_import_octopus_url"], indirect=False)
             pb.rate_import = pb.download_octopus_rates(import_url)
             import_replaced = True
-        elif "metric_octopus_import" in tariff:
+        elif import_source == "metric_octopus_import":
             # Octopus import rates
             entity_id = pb.resolve_arg("metric_octopus_import", tariff["metric_octopus_import"], indirect=False)
             if entity_id:
@@ -237,7 +241,15 @@ class Compare:
                 import_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Octopus entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_energidataservice_import" in tariff:
+        elif import_source == "metric_spot_import":
+            # Generic spot import rates (raw_today / raw_tomorrow)
+            entity_id = pb.resolve_arg("metric_spot_import", tariff["metric_spot_import"], indirect=False)
+            if entity_id:
+                pb.rate_import = pb.fetch_spot_rates(entity_id)
+                import_replaced = True
+            else:
+                self.log("Warn: Compare tariff {} bad spot rate entity id {}".format(tariff.get("id", ""), entity_id))
+        elif import_source == "metric_energidataservice_import":
             # Energi Data Service import rates
             entity_id = pb.resolve_arg("metric_energidataservice_import", tariff["metric_energidataservice_import"], indirect=False)
             if entity_id:
@@ -245,7 +257,7 @@ class Compare:
                 import_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Energidata entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_stromligning_import_today" in tariff or "metric_stromligning_import_tomorrow" in tariff:
+        elif import_source == "metric_stromligning_import_today":
             # Strømligning import rates
             entity_id_today = pb.resolve_arg("metric_stromligning_import_today", tariff.get("metric_stromligning_import_today"))
             entity_id_tomorrow = pb.resolve_arg("metric_stromligning_import_tomorrow", tariff.get("metric_stromligning_import_tomorrow"))
@@ -262,11 +274,11 @@ class Compare:
         if not import_replaced:
             pb.io_adjusted = copy.deepcopy(io_adjusted_base)
 
-        if "rates_export_octopus_url" in tariff:
+        if export_source == "rates_export_octopus_url":
             # Fixed URL for rate export
             pb.rate_export = pb.download_octopus_rates(pb.resolve_arg("rates_export_octopus_url", tariff["rates_export_octopus_url"], indirect=False))
             export_replaced = True
-        elif "metric_octopus_export" in tariff:
+        elif export_source == "metric_octopus_export":
             # Octopus export rates
             entity_id = pb.resolve_arg("metric_octopus_export", tariff["metric_octopus_export"], indirect=False)
             if entity_id:
@@ -274,7 +286,15 @@ class Compare:
                 export_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Octopus entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_energidataservice_export" in tariff:
+        elif export_source == "metric_spot_export":
+            # Generic spot export rates (raw_today / raw_tomorrow)
+            entity_id = pb.resolve_arg("metric_spot_export", tariff["metric_spot_export"], indirect=False)
+            if entity_id:
+                pb.rate_export = pb.fetch_spot_rates(entity_id)
+                export_replaced = True
+            else:
+                self.log("Warn: Compare tariff {} bad spot rate entity id {}".format(tariff.get("id", ""), entity_id))
+        elif export_source == "metric_energidataservice_export":
             # Energi Data Service export rates
             entity_id = pb.resolve_arg("metric_energidataservice_export", tariff["metric_energidataservice_export"], indirect=False)
             if entity_id:
@@ -282,7 +302,7 @@ class Compare:
                 export_replaced = True
             else:
                 self.log("Warn: Compare tariff {} bad Energidata entity id {}".format(tariff.get("id", ""), entity_id))
-        elif "metric_stromligning_export_today" in tariff or "metric_stromligning_export_tomorrow" in tariff:
+        elif export_source == "metric_stromligning_export_today":
             # Strømligning export rates
             entity_id_today = pb.resolve_arg("metric_stromligning_export_today", tariff.get("metric_stromligning_export_today"))
             entity_id_tomorrow = pb.resolve_arg("metric_stromligning_export_tomorrow", tariff.get("metric_stromligning_export_tomorrow"))
@@ -314,12 +334,22 @@ class Compare:
 
         if pb.rate_import:
             pb.rate_scan(pb.rate_import, print=False)
+            # The cheapest and dearest base import rates (the car cancel buy-back and the peak a cancelled dispatch reverts
+            # to), from this tariff's own rates as fetch_sensor_data() builds them, or the live cycle's put back
+            if import_replaced:
+                _, pb.rate_min_base, pb.rate_max_base = pb.rate_base_min_max(pb.rate_import)
+            else:
+                pb.rate_min_base = live_saving.get("import_min_base", pb.rate_min_base)
+                pb.rate_max_base = live_saving.get("import_max_base", pb.rate_max_base)
             pb.rate_import, pb.rate_import_replicated = pb.rate_replicate(pb.rate_import, pb.io_adjusted, is_import=True, use_future=import_future)
             # The replacement cost of a stored kWh, built before any session as fetch_sensor_data() does. This
             # tariff's own rates carry no session; live rates already do, so they keep the live cycle's value,
             # which must be put back as an earlier tariff in the run may have replaced it.
             if import_replaced:
                 pb.rate_min_forward = pb.rate_min_forward_calc(pb.rate_import)
+                # Axle events come from the VPP, not the energy supplier, so they apply to whatever tariff is
+                # compared (#4042). A side left on the live rates already carries them.
+                self.apply_axle_sessions(pb.rate_import, export=False)
             else:
                 pb.rate_min_forward = dict(live_saving.get("import_min_forward", pb.rate_min_forward))
             if "rates_import_override" in tariff:
@@ -338,6 +368,8 @@ class Compare:
             if export_replaced:
                 pb.rate_export_max_forward = pb.rate_export_max_forward_calc(pb.rate_export)
                 pb.rate_export_min_base = pb.rate_minmax(pb.rate_export)[0]
+                # See the import side (#4042)
+                self.apply_axle_sessions(pb.rate_export, export=True)
             else:
                 pb.rate_export_max_forward = dict(live_saving.get("export_max_forward", pb.rate_export_max_forward))
                 pb.rate_export_min_base = live_saving.get("export_min_base", pb.rate_export_min_base)
@@ -364,16 +396,54 @@ class Compare:
         # cycle's events, so it is checked against the live tariff without them - otherwise an active saving
         # session or dispatch makes the user's own tariff look different (#5180). A side left on the live
         # rates is checked against them as they are, so only this tariff's override can make it differ.
+        # The Axle sessions applied above to a side this tariff supplied are events too, so those minutes are
+        # checked at the tariff's price before them (#4042)
         import_match = rate_import_match if (import_replaced and rate_import_match) else rate_import_base
         export_match = rate_export_match if (export_replaced and rate_export_match) else rate_export_base
+        import_check = pb.rate_import
+        export_check = pb.rate_export
+        if import_replaced and pb.rate_import_saving_minutes:
+            import_check = dict(pb.rate_import)
+            import_check.update({minute: pb.rate_import_pre_saving[minute] for minute in pb.rate_import_saving_minutes if minute in pb.rate_import_pre_saving})
+        if export_replaced and pb.rate_export_saving_minutes:
+            export_check = dict(pb.rate_export)
+            export_check.update({minute: pb.rate_export_pre_saving[minute] for minute in pb.rate_export_saving_minutes if minute in pb.rate_export_pre_saving})
         for minute in range(pb.minutes_now, pb.forecast_minutes + pb.minutes_now):
-            if dp2(pb.rate_import.get(minute, 0)) != dp2(import_match.get(minute, 0)):
-                self.log("Compare rate import is different, minute {} changed from {} to {}".format(minute, import_match.get(minute, 0), pb.rate_import.get(minute, 0)))
+            if dp2(import_check.get(minute, 0)) != dp2(import_match.get(minute, 0)):
+                self.log("Compare rate import is different, minute {} changed from {} to {}".format(minute, import_match.get(minute, 0), import_check.get(minute, 0)))
                 return False
-            if dp2(pb.rate_export.get(minute, 0)) != dp2(export_match.get(minute, 0)):
-                self.log("Compare rate export is different, minute {} changed from {} to {}".format(minute, export_match.get(minute, 0), pb.rate_export.get(minute, 0)))
+            if dp2(export_check.get(minute, 0)) != dp2(export_match.get(minute, 0)):
+                self.log("Compare rate export is different, minute {} changed from {} to {}".format(minute, export_match.get(minute, 0), export_check.get(minute, 0)))
                 return False
         return True
+
+    def apply_axle_sessions(self, rates, export):
+        """
+        Stamp the live cycle's Axle VPP sessions onto a side of the compared tariff that supplied its own rates,
+        as fetch_sensor_data() does for the live tariff: the pre-session snapshot and saving-minute set are
+        rebuilt from this tariff's rates so set_rate_thresholds() and any override treat those minutes as events.
+
+        Mirrors the session blocks in fetch_sensor_data() (fetch.py, import and export sides): snapshot
+        pre_saving before load_axle_slot() mutates the rates in place, then freeze the "saving"-tagged minutes
+        before the caller's rates_*_override can tag them again (GH#5050). Keep the two in step. fetch_sensor_data()
+        takes its snapshot before the Octopus saving/free sessions as well, which the compared tariff never
+        carries, so only the Axle step is repeated here. As apply_rate_overrides() does on the live path, the
+        snapshot is then reduced to the session minutes (pre_saving_for_session_minutes()), the only ones read.
+        """
+        pb = self.pb
+        if not pb.axle_sessions:
+            return
+        replicated = pb.rate_export_replicated if export else pb.rate_import_replicated
+        pre_saving = dict(rates)
+        load_axle_slot(pb, pb.axle_sessions, rates, export=export, rate_replicate=replicated)
+        saving_minutes = {minute for minute, tag in replicated.items() if tag == "saving"}
+        pre_saving = pb.pre_saving_for_session_minutes(pre_saving, saving_minutes)
+        if export:
+            pb.rate_export_saving_minutes = saving_minutes
+            pb.rate_export_pre_saving = pre_saving
+        else:
+            pb.rate_import_saving_minutes = saving_minutes
+            pb.rate_import_pre_saving = pre_saving
 
     def is_live_published(self, rates, live_rates):
         """
@@ -795,6 +865,8 @@ class Compare:
             "import_min_forward": dict(self.pb.rate_min_forward),
             "export_max_forward": dict(self.pb.rate_export_max_forward),
             "export_min_base": self.pb.rate_export_min_base,
+            "import_min_base": self.pb.rate_min_base,
+            "import_max_base": self.pb.rate_max_base,
         }
 
         # Midnight SOC fallback for tariffs with no prior result
