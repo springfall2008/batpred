@@ -45,6 +45,11 @@ test('later polls send the newest snapshot timestamp and the overrides hash', ()
   assert.equal(params.get('overrides_hash'), 'abc')
 })
 
+test('the newest snapshot is found by time, not by text, when the clocks go back', () => {
+  const cached = { unchanged: false, plan: { timestamp: '2026-10-25T01:05:00+0000' }, yesterday: { timestamp: '2026-10-25T01:55:00+0100' }, baseline: null, overrides_hash: 'abc' }
+  assert.equal(new URLSearchParams(planDataQuery(cached).slice(1)).get('newest_timestamp'), '2026-10-25T01:05:00+0000')
+})
+
 test('a plan without timestamps still asks for the full plan', () => {
   assert.equal(planDataQuery({ unchanged: false, plan: {}, yesterday: null, baseline: null, overrides_hash: 'abc' }), '')
 })

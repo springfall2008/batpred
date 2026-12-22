@@ -4,6 +4,7 @@ import type { DashboardMetrics } from '../types/metrics'
 import { formatMajorCurrency } from '../utils/currency'
 import MetricsCharts from './MetricsCharts'
 import { costTone, formatMetricAge, metricVersion, savingTone, sumMetricValues } from '../utils/metrics'
+import { pollWhileVisible } from '../utils/polling'
 
 import './MetricsPanel.css'
 
@@ -53,10 +54,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
     }
 
     refresh()
-    const timer = window.setInterval(refresh, 30_000)
+    const stopPolling = pollWhileVisible(refresh, 30_000)
     return () => {
       active = false
-      window.clearInterval(timer)
+      stopPolling()
     }
   }, [])
 

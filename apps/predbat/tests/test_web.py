@@ -1602,6 +1602,58 @@ def test_web_config_save_handlers(my_predbat):
         if status != 200 or "task6_text_key" in _load_scratch_apps_yaml()["pred_bat"]:
             print("  ERROR: a deletion should remove the key from apps.yaml")
             failed = True
+
+        # The save before the deletion is kept as the backup
+        with open("apps.yaml.backup", "r") as f:
+            if "task6_text_key" not in f.read():
+                print("  ERROR: a component save should back up apps.yaml first")
+                failed = True
+
+        def _save_editor(checksum, content):
+            """Post the modern editor's save and return its status and payload."""
+            response = asyncio.run(web_iface.html_api_apps_yaml_post(_FakeRequest(body={"content": content, "checksum": checksum})))
+            return response.status, json.loads(response.text)
+
+        def _apps_yaml():
+            """Return the scratch apps.yaml as it is on disk."""
+            with open("apps.yaml", "r") as f:
+                return f.read()
+
+        # The full editor saves with the checksum it loaded, and refuses once the file has changed on disk
+        opened = json.loads(asyncio.run(web_iface.html_api_apps_yaml(_FakeRequest())).text)
+        status, payload = _save_editor(opened["checksum"], "pred_bat:\r\n  db_days: 1\r\n")
+        if status != 200 or _apps_yaml() != "pred_bat:\n  db_days: 1\n":
+            print(f"  ERROR: an editor save should write the file, got {status} {payload}")
+            failed = True
+        status, _payload = _save_editor(opened["checksum"], "pred_bat:\n  db_days: 2\n")
+        if status != 409 or _apps_yaml() != "pred_bat:\n  db_days: 1\n":
+            print(f"  ERROR: an editor save over a changed file should 409 and leave it alone, got {status}")
+            failed = True
+        status, _payload = _save_editor(payload["checksum"], "pred_bat:\n  db_days: 3\n")
+        if status != 200:
+            print(f"  ERROR: a second save with the returned checksum should succeed, got {status}")
+            failed = True
+
+        # A write that fails part-way leaves the file whole and no temporary file behind
+        with patch.object(web_module.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            status, _payload = _save_editor(web_module.hashlib.md5(_apps_yaml().encode("utf-8")).hexdigest(), "pred_bat:\n  db_days: 4\n")
+        if status != 500 or _apps_yaml() != "pred_bat:\n  db_days: 3\n" or [name for name in os.listdir(".") if name.endswith(".tmp")]:
+            print(f"  ERROR: a full disk should leave apps.yaml as it was, got {status} {_apps_yaml()!r} {os.listdir('.')}")
+            failed = True
+
+        # Permissions are kept, a link still points at the same file, and a mounted file that can't be replaced is written in place
+        os.rename("apps.yaml", "real.yaml")
+        os.chmod("real.yaml", 0o640)
+        os.symlink("real.yaml", "apps.yaml")
+        web_module.write_apps_yaml("linked")
+        if not os.path.islink("apps.yaml") or _apps_yaml() != "linked" or os.stat("real.yaml").st_mode & 0o777 != 0o640:
+            print("  ERROR: a linked apps.yaml should keep its link and permissions")
+            failed = True
+        with patch.object(web_module.os, "replace", side_effect=OSError(16, "Device or resource busy")):
+            web_module.write_apps_yaml("mounted")
+        if _apps_yaml() != "mounted" or [name for name in os.listdir(".") if name.endswith(".tmp")]:
+            print("  ERROR: a mounted apps.yaml should be written in place")
+            failed = True
     finally:
         os.chdir(old_cwd)
 
@@ -1776,6 +1828,22 @@ def test_web_api_handlers(my_predbat):
                 elif expect_lines is not None and payload.get("returned_lines") != expect_lines:
                     print(f"  ERROR: the log API for {query} should return {expect_lines} lines, got {payload.get('returned_lines')}")
                     failed = True
+            # A poll returns only what follows the lines the client has, and doesn't classify the rest of the log
+            classified = []
+            saved_classify = web_module.classify_log_line
+            web_module.classify_log_line = lambda line: classified.append(line) or saved_classify(line)
+            try:
+                payload = json.loads(asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"filter": "all", "since": "3"}))).text)
+                polled = len(classified)
+                search = json.loads(asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"filter": "all", "since": "3", "search": "task6"}))).text)
+            finally:
+                web_module.classify_log_line = saved_classify
+            if [line["line_number"] for line in payload["lines"]] != [4, 5] or polled != 2:
+                print(f"  ERROR: a poll since line 3 should read and return lines 4 and 5 only, got {payload} after reading {polled}")
+                failed = True
+            if search["search_matches"] != 4 or [line["line_number"] for line in search["lines"]] != [4]:
+                print(f"  ERROR: a search poll should still count every match, got {search}")
+                failed = True
             response = asyncio.run(web_iface.html_api_get_log(_FakeRequest(query={"since": "abc"})))
             if response.status != 500:
                 print(f"  ERROR: an unparseable since parameter should 500, got {response.status}")
@@ -1836,6 +1904,16 @@ def test_web_api_handlers(my_predbat):
         payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-12-05 01:00:00", "overrides_hash": plan_hash}))).text)
         if payload.get("unchanged") is not True or payload.get("overrides_hash") != plan_hash:
             print(f"  ERROR: a matching timestamp and hash should report unchanged, got {payload}")
+            failed = True
+
+        # When the clocks go back a new plan's stamp sorts as text below the old one, but it is still news
+        plan_state["timestamp"] = "2026-10-25T01:05:00+0000"
+        payload = json.loads(asyncio.run(web_iface.html_api_plan_data(_FakeRequest(query={"newest_timestamp": "2026-10-25T01:55:00+0100", "overrides_hash": plan_hash}))).text)
+        if payload.get("unchanged") is not False:
+            print(f"  ERROR: a plan made after the clocks went back should be sent, got {payload}")
+            failed = True
+        if max(["2026-10-25T01:55:00+0100", "2026-10-25T01:05:00+0000", "bad"], key=web_module.snapshot_time) != "2026-10-25T01:05:00+0000":
+            print("  ERROR: the newest snapshot should be found by time, not by text")
             failed = True
 
         def _no_state(entity_id=None, default=None, attribute=None, **kwargs):

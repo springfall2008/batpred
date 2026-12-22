@@ -387,11 +387,16 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
+Saving a component's settings first copies the current `apps.yaml` to `apps.yaml.backup`.
+
 #### Editor View
 
 The editor view allows you to edit `apps.yaml` as text directly within the web interface. If you make a syntax error then the error will be highlighted and save will be disabled pending a fix.
 
 <img alt="image of Predbat Editor view" src="https://github.com/user-attachments/assets/17383694-2300-4c81-996e-63970671b903" />
+
+Each save first copies the current file to `apps.yaml.backup`. In the modern interface the editor keeps your undo history and anything you type while it saves, and warns you before you leave the page with unsaved changes.
+If `apps.yaml` was changed elsewhere since you opened it, the modern editor doesn't overwrite it: copy your edits, choose **Revert** to load the new version, then make them again.
 
 ### Advanced Menu
 
@@ -608,7 +613,7 @@ When Predbat knows your currency's ISO code, costs and savings follow your brows
 
 In the modern interface, clearing a number box never saves 0. If you clear the box when overriding a rate, load forecast or target SoC on the Plan page, Predbat asks for a valid number and the plan stays as it was. Enter `0` if you do want zero.
 
-On the modern Config page a number is saved when you leave its box. If the box is blank, or the number is outside the setting's limits, it isn't saved: the previous value goes back in the box and a message underneath gives the limits.
+On the modern Config page a number is saved when you leave its box. If the box is blank, or the number is outside the setting's limits, it isn't saved: the previous value goes back in the box and a message underneath gives the limits. The previous value also comes back if Predbat can't save the change.
 
 ### Plan Timeline
 

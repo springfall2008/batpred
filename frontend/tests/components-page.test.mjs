@@ -29,12 +29,14 @@ function componentsPage() {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
   }).outputText, {
     module, exports: module.exports, Error, URLSearchParams,
-    sessionStorage: { getItem: () => null, setItem() {} },
-    window: { setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, confirm: () => true },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    window: { sessionStorage: { getItem: () => null, setItem() {} }, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0 },
     fetch(url) { return new Promise(resolve => requests.push({ url, resolve })) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/polling')) return { pollWhileVisible() {} }
+      if (specifier.endsWith('/uiNavigation')) return { withSessionStorage: (_access, fallback) => fallback }
       if (specifier.endsWith('/ComponentEditor')) return { __esModule: true, default: ComponentEditor }
       if (specifier.endsWith('/ComponentDiscovery')) return { __esModule: true, default: ComponentDiscovery }
       return require(specifier)

@@ -172,7 +172,7 @@ test('multi-car EV card renders one row per car and waits for per-car rows', () 
     return loaded.exports
   }
   const plan = loadTs('../src/utils/plan.ts')
-  const overview = loadTs('../src/utils/overview.ts', { require: specifier => specifier === './plan' ? plan : require(specifier) })
+  const overview = loadTs('../src/utils/overview.ts', { require: specifier => specifier === './plan' ? plan : specifier === './planTime' ? {} : require(specifier) })
   const card = { exports: {} }
   vm.runInNewContext(compile(`export function CarRows({ plan, powerFlow, carStatus }) { return (<>{${carRows.getText(tree)}}</>); }`), {
     module: card, exports: card.exports, require,

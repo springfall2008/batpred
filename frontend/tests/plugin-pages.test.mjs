@@ -115,7 +115,7 @@ test('the Plugins group is left out when no plugin registers a page', () => {
 
 test('the app routes /ui/plugin to the plugin page and feeds the navigation from /api/status', () => {
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  assert.match(app, /const PluginPage = lazy\(\(\) => import\('\.\/pages\/PluginPage'\)\)/)
+  assert.match(app, /const PluginPage = lazy\(reloadOnChunkError\(\(\) => import\('\.\/pages\/PluginPage'\)\)\)/)
   assert.match(app, /currentPage === 'plugin' \? <PluginPage pages=\{pluginPages\} \/>/)
   assert.match(app, /const pluginPages = statusData\?\.plugin_pages \?\? \[\]/)
   assert.equal((app.match(/pluginPages=\{pluginPages\}/g) ?? []).length, 1, 'the shared navigation shell receives the plugin pages')

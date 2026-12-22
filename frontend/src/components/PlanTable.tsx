@@ -32,7 +32,7 @@ import NordPoolIcon from './NordPoolIcon'
 import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
+import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
 import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import {
@@ -270,7 +270,7 @@ function RateCell({
 
   const isPredicted = adjustType === 'future'
 
-  const rateLabel = `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
 
   const [value, setValue] = useState('')
 
@@ -445,7 +445,7 @@ function RateCell({
                   aria-hidden="true"
                 />
               )}
-              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{rate.toFixed(2)}{currencyMinor}</span>
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{currencyMinor}</span>
 
               {isPredicted && rateSource && (
                 <span
@@ -485,7 +485,7 @@ function RateCell({
 
             {debugEnabled && Number.isFinite(adjustedRate) && (
               <small title="Rate adjusted for conversion losses and battery cycling">
-                {adjustedRate.toFixed(2)}{currencyMinor} with loss
+                {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
               </small>
             )}
           </span>
@@ -912,7 +912,8 @@ function TargetCell({
           type="button"
           className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
           onClick={openEditor}
-          disabled={isPast}
+          aria-disabled={isPast}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 

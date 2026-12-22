@@ -96,3 +96,13 @@ test('small amounts of 1 or more follow a matching currency code', () => {
   assert.equal(formatSmallMoney(0.88, symbols, 'SEK'), '88.0öre')
   assert.equal(formatSmallMoney(1.234, { major: '£', minor: 'p' }, 'EUR'), '£1.23')
 })
+
+test('a negative value that rounds to zero has no minus sign', () => {
+  const { formatRate, formatSmallMoney, formatTwoDecimals } = loadCurrencyUtilities()
+
+  assert.equal(formatTwoDecimals(-0.001), '0.00')
+  assert.equal(formatTwoDecimals(-0.01), '-0.01')
+  assert.equal(formatTwoDecimals(-10), '-10.00')
+  assert.equal(formatRate(-0.004, 'p'), '0.00p/kWh')
+  assert.equal(formatSmallMoney(-0.0001, { major: '£', minor: 'p' }), '0.0p')
+})

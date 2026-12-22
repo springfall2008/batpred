@@ -123,6 +123,25 @@ test('a blank or out-of-range number is not saved and the old value returns', as
   assert.equal(page.requests[3].body, 'input_number__zero=0')
 })
 
+test('a number Predbat refuses goes back to the old value, and two saves are tracked apart', async () => {
+  const page = configPage()
+  const number = { name: 'keep', friendly_name: 'Keep', entity: 'input_number.keep', type: 'input_number', value: 2, default: 0, min: 0, max: 10, step: 0.1 }
+  const other = { ...number, name: 'other', entity: 'input_number.other' }
+  await page.respond(0, { items: [number, other] })
+  await page.respond(1, {})
+  const box = name => page.nodes().find(node => node.type === 'input' && node.props.name === name).props
+  const keep = { value: '9' }
+  box('keep').onBlur({ target: keep })
+  box('other').onBlur({ target: { value: '4' } })
+  assert.deepEqual([box('keep').disabled, box('other').disabled], [true, true])
+  await page.respond(3, {})
+  assert.deepEqual([box('keep').disabled, box('other').disabled], [true, false])
+  await page.respond(2, null, 500)
+  assert.equal(box('keep').disabled, false)
+  assert.equal(keep.value, '2')
+  assert.match(page.text(), /HTTP 500/)
+})
+
 test('the update selector shows pending immediately and clears it on success or failure', async () => {
   const pending = []
   const page = configPage(value => pending.push(value))

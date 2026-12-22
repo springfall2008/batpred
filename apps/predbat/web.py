@@ -40,6 +40,8 @@ import io
 from io import StringIO
 import hashlib
 import copy
+import errno
+import tempfile
 
 
 class LazyWebHelper:
@@ -246,6 +248,39 @@ class BrowseFileResponse(web.FileResponse):
     def _get_file_path_stat_encoding(self, accept_encoding):
         """Ignore Accept-Encoding so a download of X never serves X.gz or X.br in its place."""
         return super()._get_file_path_stat_encoding("")
+
+
+def snapshot_time(stamp):
+    """When a plan snapshot was made, for finding the newest; one that will not parse counts as the oldest."""
+    try:
+        return str2time(stamp).timestamp()
+    except (TypeError, ValueError):
+        return 0
+
+
+def write_apps_yaml(content):
+    """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
+    shutil.copy2("apps.yaml", "apps.yaml.backup")
+    # Replacing a symlink itself would leave the file it points to unchanged
+    path = os.path.realpath("apps.yaml")
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix="apps.yaml.", suffix=".tmp", delete=False) as handle:
+            name = handle.name
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        shutil.copymode(path, name)
+        os.replace(name, path)
+    except OSError as error:
+        # A Docker install can mount apps.yaml as a single file, which can be written to but not replaced
+        if error.errno != errno.EBUSY:
+            raise
+        with open(path, "w") as handle:
+            handle.write(content)
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)
 
 
 def _optional_float(value):
@@ -2972,7 +3007,8 @@ chart.render();
             return "".join(result_parts)
 
         try:
-            logdata = read_predbat_log()
+            # Off the event loop, so a large log doesn't hold up other requests while it is read
+            logdata = await asyncio.to_thread(read_predbat_log)
 
             # Get query parameters
             args = request.query
@@ -2992,6 +3028,11 @@ chart.render();
             total_search_matches = 0  # Total matches in entire file (used when search is active)
 
             while lineno >= 0:
+                # Every match has to be counted for a search; otherwise stop at the lines the client already has, or
+                # once the reply is full, as the log page polls this every two seconds and the log can reach 20 MB
+                if not search_term and (count_lines >= max_lines or (since_line and lineno <= since_line)):
+                    break
+
                 line = loglines[lineno]
                 line_lower = line.lower()
 
@@ -3504,7 +3545,7 @@ chart.render();
     async def html_api_plan_data(self, request):
         """
         JSON API - Return plan data for all three views
-        Supports conditional fetch: if client's last_received is newer than all server data, returns {unchanged: true}
+        Supports conditional fetch: if the client's newest snapshot is the server's newest too, returns {unchanged: true}
         """
         # Get client's newest data timestamp from query parameters
         client_newest_timestamp = request.rel_url.query.get("newest_timestamp")
@@ -3573,18 +3614,15 @@ chart.render();
         overrides_hash = hashlib.md5(overrides_json.encode()).hexdigest()
 
         # Find the newest timestamp among all data sources
-        newest_timestamp = None
-        for ts in [plan_timestamp, yesterday_timestamp, baseline_timestamp]:
-            if ts:
-                if newest_timestamp is None or ts > newest_timestamp:
-                    newest_timestamp = ts
+        newest_timestamp = max((ts for ts in (plan_timestamp, yesterday_timestamp, baseline_timestamp) if ts), key=snapshot_time, default=None)
 
         # Check if data has changed - compare client's newest timestamp with server's newest
         data_unchanged = False
         if client_newest_timestamp and newest_timestamp:
             # Client has data and server has data - compare timestamps
-            # If client's newest is >= server's newest, and overrides match, nothing changed
-            timestamp_match = client_newest_timestamp >= newest_timestamp
+            # If client's newest is the server's newest, and overrides match, nothing changed. Compared for
+            # equality, as text order is wrong when the clocks go back
+            timestamp_match = client_newest_timestamp == newest_timestamp
             overrides_match = client_overrides_hash == overrides_hash
             data_unchanged = timestamp_match and overrides_match
         elif not newest_timestamp:
@@ -6677,9 +6715,7 @@ chart.render();
                 return web.json_response({"error": "apps.yaml changed on disk; reload before saving"}, status=409)
 
             content = content.replace("\r\n", "\n").replace("\r", "\n")
-            shutil.copy2("apps.yaml", "apps.yaml.backup")
-            with open("apps.yaml", "w") as handle:
-                handle.write(content)
+            write_apps_yaml(content)
             saved_checksum = hashlib.md5(content.encode("utf-8")).hexdigest()
             self.log("Apps.yaml successfully saved to apps.yaml; backup created at apps.yaml.backup")
             return web.json_response({"saved": True, "checksum": saved_checksum})
@@ -8080,8 +8116,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
             # Write back to file
             try:
-                with open(apps_yaml_path, "w") as f:
-                    yaml.dump(data, f)
+                stream = StringIO()
+                yaml.dump(data, stream)
+                write_apps_yaml(stream.getvalue())
 
                 self.log(f"Component {component_name} config updated successfully")
 

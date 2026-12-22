@@ -1,6 +1,7 @@
 import type { PlanRow } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { getEffectivePlanState, hasCarHoldBeforeExport } from './plan'
+import { planDateKey } from './planTime'
 
 export type OverviewAction = {
   label: string
@@ -200,16 +201,14 @@ export interface WeatherForecast {
   precipitation_unit?: string
 }
 
-const localDateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-
 /**
  * Pick the Solar & Weather card's slots: six two-hourly steps from the current hour, and four days from today.
- * today is the daily entry for today's local date, or null when the provider has none (its first day may be tomorrow).
+ * today is the daily entry for today's date in the plan's time zone, or null when the provider has none (its first day may be tomorrow).
  */
-export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date()): { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null } {
+export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date(), timezone?: string): { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null } {
   const hourAgo = now.getTime() - 3600000
   const hours = forecast.hourly.filter((item) => new Date(item.datetime).getTime() > hourAgo).filter((_, index) => index % 2 === 0).slice(0, 6)
-  const firstToday = forecast.daily.findIndex((item) => localDateKey(new Date(item.datetime)) === localDateKey(now))
+  const firstToday = forecast.daily.findIndex((item) => planDateKey(item.datetime, timezone) === planDateKey(now, timezone))
   const days = forecast.daily.slice(Math.max(firstToday, 0), Math.max(firstToday, 0) + 4)
   return { hours, days, today: firstToday >= 0 ? forecast.daily[firstToday] : null }
 }

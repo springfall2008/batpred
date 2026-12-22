@@ -1,18 +1,11 @@
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 12000;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, #000 55%, transparent);
-}
+.modal-dialog::backdrop { background: color-mix(in srgb, #000 55%, transparent); }
 
 .modal-dialog {
-  display: flex;
-  flex-direction: column;
-  width: min(100%, 36rem);
-  max-height: calc(100vh - 2rem);
+  width: min(100% - 2rem, 36rem);
+  max-width: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: var(--color-surface);
@@ -21,7 +14,13 @@
   outline: none;
 }
 
-.modal-dialog.is-wide { width: min(100%, 52rem); }
+.modal-dialog.is-wide { width: min(100% - 2rem, 52rem); }
+
+.modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 2rem);
+}
 
 .modal-header,
 .modal-footer {

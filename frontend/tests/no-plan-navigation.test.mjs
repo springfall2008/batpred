@@ -30,7 +30,7 @@ function mount(respond) {
     lazy: () => component('Lazy'), Suspense: component('Suspense'), Component: class {}
   }
   vm.runInNewContext(compiled, {
-    module, exports: module.exports, URLSearchParams, console: { error() {} },
+    module, exports: module.exports, URLSearchParams, AbortSignal, console: { error() {} },
     window: {
       location: { pathname: '/ui/', search: '' },
       setInterval(callback, delay) { timers.set(delay, [...(timers.get(delay) ?? []), callback]); return delay }, clearInterval() {},
@@ -71,6 +71,34 @@ function text(tree) {
 const status = { status: 'Import rates are all zero', mode: 'Monitor', version: 'v10', debug_enable: true }
 const offline = () => { throw new Error('offline') }
 const noPlan = name => name === 'plan_data' ? { unchanged: true } : name === 'status' ? status : {}
+
+test('a page that fails shows a message inside the shell until another page opens', () => {
+  const React = require('react')
+  const PageLoadBoundary = vm.runInNewContext(`${ts.transpileModule(source.slice(source.indexOf('type PageLoadBoundaryState'), source.indexOf('/** Coordinates dashboard')), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText};PageLoadBoundary`, { React, Component: React.Component })
+  const props = { page: 'log', children: 'content' }
+  const boundary = new PageLoadBoundary(props)
+  assert.equal(boundary.render(), 'content')
+  boundary.state = { ...boundary.state, ...PageLoadBoundary.getDerivedStateFromError() }
+  assert.match(text(boundary.render()), /could not be loaded/)
+  assert.equal(boundary.render().props.id, 'main-content')
+  assert.equal(PageLoadBoundary.getDerivedStateFromProps(props, boundary.state), null)
+  assert.equal(PageLoadBoundary.getDerivedStateFromProps({ page: 'plan' }, boundary.state).failed, false)
+})
+
+test('a poll is skipped while the last one is still waiting', async () => {
+  let release
+  const calls = []
+  const app = mount(name => { calls.push(name); return name === 'status' && calls.filter(call => call === 'status').length === 2 ? new Promise(resolve => { release = () => resolve(status) }) : noPlan(name) })
+  await app.start()
+  await app.tick(5000)
+  await app.tick(5000)
+  assert.equal(calls.filter(call => call === 'status').length, 2)
+  assert.equal(calls.filter(call => call === 'power_flow').length, 3)
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  await app.tick(5000)
+  assert.equal(calls.filter(call => call === 'status').length, 3)
+})
 
 test('no plan keeps navigation, status and debug tools available', async () => {
   const tree = await mount(noPlan).start()

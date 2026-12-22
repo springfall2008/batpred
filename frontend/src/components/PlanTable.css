@@ -695,7 +695,8 @@
   background: currentColor;
 }
 
-.plan-row.is-past .plan-rate-button {
+.plan-row.is-past .plan-rate-button,
+.plan-row.is-past .plan-target-button {
   cursor: default;
 }
 

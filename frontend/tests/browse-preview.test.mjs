@@ -13,13 +13,23 @@ const transpile = (path) => ts.transpileModule(fs.readFileSync(new URL(path, imp
 
 const utils = { exports: {} }
 vm.runInNewContext(transpile('../src/utils/browsePreview.ts'), { module: utils, exports: utils.exports, Uint8Array })
-const { PREVIEW_MAX_BYTES, previewBlockedByContent, previewBlockedBySize } = utils.exports
+const { mergeListing, PREVIEW_MAX_BYTES, previewBlockedByContent, previewBlockedBySize } = utils.exports
 
 test('the preview limit uses the same 1024-based megabytes as the file list', () => {
   assert.equal(PREVIEW_MAX_BYTES, 1024 * 1024)
   assert.match(previewBlockedBySize(30 * 1024 * 1024), /30\.0 MB, too large to preview/)
   assert.equal(previewBlockedBySize(PREVIEW_MAX_BYTES), null)
   assert.equal(previewBlockedBySize(undefined), null)
+})
+
+test('a fresh folder listing drops deleted files and what was inside deleted folders', () => {
+  const files = (...paths) => paths.map(path => ({ path }))
+  const paths = list => Array.from(list, file => file.path)
+  const current = files('/old.log', '/dir', '/dir/a', '/gone', '/gone/b', '/dir/sub', '/dir/sub/c')
+  assert.deepEqual(paths(mergeListing(current, '', files('/dir', '/new.log'))), ['/dir/a', '/dir/sub', '/dir/sub/c', '/dir', '/new.log'])
+  assert.deepEqual(paths(mergeListing(current, '/dir', files('/dir/a'))), ['/old.log', '/dir', '/gone', '/gone/b', '/dir/a'])
+  // A link can list a file that lives in another folder; it stays listed once
+  assert.deepEqual(paths(mergeListing(files('/dir/a'), '', files('/dir/a'))), ['/dir/a'])
 })
 
 test('fetched content is refused when it has grown past the limit or is binary', () => {

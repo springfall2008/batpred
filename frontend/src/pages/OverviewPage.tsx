@@ -177,9 +177,9 @@ const placeholderSlots = (count: number): ForecastItem[] => Array.from({ length:
 const PLACEHOLDER_DAYS = placeholderSlots(4)
 const FORECAST_PLACEHOLDER = { hours: placeholderSlots(6), days: PLACEHOLDER_DAYS, today: PLACEHOLDER_DAYS[0] }
 
-function ForecastLists({ hours, days, today }: { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null }) {
-  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
-  const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false })
+function ForecastLists({ hours, days, today, timezone }: { timezone?: string; hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null }) {
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: resolvePlanTimeZone(timezone) })
+  const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false, timeZone: resolvePlanTimeZone(timezone) })
   return (
     <>
       {hours.length > 0 && (
@@ -479,7 +479,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const sleet = weatherEffect === 'snow' && weather?.state === 'snowy-rainy'
   // Rain also needs the forecast: its speed follows this hour's forecast rainfall
   const forecast = useWeatherForecast(detailedWeather || weatherEffect === 'rain' || weatherEffect === 'storm')
-  const forecastSlots = forecast ? getOverviewForecast(forecast) : FORECAST_PLACEHOLDER
+  const forecastSlots = forecast ? getOverviewForecast(forecast, undefined, plan.timezone) : FORECAST_PLACEHOLDER
   const forecastToday = forecastSlots.today
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
   const customImage = houseSettings.images.includes(sceneKey)
@@ -649,7 +649,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             )}
             <Detail label="Generated today" value={formatEnergy(powerFlow.totals.pv_today)} />
             <Detail label="Forecast today" value={formatEnergy(powerFlow.pv_forecast_today)} />
-            {detailedWeather && <ForecastLists hours={forecastSlots.hours} days={options.dailyForecast.enabled ? forecastSlots.days : []} today={forecastSlots.today} />}
+            {detailedWeather && <ForecastLists hours={forecastSlots.hours} days={options.dailyForecast.enabled ? forecastSlots.days : []} today={forecastSlots.today} timezone={plan.timezone} />}
           </OverviewCard>
 
           <OverviewCard className="overview-card-home" connector="home" icon={faHouse} title="Home" main={formatPower(powerFlow.house_power)} mainTone={getOverviewPowerTone(powerFlow.house_power, 'is-home')}>

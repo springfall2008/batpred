@@ -40,6 +40,19 @@ export function planDateKey(value: string | number | Date, timezone?: string) {
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
+/** The instant of midnight in the plan's zone, dayOffset days from the day that holds value. */
+export function planMidnight(value: string | number | Date, timezone?: string, dayOffset = 0): number {
+  const [year, month, day] = planDateKey(value, timezone).split('-').map(Number)
+  const wanted = Date.UTC(year, month - 1, day + dayOffset)
+  let instant = wanted
+  // Two passes: the zone's offset at the first guess can differ from the one at midnight when the clocks change.
+  for (let pass = 0; pass < 2; pass++) {
+    const clock = planFormatter(timezone, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(instant))
+    instant += wanted - Date.parse(`${planDateKey(instant, timezone)}T${clock}Z`)
+  }
+  return instant
+}
+
 export function planHour(value: string | number | Date, timezone?: string) {
   return Number(planFormatter(timezone, { hour: '2-digit', hourCycle: 'h23' }).format(new Date(value)))
 }

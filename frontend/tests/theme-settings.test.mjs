@@ -29,8 +29,8 @@ test('remote changes preserve a local draft until reload or explicit overwrite',
   const module = { exports: {} }
   vm.runInNewContext(compiled, {
     module, exports: module.exports,
-    require: name => name === 'react' ? react : null,
-    window: { location: { pathname: '/ingress/site/ui/theme' }, setInterval: fn => { timer = fn; return 1 }, clearInterval() {} },
+    require: name => name === 'react' ? react : { pollWhileVisible: poll => { timer = poll; return () => {} } },
+    window: { location: { pathname: '/ingress/site/ui/theme' } },
     localStorage: { setItem: (key, value) => { cache[key] = value } },
     document: { documentElement: { dataset: { theme: 'light' }, style: { setProperty() {}, removeProperty() {} }, setAttribute() {} } },
     fetch: async (_url, options) => {

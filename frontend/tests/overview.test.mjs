@@ -5,6 +5,8 @@ import { test } from 'node:test'
 
 import ts from 'typescript'
 
+import { loadTs } from './load-ts.mjs'
+
 const source = fs.readFileSync(new URL('../src/utils/overview.ts', import.meta.url), 'utf8')
 const planSource = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, {
@@ -15,11 +17,13 @@ const compiledPlan = ts.transpileModule(planSource, {
 }).outputText
 const planModule = { exports: {} }
 vm.runInNewContext(compiledPlan, { module: planModule, exports: planModule.exports })
+const planTime = loadTs(new URL('../src/utils/planTime.ts', import.meta.url))
 const module = { exports: {} }
 vm.runInNewContext(compiled, {
   module,
   exports: module.exports,
   require(specifier) {
+    if (specifier === './planTime') return planTime
     if (specifier === './plan') return planModule.exports
     throw new Error(`Unexpected module: ${specifier}`)
   }
@@ -177,6 +181,11 @@ test('Solar & Weather card picks two-hourly slots from now and four days from to
   assert.equal(fromTomorrow.today, null)
   assert.equal(new Date(fromTomorrow.days[0].datetime).getDate(), 17)
   assert.equal(getOverviewForecast({ hourly, daily, temperature_unit: '°C' }, new Date(2026, 11, 16, 9, 40)).today, days[0])
+
+  // Today follows the plan's zone: at 23:30 UTC it is already the 17th in Sydney
+  const utcDaily = [15, 16, 17].map((day) => ({ datetime: `2026-12-${day}T12:00:00Z`, condition: 'cloudy', temperature: 10 }))
+  assert.equal(getOverviewForecast({ hourly: [], daily: utcDaily, temperature_unit: '' }, new Date('2026-12-16T23:30:00Z'), 'Australia/Sydney').today, utcDaily[2])
+  assert.equal(getOverviewForecast({ hourly: [], daily: utcDaily, temperature_unit: '' }, new Date('2026-12-16T12:30:00Z'), 'Australia/Sydney').today, utcDaily[1])
 
   const empty = getOverviewForecast({ hourly: [], daily: [], temperature_unit: '' }, new Date(2026, 11, 16, 9, 40))
   assert.equal(empty.hours.length + empty.days.length, 0)

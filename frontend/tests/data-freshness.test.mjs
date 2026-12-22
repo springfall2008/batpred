@@ -81,6 +81,7 @@ function renderMetrics(timestamp, time, failed, fields = {}) {
       if (specifier === 'react') return { useState: () => [[data, failed][slot++], () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier === './MetricsCharts') return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/polling')) return { pollWhileVisible() {} }
       if (specifier.endsWith('/metrics')) return helpers.exports
       if (specifier.endsWith('/currency')) return { formatMajorCurrency: value => String(value) }
       return require(specifier)

@@ -12,7 +12,7 @@ const source = fs.readFileSync(new URL('../src/pages/ThemePage.tsx', import.meta
 const themeSource = fs.readFileSync(new URL('../src/hooks/useThemeSettings.ts', import.meta.url), 'utf8')
 const compile = input => ts.transpileModule(input, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 const theme = { exports: {} }
-vm.runInNewContext(compile(themeSource), { module: theme, exports: theme.exports, require })
+vm.runInNewContext(compile(themeSource), { module: theme, exports: theme.exports, require: specifier => specifier.endsWith('/polling') ? { pollWhileVisible() {} } : require(specifier) })
 const page = { exports: {} }
 vm.runInNewContext(compile(source), {
   module: page, exports: page.exports, document: { documentElement: {} },

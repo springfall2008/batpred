@@ -192,6 +192,7 @@
 .internals-table code { color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .internals-table tr.is-expandable { cursor: pointer; }
+.internals-expand { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .internals-table tr.is-expandable:hover { background: color-mix(in srgb, var(--color-current) 7%, transparent); }
 
 .internals-error,

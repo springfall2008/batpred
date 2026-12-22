@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faDownload, faPause, faPlay, faRotate } from '@fortawesome/free-solid-svg-icons'
 
+import { pollWhileVisible } from '../utils/polling'
 import { mergeLogLines, type LogLine } from '../utils/log'
 
 import './LogPage.css'
@@ -41,17 +42,19 @@ export default function LogPage() {
 
   useEffect(() => {
     let cancelled = false
-    let interval: number | undefined
-    let lastLine = 0
+    let stopPolling: (() => void) | undefined
+    let knownLines = 0
     let fetching = false
 
     async function fetchLines(reset: boolean) {
       if (fetching) return
       fetching = true
+      let rotated = false
       try {
         const params = new URLSearchParams({
           filter,
-          since: reset ? '0' : String(lastLine),
+          // The last known line is the empty one after the final newline, where the next entry is written
+          since: reset ? '0' : String(Math.max(0, knownLines - 2)),
           max_lines: reset ? '1024' : '200'
         })
         if (search.trim()) params.set('search', search.trim())
@@ -61,8 +64,12 @@ export default function LogPage() {
         if (data.status !== 'success') throw new Error(data.message ?? 'Unable to load the log')
         if (cancelled) return
 
+        // The oldest log file was dropped, so every line number has moved
+        rotated = !reset && data.total_lines < knownLines
+        knownLines = data.total_lines
+        if (rotated) return
+
         setLines((current) => mergeLogLines(reset ? [] : current, data.lines))
-        lastLine = Math.max(lastLine, ...data.lines.map((line) => line.line_number), 0)
         setTotalLines(data.total_lines)
         setSearchMatches(search.trim() ? (data.search_matches ?? data.returned_lines) : null)
         setError('')
@@ -71,18 +78,19 @@ export default function LogPage() {
       } finally {
         if (!cancelled) setLoading(false)
         fetching = false
+        if (rotated && !cancelled) void fetchLines(true)
       }
     }
 
     const delay = window.setTimeout(async () => {
       await fetchLines(true)
-      if (!cancelled && !paused) interval = window.setInterval(() => fetchLines(false), 2000)
+      if (!cancelled && !paused) stopPolling = pollWhileVisible(() => void fetchLines(false), 2000)
     }, search ? 350 : 0)
 
     return () => {
       cancelled = true
       window.clearTimeout(delay)
-      if (interval) window.clearInterval(interval)
+      stopPolling?.()
     }
   }, [filter, search, paused, refreshKey])
 
