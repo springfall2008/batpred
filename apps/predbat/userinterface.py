@@ -2002,7 +2002,8 @@ class UserInterface:
             matched, arg_value = self.resolve_arg_re(arg, arg_value, state_keys)
             if not matched:
                 if final:
-                    self.log("Warn: Regular expression argument: {} unable to match {}, now will disable".format(arg, arg_value))
+                    action = "disabled until discovery succeeds; will retry" if arg == "octopus_free_session" else "now will disable"
+                    self.log("Warn: Regular expression argument: {} unable to match {}, {}".format(arg, arg_value, action))
                     disabled.append(arg)
             else:
                 self.args[arg] = arg_value

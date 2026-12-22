@@ -1,9 +1,11 @@
 """Offline regressions for late discovery of the Octopus free-session feed."""
 
 import unittest
+from datetime import datetime, timezone
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
+from config import CONFIG_ITEMS
 from predbat import PredBat
 from userinterface import UserInterface
 from utils import is_debug_excluded_key
@@ -25,7 +27,13 @@ class DiscoveryProbe(UserInterface):
         self.states = {}
         self.log = Mock()
         self._invalidate_log_secret_pattern = Mock()
-        self.get_state_wrapper = Mock(side_effect=lambda: self.states)
+        self.get_state_wrapper = Mock(side_effect=self.read_state)
+
+    def read_state(self, entity_id=None, attribute=None):
+        """Return the synthetic state cache or one entity attribute."""
+        if entity_id is None:
+            return self.states
+        return self.states.get(entity_id, {}).get(attribute)
 
     def prepare_timer(self):
         """Stub unrelated timer work, keeping discovery and validation retry wiring real."""
@@ -44,7 +52,7 @@ class DiscoveryProbe(UserInterface):
         self.update_pred = Mock()
         self.create_entity_list = Mock()
         self.expose_config = Mock()
-        self.get_arg = Mock(return_value=[FREE_SESSION_ENTITY])
+        self.config_index = {item["name"]: item for item in CONFIG_ITEMS}
         self.inverter_data_last_fetch = None
         self.quick_inverter_data_update = Mock()
 
@@ -53,16 +61,22 @@ class RegexRecoveryTests(unittest.TestCase):
     """Cover late free-session discovery without changing discovery for other settings."""
 
     def test_free_session_recovers_on_timer(self):
-        """Keep the warning visible, defer during prediction and request exactly one new plan."""
+        """Warn once, defer during prediction and pass the recovered zero-rate slot to planning."""
         with patch("userinterface.time.monotonic", return_value=0) as clock:
-            probe = DiscoveryProbe({"octopus_free_session": FREE_SESSION_PATTERN})
+            probe = DiscoveryProbe({"octopus_free_session": FREE_SESSION_PATTERN, "watch_list": ["{octopus_free_session}"]})
             probe.prepare_timer()
+            probe.now_utc = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
+            start, end = "2026-11-21T13:00:00+00:00", "2026-11-21T14:00:00+00:00"
+            priced_slots = []
+            probe.update_pred.side_effect = lambda scheduled: priced_slots.extend(PredBat.fetch_octopus_sessions(probe)[0])
             probe.auto_config()
             probe.auto_config(final=True)
             probe.auto_config(final=True)
             self.assertNotIn("octopus_free_session", probe.args)
             self.assertEqual(probe.unmatched_args, {"octopus_free_session": FREE_SESSION_PATTERN})
             probe.log.assert_called_once()
+            self.assertIn("disabled until discovery succeeds; will retry", probe.log.call_args.args[0])
+            self.assertEqual(PredBat.fetch_octopus_sessions(probe)[0], [])
             probe.get_state_wrapper.reset_mock()
             clock.return_value = 59
             PredBat.update_time_loop(probe, None)
@@ -71,7 +85,7 @@ class RegexRecoveryTests(unittest.TestCase):
             PredBat.update_time_loop(probe, None)
             probe.get_state_wrapper.assert_called_once()
             probe.log.assert_called_once()
-            probe.states = {FREE_SESSION_ENTITY: {}}
+            probe.states = {FREE_SESSION_ENTITY: {"events": [{"start": start, "end": end, "code": None}]}}
             clock.return_value = 359
             PredBat.update_time_loop(probe, None)
             probe.get_state_wrapper.assert_called_once()
@@ -84,8 +98,10 @@ class RegexRecoveryTests(unittest.TestCase):
             PredBat.update_time_loop(probe, None)
             clock.return_value = 660
             PredBat.update_time_loop(probe, None)
-            self.assertEqual(probe.get_state_wrapper.call_count, 2)
-            self.assertEqual(probe.args, {"octopus_free_session": FREE_SESSION_ENTITY})
+            self.assertEqual(probe.get_state_wrapper.call_count, 3)
+            probe.get_state_wrapper.assert_called_with(entity_id=FREE_SESSION_ENTITY, attribute="events")
+            self.assertEqual(probe.args["octopus_free_session"], FREE_SESSION_ENTITY)
+            self.assertEqual(priced_slots, [{"start": start, "end": end, "rate": 0}])
             self.assertFalse(probe.unmatched_args)
             self.assertEqual(probe.watch_list, [FREE_SESSION_ENTITY])
             probe.update_pred.assert_called_once_with(scheduled=False)
