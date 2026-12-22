@@ -1016,8 +1016,6 @@ On an install with more than one inverter every dispatch arg must be a per-inver
 
 A freeze export is not driven through dispatch - there is no dispatch command that means "hold and do not export" - so it keeps the normal immediate-export path (including any `discharge_freeze_service`) and the dispatch block is stopped instead.
 
-On a multi-inverter system each inverter needs its own dispatch entities - do not share one block between two of them. Predbat warns and falls back to the timed slot rather than driving a shared block.
-
 ## Solis local
 
 Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus integration](https://github.com/Pho3niX90/solis_modbus).

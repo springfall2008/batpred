@@ -153,7 +153,10 @@ class InverterDispatch:
         if missing:
             # Silent when none of the args are set at all: that is the stock timed-slot setup,
             # not a dispatch misconfiguration, and this runs for every inverter every cycle.
-            if any(args.get(arg) for arg in DISPATCH_REQUIRED_ARGS):
+            # Silent too for an explicit empty entry - the docs tell a mixed install to give a
+            # non-dispatch inverter `""` so it keeps the timed slot. Only an arg that is absent
+            # altogether, or a list too short to reach this inverter, is worth warning about.
+            if any(args.get(arg) for arg in DISPATCH_REQUIRED_ARGS) and any(not self._entry_is_blank(arg) for arg in missing):
                 self._warn_once(
                     ("missing",) + tuple(missing),
                     "Warn: Inverter {} dispatch: {} not set for this inverter, using the scheduled-slot export path".format(self.inv.id, ", ".join(missing)),
@@ -179,6 +182,18 @@ class InverterDispatch:
         if key not in self._warned:
             self._warned.add(key)
             self.log(message)
+
+    def _entry_is_blank(self, arg):
+        """True when this inverter's entry for arg exists but was deliberately left empty.
+
+        A mixed install gives the non-dispatch inverter `""` in each per-inverter list so it
+        keeps the timed slot. _entity() resolves that to None exactly like an absent arg, so
+        enabled() asks here before reporting the documented setup as a misconfiguration.
+        """
+        raw = self.base.args.get(arg, None)
+        if isinstance(raw, list):
+            return self.inv.id < len(raw) and not raw[self.inv.id]
+        return raw is not None and raw == ""
 
     def _entity(self, arg):
         """Return the entity_id for an arg on this inverter, or None.
@@ -233,9 +248,9 @@ class InverterDispatch:
                     break
         return shared
 
-    def _write_and_poll(self, name, entity_id, value, fuzzy=0, required_unit=None):
+    def _write_and_poll(self, name, entity_id, value, fuzzy=0.0, fuzzy_below=None, required_unit=None):
         """Route a write through the inverter's write-and-poll helpers (ledger-aware)."""
-        return self.inv.write_and_poll_value(name, entity_id, value, fuzzy=fuzzy, required_unit=required_unit)
+        return self.inv.write_and_poll_value(name, entity_id, value, fuzzy=fuzzy, fuzzy_below=fuzzy_below, required_unit=required_unit)
 
     def _press_button(self, name, entity_id):
         """Press a button entity via HA services, mirroring _press_single_toggle_button."""
@@ -351,8 +366,14 @@ class InverterDispatch:
         if mode_entity and not self.inv.write_and_poll_option("dispatch_control_mode", mode_entity, mode):
             return self._not_applied("Warn: Inverter {} dispatch: mode {} did not take, dispatch not applied".format(self.inv.id, mode))
 
-        # Stage the signed power (discharge negative)
-        if not self._write_and_poll("dispatch_power", power_entity, int(power_w), required_unit="W"):
+        # Stage the signed power (discharge negative). The rate is an unrounded water-fill share
+        # truncated to a whole watt, and the entity may hold it on its own step or clamp it, so
+        # accept a read-back within 5% of the value written (at least one watt): an exact check
+        # turns a 3W rounding into a failed write, no Apply and no export for that window. Tied
+        # to the requested value, not to the rate ceiling - a ceiling-sized tolerance would let a
+        # rejected write that missed by a couple of hundred watts count as applied.
+        power_fuzzy = max(1.0, abs(power_w) * 0.05)
+        if not self._write_and_poll("dispatch_power", power_entity, int(power_w), fuzzy=power_fuzzy, required_unit="W"):
             return self._not_applied("Warn: Inverter {} dispatch: power {}W did not take, dispatch not applied".format(self.inv.id, int(power_w)))
 
         # Stage the SOC window

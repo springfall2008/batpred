@@ -41,6 +41,8 @@ class _DispatchBase:
         self.logs = []
         self.reject = set()
         self.fail_services = set()
+        # entity_id -> watts the device holds instead of what was written, for round-back tests
+        self.write_offsets = {}
         self.control_ledger = None
         self.dashboard_index_app = {}
         self.minutes_now = 720
@@ -110,7 +112,8 @@ class _DispatchBase:
         if entity_id in self.reject:
             return True
         if service.endswith("/set_value"):
-            self.states[entity_id] = value
+            offset = self.write_offsets.get(entity_id)
+            self.states[entity_id] = value + offset if offset else value
         elif service.endswith("/select_option"):
             self.states[entity_id] = value
         elif service.endswith("/turn_on"):
@@ -1112,6 +1115,89 @@ def test_dispatch_refuses_a_shared_status_or_failsafe(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_power_accepts_a_rounded_readback(my_predbat=None):
+    """
+    The dispatch power write is checked with the same tolerance as the rate register.
+
+    The planned rate is an unrounded water-fill share truncated to a whole watt, and the
+    dispatch_power number may hold it on its own step or clamp it. An exact check turns a 3W
+    rounding into a failed write: no Apply, no block, no export for that window, and a write
+    warning every cycle. A genuinely rejected or wildly wrong write must still fail.
+    """
+    failed = False
+    print("**** Testing dispatch power accepts a rounded read-back ****")
+
+    for offset, applied in ((-3, True), (900, False)):
+        base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+        base.write_offsets["number.solax_dispatch_power"] = offset
+        stub = _stub_inverter(base)
+        base.inverters = [stub]
+        execute = _fake_execute([stub])
+
+        execute.apply_dispatch_intent({0: 35}, {0: {"discharge_rate": 1733}})
+
+        presses = _services(base, "button/press", "button.solax_apply_remote_dispatch")
+        if bool(presses) != applied:
+            print("ERROR: {}W read-back offset: expected applied={}, got {} apply press(es)".format(offset, applied, len(presses)))
+            failed = True
+        if stub.dispatch.active != applied:
+            print("ERROR: {}W read-back offset: expected active={}, got {}".format(offset, applied, stub.dispatch.active))
+            failed = True
+
+    if not failed:
+        print("PASS: a rounded read-back confirms, a 900W miss still fails the write")
+    return 1 if failed else 0
+
+
+def test_dispatch_blank_entry_is_not_a_misconfiguration(my_predbat=None):
+    """
+    An explicit empty list entry is the documented way to keep one inverter on the timed slot.
+
+    The docs tell a mixed install to write `dispatch_power: [number.solis1_dispatch_power, ""]`.
+    Warning "not set for this inverter" for that state reports the documented setup as a mistake
+    on every restart. A list too short to reach this inverter is still a misconfiguration and
+    must warn.
+    """
+    failed = False
+    print("**** Testing an explicit empty dispatch entry is not a misconfiguration ****")
+
+    mixed = {
+        "dispatch_power": ["number.solax_dispatch_power", ""],
+        "dispatch_apply_button": ["button.solax_apply_remote_dispatch", ""],
+        "dispatch_control_mode": ["select.solax_dispatch_control_mode", ""],
+        "dispatch_master": ["switch.solax_dispatch_master", ""],
+    }
+    base = _DispatchBase(dict(mixed), dict(INITIAL_STATES))
+    stub0 = _stub_inverter(base, 0)
+    stub1 = _stub_inverter(base, 1)
+    base.inverters = [stub0, stub1]
+
+    if not stub0.dispatch.enabled():
+        print("ERROR: inverter 0 should still be dispatch-capable in a mixed install")
+        failed = True
+    if stub1.dispatch.enabled():
+        print("ERROR: an inverter with empty entries must stay on the timed slot")
+        failed = True
+    if any("not set for this inverter" in line for line in base.logs):
+        print("ERROR: the documented empty-entry setup was reported as a misconfiguration")
+        failed = True
+
+    short = {arg: [value] for arg, value in DISPATCH_ARGS.items()}
+    base = _DispatchBase(short, dict(INITIAL_STATES))
+    stub0 = _stub_inverter(base, 0)
+    stub1 = _stub_inverter(base, 1)
+    base.inverters = [stub0, stub1]
+
+    stub1.dispatch.enabled()
+    if not any("not set for this inverter" in line for line in base.logs):
+        print("ERROR: a per-inverter list too short for inverter 1 should still warn")
+        failed = True
+
+    if not failed:
+        print("PASS: a blank entry is silent, a short list still warns")
+    return 1 if failed else 0
+
+
 def test_dispatch_retries_a_discarded_disable(my_predbat=None):
     """
     A press the device accepts but does not apply must be retried from the status sensor.
@@ -1422,6 +1508,8 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_is_quiet_when_unconfigured(my_predbat)
     failed += test_dispatch_unconfigured_uses_stock_path(my_predbat)
     failed += test_dispatch_power_for_rate_sign_convention(my_predbat)
+    failed += test_dispatch_power_accepts_a_rounded_readback(my_predbat)
+    failed += test_dispatch_blank_entry_is_not_a_misconfiguration(my_predbat)
     failed += test_dispatch_warns_without_soc_floor(my_predbat)
     failed += test_dispatch_through_execute_plan(my_predbat)
     return failed
