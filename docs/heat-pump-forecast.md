@@ -207,7 +207,7 @@ The card editor reports that it can't show this card in the visual editor; edit 
 ## Charting the forecast against what was used
 
 With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used, and the outdoor temperature on a second axis.
-The header shows today's energy so far, used against forecast, for the hours completed.
+The header shows today's energy so far, used against forecast, for the hours completed. Each figure takes the colour of its series: orange for what was used, blue for the forecast, and grey for the outdoor temperature (dashed where it is forecast).
 Replace `sensor.ashp_energy_today` with your `heat_pump_energy` sensor:
 
 ```yaml
@@ -220,6 +220,17 @@ graph_span: 2d
 span:
   start: day
   offset: -1d
+now:
+  show: true
+  label: Now
+apex_config:
+  xaxis:
+    labels:
+      datetimeUTC: false
+      format: ddd HH:mm
+  tooltip:
+    x:
+      format: ddd HH:mm
 yaxis:
   - id: energy
     min: 0
@@ -237,6 +248,7 @@ series:
   - entity: sensor.ashp_energy_today
     name: Actual
     type: column
+    color: "#e67e22"
     yaxis_id: energy
     statistics:
       type: change
@@ -248,6 +260,7 @@ series:
     name: Day-ahead forecast
     type: line
     curve: stepline
+    color: "#2e86de"
     yaxis_id: energy
     show:
       in_header: false
@@ -261,6 +274,8 @@ series:
       return out;
   - entity: sensor.ashp_energy_today
     name: Used today
+    color: "#e67e22"
+    float_precision: 1
     yaxis_id: energy
     statistics:
       type: change
@@ -270,6 +285,8 @@ series:
       in_chart: false
   - entity: sensor.predbat_heat_pump_forecast
     name: Forecast so far
+    color: "#2e86de"
+    float_precision: 1
     yaxis_id: energy
     show:
       in_chart: false
@@ -281,6 +298,7 @@ series:
   - entity: sensor.predbat_temperature
     name: Temperature
     type: line
+    color: "#7f8c8d"
     yaxis_id: temperature
     extend_to: false
     show:
@@ -292,6 +310,7 @@ series:
     name: Temperature forecast
     type: line
     stroke_dash: 4
+    color: "#7f8c8d"
     yaxis_id: temperature
     extend_to: false
     show:
