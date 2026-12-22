@@ -86,8 +86,9 @@ where D is the number of degrees the day's mean outdoor temperature is below a *
 The balance point is the daily mean temperature above which the house needs no heating, because sunshine, people and appliances keep it warm. It is typically 12–16 °C, and the component works it out from your data (between 6 and 18 °C).
 Above the balance point the forecast is the baseline a, which is mostly hot water; below it the energy rises as it gets colder.
 The last 365 days are used, with recent days counting more (weighting halves about every 60 days), so the curve follows changes to your heat pump's settings or your house.
+Days from around the same time last year count too: in December the house needs more heat at a given temperature than in April, with less sun and longer nights, so last winter's days help this winter's forecast.
 
-**Meter faults and unusual days.** A day with next to no energy while it was cold enough to heat (below 10 °C) is taken as a meter that stopped counting, and left out.
+**Meter faults and unusual days.** A day with next to no energy while it was cold enough to heat (below 10 °C), or on which the curve expects at least 2 kWh, is taken as a meter that stopped counting, and left out. A heat pump's standby alone normally uses more than that, so genuine quiet days are kept.
 Days far from the curve (more than 3 kWh, four times the typical spread and half the curve's value), such as a catch-up spike when a meter comes back or a day away, are left out of a second fit. They are listed in `curve_outliers`.
 
 **The daily shape.** Each forecast day's energy is spread across the hours the way your heat pump actually used it on days in the last 28 that had a similar temperature.

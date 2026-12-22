@@ -72,6 +72,16 @@ STUCK_TEMP = 10.0
 # Days further from the first fit than all of OUTLIER_MIN_KWH, OUTLIER_SIGMAS robust standard deviations and
 # OUTLIER_FRACTION of the curve's value are left out of the refit and the recent bias: a partly working meter, a
 # catch-up spike, a day away. The fraction keeps cold days, whose spread is naturally larger, in the fit
+# Days from around the same time of year a year earlier (within about SEASON_DAYS, and at least SEASON_MIN_AGE days
+# ago) get this much extra weight, so the curve in December also learns from last December, not just from the autumn
+SEASON_WEIGHT = 1.0
+SEASON_DAYS = 30.0
+SEASON_MIN_AGE = 180
+
+# A day with next to no energy (below STUCK_ENERGY) where the first fit expects at least STUCK_EXPECTED kWh is a stuck
+# meter whatever the temperature: a heat pump's standby alone uses more than that
+STUCK_EXPECTED = 2.0
+
 OUTLIER_SIGMAS = 4.0
 OUTLIER_MIN_KWH = 3.0
 OUTLIER_FRACTION = 0.5
@@ -164,6 +174,11 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
     energy = np.array([d.energy for d in usable], dtype=float)
     ages = np.array([(today - d.day).days for d in usable], dtype=float)
     weights = np.exp(-ages / decay_days)
+    if SEASON_WEIGHT > 0:
+        # Days from the same time of year count too, so last winter's days inform this winter's
+        gap = np.abs(np.array([(d.day.timetuple().tm_yday - today.timetuple().tm_yday) for d in usable], dtype=float))
+        gap = np.minimum(gap, 365.0 - gap)
+        weights = weights + SEASON_WEIGHT * np.exp(-0.5 * (gap / SEASON_DAYS) ** 2) * (ages >= SEASON_MIN_AGE)
 
     best = _fit_grid(temps, energy, weights, curved)
     if best is None:
@@ -171,7 +186,7 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
     # Leave out days far from the first fit, then fit again
     residuals = energy - best[3]
     limit = np.maximum(max(OUTLIER_SIGMAS * 1.4826 * float(np.median(np.abs(residuals))), OUTLIER_MIN_KWH), OUTLIER_FRACTION * best[3])
-    keep = np.abs(residuals) <= limit
+    keep = (np.abs(residuals) <= limit) & ~((energy < STUCK_ENERGY) & (best[3] >= STUCK_EXPECTED))
     outliers = tuple(d.day for d, kept in zip(usable, keep) if not kept)
     if outliers and int(keep.sum()) >= min_days:
         refit = _fit_grid(temps[keep], energy[keep], weights[keep], curved)

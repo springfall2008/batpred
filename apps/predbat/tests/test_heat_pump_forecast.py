@@ -108,6 +108,42 @@ def _test_outliers_left_out():
     assert abs(curve.predict_day(4.0) - _synthetic_energy(4.0)) < 1.5
 
 
+def _test_same_season_last_year_counts():
+    """A day from the same time last year gets weight, so a winter-only behaviour last December shapes this December."""
+    import heat_pump_forecast as hpf
+
+    today = date(2026, 12, 20)
+    # This autumn: mild days with the heating off. Last December: mild days with it on.
+    days = []
+    for n in range(1, 60):
+        day = today - timedelta(days=n)
+        temp = 4.0 + (n % 10)
+        days.append(DayRecord(day=day, mean_temp=temp, energy=max(0.5, 3.0 * (11.0 - temp)) if temp < 9.5 else 0.5))
+    for n in range(350, 380):
+        day = today - timedelta(days=n)
+        temp = 4.0 + (n % 10)
+        days.append(DayRecord(day=day, mean_temp=temp, energy=max(0.5, 3.0 * (14.0 - temp))))
+    saved = hpf.SEASON_WEIGHT
+    try:
+        hpf.SEASON_WEIGHT = 0.0
+        without = fit_heating_curve(days, today).predict_day(11.0)
+        hpf.SEASON_WEIGHT = 1.0
+        with_season = fit_heating_curve(days, today).predict_day(11.0)
+    finally:
+        hpf.SEASON_WEIGHT = saved
+    assert with_season > without + 1.0, "last December's mild days should lift the mild end ({} against {})".format(with_season, without)
+
+
+def _test_zero_day_where_heating_expected_is_stuck():
+    """A day of exactly nothing where the first fit expects heating is left out even when it is mild."""
+    days = _synthetic_days(noise=0.0)
+    mild = [d for d in days if 9.0 < d.mean_temp < 11.0][-1]
+    zeroed = [DayRecord(day=d.day, mean_temp=d.mean_temp, energy=0.0) if d.day == mild.day else d for d in days]
+    curve = fit_heating_curve(zeroed, TODAY)
+    if _synthetic_energy(mild.mean_temp) >= 2.0:
+        assert mild.day in curve.outliers, "a 0 kWh day where {:.1f} kWh was expected should be left out".format(_synthetic_energy(mild.mean_temp))
+
+
 def _test_not_ready_too_few_days():
     """With fewer than 14 usable days there is no curve."""
     days = _synthetic_days(count=13)
@@ -290,6 +326,8 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_cold_limit,
         _test_stuck_meter_days_left_out,
         _test_outliers_left_out,
+        _test_same_season_last_year_counts,
+        _test_zero_day_where_heating_expected_is_stuck,
         _test_recent_bias,
         _test_forecast_follows_recent_change,
         _test_recent_days_weigh_more,
