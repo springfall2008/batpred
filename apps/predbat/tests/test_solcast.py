@@ -3264,6 +3264,170 @@ def test_run_first_fetch_when_no_timestamp(my_predbat):
     return failed
 
 
+def run_empty_read_cycles(test_api, configure_sensors, populate_before_retry, cloud_source=False):
+    """Run SolarAPI.run() at startup and 2, 5 and 6 minutes later; return the cumulative fetch count after each cycle (#6855). cloud_source also configures the Solcast API, whose downloads fail as no mock response is set."""
+    test_api.mock_base.plan_interval_minutes = 30
+    test_api.solar.solcast_host = "https://api.solcast.com.au" if cloud_source else None
+    test_api.solar.solcast_api_key = "test_api_key" if cloud_source else None
+    test_api.solar.solcast_sites = ["site123"] if cloud_source else None
+    test_api.solar.forecast_solar = None
+    test_api.solar.open_meteo_forecast = None
+    test_api.solar.pv_forecast_today = "sensor.solcast_pv_forecast_today" if configure_sensors else None
+    test_api.solar.pv_forecast_tomorrow = None
+    test_api.solar.pv_forecast_d3 = None
+    test_api.solar.pv_forecast_d4 = None
+    if configure_sensors:
+        # Solcast has not loaded yet: the sensor exists but carries no forecast attributes
+        test_api.set_mock_ha_state("sensor.solcast_pv_forecast_today", {"state": "unknown"})
+
+    real_fetch = test_api.solar.fetch_pv_forecast
+    fetch_calls = []
+
+    async def counting_fetch():
+        """Count each fetch and run the real one."""
+        fetch_calls.append(test_api.mock_base.now_utc_exact)
+        await real_fetch()
+
+    test_api.solar.fetch_pv_forecast = counting_fetch
+    start = test_api.mock_base.now_utc_exact
+    counts = []
+
+    def create_mock_session(*args, **kwargs):
+        """Return the mock aiohttp session."""
+        return test_api.mock_aiohttp_session()
+
+    with test_api.patch_now_utc_exact(), patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+        # Startup cycle (seconds=0 is a plan interval boundary)
+        run_async(test_api.solar.run(seconds=0, first=True))
+        counts.append(len(fetch_calls))
+
+        if populate_before_retry:
+            test_api.set_mock_ha_state(
+                "sensor.solcast_pv_forecast_today",
+                {
+                    "state": "4.5",
+                    "detailedForecast": [
+                        {"period_start": "2025-06-15T12:00:00+0000", "pv_estimate": 2.0},
+                        {"period_start": "2025-06-15T12:30:00+0000", "pv_estimate": 2.5},
+                    ],
+                },
+            )
+
+        # Two minutes later: retry not yet due
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=2)
+        run_async(test_api.solar.run(seconds=120, first=False))
+        counts.append(len(fetch_calls))
+
+        # Five minutes after the empty read: retry due if a configured sensor came back empty
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=5)
+        run_async(test_api.solar.run(seconds=300, first=False))
+        counts.append(len(fetch_calls))
+
+        # Six minutes: after a successful retry nothing more is due until the next interval
+        test_api.mock_base.now_utc_exact = start + timedelta(minutes=6)
+        run_async(test_api.solar.run(seconds=360, first=False))
+        counts.append(len(fetch_calls))
+
+    return counts
+
+
+def test_run_retries_empty_ha_sensor_read(my_predbat):
+    """
+    An empty read of a configured HA forecast sensor (Solcast not loaded yet after a restart) is retried
+    after PV_FORECAST_EMPTY_RETRY_MINUTES rather than at the next plan_interval_minutes boundary (#6855).
+    """
+    print("  - test_run_retries_empty_ha_sensor_read")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=True)
+        if counts != [1, 1, 2, 2]:
+            print(f"ERROR: expected fetch counts [1, 1, 2, 2] (startup, no retry at 2 min, retry at 5 min, nothing more at 6 min), got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: a successful retry should clear empty_ha_read_timestamp, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+        if f"sensor.{test_api.mock_base.prefix}_pv_today" not in test_api.dashboard_items:
+            print("ERROR: the retried fetch should have published the forecast")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_keeps_retrying_while_ha_sensor_empty(my_predbat):
+    """
+    While a configured HA forecast sensor stays empty, run() keeps retrying every PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+    """
+    print("  - test_run_keeps_retrying_while_ha_sensor_empty")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=False)
+        if counts != [1, 1, 2, 2]:
+            print(f"ERROR: expected fetch counts [1, 1, 2, 2] (retry at 5 min, next not due until 10 min), got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp != test_api.mock_base.now_utc_exact - timedelta(minutes=1):
+            print(f"ERROR: the empty retry at 5 min should re-arm empty_ha_read_timestamp, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_no_retry_when_no_pv_source_configured(my_predbat):
+    """
+    With no PV forecast source configured at all (battery-only installs) the empty read is not retried early,
+    so run() does not re-read every few minutes forever (#6855).
+    """
+    print("  - test_run_no_retry_when_no_pv_source_configured")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=False, populate_before_retry=False)
+        if counts != [1, 1, 1, 1]:
+            print(f"ERROR: expected fetch counts [1, 1, 1, 1] with no PV source configured, got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: empty_ha_read_timestamp should stay None with no source configured, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_run_no_retry_when_cloud_source_empty(my_predbat):
+    """
+    A cloud forecast source that came back empty is not retried early, even with a leftover pv_forecast_* entity
+    still configured, so a rate-limited API is not re-fetched every PV_FORECAST_EMPTY_RETRY_MINUTES (#6855).
+    """
+    print("  - test_run_no_retry_when_cloud_source_empty")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        counts = run_empty_read_cycles(test_api, configure_sensors=True, populate_before_retry=False, cloud_source=True)
+        if counts != [1, 1, 1, 1]:
+            print(f"ERROR: expected fetch counts [1, 1, 1, 1] when the Solcast API returned nothing, got {counts}")
+            failed = True
+        if test_api.solar.empty_ha_read_timestamp is not None:
+            print(f"ERROR: empty_ha_read_timestamp should stay None for an empty cloud fetch, got {test_api.solar.empty_ha_read_timestamp}")
+            failed = True
+        if not any("api.solcast.com.au" in request["url"] for request in test_api.request_log):
+            print(f"ERROR: the fetch should have gone to the Solcast API, not the HA sensor; requests {test_api.request_log}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
 # ============================================================================
 # Calibration tests
 # ============================================================================
@@ -7353,6 +7517,10 @@ def run_solcast_tests(my_predbat):
     failed |= test_run_data_older_than_60_minutes(my_predbat)
     failed |= test_run_no_fetch_when_recent(my_predbat)
     failed |= test_run_first_fetch_when_no_timestamp(my_predbat)
+    failed |= test_run_retries_empty_ha_sensor_read(my_predbat)
+    failed |= test_run_keeps_retrying_while_ha_sensor_empty(my_predbat)
+    failed |= test_run_no_retry_when_no_pv_source_configured(my_predbat)
+    failed |= test_run_no_retry_when_cloud_source_empty(my_predbat)
 
     # Integration tests (one per mode)
     failed |= test_fetch_pv_forecast_solcast_direct(my_predbat)
