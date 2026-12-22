@@ -1767,7 +1767,7 @@ def test_alphaess_unbind_latches_and_removes_the_serial():
     if "AL70" in client.device_list:
         print(f"ERROR: unbound serial still in device_list: {client.device_list}")
         failed = True
-    if not any("remove it there" in message for message in client.log_messages):
+    if not any("remove it from apps.yaml" in message for message in client.log_messages):
         print(f"ERROR: no line saying what happens to the unbound system's configuration: {client.log_messages}")
         failed = True
     # A second turn-on must not call the API again. AssertionError as a side_effect would

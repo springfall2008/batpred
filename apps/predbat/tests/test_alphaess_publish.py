@@ -10,9 +10,13 @@
 
 import predbat  # noqa: F401  (import first - avoids circular import: config.py does `from predbat import THIS_VERSION`)
 import copy
+import types
 from unittest.mock import AsyncMock, MagicMock, patch
 from mock_base import CoordinatorHarness, MockBase
+from userinterface import UserInterface
 from tests.discovery_config_helpers import apply_legacy, assert_matches_legacy, attach_coordinator, checker_warnings, opt_in_only, site_lines
+from alphaess_const import ALPHAESS_CACHE_STATIC
+from component_base import ComponentBase
 from tests.discovery_contract import validated_inverters
 from tests.test_alphaess_api import MockAlphaESS, ESS_LIST_SAMPLE
 from tests.test_infra import run_async as run_async_local
@@ -541,6 +545,7 @@ def _run_patches(client, serials=(SN_A, SN_B), energy=None, live=True):
 
     return patch.multiple(
         client,
+        restore_state=AsyncMock(),
         get_device_list=fake_dev_list,
         refresh_config=AsyncMock(),
         refresh_power=fake_power,
@@ -818,6 +823,255 @@ def test_accept_alphaess_unbind_the_only_one_without_a_total():
     return False
 
 
+# The EV charger settings, which the component keeps in step with the systems whose load is counted
+
+CAR_SETTINGS = ("car_charging_energy", "car_charging_power")
+
+
+def _energy(serials=(SN_A, SN_B), chargers=()):
+    """The totals each of serials polls back, with the EV charger counter for those in chargers."""
+    return {sn: TOTALS + (("ev_energy_today",) if sn in chargers else ()) for sn in serials}
+
+
+def _car(client, *serials):
+    """The car settings naming the chargers of serials."""
+    return {"car_charging_energy": [client._sensor_name(sn, "ev_energy_today") for sn in serials], "car_charging_power": [client._sensor_name(sn, "ev_power") for sn in serials]}
+
+
+def _car_args(base):
+    """The car settings args hold, absent ones left out."""
+    return {setting: base.args[setting] for setting in CAR_SETTINGS if setting in base.args}
+
+
+def _record_car_writes(base):
+    """Record every write of a car setting base receives from now on."""
+    writes = []
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Record a car setting write, then make it."""
+        if key in CAR_SETTINGS:
+            writes.append((key, copy.deepcopy(value)))
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    return writes
+
+
+def _car_client():
+    """An automatic client writing through ComponentBase.set_arg_auto, so the car settings reach base.set_arg."""
+    client = MockAlphaESS(automatic=True)
+    client.set_arg_auto = types.MethodType(ComponentBase.set_arg_auto, client)
+    return client
+
+
+def _car_site(chargers, serials=(SN_A, SN_B), apps_yaml=None):
+    """A client on a real Coordinator after one run() cycle, the systems in chargers having an EV charger: (base, client)."""
+    client = _car_client()
+    client._ev_present = {sn: sn in chargers for sn in serials}
+    base, _ = attach_coordinator(client, "alphaess", apps_yaml)
+    base.apps_yaml_overridden = set()
+    assert _poll(client, serials=serials, energy=_energy(serials, chargers)) is True
+    return base, client
+
+
+def _unbind_and_run(client, sn, serials, chargers):
+    """Unbind sn as its switch does, then one run() cycle discovering the serials that remain."""
+    with patch.object(client, "unbind_system", AsyncMock(return_value=UNBOUND)):
+        run_async_local(client._handle_unbind_event(sn, "turn_on"))
+    client._tier_refreshed.pop("static", None)
+    assert _poll(client, first=False, serials=serials, energy=_energy(serials, chargers)) is True
+
+
+def test_alphaess_car_settings_follow_an_unbound_charger():
+    """Unbinding the only system with a charger removes the car settings, as its load is no longer counted."""
+    base, client = _car_site((SN_A,))
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert base.args["load_today"] == [client._sensor_name(SN_B, "load_today")], base.args["load_today"]
+    assert _car_args(base) == {}, _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_follow_the_remaining_charger():
+    """With chargers on both, unbinding A leaves B's charger alone in the settings."""
+    base, client = _car_site((SN_A, SN_B))
+    assert _car_args(base) == _car(client, SN_A, SN_B), _car_args(base)
+    _unbind_and_run(client, SN_A, (SN_B,), (SN_B,))
+    assert _car_args(base) == _car(client, SN_B), _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_go_back_to_apps_yaml():
+    """With no charger left, the user's own apps.yaml entry comes back."""
+    base, client = _car_site((SN_A,), apps_yaml={"car_charging_energy": ["sensor.my_charger_energy"]})
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    assert "car_charging_energy" in base.apps_yaml_overridden, base.apps_yaml_overridden
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert _car_args(base) == {"car_charging_energy": ["sensor.my_charger_energy"]}, _car_args(base)
+    assert "car_charging_energy" not in base.apps_yaml_overridden, base.apps_yaml_overridden
+    return False
+
+
+def test_alphaess_car_settings_resolve_the_apps_yaml_pattern():
+    """An re: entry, as the shipped template has, comes back resolved; one that matches nothing is removed."""
+    pattern = {"car_charging_energy": "re:(sensor.wallbox_portal_added_energy)", "car_charging_power": "re:(sensor.no_such_charger)"}
+    base, client = _car_site((SN_A,), apps_yaml=pattern)
+    base.resolve_arg_re = types.MethodType(UserInterface.resolve_arg_re, base)
+    real_get_state = base.get_state_wrapper
+    base.get_state_wrapper = lambda entity_id=None, **kwargs: {"sensor.wallbox_portal_added_energy": {}} if entity_id is None else real_get_state(entity_id, **kwargs)
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert _car_args(base) == {"car_charging_energy": "sensor.wallbox_portal_added_energy"}, _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_keep_a_system_whose_load_apps_yaml_counts():
+    """An unbound system apps.yaml configures keeps its load sensor in load_today, so it keeps its charger in the settings."""
+    single = _ready_client()
+    single.device_list = [SN_A]
+    base, client = _car_site((SN_A,), apps_yaml=single._legacy_bindings())
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert client._sensor_name(SN_A, "load_today") in base.args["load_today"], base.args["load_today"]
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_arrive_with_a_late_energy_poll():
+    """A charger whose first energy poll fails is bound once the counter arrives, and is never reported as missing."""
+    client = _car_client()
+    client._ev_present = {SN_A: True, SN_B: False}
+    base, _ = attach_coordinator(client, "alphaess")
+    assert _poll(client, energy={}) is True
+    assert _car_args(base) == {}, _car_args(base)
+    assert not [line for line in client.log_messages if "no EV charger" in line], client.log_messages
+    assert _poll(client, first=False, energy=_energy(chargers=(SN_A,))) is True
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_add_a_system_found_later():
+    """A system with a charger found after opting in is added to the settings."""
+    base, client = _car_site((), serials=(SN_A,))
+    assert _car_args(base) == {}, _car_args(base)
+    client._ev_present[SN_B] = True
+    client._tier_refreshed.pop("static", None)
+    assert _poll(client, first=False, energy=_energy(chargers=(SN_B,))) is True
+    assert _car_args(base) == _car(client, SN_B), _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_unchanged_by_a_partial_poll():
+    """A poll that leaves the charger counter, or everything, out writes nothing."""
+    base, client = _car_site((SN_A,))
+    writes = _record_car_writes(base)
+    assert _poll(client, first=False, energy=_energy()) is True
+    assert _poll(client, first=False, energy={}) is True
+    assert writes == [] and _car_args(base) == _car(client, SN_A), (writes, _car_args(base))
+    assert len([line for line in client.log_messages if "mapped car_charging_energy" in line]) == 1, client.log_messages
+    return False
+
+
+def test_alphaess_car_settings_kept_over_a_restart():
+    """A restarted component that has not yet seen a charger leaves the previous instance's settings alone."""
+    base, previous = _car_site((SN_A,))
+    writes = _record_car_writes(base)
+    client = _car_client()
+    client._ev_present = {SN_A: True, SN_B: False}
+    client.base = base
+    client.component_name = "alphaess"
+    base.components.register("alphaess", client)
+    assert _poll(client, live=False, energy={}) is False
+    assert _poll(client, energy={}) is True
+    assert client.automatic_config_done, "the restarted component must have opted in"
+    assert writes == [] and _car_args(base) == _car(previous, SN_A), (writes, _car_args(base))
+    return False
+
+
+def test_alphaess_no_charger_line_logged_once():
+    """The "found no EV charger" line waits for every system to answer and is then logged once."""
+    client = _car_client()
+    client._ev_present = {SN_A: False}
+    attach_coordinator(client, "alphaess")
+
+    def lines():
+        """The "found no EV charger" lines so far."""
+        return [line for line in client.log_messages if "no EV charger" in line]
+
+    assert _poll(client) is True
+    assert lines() == [], lines()
+    client._ev_present[SN_B] = False
+    assert _poll(client, first=False) is True
+    assert _poll(client, first=False) is True
+    assert len(lines()) == 1, lines()
+    return False
+
+
+def test_alphaess_car_settings_failure_does_not_stop_the_cycle():
+    """A failure binding the car settings is logged and run() still completes; the next cycle retries."""
+    base, client = _car_site((), serials=(SN_A,))
+    client._ev_present[SN_A] = True
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Fail on a car setting."""
+        if key in CAR_SETTINGS:
+            raise ValueError("boom")
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    assert _poll(client, first=False, serials=(SN_A,), energy=_energy((SN_A,), (SN_A,))) is True
+    assert any("boom" in line for line in client.log_messages), client.log_messages
+    base.set_arg = real_set_arg
+    assert _poll(client, first=False, serials=(SN_A,), energy=_energy((SN_A,), (SN_A,))) is True
+    assert _car_args(base) == _car(client, SN_A), _car_args(base)
+    return False
+
+
+def test_alphaess_unbind_log_line_follows_automatic():
+    """With automatic off the unbind line does not say discovery drops the system."""
+    for automatic in (True, False):
+        client = _ready_client(automatic=automatic)
+        with patch.object(client, "unbind_system", AsyncMock(return_value=UNBOUND)):
+            run_async_local(client._handle_unbind_event(SN_A, "turn_on"))
+        line = next(line for line in client.log_messages if UNBOUND[1] in line)
+        assert ("discovery drops it from the plan" in line) is automatic, line
+        assert ("remove it there" in line) is automatic, line
+        assert automatic or "If apps.yaml configures it, remove it from apps.yaml." in line, line
+    return False
+
+
+def test_alphaess_unbind_saves_the_static_cache():
+    """The saved system list no longer holds an unbound system, so an unclean restart does not bring it back."""
+    client = _ready_client()
+    saved = {}
+
+    async def save_cache(name, data):
+        """Keep what would be saved."""
+        saved[name] = copy.deepcopy(data)
+
+    client.save_cache = save_cache
+    with patch.object(client, "unbind_system", AsyncMock(return_value=UNBOUND)):
+        run_async_local(client._handle_unbind_event(SN_A, "turn_on"))
+    assert saved.get(ALPHAESS_CACHE_STATIC, {}).get("device_list") == [SN_B], saved
+    return False
+
+
+def test_accept_alphaess_rebound_system():
+    """An unbound system found again takes a slot back, with every total bound for both and the checker quiet."""
+    client = _car_client()
+    base, harness = attach_coordinator(client, "alphaess")
+    assert _poll(client) is True
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert base.args["num_inverters"] == 1, base.args
+    client._tier_refreshed.pop("static", None)
+    assert _poll(client, first=False) is True
+    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["AlphaESSCloud", "AlphaESSCloud"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    for total in TOTALS:
+        assert sorted(base.args[total]) == sorted(client._sensor_name(sn, total) for sn in (SN_A, SN_B)), (total, base.args[total])
+    assert checker_warnings(site_lines(client, harness), "AlphaESS") == [], site_lines(client, harness)
+    return False
+
+
 def run_alphaess_publish_tests(my_predbat):
     """Run all AlphaESS publish/config tests."""
     failed = False
@@ -828,6 +1082,20 @@ def run_alphaess_publish_tests(my_predbat):
         ("run_does_not_opt_in_before_live_poll", test_alphaess_run_does_not_opt_in_before_live_poll),
         ("run_configures_through_discovery", test_alphaess_run_configures_through_discovery),
         ("car_settings_written_once", test_alphaess_car_settings_written_once),
+        ("car_settings_follow_an_unbound_charger", test_alphaess_car_settings_follow_an_unbound_charger),
+        ("car_settings_follow_the_remaining_charger", test_alphaess_car_settings_follow_the_remaining_charger),
+        ("car_settings_go_back_to_apps_yaml", test_alphaess_car_settings_go_back_to_apps_yaml),
+        ("car_settings_resolve_the_apps_yaml_pattern", test_alphaess_car_settings_resolve_the_apps_yaml_pattern),
+        ("car_settings_keep_a_system_whose_load_apps_yaml_counts", test_alphaess_car_settings_keep_a_system_whose_load_apps_yaml_counts),
+        ("car_settings_arrive_with_a_late_energy_poll", test_alphaess_car_settings_arrive_with_a_late_energy_poll),
+        ("car_settings_add_a_system_found_later", test_alphaess_car_settings_add_a_system_found_later),
+        ("car_settings_unchanged_by_a_partial_poll", test_alphaess_car_settings_unchanged_by_a_partial_poll),
+        ("car_settings_kept_over_a_restart", test_alphaess_car_settings_kept_over_a_restart),
+        ("no_charger_line_logged_once", test_alphaess_no_charger_line_logged_once),
+        ("car_settings_failure_does_not_stop_the_cycle", test_alphaess_car_settings_failure_does_not_stop_the_cycle),
+        ("unbind_log_line_follows_automatic", test_alphaess_unbind_log_line_follows_automatic),
+        ("unbind_saves_the_static_cache", test_alphaess_unbind_saves_the_static_cache),
+        ("accept_rebound_system", test_accept_alphaess_rebound_system),
         ("accept_one_inverter", test_accept_alphaess_one_inverter),
         ("accept_two_inverters", test_accept_alphaess_two_inverters),
         ("accept_apps_yaml_holds_old_config", test_accept_alphaess_apps_yaml_holds_old_config),

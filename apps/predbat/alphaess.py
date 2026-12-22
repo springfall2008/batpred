@@ -35,6 +35,7 @@ self-hosted add-on and the Predbat.com SaaS path share one code path.
 """
 
 import asyncio
+import copy
 import hashlib
 import json
 import time
@@ -184,6 +185,12 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         # cannot observe - getOneDayPowerBySn carries a charger POWER but no fitted/absent
         # signal, so a serial that starts life demoted would otherwise never learn it.
         self._ev_present = {}
+        # EV charger settings (_bind_car_charging()): the serials seen with a charger and its energy counter, the list
+        # this instance last wrote (empty until it writes one, so it never clears a previous instance's settings) and
+        # whether "no charger" has been logged
+        self._car_chargers_seen = set()
+        self._car_written = []
+        self._car_none_logged = False
         # Per-serial hybrid verdict for the discovery record: the last True/False hybrid_verdict() saw from
         # detect_ac_coupled(), absent until one is seen. Held, and cached with _ev_present, because the
         # evidence comes and goes with live telemetry (a payload without ppvDetail, pv_today resetting at
@@ -904,29 +911,62 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         return bindings
 
     def _bind_car_charging(self):
-        """Point Predbat's car settings at the EV charger sensors of the systems that have a charger.
+        """Keep Predbat's car settings naming the EV chargers of the systems whose load is counted.
 
         The one part of automatic configuration the component does itself: the discovery coordinator does not own the
-        car settings.
+        car settings. run() calls this each cycle once opted in, as Predbat subtracts car_charging_energy from the load
+        history, so the list must follow load_today: a system's charger is in it while the system is in device_list,
+        or while the live load_today still names its load sensor (an unbound system apps.yaml itself configures). A
+        charger seen once is remembered, as the energy totals are. Nothing is written unless the list changes.
         """
-        devices = list(self.device_list)
-        # car_charging_energy is mapped only for serials whose pevDetail actually reported a
-        # charger, not for every inverter: on a system with none, eChargingPile reads a
-        # permanent 0.0 and pointing Predbat at it would look identical to a charger that is
-        # never used. A list is correct here even though APPS_SCHEMA types this as a single
-        # "sensor" - the validator accepts a list for that type (predbat.py) and
-        # minute_data_import_export sums however many entities it is given, which is what a
-        # household with two charger-equipped inverters needs. Mapping it is inert on its own:
-        # Predbat only subtracts car energy from house load when car_charging_hold is on.
-        ev_devices = [sn for sn in devices if self._ev_present.get(sn) and "ev_energy_today" in self.device_energy.get(sn, {})]
-        if ev_devices:
-            self.set_arg_auto("car_charging_energy", [self._sensor_name(sn, "ev_energy_today") for sn in ev_devices])
-            self.log("Info: AlphaESS mapped car_charging_energy to the EV charger energy of {} inverter(s): {}. It only affects the plan once car_charging_hold is enabled.".format(len(ev_devices), ev_devices))
+        # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a
+        # permanent 0.0 and pointing Predbat at it would look identical to a charger that is never used
+        self._car_chargers_seen |= {sn for sn, values in self.device_energy.items() if self._ev_present.get(sn) and "ev_energy_today" in values}
+        load_today = self.base.args.get("load_today") or []
+        load_today = load_today if isinstance(load_today, list) else [load_today]
+        chargers = [sn for sn in self.device_list if sn in self._car_chargers_seen]
+        chargers += sorted(sn for sn in self._car_chargers_seen.difference(self.device_list) if self._sensor_name(sn, "load_today") in load_today)
+
+        # Said only once every system has answered and none has a charger, not while a counter is still to arrive
+        if not chargers and not self._car_none_logged and self.device_list and all(self._ev_present.get(sn) is False for sn in self.device_list):
+            self._car_none_logged = True
+            self.log("Info: AlphaESS found no EV charger on any inverter")
+        if chargers == self._car_written:
+            return
+
+        if chargers:
+            # A list is correct here even though APPS_SCHEMA types this as a single "sensor" - the validator accepts a
+            # list for that type (predbat.py) and minute_data_import_export sums however many entities it is given,
+            # which is what a household with two charger-equipped inverters needs. car_charging_hold, on by default,
+            # takes this energy out of the load history
+            self.set_arg_auto("car_charging_energy", [self._sensor_name(sn, "ev_energy_today") for sn in chargers])
             # The live power reading of the same chargers. Display only - it feeds the web power
             # flow diagram and the predbat.car_charging_power sensor, never the plan.
-            self.set_arg_auto("car_charging_power", [self._sensor_name(sn, "ev_power") for sn in ev_devices])
+            self.set_arg_auto("car_charging_power", [self._sensor_name(sn, "ev_power") for sn in chargers])
+            self.log("Info: AlphaESS mapped car_charging_energy to the EV charger energy of {} inverter(s): {}. car_charging_hold (on by default) takes it out of the load history.".format(len(chargers), chargers))
         else:
-            self.log("Info: AlphaESS found no EV charger on any inverter, so car_charging_energy is left unset")
+            self._restore_car_setting("car_charging_energy")
+            self._restore_car_setting("car_charging_power")
+            self.log("Info: AlphaESS has no EV charger left among the systems whose load is counted, so the car settings are back to apps.yaml")
+        self._car_written = chargers
+
+    def _restore_car_setting(self, setting):
+        """Put a car setting back to the user's apps.yaml value, or remove it when apps.yaml gives none.
+
+        The apps.yaml snapshot is taken before re: patterns are resolved, so one is resolved here as auto_config()
+        would: a pattern that matches nothing leaves the setting unset.
+        """
+        value = copy.deepcopy(self.apps_yaml_value(setting))
+        resolve = getattr(self.base, "resolve_arg_re", None)
+        if value is not None and callable(resolve):
+            matched, value = resolve(setting, value, (self.base.get_state_wrapper() or {}).keys())
+            if not matched:
+                value = None
+        self.set_arg(setting, value)
+        # set_arg_auto() recorded that discovery had replaced the user's value, which it no longer has
+        overridden = getattr(self.base, "apps_yaml_overridden", None)
+        if overridden is not None:
+            overridden.discard(setting)
 
     async def _after_opt_in(self):
         """Set the car settings and log any system still undecided between hybrid and AC coupling; safe to repeat."""
@@ -2064,11 +2104,13 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         self._unbind_done.add(sn)
         if sn in self.device_list:
             self.device_list = [serial for serial in self.device_list if serial != sn]
-        self.log(
-            "Info: AlphaESS {}. Predbat can no longer read or control it. While other systems remain, discovery drops it from the plan; if apps.yaml itself configures it, remove it there. Re-bind it from the portal or the CLI to use it again.".format(
-                message
-            )
-        )
+        if self.automatic:
+            configuration = "While other systems remain, discovery drops it from the plan; if apps.yaml itself configures it, remove it there."
+        else:
+            configuration = "If apps.yaml configures it, remove it from apps.yaml."
+        self.log("Info: AlphaESS {}. Predbat can no longer read or control it. {} Re-bind it from the portal or the CLI to use it again.".format(message, configuration))
+        # Without this an unclean restart would bring the system back from the cache
+        await self.save_static()
         await self.save_control()
 
     async def load_cache(self, name):
@@ -2259,6 +2301,12 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
             return False
 
         await self.configure_until_done()
+        if self.automatic_config_done:
+            # After the report is filed and configured, so that load_today is already up to date
+            try:
+                self._bind_car_charging()
+            except Exception as error:
+                self.log("Warn: AlphaESS could not update the EV charger settings: {}".format(error))
         self.update_success_timestamp()
         return True
 

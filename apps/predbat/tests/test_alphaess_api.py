@@ -1590,7 +1590,7 @@ def test_alphaess_run_reads_control_entities_on_every_tick_including_the_first()
     assert not failed, "test_alphaess_run_reads_control_entities_on_every_tick_including_the_first"
 
 
-def test_alphaess_run_only_calls_automatic_config_on_the_first_cycle():
+def test_alphaess_run_asks_for_automatic_config_until_opted_in():
     """run() asks for automatic configuration each cycle until it has opted in; the opt-in, not the first cycle, ends the asking.
 
     Spy on automatic_config directly, so the assertion is about whether it ran at all rather
@@ -1608,19 +1608,20 @@ def test_alphaess_run_only_calls_automatic_config_on_the_first_cycle():
     calls = []
 
     async def fake_automatic_config():
-        """Record a call instead of running the real automatic_config, answering that it opted in."""
+        """Record a call instead of running the real automatic_config; the first one fails to opt in."""
         calls.append(1)
-        return True
+        return len(calls) > 1
 
     client.automatic_config = fake_automatic_config
     response = create_aiohttp_mock_response(status=200, json_data=_envelope(200, None))
     with patch("alphaess.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
         run_async_local(client.run(seconds=0, first=True))
         run_async_local(client.run(seconds=60, first=False))
-    if len(calls) != 1:
-        print(f"ERROR: automatic_config called {len(calls)} times across two cycles, expected exactly 1 (none once opted in)")
+        run_async_local(client.run(seconds=120, first=False))
+    if len(calls) != 2:
+        print(f"ERROR: automatic_config called {len(calls)} times across three cycles, expected 2 (again after a failure, never once opted in)")
         failed = True
-    assert not failed, "test_alphaess_run_only_calls_automatic_config_on_the_first_cycle"
+    assert not failed, "test_alphaess_run_asks_for_automatic_config_until_opted_in"
 
 
 def test_alphaess_final_persists_all_four_caches():
@@ -1762,7 +1763,7 @@ def run_alphaess_api_tests(my_predbat):
         ("run_restores_first_cycle", test_alphaess_run_restores_on_the_first_cycle_when_not_yet_restored),
         ("run_does_not_re_restore", test_alphaess_run_does_not_re_restore_once_cache_restored),
         ("run_reads_controls_first_tick", test_alphaess_run_reads_control_entities_on_every_tick_including_the_first),
-        ("run_automatic_config_first_cycle_only", test_alphaess_run_only_calls_automatic_config_on_the_first_cycle),
+        ("run_asks_until_opted_in", test_alphaess_run_asks_for_automatic_config_until_opted_in),
         ("final_persists_all_caches", test_alphaess_final_persists_all_four_caches),
         ("catalogue_describes_each_system", test_alphaess_catalogue_describes_each_system),
         ("catalogue_ev_charger_only_when_seen", test_alphaess_catalogue_ev_charger_only_when_seen),

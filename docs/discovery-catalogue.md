@@ -542,10 +542,11 @@ whose entities name an inverter's serial is taken over; it warns about any other
 AlphaESS does the same, logging `AlphaESS: discovery configuration matches the previous automatic configuration` or a
 `Warn: AlphaESS: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
 rating per inverter, and only what the previous configuration bound is compared. The EV charger settings
-(`car_charging_energy` and `car_charging_power`) are not handed over: AlphaESS sets them itself when it opts in. A
+(`car_charging_energy` and `car_charging_power`) are not handed over: AlphaESS sets them itself and keeps them in step with the systems whose load is counted. A
 hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
 configured by hand as `AlphaESSCloud`. A system you unbind leaves the report, so its slot is released while other
-systems remain.
+systems remain, unless `apps.yaml` itself configures the system (see the
+[AlphaESS notes](components-inverters.md#important-notes-alphaess)).
 
 ## What is, and is not, redacted
 
