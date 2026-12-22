@@ -38,6 +38,10 @@ ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive?latitude={lat}&long
 BOOTSTRAP_DAYS = 365
 TABLE_DAYS = 400
 RECENT_DAYS = 8
+# After the first run the saved table holds the older days, so only the last two are refreshed from the state history
+REFRESH_DAYS = 2
+# Long-term statistics are fetched this many days at a time, keeping each web socket reply small (about 45 kB a meter)
+STATISTICS_CHUNK_DAYS = 30
 MIN_HOURS_FOR_MEAN = 18
 FORECAST_HOURS = 48
 STEP_MINUTES = 5
@@ -326,13 +330,21 @@ class HeatPumpForecast(ComponentBase):
         ha_interface = getattr(self.base, "ha_interface", None)
         if not ha_interface or not hasattr(ha_interface, "get_statistics"):
             return None
-        result = ha_interface.get_statistics(self.energy_entities, start, end, period="hour", types=("change",))
-        if not isinstance(result, dict):
-            return None
         rows = []
-        for entity in self.energy_entities:
-            rows.extend(result.get(entity, []) or [])
-        return rows
+        answered = False
+        chunk_start = start
+        while chunk_start < end:
+            chunk_end = min(end, chunk_start + timedelta(days=STATISTICS_CHUNK_DAYS))
+            result = ha_interface.get_statistics(self.energy_entities, chunk_start, chunk_end, period="hour", types=("change",))
+            if isinstance(result, dict):
+                answered = True
+                for entity in self.energy_entities:
+                    rows.extend(result.get(entity, []) or [])
+            elif not answered:
+                # No web socket (or no recorder): stop rather than wait out a timeout for every chunk
+                return None
+            chunk_start = chunk_end
+        return rows if answered else None
 
     async def bootstrap(self, today):
         """Fill the table from long-term statistics and the temperature archive, once."""
@@ -353,11 +365,11 @@ class HeatPumpForecast(ComponentBase):
                     self.set_day(day, temp=mean)
         self.bootstrapped = True
 
-    def update_recent(self, today):
-        """Refresh the last few complete days from the recent history and the temperature sensor."""
-        series = self.base.minute_data_import_export(RECENT_DAYS + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
+    def update_recent(self, today, days=RECENT_DAYS):
+        """Refresh the last few complete days (days of them) from the recent history and the temperature sensor."""
+        series = self.base.minute_data_import_export(days + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
         if series:
-            for days_ago, hourly in hourly_from_incrementing(series, self.minutes_now, RECENT_DAYS).items():
+            for days_ago, hourly in hourly_from_incrementing(series, self.minutes_now, days).items():
                 self.set_day(today - timedelta(days=days_ago), hourly=hourly)
         for day, mean in daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc).items():
             if day < today:
@@ -439,7 +451,7 @@ class HeatPumpForecast(ComponentBase):
                 await self.load_table()
             if not self.bootstrapped:
                 await self.bootstrap(today)
-            await asyncio.to_thread(self.update_recent, today)
+            await asyncio.to_thread(self.update_recent, today, RECENT_DAYS if first else REFRESH_DAYS)
             self.prune_table(today)
             steps, curve, hourly_by_day = self.build_forecast(today)
             if curve and (self.curve is None or curve.days != self.curve.days):

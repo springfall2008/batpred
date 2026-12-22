@@ -344,6 +344,30 @@ def _test_point_status():
     return failed
 
 
+def _test_statistics_in_chunks():
+    """A year of statistics is fetched 30 days at a time; with no web socket it stops after the first try."""
+    failed = 0
+    calls = []
+
+    def answer(ids, start, end, period="hour", types=("change",)):
+        """Record the span asked for and answer one row per day."""
+        calls.append((start, end))
+        return {METER: [{"start": (start + timedelta(days=n)).timestamp() * 1000, "change": 1.0} for n in range((end - start).days)]}
+
+    base = _make_base(history_days=0)
+    base.ha_interface = SimpleNamespace(get_statistics=answer)
+    component = MockHeatPumpForecast(base)
+    start = MIDNIGHT - timedelta(days=365)
+    rows = component.fetch_statistics(start, MIDNIGHT)
+    failed = _check(failed, len(calls) == 13 and all((end - begin).days <= 30 for begin, end in calls), "expected 13 chunks of up to 30 days, got {}".format([(end - begin).days for begin, end in calls]))
+    failed = _check(failed, calls[0][0] == start and calls[-1][1] == MIDNIGHT and len(rows) == 365, "the chunks should cover the whole year without gaps, got {} rows".format(len(rows)))
+
+    calls.clear()
+    base.ha_interface = SimpleNamespace(get_statistics=lambda *a, **k: calls.append(1))
+    failed = _check(failed, component.fetch_statistics(start, MIDNIGHT) is None and len(calls) == 1, "with no answer it should give up after one try, got {} calls".format(len(calls)))
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -415,6 +439,7 @@ def run_heat_pump_component_tests(my_predbat):
         ("shadow_and_fallback_meter", lambda: _test_shadow_and_fallback_meter(my_predbat)),
         ("forecast_check", lambda: _test_forecast_check()),
         ("point_status", lambda: _test_point_status()),
+        ("statistics_in_chunks", lambda: _test_statistics_in_chunks()),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))
