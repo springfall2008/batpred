@@ -118,6 +118,7 @@ CHECKCODE
 chg
 Chrg
 citem
+cloudflared
 cloudfront
 cmax
 cmin
@@ -132,6 +133,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -143,6 +145,7 @@ corruptplans
 cprofile
 cpuset
 CREAT
+creatingwake
 creds
 crosscharge
 ctrdis
@@ -402,6 +405,7 @@ importtime
 inday
 Indevolt
 indra
+indrav2h
 initfail
 inteless
 INTELLI
@@ -491,6 +495,7 @@ maxrss
 maxsoc
 mbat
 mbuhansen
+mdat
 mdi
 mdlrc
 measurand
@@ -832,6 +837,7 @@ TCWORLD
 tdata
 tdiff
 temperation
+templow
 Teslemetry
 testname
 thirdparty
@@ -901,6 +907,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted

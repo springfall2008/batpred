@@ -1001,6 +1001,12 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "octopus_event_baseline",
+        "friendly_name": "Octopus event plan against baseline",
+        "type": "switch",
+        "default": False,
+    },
+    {
         "name": "octopus_intelligent_ignore_unplugged",
         "friendly_name": "Ignore Intelligent slots when car is unplugged",
         "description": "Ignores Intelligent Octopus charging slots when Predbat knows the car is not connected.",
@@ -1416,10 +1422,11 @@ CONFIG_ITEMS = [
     },
     {
         "name": "debug_enable",
-        "friendly_name": "Debug Enable",
-        "description": "Enables detailed Predbat diagnostic logging and debug output; intended for troubleshooting rather than normal operation.",
+        "friendly_name": "Developer Debug Mode",
+        "description": "Developer tool: verbose diagnostic logging and a debug file every cycle. Only available in expert mode, not needed to report a problem, and turns itself off automatically.",
         "type": "switch",
         "icon": "mdi:bug-outline",
+        "enable": "expert_mode",
         "default": False,
     },
     {
@@ -2965,6 +2972,7 @@ CURRENCY_UNITS = ("p", "p/kWh", "p/kg")
 
 # Apps.yaml validation schema
 APPS_SCHEMA = {
+    "currency_code": {"type": "string", "description": "Optional ISO 4217 currency code, for example GBP, EUR or SEK, used by the web interface to place the currency symbol and separators for your locale. Defaults to Home Assistant's currency setting."},
     "currency_symbols": {"type": "string|string_list", "description": "Currency symbols used throughout Predbat. Supply the major-unit symbol first and the minor-unit symbol second, for example ['£', 'p'] or ['$', 'c']."},
     "currency_scale": {"type": "float", "description": "Roughly how many of your minor currency units make one penny. Predbat scales the minimum and maximum of every setting measured in the minor unit by it."},
     "db_enable": {"type": "boolean", "description": "Enables Predbat's local history database for longer-term statistics and charts."},
@@ -2987,6 +2995,7 @@ APPS_SCHEMA = {
     # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
     "web_username": {"type": "string|integer", "description": "Login name for the web interface's settings pages, used with web_password."},
     "web_password": {"type": "string|integer", "description": "Password for the web interface's settings pages, used with web_username. Keep it in secrets.yaml."},
+    "web_bind": {"type": "string", "empty": False, "description": "Network address the built-in web server listens on; defaults to all interfaces (0.0.0.0). Set 127.0.0.1 to allow only the same host."},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
@@ -3041,8 +3050,12 @@ APPS_SCHEMA = {
     "ge_cloud_automatic_split_ct": {"type": "boolean", "description": "Treats discovered GivEnergy inverters as having separate grid current transformers and combines their readings."},
     "ge_cloud_automatic_split_pv": {"type": "boolean", "description": "Combines separate PV readings discovered across multiple GivEnergy inverters."},
     "num_inverters": {"type": "integer", "zero": False, "description": "Number of battery inverters Predbat should model and control. Inverter-specific lists normally require one entry per inverter."},
-    "validate_config_retries": {"type": "integer", "zero": True, "description": "Number of times Predbat retries unavailable Home Assistant entities while validating apps.yaml during startup."},
-    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between startup configuration-validation retries when required entities are unavailable."},
+    "validate_config_retries": {
+        "type": "integer",
+        "zero": True,
+        "description": "Number of quick retries after a failed apps.yaml validation (for example unavailable Home Assistant entities). If errors remain, Predbat keeps re-checking every 15 minutes for an hour, then hourly, until validation passes. Set 0 to turn off all retries.",
+    },
+    "validate_config_retry_minutes": {"type": "integer", "zero": True, "description": "Minutes between the quick retries after a failed apps.yaml validation. It does not change the later 15-minute and hourly re-checks, which are fixed."},
     "givtcp_rest": {"type": "string_list", "entries": "num_inverters", "description": "GivTCP REST base URL for each inverter. Direct REST control is faster and more reliable than writing Home Assistant entities."},
     "geserial": {"type": "string", "description": "GivTCP serial-number value or regular-expression lookup used by {geserial} placeholders in entity IDs."},
     "geserial2": {"type": "string", "description": "Second GivTCP serial-number value or lookup used by {geserial2} placeholders in multi-inverter entity IDs."},
@@ -3124,6 +3137,13 @@ APPS_SCHEMA = {
     "inverter_can_charge_during_export": {"type": "boolean", "description": "Allows an inverter to charge one battery while another inverter is deliberately exporting."},
     "inverter_freeze_export_discharge_rate": {"type": "float", "zero": True, "description": "Discharge rate used when implementing a freeze-export action on inverters that require a small forced-discharge setting."},
     "pv_ac_limit": {"type": "float", "zero": True, "description": "Maximum AC output from connected PV in watts. Predbat uses it to cap modelled solar generation after inverter conversion."},
+    "site_import_limit": {
+        "type": "sensor|float",
+        "sensor_type": "float",
+        "zero": True,
+        "transient_ok": True,
+        "description": "Whole-site grid import limit in watts, or a power entity (0 means no limit). Predbat plans charging within it but does not enforce it.",
+    },
     "inverter_limit_charge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum AC battery charging power for each inverter in watts."},
     "inverter_limit_charge_dc": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum DC battery charging power for each inverter in watts."},
     "inverter_limit_discharge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum battery discharge power for each inverter in watts."},
@@ -3177,7 +3197,7 @@ APPS_SCHEMA = {
     "solcast_host": {"type": "string", "empty": False, "description": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint."},
     "solcast_poll_hours": {"type": "float", "zero": False, "description": "Minimum hours between direct Solcast forecast downloads, used to stay within API request limits."},
     "solcast_sites": {"type": "string_list", "description": "Solcast rooftop site resource IDs to download and combine into the PV forecast."},
-    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant energy entity containing today's total forecast solar generation in kWh, used by Overview and forecast comparison views."},
+    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant sensor for today's solar forecast in kWh. Forecast comparisons use this sensor. Overview uses it only when Predbat's own forecast is unavailable."},
     # DC array size in kWp, capping how far the p90 cloud model may extrapolate above the forecast.
     # Auto-detected from the forecast_solar / open_meteo_forecast arrays; set here only for sources
     # that declare no array size, such as Solcast and the HA integrations.
@@ -3190,6 +3210,10 @@ APPS_SCHEMA = {
         "sensor_type": "float",
         "transient_ok": True,
         "description": "Home Assistant energy entity for each EV charger, used for today's charging total on Overview.",
+    },
+    "load_exclude_energy": {
+        "type": "dict",
+        "description": "Named Home Assistant energy entities (kWh, counting up through the day) for loads other than EV chargers, such as a heat pump or hot-water tank, removed from the house load history so the load forecast leaves them out.",
     },
     "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
     "car_charging_status": {
@@ -3460,6 +3484,8 @@ APPS_SCHEMA = {
     "metric_octopus_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus import cost or consumption data used for metric comparisons."},
     "metric_octopus_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus export income or energy data used for metric comparisons."},
     "metric_standing_charge": {"type": "sensor|float", "sensor_type": "float", "transient_ok": True, "description": "Current daily electricity standing-charge entity, included in Predbat cost totals and comparisons."},
+    "metric_spot_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate import cost used for metric comparisons."},
+    "metric_spot_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate export cost used for metric comparisons."},
     "octopus_api_key": {"type": "string", "empty": False, "description": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data."},
     "octopus_api_account": {"type": "string", "empty": False, "description": "Octopus Energy account number associated with the configured API key."},
     "rates_import": {"type": "dict_list", "description": "Manual import-tariff periods. Each item defines a rate and its start and end time."},

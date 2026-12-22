@@ -22,7 +22,7 @@ import sqlite3
 import time
 import traceback
 import threading
-from db_engine import DatabaseEngine, TIME_FORMAT_DB, db_utc
+from db_engine import DatabaseEngine, TIME_FORMAT_DB
 from component_base import ComponentBase
 
 # Commands whose caller waits in send_via_ipc() for a reply
@@ -318,10 +318,10 @@ class DatabaseManager(ComponentBase):
         else:
             now_utc = self.now_utc_exact
 
-        # Convert time to GMT+0. utcoffset().seconds is always positive (UTC-8 reads as
-        # -1 day + 16h), so the old hours arithmetic shifted negative offsets the wrong way
-        # and dropped half-hour offsets; astimezone handles both.
-        now_utc = db_utc(now_utc)
+        # Convert time to GMT+0, refusing a naive stamp rather than guessing it is host-local time
+        if now_utc.utcoffset() is None:
+            raise ValueError("set_state_db needs a timezone-aware timestamp, got {}".format(now_utc))
+        now_utc = now_utc.astimezone(timezone.utc).replace(tzinfo=None)
         self.send_via_ipc("set_state", {"entity_id": entity_id, "state": state, "attributes": attributes, "timestamp": now_utc})
 
         item = {"last_changed": now_utc.strftime(TIME_FORMAT_DB), "state": state, "attributes": attributes}

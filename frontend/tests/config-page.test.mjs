@@ -31,6 +31,7 @@ function configPage(onUpdatePendingChange = () => {}) {
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/Popup')) return { default: () => null }
       if (specifier.endsWith('/configGroups')) return { CONFIG_GROUPS: ['System'], configGroup: () => 'System' }
       if (specifier.endsWith('/tariffHelper')) return { analyseTariff: () => ({ profile: 'Test tariff', importMin: 1, importMax: 2, exportMin: null, suggestions: [] }) }
       return require(specifier)

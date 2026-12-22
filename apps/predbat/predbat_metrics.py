@@ -69,6 +69,7 @@ class PredbatMetrics:
     def __init__(self):
         # -- Currency (plain string, not a Prometheus metric) ------------------
         self.currency_symbol = "\u00A3"  # default £, overridden by PredBat at runtime
+        self.currency_code = None  # ISO 4217 code, set by PredBat at runtime when known
 
         # -- Application health ------------------------------------------------
         self.up = _gauge("predbat_up", "Application is running", ["version"])
@@ -117,6 +118,7 @@ class PredbatMetrics:
         self.savings_today_pvbat = _gauge("predbat_savings_today_pvbat", "PV/Battery system savings yesterday")
         self.savings_today_actual = _gauge("predbat_savings_today_actual", "Actual cost yesterday")
         self.savings_today_predbat = _gauge("predbat_savings_today_predbat", "PredBat savings yesterday")
+        self.savings_today_predbat_adjusted = _gauge("predbat_savings_today_predbat_adjusted", "PredBat savings yesterday, adjusted for the change in battery charge")
 
         # -- IOG (Intelligent Octopus Go) --------------------------------------
         self.iog_action_latency_seconds = _histogram(
@@ -238,11 +240,13 @@ class PredbatMetrics:
             "data_age_required_days": _val(self.data_age_required_days),
             # Currency symbol
             "currency_symbol": self.currency_symbol,
+            "currency_code": self.currency_code,
             # Cost
             "cost_today": _val(self.cost_today),
             "savings_today_pvbat": _val(self.savings_today_pvbat),
             "savings_today_actual": _val(self.savings_today_actual),
             "savings_today_predbat": _val(self.savings_today_predbat),
+            "savings_today_predbat_adjusted": _val(self.savings_today_predbat_adjusted),
             # API (pre-aggregated per service - avoids JS key-parsing complexity)
             "api_services": _api_services(self),
             # Solar

@@ -43,6 +43,7 @@ from const import (
     INVERTER_CLOCK_SKEW_RESTART_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_MINUTES,
     INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES,
+    BATTERY_SIZE_ESTIMATE_MAX_KWH,
     BATTERY_SIZE_RETRY_MINUTES,
     INVERTER_LIMIT_DEFAULT_W,
     EXPORT_LIMIT_DEFAULT_W,
@@ -635,6 +636,13 @@ class Inverter(BatteryCurve):
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]
         self.inv_write_and_poll_sleep = INVERTER_DEF[self.inverter_type]["write_and_poll_sleep"]
+        # Seconds to wait after the export window times are rewritten, before the mode write and discharge_start_service (#4180)
+        discharge_window_service_write_delay = INVERTER_DEF[self.inverter_type].get("discharge_window_service_write_delay", 30)
+        try:
+            self.inv_discharge_window_service_write_delay = max(0.0, float(discharge_window_service_write_delay))
+        except (TypeError, ValueError):
+            self.log("Warn: Inverter {}: discharge_window_service_write_delay {} is not a number of seconds, using 30".format(self.id, discharge_window_service_write_delay))
+            self.inv_discharge_window_service_write_delay = 30.0
         # Only take effect when a row sets them explicitly - currently only GWMQTT does
         self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
         self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
@@ -999,6 +1007,12 @@ class Inverter(BatteryCurve):
         # skip that night's charge for a whole day. The attempt time is kept on the sensor, as a new
         # Inverter is built every cycle and the history already survives a restart there.
         retry_due = False
+        # A mean above BATTERY_SIZE_ESTIMATE_MAX_KWH with no nominal was stored before find_battery_size capped its samples
+        # (#6454). Planning with it for the rest of the day is what broke the plan, so drop it and measure again today
+        if (not self.nominal_capacity or self.nominal_capacity <= 0) and trimmed_mean and trimmed_mean > BATTERY_SIZE_ESTIMATE_MAX_KWH:
+            self.log("Warn: Inverter {} stored battery size {:.2f} kWh is implausible with no soc_max configured, measuring again".format(self.id, trimmed_mean))
+            trimmed_mean = None
+            retry_due = True
         if today_key in existing_history and existing_history[today_key] is None:
             last_attempt = self.base.load_previous_value_from_ha(soc_max_sensor_name, attribute="last_attempt")
             try:
@@ -1091,8 +1105,15 @@ class Inverter(BatteryCurve):
         sorted_keys = sorted(history.keys(), reverse=True)[:7]
         history = {k: history[k] for k in sorted_keys}
 
-        # Filter out None entries (days where calculation failed) before computing the mean
+        # Filter out None entries (days where calculation failed) before computing the mean. With no nominal configured, a
+        # day stored above BATTERY_SIZE_ESTIMATE_MAX_KWH is also left out: it was recorded before find_battery_size capped
+        # its samples (#6454) and would otherwise stay in the mean for a week
         values = [v for v in history.values() if v is not None]
+        if nominal_capacity <= 0:
+            implausible = [v for v in values if v > BATTERY_SIZE_ESTIMATE_MAX_KWH]
+            if implausible:
+                self.log("Warn: Inverter {} battery size tracking ignoring implausible stored sizes {} kWh (above {} kWh with no soc_max configured)".format(self.id, implausible, BATTERY_SIZE_ESTIMATE_MAX_KWH))
+                values = [v for v in values if v <= BATTERY_SIZE_ESTIMATE_MAX_KWH]
         if not values:
             self.log("Inverter {} battery size tracking: found_size None, history {}, no valid data for mean calculation".format(self.id, history))
             self.base.dashboard_item(
@@ -1248,7 +1269,8 @@ class Inverter(BatteryCurve):
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
             plausible_min = capacity_reference * 0.65 if capacity_reference else 0
-            plausible_max = capacity_reference * 1.20 if capacity_reference else 0
+            # With no nominal there is nothing to check a sample against, so cap it: one sample read 1000x too large (#6454) became the planned size and the plan could not finish
+            plausible_max = capacity_reference * 1.20 if capacity_reference else BATTERY_SIZE_ESTIMATE_MAX_KWH
             reference_for_energy = capacity_reference or size_hint
             min_power_added_kwh = max(0.5, min(1.0, reference_for_energy * 0.04)) if reference_for_energy else 0.5
 
@@ -2998,10 +3020,10 @@ class Inverter(BatteryCurve):
                 return
             self.eco_toggle_warned = None
 
-        if changed_start_end:
+        if changed_start_end and self.inv_discharge_window_service_write_delay > 0:
             # XXX: Workaround for GivTCP window state update time to take effort
-            self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
-            self.sleep(30)
+            self.base.log("Sleeping (workaround) {:g} seconds as start/end of discharge window was just adjusted".format(self.inv_discharge_window_service_write_delay))
+            self.sleep(self.inv_discharge_window_service_write_delay)
         old_inverter_mode = self.base.get_arg("inverter_mode", index=self.id)
 
         if self.inv_has_ge_eco_toggle:
@@ -3516,6 +3538,10 @@ class Inverter(BatteryCurve):
         new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
         return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
+    def service_hash_key(self, domain):
+        """Key of this inverter's "previously called" service record for a domain (charge/discharge)."""
+        return "{}_{}".format(self.id, domain)
+
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
         Call a service template with data
@@ -3529,7 +3555,11 @@ class Inverter(BatteryCurve):
         if not isinstance(service_list, list):
             service_list = [service_list]
 
-        hash_index = domain
+        # Each inverter keeps its own record per domain. A record shared by every inverter judged this
+        # inverter against whatever the previous inverter had just sent: divergent start/freeze calls
+        # overwrote each other and were re-sent every cycle, and an identical stop already sent by
+        # another inverter skipped this inverter's stop, leaving it force charging (#5627).
+        hash_index = self.service_hash_key(domain)
         last_service_hash = self.base.last_service_hash.get(hash_index, "")
         this_service_hash = hash(str(service) + "_" + str(data) + "_" + str(extra_data))
         service_repeat = last_service_hash == this_service_hash
@@ -3561,8 +3591,8 @@ class Inverter(BatteryCurve):
                         use_index = None
                         if isinstance(value, list):
                             use_index = self.id
-                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default="", extra_args=full_data)
-                        if value:
+                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default=None, extra_args=full_data)
+                        if value is not None:
                             service_data[key] = value
 
             if service_name and service_repeat and not service_always:
