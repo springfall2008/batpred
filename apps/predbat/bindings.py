@@ -1016,8 +1016,8 @@ def _device_limit(entry, setting):
 def _limited_values(entries, setting, apps_yaml):
     """One LIMITED_SETTINGS member as (each slot's entry, warnings, infos); three empty lists when no slot's record gives a limit.
 
-    The user's value is the snapshot's (the coordinator's holds a {name} template already expanded), never the live args',
-    so an earlier pass's result is not taken for theirs. A single value counts for every inverter, as Predbat reads it, and
+    The user's value is the snapshot's (the coordinator's holds a {name} template expanded, or as written where it cannot
+    resolve), never the live args', so an earlier pass's result is not taken for theirs. A single value counts for every inverter, as Predbat reads it, and
     is kept as the snapshot gives it where it applies.
     """
     limits = [_device_limit(entry, setting) for entry in entries]

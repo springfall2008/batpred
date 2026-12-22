@@ -583,7 +583,8 @@ class Coordinator:
         is replayed, with {name} templates expanded as get_arg reads them (capture_baseline()). Every pass scans it for a manual slot's serials - replay rewrites the live entries at
         every slot it takes over or clears, so a scan of live args would let such a slot come back on the next pass -
         and hands bindings.py the snapshot with the baseline's SUMMED_SETTINGS and LIMITED_SETTINGS in place of its own,
-        since args_from_apps_yaml is taken before Predbat resolves re: patterns and expands {name} templates.
+        since args_from_apps_yaml is taken before Predbat resolves re: patterns, and it holds {name} templates unexpanded,
+        which the baseline has expanded.
 
         A failure is logged as a warning and the writes the pass had already made are undone, so args are as they
         were before it; the bindings stay as the last good pass left them. Every call ends with apply_hybrid(), even
