@@ -829,7 +829,7 @@ With more than one inverter, give every one of them an entry. Predbat adds the e
     - 1840
 ```
 
-When [discovery](discovery-catalogue.md#automatic-configuration) configures your inverters, a single value applies to the first inverter only, and an inverter left without an entry counts as unlimited, which makes the total unlimited too.
+When [discovery](discovery-catalogue.md#automatic-configuration) configures your inverters, a single value applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too.
 
 When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 
