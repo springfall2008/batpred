@@ -13,8 +13,9 @@
 # Copy this over your apps.yaml and:
 #   1. Install the SolaX Modbus integration and check its sensors work. The entity
 #      names below assume the default "solax" prefix: change them if yours differ.
-#   2. Set charge and discharge slot 1 to 00:00-23:59 on the inverter, turn
-#      switch.predbat_inverter_set_charge_before off, and create the two
+#   2. Set charge and discharge slot 1 to 00:00-23:59 on the inverter, turn on
+#      expert mode and then switch.predbat_inverter_set_charge_before off (it is
+#      on by default and only shown in expert mode), and create the two
 #      input_boolean helpers and the Charger Use Mode automation described in
 #      the docs.
 #   3. Set soc_max to your battery size in kWh, battery_voltage to the nominal

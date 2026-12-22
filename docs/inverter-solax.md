@@ -273,7 +273,7 @@ Thanks @MJP-76 for this configuration.
 - Copy the template [solax_gen2.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solax_gen2.yaml) over your `apps.yaml`
 - Install and configure the Solax Modbus integration and confirm that it is connected to your inverter. The template assumes the integration's default `solax` entity prefix; if yours is different (e.g. `solax_inverter_`), change the entity names in `apps.yaml` and in the automation below
 - On the inverter, set charge slot 1 (`time.solax_charge_start_1` / `time.solax_charge_end_1`) and discharge slot 1 (`time.solax_discharge_start_1` / `time.solax_discharge_end_1`) to 00:00-23:59. Predbat doesn't write these, so you only do this once
-- Turn **switch.predbat_inverter_set_charge_before** off. With the slots always open, Predbat must only turn the helpers on when a charge or export actually starts, not up to a plan interval before it as it normally does
+- Turn **switch.predbat_inverter_set_charge_before** off (it is only shown in [expert mode](customisation.md#expert-mode), and is on by default). With the slots always open, Predbat must only turn the helpers on when a charge or export actually starts, not up to a plan interval before it as it normally does
 - Create two helpers (Settings / Devices & services / Helpers / Create helper / Toggle) per inverter: `input_boolean.predbat_solax_charge_enable` and `input_boolean.predbat_solax_discharge_enable`.
   Keep them as two separate helpers: Predbat turns the discharge helper off while it is charging, and vice-versa
 - Create the following automation, which keeps the inverter's Charger Use Mode in step with the helpers:
@@ -320,7 +320,7 @@ actions:
 - Set `num_inverters: 2`, and uncomment the second entry in each list in the template, changing the entity names to those of your second inverter. Create a second pair of helpers and a second copy of the automation for the second inverter
 - Set **soc_max** for each inverter separately: the batteries don't have to be the same size
 - **load_power** and **grid_power** need one entry per inverter, but if you use one whole-house sensor for them (e.g. a separate energy meter such as an IAMMETER), set the second inverter's entry to `0`. Pointing both entries at the same sensor makes Predbat count the house load twice. **pv_power** and **pv_today** stay per inverter
-- Users have found charge balancing works poorly on Gen2, as it drops the charge rate of the fuller inverter to 0 during a charge. Turn **switch.predbat_balance_inverters_charge** and **switch.predbat_balance_inverters_crosscharge** off and leave **switch.predbat_balance_inverters_discharge** on
+- Users have found charge balancing works poorly on Gen2, as it drops the charge rate of the fuller inverter to 0 during a charge. If you have two Gen2 inverters and want to balance them, turn on **switch.predbat_balance_inverters_enable** (off by default), which shows the balancing switches, then turn **switch.predbat_balance_inverters_charge** and **switch.predbat_balance_inverters_crosscharge** off and **switch.predbat_balance_inverters_discharge** on
 
 **A Gen2 inverter alongside a Gen4+ inverter:**
 
@@ -391,7 +391,7 @@ In this example inverter 0 is the Gen4+ and inverter 1 is the Gen2:
   If the Gen2 inverter stops charging first, the stop for the Gen4+ inverter is then skipped and it carries on charging.
   Releases with the fix keep a record for each inverter, so **repeat** is no longer needed, but leaving it on does no harm
 
-- Turn **switch.predbat_balance_inverters_charge**, **switch.predbat_balance_inverters_discharge** and **switch.predbat_balance_inverters_crosscharge** off. Predbat can only send the Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold that inverter's battery to balance the two
+- Leave inverter balancing off: **switch.predbat_balance_inverters_enable** is off by default, and if you have turned it on, turn it off again. Predbat can only send the Gen4+ inverter a rate when it starts a charge or export, so in Demand mode it can't hold that inverter's battery to balance the two
 - Predbat may log a warning that **charge_rate** and **discharge_rate** element None is not a valid entity_id. Only the Gen2 inverter needs these, so you can ignore it
 
 **Meter placement with two SolaX inverters:** check that neither inverter's AC supply goes through the other inverter's grid meter.
