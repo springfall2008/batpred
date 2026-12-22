@@ -40,6 +40,7 @@ import io
 from io import StringIO
 import hashlib
 import copy
+import contextlib
 import errno
 import tempfile
 
@@ -270,6 +271,9 @@ def write_apps_yaml(content):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        # Keep the owner too, or a Predbat running as root would lock other users out; only root can set it
+        with contextlib.suppress(OSError):
+            os.chown(name, os.stat(path).st_uid, os.stat(path).st_gid)
         shutil.copymode(path, name)
         os.replace(name, path)
     except OSError as error:

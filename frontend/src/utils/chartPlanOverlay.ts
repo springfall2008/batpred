@@ -33,9 +33,10 @@ export function chartPlanOverlay(plan: Plan, { start, end, now, nowColour, zeroC
           }
 
           ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-          const left = scales.x.getPixelForValue(bandStart)
-          const right = scales.x.getPixelForValue(bandEnd)
-          ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+          // A zoomed chart has slots outside its area, which must not be drawn over the axis
+          const left = Math.max(scales.x.getPixelForValue(bandStart), chartArea.left)
+          const right = Math.min(scales.x.getPixelForValue(bandEnd), chartArea.right)
+          if (right > left) ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
         })
         ctx.restore()
       },

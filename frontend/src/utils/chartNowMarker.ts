@@ -1,8 +1,9 @@
 import type { Chart, Plugin } from 'chart.js'
 
-/** Draw a labelled dashed line at a time on a line chart. */
+/** Draw a labelled dashed line at a time on a line chart, unless zooming has moved that time out of view. */
 export function drawTimeMarker({ ctx, chartArea, scales }: Chart<'line'>, timestamp: number, label: string, colour: string, alignRight = false) {
   const x = scales.x.getPixelForValue(timestamp)
+  if (x < chartArea.left || x > chartArea.right) return
   ctx.save()
   ctx.strokeStyle = colour
   ctx.lineWidth = 1.5

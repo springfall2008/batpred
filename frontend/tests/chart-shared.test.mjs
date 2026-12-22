@@ -9,7 +9,7 @@ function load(path, require = () => ({}), extra = {}) {
   return runTs(source, { require, ...extra })
 }
 
-test('chart now marker clips the shaded history while retaining the true marker position', () => {
+test('chart now marker clips the shaded history and hides a marker that is out of view', () => {
   const { chartNowMarker } = load('../src/utils/chartNowMarker.ts')
   const calls = []
   const ctx = { save() {}, restore() {}, fillRect: (...args) => calls.push(['rect', ...args]), setLineDash() {}, beginPath() {}, moveTo: (...args) => calls.push(['move', ...args]), lineTo() {}, stroke() {}, fillText() {} }
@@ -17,7 +17,9 @@ test('chart now marker clips the shaded history while retaining the true marker 
   const plugin = chartNowMarker('test', 150, 'orange')
   plugin.beforeDatasetsDraw(chart)
   plugin.afterDatasetsDraw(chart)
-  assert.deepEqual(calls, [['rect', 10, 5, 90, 40], ['move', 150, 5]])
+  assert.deepEqual(calls, [['rect', 10, 5, 90, 40]])
+  chartNowMarker('test', 50, 'orange').afterDatasetsDraw(chart)
+  assert.deepEqual(calls.at(-1), ['move', 50, 5])
 })
 
 test('the plan overlay shades charge and export slots inside the window and marks zero and the prediction end', () => {
@@ -40,6 +42,9 @@ test('the plan overlay shades charge and export slots inside the window and mark
   assert.deepEqual(draw(), [...shading, ...now])
   assert.deepEqual(draw({ zeroColour: 'grey', predictionEnd: 95 * 60_000 }), [...shading, ...now, ['moveTo', 0, 25], ['moveTo', 95, 0], ['fillText', 'Prediction ends', 90, 13]])
   assert.deepEqual(draw({ predictionEnd: 200 * 60_000 }), [...shading, ...now])
+  // Zoomed in to minutes 65 to 95: nothing is drawn over the axis either side
+  chart.chartArea = { left: 65, right: 95, top: 0, bottom: 50 }
+  assert.deepEqual(draw({ now: 70 * 60_000 }), [['rgba(15, 23, 42, 0.07)', 65, 0, 5, 50], [exporting, 65, 0, 25, 50], [charge, 90, 0, 5, 50], ['moveTo', 70, 0], ['fillText', 'Now', 75, 13]])
 })
 
 test('chart theme hook observes theme changes and disconnects on cleanup', () => {

@@ -40,7 +40,7 @@ test('pages that poll use it, so none keeps asking from a hidden tab', () => {
   }
 })
 
-test('the log asks only for new lines, and starts again when the line numbers fall after a rotation', async () => {
+test('the log asks only for new lines, and starts again after a rotation or when a full reply may have left lines out', async () => {
   const fake = page()
   const hooks = fakeHooks()
   const requests = []
@@ -49,7 +49,9 @@ test('the log asks only for new lines, and starts again when the line numbers fa
     { total_lines: 101, lines: [line(40, 'old warning')] },
     { total_lines: 102, lines: [line(100, 'new warning')] },
     { total_lines: 61, lines: [] },
-    { total_lines: 61, lines: [line(59, 'after rotation')] }
+    { total_lines: 61, lines: [line(59, 'after rotation')] },
+    { total_lines: 900, returned_lines: 200, lines: [line(898, 'newest only')] },
+    { total_lines: 900, lines: [line(300, 'was missing'), line(898, 'newest')] }
   ]
   const { default: LogPage } = loadTs(new URL('../src/pages/LogPage.tsx', import.meta.url), {
     mocks: { react: hooks.react }, ...fake, URLSearchParams, Error,
@@ -62,9 +64,14 @@ test('the log asks only for new lines, and starts again when the line numbers fa
   await fake.tick()
   assert.match(render(), /new warning.*old warning/)
   await fake.tick()
+  await fake.tick()
   // Line 100 is where the entry after 101 lines goes, whatever the last matching line was
   assert.deepEqual(requests, ['0', '99', '100', '0'])
   const shown = render()
   assert.match(shown, /after rotation/)
   assert.doesNotMatch(shown, /old warning/)
+  await fake.tick()
+  await fake.tick()
+  assert.deepEqual(requests.slice(4), ['59', '0'])
+  assert.match(render(), /newest.*was missing/)
 })

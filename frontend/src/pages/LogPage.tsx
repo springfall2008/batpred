@@ -19,6 +19,9 @@ type LogResponse = {
   lines: LogLine[]
 }
 
+/** The most new lines one poll asks for. */
+const MAX_NEW_LINES = 200
+
 const FILTERS: { value: LogFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'info', label: 'Info' },
@@ -45,17 +48,18 @@ export default function LogPage() {
     let stopPolling: (() => void) | undefined
     let knownLines = 0
     let fetching = false
+    // Set until a full load succeeds, and again when the lines shown no longer join up with the new ones
+    let reset = true
 
-    async function fetchLines(reset: boolean) {
+    async function fetchLines() {
       if (fetching) return
       fetching = true
-      let rotated = false
       try {
         const params = new URLSearchParams({
           filter,
           // The last known line is the empty one after the final newline, where the next entry is written
           since: reset ? '0' : String(Math.max(0, knownLines - 2)),
-          max_lines: reset ? '1024' : '200'
+          max_lines: String(reset ? 1024 : MAX_NEW_LINES)
         })
         if (search.trim()) params.set('search', search.trim())
         const response = await fetch(`../api/log?${params}`, { cache: 'no-store' })
@@ -64,12 +68,16 @@ export default function LogPage() {
         if (data.status !== 'success') throw new Error(data.message ?? 'Unable to load the log')
         if (cancelled) return
 
-        // The oldest log file was dropped, so every line number has moved
-        rotated = !reset && data.total_lines < knownLines
-        knownLines = data.total_lines
-        if (rotated) return
+        // Fewer lines: the oldest log file was dropped, so every line number has moved. A full reply: older new lines may be missing from it.
+        if (!reset && (data.total_lines < knownLines || data.returned_lines >= MAX_NEW_LINES)) {
+          reset = true
+          return
+        }
 
-        setLines((current) => mergeLogLines(reset ? [] : current, data.lines))
+        const replace = reset
+        reset = false
+        knownLines = data.total_lines
+        setLines((current) => mergeLogLines(replace ? [] : current, data.lines))
         setTotalLines(data.total_lines)
         setSearchMatches(search.trim() ? (data.search_matches ?? data.returned_lines) : null)
         setError('')
@@ -78,13 +86,12 @@ export default function LogPage() {
       } finally {
         if (!cancelled) setLoading(false)
         fetching = false
-        if (rotated && !cancelled) void fetchLines(true)
       }
     }
 
     const delay = window.setTimeout(async () => {
-      await fetchLines(true)
-      if (!cancelled && !paused) stopPolling = pollWhileVisible(() => void fetchLines(false), 2000)
+      await fetchLines()
+      if (!cancelled && !paused) stopPolling = pollWhileVisible(() => void fetchLines(), 2000)
     }, search ? 350 : 0)
 
     return () => {

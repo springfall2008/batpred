@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { runTs } from './load-ts.mjs'
+import { fakeHooks, loadTs, nodes, runTs, text } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
@@ -460,6 +460,51 @@ test('plan override boxes treat a blank value as missing, not 0', () => {
   assert.equal(source.match(/= parseNumberInput\(value\)/g).length, 3)
   assert.doesNotMatch(source, /Number\(value\)/)
 })
+
+for (const [cell, action, expected, blankMessage] of [
+  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.'],
+  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.'],
+  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.']
+]) {
+  test(`the ${action} box rejects a blank, shows a failed save and sends the value typed`, async () => {
+    const react = { ...React, ...fakeHooks().react }
+    const posts = []
+    let ok = false, open = false, submitted = 0
+    const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+      mocks: { react, 'react-dom': { flushSync: run => run() } },
+      FormData, document: { addEventListener() {}, removeEventListener() {} },
+      fetch: async (url, { body }) => { posts.push([url, body.get('action'), body.get('rate')]); return { ok, status: ok ? 200 : 500, json: async () => ({ success: ok }) } }
+    })
+    const table = PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted: () => { submitted++ } })
+    const { type: Cell, props } = nodes(table).find(node => node.type?.name === cell)
+
+    // From here on the hooks belong to the one cell
+    const hooks = fakeHooks()
+    Object.assign(react, hooks.react)
+    const render = () => {
+      hooks.begin()
+      const tree = Cell({ ...props, open, onToggle: () => { open = !open }, onClose: () => { open = false } })
+      hooks.flush()
+      return type => nodes(tree).find(node => node.type === type)
+    }
+    const submit = async value => {
+      render()('input').props.onChange({ target: { value } })
+      await render()('form').props.onSubmit({ preventDefault() {} })
+    }
+    render()('button').props.onClick()
+    await submit('')
+    assert.equal(posts.length, 0)
+    assert.ok(text(render()('form')).includes(blankMessage))
+    await submit(expected)
+    assert.match(text(render()('form')), /Unable to update .*: HTTP 500/)
+    assert.equal(submitted, 0)
+    ok = true
+    await submit(expected)
+    assert.deepEqual(posts, Array(2).fill(['../rate_override', action, expected]))
+    assert.equal(open, false)
+    assert.equal(submitted, 1)
+  })
+}
 
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })

@@ -1641,6 +1641,15 @@ def test_web_config_save_handlers(my_predbat):
             print(f"  ERROR: a full disk should leave apps.yaml as it was, got {status} {_apps_yaml()!r} {os.listdir('.')}")
             failed = True
 
+        # The owner is kept, and not being allowed to set it doesn't stop the save
+        for refused in (None, PermissionError(1, "Operation not permitted")):
+            with patch.object(web_module.os, "chown", side_effect=refused) as chown:
+                web_module.write_apps_yaml("owned")
+            owner = os.stat("apps.yaml")
+            if _apps_yaml() != "owned" or chown.call_args.args[1:] != (owner.st_uid, owner.st_gid):
+                print(f"  ERROR: a save should keep the owner of apps.yaml, got {chown.call_args}")
+                failed = True
+
         # Permissions are kept, a link still points at the same file, and a mounted file that can't be replaced is written in place
         os.rename("apps.yaml", "real.yaml")
         os.chmod("real.yaml", 0o640)

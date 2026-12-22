@@ -11,11 +11,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { InDayChartData, InDayChartSeries } from '../types/charts'
+import { chartNowMarker } from '../utils/chartNowMarker'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { latestValueAt, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { finalValue, formatAdjustmentFactor, getInDayWindow } from '../utils/inDayChart'
@@ -84,43 +84,6 @@ function InDayLegend({ item }: { item: InDayLegendItem }) {
 
 function formatEnergy(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(2)} kWh`
-}
-
-function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-inday-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      if (nowPixel < chartArea.left || nowPixel > chartArea.right) {
-        return
-      }
-
-      ctx.save()
-      ctx.strokeStyle = nowColour
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
 }
 
 /** Compare today's measured cumulative load with Predbat's original and adjusted forecasts. */
@@ -203,7 +166,7 @@ export default function InDayChart({ data, timezone }: InDayChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makeInDayOverlayPlugin(generatedAt, nowColour)],
+      plugins: [chartNowMarker('predbat-inday-overlays', generatedAt, nowColour)],
       options: {
         animation: false,
         responsive: true,
