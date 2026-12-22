@@ -47,6 +47,9 @@ FOX_HYBRID_TYPE_PATTERN = re.compile(r"^(?:H[13](?!\d)|KH(?![A-Z]))", re.IGNOREC
 # inverter_type values (casefolded) of a Fox inverter configured by hand: the Modbus template's and Fox Cloud's own
 FOX_INVERTER_TYPES = ("foxess", "foxcloud")
 
+# Settings Fox binds where an apps.yaml value wins (see bindings.desired_args()): a site's export cap is often lower than the inverter's own
+FOX_KEEP_USER_SETTINGS = ("export_limit",)
+
 
 def fox_model_hybrid(detail):
     """The discovery hybrid value a Fox device detail's deviceType and productType state, or None.
@@ -2527,8 +2530,9 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
         Fox never writes an inverter binding itself any more: it opts in to the coordinator, which binds the entities each
         record names (and its extra_entities, a metered third-party generator), and check_automatic_config() compares that
-        with _legacy_bindings(). Nothing in apps.yaml wins, as the previous configuration overwrote every key;
-        fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml; PV-only devices count as _include_pv_only() says.
+        with _legacy_bindings(). Only export_limit in apps.yaml wins over the record (FOX_KEEP_USER_SETTINGS), so a grid
+        connection capped below the inverter can be told to Predbat; fox_automatic_ignore_pv leaves pv_today and pv_power
+        to apps.yaml; PV-only devices count as _include_pv_only() says.
 
         When no device is one Predbat can drive it warns and raises nothing: it stays opted in, so a device whose detail
         arrives later is configured from that report, and Predbat itself stops only when no source configures any inverter.
@@ -2570,7 +2574,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
     def _automatic_options(self):
         """The options Fox opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
-        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only()}
+        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": FOX_KEEP_USER_SETTINGS, "include_pv_only": self._include_pv_only()}
 
     def _sync_automatic_options(self):
         """Re-send the opt-in options when they have changed since they were last sent: the device mix can change whether PV-only devices count."""
@@ -2692,7 +2696,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         since order does not change a sum: each entity the legacy list counts must be in the live list, zero stand-ins
         ignored, and one the live list holds twice is counted twice. Further live entries - the user's extras, another
         source's inverters, PV-only devices the previous rule left out - are not differences. With no Warn it logs once
-        that the two match.
+        that the two match. An export_limit apps.yaml gives a slot is the user's (FOX_KEEP_USER_SETTINGS), so while args
+        hold a value there it is one Info line giving that value, rather than a Warn.
 
         Threading contract, as GE Cloud's and GivTCP's: synchronous, no I/O, takes no lock of its own, never calls
         refresh_discovery() or allow_automatic_config(), changes no configuration and no health, and never raises - a
@@ -2774,6 +2779,15 @@ class FoxAPI(ComponentBase, OAuthMixin):
                     self._warn_check(warnings, "Warn: Fox API: discovery set {} to {}, the previous automatic configuration would set {}".format(setting, live, value))
             else:
                 for index, slot in sorted(slots.items()):
+                    if setting in FOX_KEEP_USER_SETTINGS:
+                        user_value = self.apps_yaml_value(setting)
+                        # A single value is the user's for every inverter, a list is per slot
+                        user = user_value if user_value is not None and not isinstance(user_value, (list, tuple)) else slot_value(user_value, slot)
+                        # A single value is left whole in args; a list's entry that has gone is compared like any other setting
+                        kept = live if live is not None and not isinstance(live, (list, tuple)) else slot_value(live, slot)
+                        if user is not None and kept is not None:
+                            self._log_check_once("Info: Fox API: {}[{}] keeps your apps.yaml value {}".format(setting, slot, kept))
+                            continue
                     expected = slot_value(value, index)
                     actual = slot_value(live, slot)
                     if actual != expected:

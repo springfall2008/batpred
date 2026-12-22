@@ -198,7 +198,8 @@ inverters on one site share the grid CT and would each report the same figures.
   `pv_today` that `apps.yaml` names, so your list is the whole total. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
-  `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
+  `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. Fox Cloud and
+  Solis Cloud keep `export_limit` too, so that you can give Predbat your grid connection's export cap. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
   The PredBat Hub keeps every inverter setting and `battery_temperature_history`: its inverters are almost
   never configured by hand, so a value in `apps.yaml` (or a predbat.com override) is a deliberate override
@@ -469,13 +470,15 @@ configuration` when they agree and a `Warn: Fox API: discovery ...` line for eac
 compares `pv_today`, `pv_power` and the energy totals by what they count rather than their order:
 everything the old configuration counted must still be there, and an entity listed twice is a
 warning because it would be counted twice. Entries beyond the old configuration's, such as your own
-extras or another component's inverters, are not differences. It also warns about an inverter you
+extras or another component's inverters, are not differences. An `export_limit` you set in `apps.yaml` is yours
+and is an `Info` line. It also warns about an inverter you
 configured by hand as `FoxESS` or `FoxCloud` beside the ones discovery configures, which is usually
 the same inverter left over from the Fox Modbus template.
 
 Solis Cloud does the same again, logging `Solis API: discovery configuration matches the previous
 automatic configuration` or a `Warn: Solis API: discovery ...` line per difference. A slot power cap
-you set in `apps.yaml` is yours and is not compared; `battery_power_invert` is compared as on or off,
+you set in `apps.yaml` is yours and is not compared; an `export_limit` you set there is yours too and is an
+`Info` line; `battery_power_invert` is compared as on or off,
 as the old configuration wrote the text `True`. An inverter whose details Solis Cloud has not returned
 yet is one `Info` line, since it joins the PV totals once they are read. It warns about an inverter
 you configured by hand as `GS`, `GS_fb00`, `solis_rc` or `SolisCloud` beside the ones discovery
