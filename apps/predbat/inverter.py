@@ -1554,6 +1554,8 @@ class Inverter(BatteryCurve):
         # battery stops moving power, balancing needs this zero to keep the hold in place.
         self.charge_rate_is_zero = self.charge_rate_now == 0
         self.discharge_rate_is_zero = self.discharge_rate_now == 0
+        # Every cycle as well as on each change, so the entity exists from start-up (a restart holds the maximum) (#6468)
+        self.publish_held_rates()
 
         self.charge_enable_time = self.base.get_arg("scheduled_charge_enable", "on", index=self.id) == "on"
         self.discharge_enable_time = self.base.get_arg("scheduled_discharge_enable", "off", index=self.id) == "on"
@@ -2133,6 +2135,36 @@ class Inverter(BatteryCurve):
         # other inverters' entries with a "current" inverter's default, which is not this inverter's rate
         return not is_entity_id(self.base.get_arg(direction + "_rate", indirect=False, index=self.id, default=None))
 
+    def held_rate_entity(self, direction):
+        """
+        The Predbat entity recording the charge or discharge rate Predbat holds for this inverter itself
+        (rate_without_entity()), e.g. predbat.charge_rate_held, with _<id> added for inverter 1 onwards.
+
+        Its history is the rate source for the rate grid learner (load_curve_history()) where there is no rate entity
+        to read: the rate itself lives only in rate_last_set, which has no history (#6468).
+        """
+        return "{}.{}_rate_held{}".format(self.base.prefix, direction, "_{}".format(self.id) if self.id > 0 else "")
+
+    def publish_held_rate(self, direction, rate):
+        """Publish the rate in W this inverter's direction is held at, the value sent as {power}, to held_rate_entity()."""
+        self.base.dashboard_item(
+            self.held_rate_entity(direction),
+            state=int(rate),
+            attributes={
+                "friendly_name": "Predbat held {} rate{}".format(direction, " inverter {}".format(self.id) if self.id > 0 else ""),
+                "unit_of_measurement": "W",
+                "device_class": "power",
+                "state_class": "measurement",
+                "icon": "mdi:battery-charging" if direction == "charge" else "mdi:battery-arrow-down",
+            },
+        )
+
+    def publish_held_rates(self):
+        """Publish both directions' held rate (publish_held_rate()) for each direction whose rate Predbat holds itself."""
+        for direction in ("charge", "discharge"):
+            if self.rate_without_entity(direction):
+                self.publish_held_rate(direction, self.rate_or_last_set(direction))
+
     def rate_changed(self, current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
         """
         Whether adjust_charge_rate()/adjust_discharge_rate() treat new_rate as a change from current_rate.
@@ -2256,6 +2288,8 @@ class Inverter(BatteryCurve):
             self.mqtt_message(topic="set/charge_rate", payload=new_rate)
             if held_by_predbat:
                 self.rate_last_set["charge"] = new_rate
+                # Recorded as it changes, so the rate grid learner's history lines up with the {power} sent
+                self.publish_held_rate("charge", new_rate)
 
         # Re-assert the timed current register on every call, not just when charge_rate itself
         # changes - it's a separate register that can drift/reset independently (#4415). Mirrors
@@ -2427,6 +2461,8 @@ class Inverter(BatteryCurve):
             self.mqtt_message(topic="set/discharge_rate", payload=new_rate)
             if held_by_predbat:
                 self.rate_last_set["discharge"] = new_rate
+                # Recorded as it changes, so the rate grid learner's history lines up with the {power} sent
+                self.publish_held_rate("discharge", new_rate)
 
         # Re-assert the timed current register on every call, not just when discharge_rate itself
         # changes - it's a separate register that can drift/reset independently (#4415). Mirrors
