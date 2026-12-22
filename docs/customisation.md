@@ -776,7 +776,7 @@ and the best export rate after it. Comparing the PV10 figures with the PV50 ones
 If it is the export limit that clips, extra load in the house during the clipping window uses solar that would otherwise be lost: charging a car, or heating water with a solar diverter
 (see [iBoost](#iboost)). The load must be one the inverter sees, inside its CT clamp. That costs nothing in the battery and avoids the trade-offs above.
 It cannot help when the inverter itself clips, because the house load is supplied from the inverter's AC output, so more load just means less export.
-Predbat's plan may not show this exactly: with the iBoost solar-excess option, the **Clip kWh** column is not reduced by what the diverter takes (**switch.predbat_iboost_solar_excess**).
+With the iBoost solar-excess option (**switch.predbat_iboost_solar_excess**), the plan has the diverter take its share before the export limit clips, so the **Clip kWh** column shows only what is still clipped after the diverter.
 
 ### A bigger battery
 
