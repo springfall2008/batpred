@@ -44,10 +44,11 @@ jobs:
             echo "This PR changes generated Modern UI files:"
             echo "$changed"
             echo "Change only the source in frontend/. After the merge, CI rebuilds apps/predbat/predbat_ui* in a separate PR."
-            # restore, unlike checkout, also deletes bundle files the base branch doesn't have
+            # restore, unlike checkout, also deletes bundle files the base branch doesn't have. From the merge
+            # base, not the base tip: a branch behind main would otherwise carry main's newer bundle as its own change
             echo "To drop them from your branch, then commit the result:"
             echo "  git fetch https://github.com/${{ github.repository }}.git ${{ github.base_ref }}"
-            echo "  git restore --source=FETCH_HEAD --staged --worktree -- 'apps/predbat/predbat_ui*'"
+            echo '  git restore --source="$(git merge-base HEAD FETCH_HEAD)" --staged --worktree -- '"'apps/predbat/predbat_ui*'"
             exit 1
           fi
       - uses: actions/setup-node@v4
@@ -70,8 +71,9 @@ jobs:
       - name: Check the rebuild PR's bundle matches its source
         if: github.event.pull_request.head.ref == 'ci/rebuild-ui-bundle' && github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          git add -A -N -- 'apps/predbat/predbat_ui*'
-          git diff --exit-code --stat -- 'apps/predbat/predbat_ui*'
+          # Stage, then compare with the commit: an intent-to-add diff misses files the build no longer makes
+          git add -A -- 'apps/predbat/predbat_ui*'
+          git diff --cached --exit-code --stat -- 'apps/predbat/predbat_ui*'
       # So a reviewer can try the PR's UI: unzip into the Predbat folder over the existing predbat_ui* files
       - uses: actions/upload-artifact@v4
         with:
@@ -212,8 +214,9 @@ jobs:
         run: npm run build
       - name: Check the tagged bundle matches its source
         run: |
-          git add -A -N -- 'apps/predbat/predbat_ui*'
-          if ! git diff --exit-code --stat -- 'apps/predbat/predbat_ui*'; then
+          # Stage, then compare with the commit: an intent-to-add diff misses files the build no longer makes
+          git add -A -- 'apps/predbat/predbat_ui*'
+          if ! git diff --cached --exit-code --stat -- 'apps/predbat/predbat_ui*'; then
             echo "::error::This tag's Modern UI bundle is out of date with frontend/. Merge the 'chore: rebuild Modern UI bundle' PR, then cut a follow-up patch release."
             exit 1
           fi
