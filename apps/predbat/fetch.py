@@ -56,7 +56,6 @@ from const import (
     PREDBAT_MODE_MONITOR,
     LOAD_FORECAST_HISTORY_MAX_DAYS,
     LOAD_FORECAST_RECORDED_MIN_MINUTES,
-    NUM_CARS_DEFAULT,
     PREDBAT_MAX_CARS,
     CAR_CHARGING_LIMIT_UNCAPPED,
     DISPATCH_SOURCE_CHARGER_SCHEDULE,
@@ -95,6 +94,9 @@ import re
 BATTERY_TEMPERATURE_HISTORY_DAYS = 2
 # A battery temperature history reading exactly 0 for this long is taken as a dead sensor (GH#6193)
 BATTERY_TEMPERATURE_STUCK_MINUTES = 24 * 60
+
+# The settings that say a car is there to plan for (Fetch.count_wired_car())
+CAR_WIRING_SETTINGS = ("car_charging_planned", "car_charging_now", "octopus_intelligent_slot")
 
 # Car state that changes at run time and that the plan reads (the rest is configuration, which a debug yaml holds)
 REPLAY_CAR_FIELDS = (
@@ -4601,7 +4603,7 @@ class Fetch:
                 if cap > 0:
                     self.car_charging_max_rate_held[car_n] = cap
             self.car_charging_max_rate_saved = {str(car_n): cap for car_n, cap in self.car_charging_max_rate_held.items()}
-        num_cars = min(self.get_arg("num_cars", NUM_CARS_DEFAULT), PREDBAT_MAX_CARS)
+        num_cars = min(self.get_arg("num_cars", 0), PREDBAT_MAX_CARS)
         self.car_charging_max_rate = [self.car_max_rate_cap(car_n) for car_n in range(max(num_cars, 1))]
 
     def battery_rate_grid_update(self, inverter, discharge):
@@ -5362,6 +5364,25 @@ class Fetch:
             self.log("Site import limit configured: {:.0f} W".format(limit_w))
         return limit_w / MINUTE_WATT
 
+    def count_wired_car(self):
+        """
+        Set num_cars to 1 when nothing has set it and a setting a car is planned from names a sensor.
+
+        A missing num_cars is no car. The integrations that find cars raise it themselves, but one wired in apps.yaml has
+        nothing to count it: often a sensor the shipped re: patterns matched (a Zappi, or an Octopus Intelligent slot).
+        A pattern that has matched nothing is no car. Run every cycle, as an integration can wire a car after start up.
+        """
+        if self.args.get("num_cars") is not None:
+            return
+        for setting in CAR_WIRING_SETTINGS:
+            value = self.args.get(setting)
+            for entry in value if isinstance(value, list) else [value]:
+                if is_entity_id(entry) and not entry.startswith("re:"):
+                    # setdefault, as an integration may be setting it on its own thread
+                    self.args.setdefault("num_cars", 1)
+                    self.log("Info: num_cars is not set in apps.yaml, counting one car as {} is set to {}".format(setting, entry))
+                    return
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5372,7 +5393,8 @@ class Fetch:
         self.previous_status = self.get_state_wrapper(self.prefix + ".status")
         forecast_hours = max(self.get_arg("forecast_hours", 48), 24)
 
-        self.num_cars = self.get_arg("num_cars", NUM_CARS_DEFAULT)
+        self.count_wired_car()
+        self.num_cars = self.get_arg("num_cars", 0)
         if self.num_cars > PREDBAT_MAX_CARS:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)

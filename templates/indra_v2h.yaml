@@ -158,7 +158,7 @@ pred_bat:
   # and the predbat.car_charging_power sensor. The plan itself is unaffected by it.
   # Automatically set to detect Wallbox and Zappi, if it doesn't match manually enter your sensor name
   car_charging_power: 're:(sensor.myenergi_zappi_[0-9a-z]+_internal_load_ct1|sensor.wallbox_portal_charging_power)'
-  # Set by discovery; set it here only for no car (0) or a car you wire up by hand
+  # Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand
   #num_cars: 1
   car_charging_planned:
     - 're:(sensor.wallbox_portal_status_description|sensor.myenergi_zappi_[0-9a-z]+_plug_status)'

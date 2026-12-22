@@ -289,7 +289,7 @@ def test_no_command_before_a_newer_plan():
 - [ ] **Step 3: Implement**, removing the `set_arg` calls from both.
 - [ ] **Step 4: Run** the same tests. Expected: PASS.
 - [ ] **Step 5: Templates.** Comment out `num_cars: 1` in `apps/predbat/config/apps.yaml` and every template that sets it, with the note
-  `# Set by discovery; set it here only for a car you wire up by hand`. Leave `num_cars: 0`. Some templates have CRLF line endings: edit bytes, and check that
+  `# Counted for you, 0 until a car or charger is found; set it here only to add cars you wire up by hand`. Leave `num_cars: 0`. Some templates have CRLF line endings: edit bytes, and check that
   `git diff --stat` shows only the lines meant. Check nothing (tests, the web editor, the annual tool) needs the key to be there.
 - [ ] **Step 6: Update the docs.** `apps-yaml.md` and `car-charging.md` say discovery manages `num_cars` and that a value set there is a minimum. `ev-chargers.md` line 326 ("charger N follows car N") becomes: with several makes, the Ohme is first and the rest follow in
   name order, and the log says which car each charger is. Say that a supplier's car takes the first number, so with two chargers it may be matched to the wrong one.

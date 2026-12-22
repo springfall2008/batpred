@@ -38,7 +38,7 @@ from decimal import Decimal, InvalidOperation
 from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, LIMITED_SETTINGS, SUMMED_SETTINGS, build_bindings, limit_messages, replay_bindings, slot_map, slot_value
 from car_bindings import CAR_SETTINGS, ENERGY_SETTINGS, car_map, desired_car_settings, desired_num_cars, hand_wired_entries, hand_wired_note, kept_settings, place_chargers, same_setting
 from component_base import note_apps_yaml_override
-from const import NUM_CARS_DEFAULT, PREDBAT_MAX_CARS
+from const import PREDBAT_MAX_CARS
 from utils import is_secret_key
 
 SCHEMA_VERSION = 2
@@ -46,10 +46,10 @@ SCHEMA_VERSION = 2
 # Settings indexed by slot (every per-slot binding setting, inverter_type and the limited settings), so a whole-value write to one can be traced to the slots whose entry changed
 SLOT_INDEXED_SETTINGS = (BINDING_SETTINGS - set(COMPACT_SETTINGS)) | {"inverter_type"} | set(LIMITED_SETTINGS)
 
-# The settings bindings.py is handed from the baseline rather than the apps.yaml snapshot (see Coordinator.configure())
+# The settings bindings.py is handed from the baseline rather than the apps.yaml snapshot (see Coordinator._configure())
 BASELINE_OVER_SNAPSHOT = SUMMED_SETTINGS + tuple(LIMITED_SETTINGS)
 
-# The args the first pass keeps a copy of: every binding and limited setting, and inverter_type (see Coordinator.configure())
+# The args the first pass keeps a copy of: every binding and limited setting, and inverter_type (see Coordinator._configure())
 BASELINE_SETTINGS = BINDING_SETTINGS | set(LIMITED_SETTINGS) | {"inverter_type"}
 
 # Marks a setting that was absent from args before a pass wrote it, so a failed pass can delete it again
@@ -524,6 +524,9 @@ class Coordinator:
         self.car_baseline = None
         self.car_written = {}
         self.car_hand_wired_after = {}
+        # Set by the first configure() from outside, when the integrations have started: until then the next charger to join
+        # can change what a car list says, so nothing is said about the entries in apps.yaml
+        self.car_notes_ready = False
         self.car_answers = {}
         self.warned = set()
         # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
@@ -558,7 +561,7 @@ class Coordinator:
         self.log("Coordinator: {} reported {}".format(component_name, counts or "nothing"))
         # Outside lock: configure() takes configure_lock first and lock only briefly inside it
         if opted_in and changed:
-            self.configure()
+            self._configure()
         # Every changed report, opted in or not: the hybrid rule is site-wide and does not depend on slot configuration
         if changed:
             self.apply_hybrid()
@@ -587,7 +590,7 @@ class Coordinator:
         }
         with self.lock:
             self.automatic[component_name] = options
-        self.configure()
+        self._configure()
         return True
 
     def allow_automatic_chargers(self, component_name, keep_user_settings=(), keep_resolved_user_settings=(), first=False, device_ids=None):
@@ -605,7 +608,7 @@ class Coordinator:
         }
         with self.lock:
             self.chargers[component_name] = options
-        self.configure()
+        self._configure()
         return True
 
     def charger_car(self, component_name, device_id):
@@ -629,6 +632,15 @@ class Coordinator:
             return None if options is None else options["skip_settings"]
 
     def configure(self):
+        """An automatic configuration pass for a host, once the integrations have started (predbat.py's start up). Never raises.
+
+        See _configure(), which a component's own report or opt-in runs. From here on the car pass also says which
+        apps.yaml entries it replaced or kept.
+        """
+        self.car_notes_ready = True
+        self._configure()
+
+    def _configure(self):
         """One automatic configuration pass: build the bindings, replay what differs into args, then check. Never raises.
 
         The inverter pass runs once a component has opted in (allow_automatic()), then the car pass (_car_pass()) once one
@@ -938,8 +950,9 @@ class Coordinator:
         # Every write has succeeded: commit, then say what was decided
         before.clear()
         self.car_written = written
-        hand_wired = [entry for entry in hand_wired_entries(placement, desired) if entry[0] not in kept]
-        self._note_car_overrides(raw, desired, kept, restored, {setting for setting, _, _ in hand_wired}, len(placement["cars"]))
+        hand_wired = [entry for entry in hand_wired_entries(placement, desired) if entry[0] not in kept] if self.car_notes_ready else []
+        if self.car_notes_ready:
+            self._note_car_overrides(raw, desired, kept, restored, {setting for setting, _, _ in hand_wired}, len(placement["cars"]))
         if num_cars is not None and raw.get("num_cars") is not None:
             self._note_once("Coordinator: num_cars raised from {} to {}".format(live, num_cars))
         for setting, car, entry in hand_wired:
@@ -1299,7 +1312,7 @@ class Coordinator:
 
     def _resulting_config(self):
         """What apps.yaml actually ended up as, so every dump compares discovered against configured."""
-        return {key: self.base.get_arg(key, default) for key, default in (("num_inverters", None), ("num_cars", NUM_CARS_DEFAULT), ("inverter_type", None))}
+        return {key: self.base.get_arg(key, default) for key, default in (("num_inverters", None), ("num_cars", 0), ("inverter_type", None))}
 
     def catalogue(self):
         """The assembled catalogue with email addresses scrubbed (see Redactor). This is what every consumer gets.

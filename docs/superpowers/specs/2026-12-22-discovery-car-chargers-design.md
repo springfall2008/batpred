@@ -21,7 +21,9 @@ Each integration keeps its automatic configuration rules, and a home with one ch
 3. **The same charger reported twice** (same serial, such as a GivEnergy charger on both the Hub and GivEnergy Cloud) is added once, local before
    cloud, as for inverters. Charger records do not say whether they are local or cloud yet, so that field is added.
 4. **`num_cars` is managed by discovery.** With none in `apps.yaml` it is set from the chargers found, and Octopus and Kraken go on raising it for
-   their cars. With nothing found it stays at the default of 1. A `num_cars` in `apps.yaml` is a minimum: discovery raises it, with a log line, and never
+   their cars. With nothing found it is 0, except that one car is counted when `car_charging_planned`,
+   `car_charging_now` or `octopus_intelligent_slot` names a sensor, as the shipped name patterns wire a Zappi or an Octopus Intelligent slot that no
+   integration counts. A `num_cars` in `apps.yaml` is a minimum: discovery raises it, with a log line, and never
    lowers it. This replaces the Hub always setting 1 and myenergi never setting it.
 5. **Values the user wrote** follow each integration's rule for that setting, below. Where two integrations differ, the user's value is
    kept only if every charger present would keep it.
@@ -67,7 +69,7 @@ second integration connects later, and the old plan still showing just after a r
 
 ## Templates
 
-Templates that set `num_cars: 1`, and the `apps.yaml` Predbat ships with, have it commented out, as 1 is the default. Those that set 0 keep it: leaving it out would mean 1.
+Templates that set `num_cars: 1`, and the `apps.yaml` Predbat ships with, have it commented out, as cars are counted. Those that set 0 keep it.
 
 ## Left for later
 

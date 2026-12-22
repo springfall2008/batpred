@@ -62,10 +62,12 @@ class _Component(ComponentBase):
         return True
 
 
-def _setup(args=None, apps_yaml=None):
-    """(base, coordinator) with a real Coordinator on a _CarBase."""
+def _setup(args=None, apps_yaml=None, started=True):
+    """(base, coordinator) with a real Coordinator on a _CarBase, by default once Predbat's start up has run its own pass."""
     base = _CarBase(args=args, apps_yaml=apps_yaml)
     registry = _Components(base, {})
+    if started:
+        registry.coordinator.configure()
     return base, registry.coordinator
 
 
@@ -394,11 +396,11 @@ def test_unconverted_charger_quiet():
 
 
 def test_resulting_config_default_num_cars():
-    """The catalogue's resulting configuration shows the one car a missing num_cars means, and a value that is set."""
+    """The catalogue's resulting configuration shows the no cars a missing num_cars means, and a value that is set."""
     base, coordinator = _setup()
-    assert coordinator.assemble()["observations"]["resulting_config"]["num_cars"] == 1
-    base.args["num_cars"] = 0
     assert coordinator.assemble()["observations"]["resulting_config"]["num_cars"] == 0
+    base.args["num_cars"] = 1
+    assert coordinator.assemble()["observations"]["resulting_config"]["num_cars"] == 1
     print("PASS: resulting config default num_cars")
     return 0
 
@@ -601,7 +603,14 @@ def test_docs_hand_wired_example():
     for setting, value in example.items():
         assert base.args[setting] == value, (setting, base.args[setting])
     assert len(example["car_charging_planned"]) == example["num_cars"] == 2
+    harness.coordinator.configure()
     assert base.apps_yaml_overridden == set() and not [line for line in lines if line.startswith(("Note:", "Warn:"))], lines
+    # Discovery leaves a car_charging_now in apps.yaml alone, so check its charger's place against what is written without one
+    base.args_from_apps_yaml.pop("car_charging_now")
+    harness.coordinator.car_baseline["car_charging_now"] = None
+    base.args.pop("car_charging_now")
+    harness.coordinator.configure()
+    assert base.args["car_charging_now"][0] == example["car_charging_now"][0], base.args["car_charging_now"]
     print("PASS: docs hand-wired example")
     return 0
 
@@ -656,29 +665,112 @@ def test_wallbox_and_hypervolt_end_to_end():
     return 0
 
 
-def test_num_cars_left_out_is_one_car(my_predbat):
-    """With num_cars left out of apps.yaml the car settings are offered and the car lists checked for the one car the plan models."""
-    args, errors = dict(my_predbat.args), dict(my_predbat.arg_errors)
+def test_num_cars_left_out(my_predbat):
+    """num_cars left out of apps.yaml is no car until one is wired: a car setting naming a sensor counts one, whoever wrote it."""
+    args, errors, num_cars = dict(my_predbat.args), dict(my_predbat.arg_errors), my_predbat.num_cars
     items = [item for item in CONFIG_ITEMS if item.get("enable") == "num_cars"]
+    wiring = ("car_charging_planned", "car_charging_now", "octopus_intelligent_slot")
+
+    def count(**settings):
+        """(num_cars as planned, num_cars as set) after a cycle reads the options with only these car settings."""
+        for setting in wiring + ("num_cars", "car_charging_energy"):
+            my_predbat.args.pop(setting, None)
+        my_predbat.args.update(settings)
+        my_predbat.fetch_config_options()
+        return my_predbat.num_cars, my_predbat.args.get("num_cars")
+
     try:
-        my_predbat.args["num_cars"] = 1
-        one_car = [item["name"] for item in items if my_predbat.user_config_item_enabled(item)]
-        assert one_car
-        del my_predbat.args["num_cars"]
-        assert [item["name"] for item in items if my_predbat.user_config_item_enabled(item)] == one_car
+        # Nothing wired: no car is planned, no car setting is offered and no car list is checked
+        assert count() == (0, None)
+        assert items and not [item["name"] for item in items if my_predbat.user_config_item_enabled(item)]
         my_predbat.args["car_charging_planned"] = []
         my_predbat.validate_config()
-        assert my_predbat.arg_errors.get("car_charging_planned") == "Invalid number of entries, expected 1", my_predbat.arg_errors.get("car_charging_planned")
-        # The one car's entry is itself checked, but not one past it
-        for entries, bad in ((["binary_sensor.no_such_sensor"], True), (["on", "binary_sensor.no_such_sensor"], False)):
-            my_predbat.args["car_charging_planned"] = entries
-            my_predbat.validate_config()
-            assert ("car_charging_planned" in my_predbat.arg_errors) is bad, (entries, my_predbat.arg_errors.get("car_charging_planned"))
+        assert "car_charging_planned" not in my_predbat.arg_errors, my_predbat.arg_errors
+
+        # A sensor in any of the settings a car is planned from is a car
+        for setting in wiring:
+            for value in ("binary_sensor.my_car", ["binary_sensor.my_car"], [None, "binary_sensor.my_car"]):
+                assert count(**{setting: value}) == (1, 1), (setting, value)
+        assert [item["name"] for item in items if my_predbat.user_config_item_enabled(item)]
+
+        # A pattern that matched nothing, a fixed value, a blank and an energy sensor alone are not
+        for settings in (
+            {"car_charging_planned": ["re:(sensor.no_such_charger_[0-9]+)"]},
+            {"octopus_intelligent_slot": "re:(binary_sensor.no_such_slot)"},
+            {"car_charging_now": ["off"]},
+            {"car_charging_planned": [None, ""]},
+            {"car_charging_planned": []},
+            {"car_charging_energy": ["sensor.heat_pump"]},
+        ):
+            assert count(**settings) == (0, None), settings
+
+        # A value that is set is left alone, 0 included
+        for value in (0, 1, 2):
+            assert count(num_cars=value, car_charging_planned=["binary_sensor.my_car"]) == (value, value), value
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(args)
         my_predbat.arg_errors = errors
-    print("PASS: num_cars left out is one car")
+        my_predbat.fetch_config_options()
+        my_predbat.num_cars = num_cars
+    print("PASS: num_cars left out")
+    return 0
+
+
+def test_wired_car_counted_before_settings_are_registered(my_predbat):
+    """At start up the car is counted before the settings are registered and checked, so a home that never set num_cars still has its car settings."""
+    seen = []
+    args = dict(my_predbat.args)
+    real = {name: my_predbat.__dict__.get(name) for name in ("load_user_config", "auto_config", "validate_config")}
+    try:
+        my_predbat.args.pop("num_cars", None)
+        my_predbat.args["car_charging_planned"] = ["binary_sensor.my_car"]
+        my_predbat.load_user_config = lambda **kwargs: seen.append(my_predbat.args.get("num_cars"))
+        my_predbat.auto_config = lambda **kwargs: None
+        my_predbat.validate_config = lambda: 0
+        my_predbat.finalize_config(schedule_retry=False)
+        assert seen == [1], seen
+    finally:
+        for name, value in real.items():
+            my_predbat.__dict__.pop(name, None)
+            if value is not None:
+                my_predbat.__dict__[name] = value
+        my_predbat.args.clear()
+        my_predbat.args.update(args)
+    print("PASS: wired car counted before settings are registered")
+    return 0
+
+
+def test_start_up_order_gives_no_false_advice():
+    """While integrations are still starting, no note is given about a list the next charger to join will make right."""
+    right = {
+        "num_cars": 3,
+        "car_charging_planned": ["binary_sensor.hypervolt_connected", "binary_sensor.wallbox_connected", "binary_sensor.hand"],
+        "car_charging_energy": ["sensor.hypervolt_energy", "sensor.wallbox_energy", "sensor.hand_energy"],
+    }
+    for order in (("wallbox", "hypervolt"), ("hypervolt", "wallbox")):
+        base, coordinator = _setup(args=right, started=False)
+        for name in order:
+            _join(coordinator, name)
+        coordinator.configure()
+        assert base.args["car_charging_planned"] == right["car_charging_planned"], base.args
+        assert base.apps_yaml_overridden == set(), base.apps_yaml_overridden
+        assert not [line for line in base.log_messages if line.startswith("Note:")], (order, base.log_messages)
+        assert _energy_check(base, 3) == [], base.log_messages
+
+    # Two chargers' places: the second one's old entry is never called a hand-wired car's
+    base, coordinator = _setup(args={"num_cars": 2, "car_charging_planned": ["binary_sensor.old_a", "binary_sensor.old_b"]}, started=False)
+    for name in ("wallbox", "hypervolt"):
+        _join(coordinator, name)
+    coordinator.configure()
+    assert not [line for line in base.log_messages if "leave the list as it is" in line or "keeping your apps.yaml" in line], base.log_messages
+    assert len([line for line in base.log_messages if line.startswith("Note: apps.yaml sets 'car_charging_planned")]) == 1, base.log_messages
+
+    # Once started, a charger that joins late is noted as it joins
+    base, coordinator = _setup(args={"car_charging_planned": "binary_sensor.old"})
+    _join(coordinator, "wallbox")
+    assert len([line for line in base.log_messages if line.startswith("Note: apps.yaml sets 'car_charging_planned")]) == 1, base.log_messages
+    print("PASS: start up order gives no false advice")
     return 0
 
 
@@ -713,5 +805,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_car_plan_published_is_cycle_start(my_predbat)
     failures += test_docs_hand_wired_example()
     failures += test_wallbox_and_hypervolt_end_to_end()
-    failures += test_num_cars_left_out_is_one_car(my_predbat)
+    failures += test_num_cars_left_out(my_predbat)
+    failures += test_wired_car_counted_before_settings_are_registered(my_predbat)
+    failures += test_start_up_order_gives_no_false_advice()
     return failures

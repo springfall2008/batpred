@@ -38,7 +38,6 @@ from const import (
     DEBUG_SCHEMA_VERSION,
     MANUAL_RATE_MAX_MINUTES,
     MANUAL_TIME_MAX_MINUTES,
-    NUM_CARS_DEFAULT,
     REPEAT_FULL_LOG_SECONDS,
 )
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
@@ -1248,8 +1247,7 @@ class UserInterface:
         enabled = True
 
         if enable:
-            # num_cars may be left to discovery, and the plan models one car until something says otherwise
-            enabled_value = self.get_arg(enable, default=NUM_CARS_DEFAULT if enable == "num_cars" else False)
+            enabled_value = self.get_arg(enable, default=False)
             if enable_condition:
                 # Evaluate the condition in python
                 try:
