@@ -6885,6 +6885,9 @@ location.replace(modern ? './ui/' : DESTINATION);
             try:
                 rate = float(rate)
             except (TypeError, ValueError):
+                rate = math.nan
+            rate_valid = math.isfinite(rate)
+            if not rate_valid:
                 rate = 0.0
 
             # Log the override request
@@ -6894,6 +6897,11 @@ location.replace(modern ? './ui/' : DESTINATION);
             if not time_str or not action:
                 self.log("ERROR: Missing required parameters for override")
                 return web.json_response({"success": False, "message": "Missing required parameters"}, status=400)
+
+            # Clear actions look up the stored value, so only Set needs a number. 0 is a real rate, never a fallback
+            if action.startswith("Set") and not rate_valid:
+                self.log("ERROR: Missing or invalid value for override")
+                return web.json_response({"success": False, "message": "Enter a valid number"}, status=400)
 
             now_utc = self.now_utc
             override_time = get_override_time_from_string(now_utc, time_str, self.plan_interval_minutes)

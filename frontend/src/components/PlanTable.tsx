@@ -33,6 +33,7 @@ import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
+import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import {
   getActionLabel,
@@ -382,13 +383,13 @@ function RateCell({
   async function setRate(event: React.FormEvent) {
     event.preventDefault()
 
-    const numericRate = Number(value)
+    const numericRate = parseNumberInput(value)
 
     /*
      * Negative electricity prices are legitimate,
      * so deliberately don't enforce min="0".
      */
-    if (!Number.isFinite(numericRate)) {
+    if (numericRate === null) {
       setError('Enter a valid rate.')
 
       return
@@ -656,9 +657,9 @@ function LoadCell({
 
   async function setLoad(event: React.FormEvent) {
     event.preventDefault()
-    const adjustment = Number(value)
+    const adjustment = parseNumberInput(value)
 
-    if (!Number.isFinite(adjustment)) {
+    if (adjustment === null) {
       setError('Enter a valid load forecast.')
       return
     }
@@ -846,9 +847,9 @@ function TargetCell({
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
 
-    const target = Number(value)
+    const target = parseNumberInput(value)
 
-    if (!Number.isFinite(target) || target < 0 || target > 100) {
+    if (target === null || target < 0 || target > 100) {
       setError('Enter a target between 0 and 100%.')
 
       return

@@ -71,6 +71,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath)
       }
 
+      if (specifier.endsWith('/utils/numberInput')) {
+        return loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
+      }
+
       if (specifier.endsWith('/utils/planTime')) {
         return loadTypeScriptModule(planTimeUtilityPath)
       }
@@ -476,6 +480,15 @@ test('override forms submit the selected slot in Predbat local time across midni
       assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')
     }
   }
+})
+
+test('plan override boxes treat a blank value as missing, not 0', () => {
+  const { parseNumberInput } = loadTypeScriptModule(fileURLToPath(new URL('../src/utils/numberInput.ts', import.meta.url)))
+  for (const blank of ['', ' ', '-', 'Infinity']) assert.equal(parseNumberInput(blank), null)
+  for (const [text, value] of [['0', 0], ['-3.5', -3.5], ['12.25', 12.25]]) assert.equal(parseNumberInput(text), value)
+  const source = fs.readFileSync(componentPath, 'utf8')
+  assert.equal(source.match(/= parseNumberInput\(value\)/g).length, 3)
+  assert.doesNotMatch(source, /Number\(value\)/)
 })
 
 test('export rates are coloured like the import rates', () => {

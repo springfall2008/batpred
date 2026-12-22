@@ -604,6 +604,12 @@ The modern interface shows money in your configured [currency_symbols](apps-yaml
 
 When Predbat knows your currency's ISO code, costs and savings follow your browser's language instead, with the symbol in the right place and the right separators, for example `1 234,56 kr` or `1.234,56 €`. Predbat uses Home Assistant's currency (**Settings > System > General**), or [currency_code](apps-yaml.md#currency_code) in `apps.yaml` when that is set. Predbat reads Home Assistant's currency once, so if you change it there, restart Predbat to pick up the change. The code is only used when its symbol is the main symbol in your `currency_symbols`, so a Home Assistant install still on its default EUR keeps showing `£` if that is what you configured. Money always shows two decimal places, because Predbat works in hundredths of your main unit. Rates keep your minor-unit symbol.
 
+### Changing plan and Config numbers
+
+In the modern interface, clearing a number box never saves 0. If you clear the box when overriding a rate, load forecast or target SoC on the Plan page, Predbat asks for a valid number and the plan stays as it was. Enter `0` if you do want zero.
+
+On the modern Config page a number is saved when you leave its box. If the box is blank, or the number is outside the setting's limits, it isn't saved: the previous value goes back in the box and a message underneath gives the limits.
+
 ### Plan Timeline
 
 The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.

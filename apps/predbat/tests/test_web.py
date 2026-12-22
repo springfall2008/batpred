@@ -1441,14 +1441,18 @@ def test_web_override_handlers(my_predbat):
                 print(f"  ERROR: rate override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
 
-        # A non-numeric rate falls back to zero, and a missing rate too
-        for rate in ("abc", None):
-            form = {"time": valid_time, "action": "Set Import"}
+        # Every Set action rejects a missing, blank or non-finite value rather than storing 0, and changes nothing.
+        # Clear looks up the stored value, so it needs none, and an explicit 0 or negative is a real value.
+        rate_cases = [(action, rate, 400) for action in rate_actions if action.startswith("Set") for rate in ("abc", "", "nan", "inf", None)]
+        rate_cases += [("Clear Import", None, 200), ("Clear Import", "nan", 200), ("Set Import", "0", 200), ("Set Import", "-5", 200)]
+        for action, rate, expected in rate_cases:
+            form = {"time": valid_time, "action": action}
             if rate is not None:
                 form["rate"] = rate
+            my_predbat.update_pending = False
             response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form=form)))
-            if response.status != 200:
-                print(f"  ERROR: rate override with rate={rate!r} should succeed, got {response.status}")
+            if response.status != expected or my_predbat.update_pending != (expected == 200):
+                print(f"  ERROR: rate override {action!r} with rate={rate!r} should return {expected}, got {response.status} update_pending={my_predbat.update_pending}")
                 failed = True
 
         # Unknown action, missing parameters, and an unparseable time string

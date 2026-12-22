@@ -5,6 +5,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faCircleInfo, faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { CONFIG_GROUPS, configGroup } from '../utils/configGroups'
+import { parseNumberInput } from '../utils/numberInput'
 import { analyseTariff, type TariffAnalysis } from '../utils/tariffHelper'
 import type { RatesChartData } from '../types/charts'
 
@@ -32,6 +33,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState('')
   const [error, setError] = useState('')
+  const [numberError, setNumberError] = useState({ entity: '', message: '' })
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
   const [tariff, setTariff] = useState<TariffAnalysis | null>(null)
   const [tariffError, setTariffError] = useState('')
@@ -96,6 +98,19 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
       setSaving('')
       if (item.name === 'update') onUpdatePendingChange(false)
     }
+  }
+
+  function saveNumber(item: ConfigItem, input: HTMLInputElement) {
+    const value = parseNumberInput(input.value)
+    setNumberError({ entity: '', message: '' })
+    if (value === Number(item.value)) return
+    if (value === null || (item.min !== null && value < item.min) || (item.max !== null && value > item.max)) {
+      input.value = String(Number(item.value))
+      const limits = [item.min !== null && `at least ${item.min}`, item.max !== null && `at most ${item.max}`].filter(Boolean).join(' and ')
+      setNumberError({ entity: item.entity, message: `Not saved. Enter a number${limits && ` of ${limits}`}.` })
+      return
+    }
+    void save(item, value)
   }
 
   async function applyTariffSuggestions() {
@@ -210,8 +225,9 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
                           {item.options.map((option) => <option key={String(option)} value={String(option)}>{String(option) || 'None'}</option>)}
                         </select>
                       ) : item.type === 'input_number' || item.type === 'number' ? (
-                        <input type="number" name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" defaultValue={Number(item.value)} min={item.min ?? undefined} max={item.max ?? undefined} step={item.step ?? undefined} disabled={disabled} onBlur={(event) => Number(event.target.value) !== Number(item.value) && save(item, Number(event.target.value))} />
+                        <input type="number" name={item.name} aria-label={item.friendly_name} aria-invalid={Boolean(validationErrors[item.name])} aria-describedby={validationErrors[item.name] ? `config-error-${item.name}` : undefined} autoComplete="off" defaultValue={Number(item.value)} min={item.min ?? undefined} max={item.max ?? undefined} step={item.step ?? undefined} disabled={disabled} onBlur={(event) => saveNumber(item, event.target)} />
                       ) : <span>{String(item.value)}</span>}
+                      {numberError.entity === item.entity && <span className="config-item-error" role="alert">{numberError.message}</span>}
                     </td>
                   </tr>
                 )
