@@ -6,7 +6,10 @@ The coordinator is real; the base and the component registry are the small stubs
 """
 
 import copy
+import os
 from datetime import datetime, timedelta, timezone
+
+import yaml
 
 from component_base import ComponentBase
 from config import CONFIG_ITEMS
@@ -579,6 +582,30 @@ def _both_components(order):
     return base, wallbox, hypervolt
 
 
+def test_docs_hand_wired_example():
+    """The example in docs/car-charging.md is what discovery itself arrives at with a real Wallbox, so nothing in it is replaced or complained about."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "docs", "car-charging.md")
+    with open(path, encoding="utf-8") as handle:
+        section = handle.read().split("### Adding a car by hand beside a discovered charger", 1)[1]
+    example = yaml.safe_load(section.split("```yaml", 1)[1].split("```", 1)[0])
+    base = MockBase(**copy.deepcopy(example))
+    lines = []
+    base.log = lines.append
+    harness = CoordinatorHarness(base)
+    wallbox = WallboxAPI(base, username="user@example.com", password="secret")
+    wallbox.transport = wallbox_stubs._StubTransport()
+    wallbox.component_name = "wallbox"
+    harness.register("wallbox", wallbox)
+    assert run_async(wallbox.run(0, True)) is True
+    assert harness.coordinator.charger_car("wallbox", "wallbox:900001")[0] == 0, lines
+    for setting, value in example.items():
+        assert base.args[setting] == value, (setting, base.args[setting])
+    assert len(example["car_charging_planned"]) == example["num_cars"] == 2
+    assert base.apps_yaml_overridden == set() and not [line for line in lines if line.startswith(("Note:", "Warn:"))], lines
+    print("PASS: docs hand-wired example")
+    return 0
+
+
 def _publish_plans(base, inside_car):
     """Publish both cars' plans, only inside_car's holding CONTROL_NOW."""
     for car_n, postfix in enumerate(("", "_1")):
@@ -684,6 +711,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_connection_validated()
     failures += test_component_wrappers()
     failures += test_car_plan_published_is_cycle_start(my_predbat)
+    failures += test_docs_hand_wired_example()
     failures += test_wallbox_and_hypervolt_end_to_end()
     failures += test_num_cars_left_out_is_one_car(my_predbat)
     return failures

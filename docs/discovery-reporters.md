@@ -11,6 +11,7 @@ A component describes what it found by implementing `build_discovery()`, returni
 def build_discovery(self):
     return {
         "automatic": self.automatic,   # whether THIS component wired apps.yaml to what it found
+        "automatic_chargers": self.automatic_evc,   # the same for its car chargers - only if they have a switch of their own
         "inverters": [...],            # any section keys you have records for - omit the rest
     }
 ```

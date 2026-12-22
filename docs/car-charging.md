@@ -19,7 +19,8 @@ Start by configuring the car charging settings in `apps.yaml` with the following
 
 - **num_cars** is the number of cars you want Predbat to plan for. With Predbat's Wallbox or Hypervolt integration, discovery manages it for you: it is raised to the number of chargers, and a value in `apps.yaml` is a minimum that is never lowered. Otherwise set it in `apps.yaml` (it is 1 if you leave it out).
 Set to 0 if you don't have an EV or don't want Predbat to plan for your EV charging (and the remaining car sensors in `apps.yaml` can safely be commented out or deleted as they won't be required).<BR>
-To wire up another car by hand, set **num_cars** to include it and put its entry in each car list after the discovered chargers - a hand-wired car listed before them is lost or counted twice. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.<BR>
+To wire up another car by hand, set **num_cars** to include it and put its entry in each car list after the discovered chargers, as in [this example](#adding-a-car-by-hand-beside-a-discovered-charger) - a hand-wired car listed before them is lost or counted twice. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.<BR>
+When a second charger adds a second car, **car_charging_battery_size**, **car_charging_limit**, **car_charging_soc** and **car_charging_exclusive** each need one entry per car if you set them; Predbat reports a configuration error if one is short.<BR>
 NB: num_cars must be set correctly regardless of whether you are using Octopus Intelligent Go to control your EV charging or Predbat to control the charging;
 or else Predbat could start discharging your battery when the EV is charging.
 
@@ -32,6 +33,29 @@ If you set this to `false` for each car then it is assumed that the cars can cha
     - true
     - true
 ```
+
+### Adding a car by hand beside a discovered charger
+
+Here a Wallbox charger found by Predbat's own integration is car 0, and a second car is wired up by hand as car 1:
+
+```yaml
+  num_cars: 2
+  car_charging_planned:
+    - binary_sensor.predbat_wallbox_101_connected
+    - binary_sensor.my_charger_connected
+  car_charging_plugged:
+    - binary_sensor.predbat_wallbox_101_plugged
+    - binary_sensor.my_charger_plugged
+  car_charging_now:
+    - sensor.predbat_wallbox_101_power
+    - sensor.my_charger_power
+  car_charging_energy:
+    - sensor.predbat_wallbox_101_session_energy
+    - sensor.my_charger_energy
+```
+
+The first place in each list holds the discovered charger's own entity (`101` is the Wallbox charger's id), and your own car's comes after it. With more than one discovered charger, list them all first, in the order the log gives them (`car 0 is charger ...`).
+Do not list only your own car: its entry would be in the discovered charger's place, and is lost.
 
 ### Turning off Predbat's car planning
 

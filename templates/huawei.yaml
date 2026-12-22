@@ -229,7 +229,7 @@ pred_bat:
   #car_charging_power:
   #- sensor.go_echarger_nrg_12
 
-  # Set by discovery; set it here only for a car you wire up by hand
+  # Set by discovery; set it here only for no car (0) or a car you wire up by hand
   #num_cars: 1
 
   car_charging_planned:
