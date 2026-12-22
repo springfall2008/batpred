@@ -31,7 +31,9 @@ optional):
     dispatch_disable_button:    button that stops dispatch and clears the block
     dispatch_master:            switch enabling the dispatch block (one of this and
                                 dispatch_disable_button is required)
-    dispatch_soc_min:           number holding the dispatch SOC floor %
+    dispatch_soc_min:           number holding the dispatch SOC floor % (without it the block
+                                has no inverter-side floor and can run past the planned depth
+                                until the next cycle stops it)
     dispatch_soc_max:           number holding the dispatch SOC ceiling % (optional)
     dispatch_failsafe_interval: number holding the failsafe window in minutes (optional)
     dispatch_failsafe_minutes:  value to arm it with (default 10; never less than two
@@ -291,8 +293,10 @@ class InverterDispatch:
 
         Stages mode/power/SOC bounds into the config entities, enables the master
         (when present), then presses the apply button. Safe to call every Predbat
-        cycle while an export window is active: write-and-poll skips no-op writes,
-        but the apply button is re-pressed each call to feed the failsafe.
+        cycle while an export window is active: a parameter write whose value
+        already matches is skipped by write-and-poll, the mode select is
+        deliberately re-staged every cycle, and the apply button is re-pressed
+        each call to feed the failsafe.
 
         Returns True only when every parameter write verified and Apply was pressed. A value
         the inverter rejected must not be committed by a later Apply: it would run whatever
@@ -327,8 +331,11 @@ class InverterDispatch:
                 return self._not_applied("Warn: Inverter {} dispatch: master switch did not confirm on, dispatch not applied".format(self.inv.id))
 
         # Stage the mode first (it selects which element the dispatch acts on). No local cache:
-        # write_and_poll_option already skips a write that changes nothing, and remembering it
-        # here would skip re-staging a mode the inverter had reset after a failsafe expiry.
+        # write_and_poll_option always issues the select, even when the entity already reads the
+        # wanted option (only write_and_poll_value short-circuits a matching value). Re-staging is
+        # deliberate - a failsafe expiry or block reset can put the inverter back on its own
+        # default mode while HA still shows the old selection - so the write is repeated per cycle
+        # and a cache here would skip re-staging exactly when it matters.
         mode_entity = self._entity("dispatch_control_mode")
         if mode_entity and not self.inv.write_and_poll_option("dispatch_control_mode", mode_entity, mode):
             return self._not_applied("Warn: Inverter {} dispatch: mode {} did not take, dispatch not applied".format(self.inv.id, mode))
@@ -342,7 +349,19 @@ class InverterDispatch:
             if value is None:
                 continue
             entity_id = self._entity(arg)
-            if entity_id and not self._write_and_poll(arg, entity_id, int(value), required_unit="%"):
+            if not entity_id:
+                if arg == "dispatch_soc_min":
+                    # Optional in apps.yaml, but without it the inverter has no floor of its own:
+                    # the block keeps discharging past the depth the cycle was planned for until
+                    # the next cycle's stop reaches it. Warn rather than refuse - an integration
+                    # that exposes no SOC number would otherwise lose dispatch altogether - and
+                    # once, because this would otherwise repeat every cycle of every window.
+                    self._warn_once(
+                        ("no_soc_min",),
+                        "Warn: Inverter {} dispatch: no dispatch_soc_min entity configured, so the block has no inverter-side SOC floor and can discharge past the planned {}% until the next cycle stops it".format(self.inv.id, int(value)),
+                    )
+                continue
+            if not self._write_and_poll(arg, entity_id, int(value), required_unit="%"):
                 return self._not_applied("Warn: Inverter {} dispatch: {} {} did not take, dispatch not applied".format(self.inv.id, arg, int(value)))
 
         # Failsafe interval: re-armed every cycle, because scattered single-register writes only

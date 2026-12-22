@@ -1326,8 +1326,10 @@ class Execute:
                         # fleet and never below its own reserve. Real-time dispatch uses it as the
                         # dispatch SOC floor, so between cycles (and for as long as the failsafe
                         # keeps the block running) the battery cannot discharge past the depth its
-                        # rate was sized for. Only computed for a dispatch inverter: the calculation
-                        # writes the target, and the stock paths below set their own.
+                        # rate was sized for. Only computed for a dispatch inverter, so a site
+                        # that never opted in pays nothing; check=True keeps this a read-only
+                        # calculation (no target write and no log line), and the stock paths
+                        # below set their own target.
                         dispatch_soc_min = None
                         if inverter.dispatch.enabled():
                             inv_export_target = self.adjust_battery_target_multi(inverter, self.export_target_soc_percent(), False, True, check=True)

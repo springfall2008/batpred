@@ -146,6 +146,9 @@ def _stub_inverter(base, inv_id=0):
     stub.requested_discharge_w = None
     # Set by _init_attribute_defaults() on a real Inverter; the disarm path reads them directly.
     stub.inv_time_button_press = False
+    # refresh_config() reads it from the inverter type's write_and_poll_sleep; 0.0 keeps this
+    # fixture free of the 30-second discharge-window service workaround sleep.
+    stub.inv_discharge_window_service_write_delay = 0.0
     stub.inv_has_discharge_enable_time = True
     stub.inv_has_ge_inverter_mode = False
     stub.track_charge_start = "00:00:00"
@@ -1307,6 +1310,48 @@ def test_dispatch_disarms_a_time_window_slot(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_warns_without_soc_floor(my_predbat=None):
+    """
+    A config with no dispatch_soc_min entity still dispatches, but warns once that the block
+    has no inverter-side floor.
+
+    The entity is optional, because some integrations expose no SOC number and requiring it
+    would lose dispatch altogether. Without it the block can discharge past the depth the cycle
+    was planned for until the next cycle's stop reaches it, so the operator has to be told - but
+    only once, not on every cycle of every window.
+    """
+    failed = False
+    print("**** Testing dispatch warns when no SOC floor entity is configured ****")
+
+    args = dict(DISPATCH_ARGS)
+    del args["dispatch_soc_min"]
+    base = _DispatchBase(args, dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+
+    execute.apply_dispatch_intent({0: 35}, {0: {"discharge_rate": 500}})
+    execute.apply_dispatch_intent({0: 35}, {0: {"discharge_rate": 500}})
+
+    warnings = [line for line in base.logs if "no dispatch_soc_min entity configured" in line]
+    if len(warnings) != 1:
+        print("ERROR: expected exactly one no-SOC-floor warning across two applies, got {}".format(len(warnings)))
+        failed = True
+    if "35" not in (warnings[0] if warnings else ""):
+        print("ERROR: the warning should name the depth the block can pass, got: {}".format(warnings[:1]))
+        failed = True
+    if not _services(base, "button/press", "button.solax_apply_remote_dispatch"):
+        print("ERROR: dispatch should still have been applied without a SOC floor entity")
+        failed = True
+    if not stub.dispatch.active:
+        print("ERROR: dispatch was not marked active after an apply without a SOC floor entity")
+        failed = True
+
+    if not failed:
+        print("PASS: no SOC floor entity warns once and still applies the block")
+    return 1 if failed else 0
+
+
 def run_dispatch_control_tests(my_predbat):
     """Run every real-time dispatch control test, returning a non-zero count on failure."""
     failed = 0
@@ -1334,5 +1379,6 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_is_quiet_when_unconfigured(my_predbat)
     failed += test_dispatch_unconfigured_uses_stock_path(my_predbat)
     failed += test_dispatch_power_for_rate_sign_convention(my_predbat)
+    failed += test_dispatch_warns_without_soc_floor(my_predbat)
     failed += test_dispatch_through_execute_plan(my_predbat)
     return failed

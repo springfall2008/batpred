@@ -992,7 +992,7 @@ Optional args:
 
 | Arg                          | Default          | Meaning                                                                                          |
 |:---------------------------- |:---------------- |:------------------------------------------------------------------------------------------------ |
-| `dispatch_soc_min`           | -                | dispatch SOC floor; Predbat writes the planned export target to it                               |
+| `dispatch_soc_min`           | -                | dispatch SOC floor; Predbat writes the planned export target to it. Without it the block has no inverter-side floor and can discharge past the planned depth until the next cycle stops it (Predbat warns once) |
 | `dispatch_soc_max`           | -                | dispatch SOC ceiling; Predbat writes 100 to it                                                    |
 | `dispatch_master`            | -                | master switch that enables the block                                                             |
 | `dispatch_disable_button`    | -                | button that stops the dispatch and clears the block                                               |
@@ -1001,7 +1001,18 @@ Optional args:
 | `dispatch_failsafe_minutes`  | `10`             | value to arm the failsafe with; never less than two execution cycles (10 minutes at the default 5-minute cycle) |
 | `dispatch_mode`              | `Battery Charge` | select option used for an export - the Solis name for "charge or discharge by the sign of the power" |
 
-While an export window is running Predbat re-applies the dispatch block every cycle, which is also what keeps the inverter-side failsafe fed, with the rate that cycle planned and the planned export depth as the SOC floor. Outside a window it disables the block, so if Predbat or Home Assistant stops the failsafe returns the inverter to demand mode. The timed export slot is not used for these inverters, and Predbat turns it off if it finds it armed.
+While an export window is running Predbat re-applies the dispatch block every cycle, which is also what keeps the inverter-side failsafe fed, with the rate that cycle planned and, when `dispatch_soc_min` is set, the planned export depth as the SOC floor. Outside a window it disables the block, so if Predbat or Home Assistant stops the failsafe returns the inverter to demand mode. The timed export slot is not used for these inverters, and Predbat turns it off if it finds it armed.
+
+On an install with more than one inverter every dispatch arg must be a per-inverter list with one entry per inverter, including the SOC and failsafe entities that the table above marks optional. A plain string is read for the first inverter only, so Predbat treats the block as shared and refuses dispatch on both rather than letting two inverters drive one block. Give an inverter that has no Remote Dispatch block an empty entry, so it keeps the timed slot while the others use dispatch:
+
+```yaml
+  dispatch_power:
+    - number.solis1_dispatch_power
+    - ""
+  dispatch_apply_button:
+    - button.solis1_apply_remote_dispatch
+    - ""
+```
 
 A freeze export is not driven through dispatch - there is no dispatch command that means "hold and do not export" - so it keeps the normal immediate-export path (including any `discharge_freeze_service`) and the dispatch block is stopped instead.
 
