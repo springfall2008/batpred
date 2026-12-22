@@ -3362,8 +3362,8 @@ def test_charge_immediate_stops_discharge_contract(my_predbat, ha, inv, dummy_it
     try:
         for target_soc, freeze in [(0, False), (0, True), (inv.soc_percent, False), (50, False), (50, True), (100, False)]:
             ha.service_store = []
-            my_predbat.last_service_hash.pop("charge", None)
-            my_predbat.last_service_hash.pop("discharge", None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("charge"), None)
+            my_predbat.last_service_hash.pop(inv.service_hash_key("discharge"), None)
             inv.adjust_charge_immediate(target_soc, freeze=freeze)
             sent_stop = any(call[0] == "discharge_stop" for call in ha.get_service_store())
             predicate = Inverter.charge_immediate_stops_discharge(target_soc)
