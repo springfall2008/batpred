@@ -83,6 +83,7 @@ REPLAY_INPUTS = {
     "pv_ac_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
     "inverter_freeze_export_discharge_rate": ("logged", "REPLAY_SCALAR_FIELDS"),
     "inverter_can_charge_during_export": ("logged", "REPLAY_SCALAR_FIELDS"),
+    "site_import_limit": ("logged", "REPLAY_SCALAR_FIELDS"),
     "iboost_next": ("logged", "log_replay_state"),
     "carbon_today_sofar": ("logged", "log_replay_state"),
     # Derived by the replay from logged inputs

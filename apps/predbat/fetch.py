@@ -135,6 +135,7 @@ REPLAY_SCALAR_FIELDS = (
     "pv_ac_limit",
     "inverter_freeze_export_discharge_rate",
     "inverter_can_charge_during_export",
+    "site_import_limit",
 )
 
 
