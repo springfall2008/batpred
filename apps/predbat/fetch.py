@@ -2317,7 +2317,7 @@ class Fetch:
 
         if not self.car_charging_solar_export_smart or not self.car_charging_solar[car_n]:
             return
-        if not (self.car_charging_planned[car_n] or self.car_charging_now[car_n]):
+        if not self.car_wants_grid_plan(car_n):
             # No planned charge to fall back on - blocking the diversion would simply lose the energy
             return
 
@@ -2377,7 +2377,7 @@ class Fetch:
                 # Nothing will start the charger from a Predbat plan, so planning one would only hold the battery for a
                 # charge that never comes. car_charging_now still holds it while the car is actually charging.
                 self.log("Car {} charging is not planned as car_charging_plan_enable is off".format(car_n))
-            elif self.car_charging_planned[car_n] or self.car_charging_now[car_n]:
+            elif self.car_wants_grid_plan(car_n):
                 limit_percent = dp1(self.car_charging_limit[car_n] / self.car_charging_battery_size[car_n] * 100) if self.car_charging_battery_size[car_n] else 0
                 self.log(
                     "Car {} plan charging from {}kWh to {}% ({}kWh), with slots {}, ready by {}".format(
@@ -2392,6 +2392,8 @@ class Fetch:
                 # The tariff's own windows: a car cannot export, so the plan's pre-event windows are no use to it
                 self.car_charging_slots[car_n] = self.plan_car_charging(car_n, self.low_rates_tariff)
                 self.car_planned_by_predbat.add(car_n)
+            elif car_n in self.car_charging_plan_external and self.car_charging_now[car_n]:
+                self.log("Car {} is charging but its charger has no plan for it, so no grid charging is planned".format(car_n))
             else:
                 self.log("Car {} charging is not planned as it is not plugged in".format(car_n))
 
@@ -2415,7 +2417,7 @@ class Fetch:
             # true for every car profile sharing the same physical sensor (issue #4305), so a car
             # with an empty plan (its SoC already at/above its own limit) shouldn't block a later
             # car - the one actually plugged in and charging - from ever being considered.
-            if (self.car_charging_planned[car_n] or self.car_charging_now[car_n]) and self.car_charging_exclusive[car_n] and self.car_charging_slots[car_n]:
+            if self.car_wants_grid_plan(car_n) and self.car_charging_exclusive[car_n] and self.car_charging_slots[car_n]:
                 self.log("Car {} charging is exclusive, will not plan other cars".format(car_n))
                 break
 
@@ -4540,6 +4542,18 @@ class Fetch:
             return float(text) >= CAR_CHARGING_NOW_POWER_W
         except ValueError:
             return text in self.car_charging_now_response
+
+    def car_wants_grid_plan(self, car_n):
+        """
+        Whether Predbat plans grid charging for this car: it is plugged in and planned (car_charging_planned), or charging now.
+
+        Charging now does not count for a car whose grid charging follows its charger's own plans
+        (car_charging_plan_external, set by the evcc component): without a plan there that is the charger
+        charging on its own, from the sun, and Predbat plans no grid charge to go with it.
+        """
+        if self.car_charging_planned[car_n]:
+            return True
+        return bool(self.car_charging_now[car_n]) and car_n not in self.car_charging_plan_external
 
     def car_plugged_in_now(self, car_n, arg="car_charging_planned"):
         """

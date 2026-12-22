@@ -357,7 +357,7 @@ class Output:
         export_rate = self.rate_export.get(self.minutes_now, 0)
         battery_percent = calc_percent_limit(self.soc_kw, self.soc_max)
         battery_known = (self.soc_max > 0) and (self.soc_kw > 0)
-        battery_low = battery_known and not self.car_charging_solar_min_soc_external and (battery_percent < self.car_charging_solar_min_soc)
+        battery_low = battery_known and (car_n not in self.car_charging_solar_min_soc_external) and (battery_percent < self.car_charging_solar_min_soc)
         allowed = self.car_charging_plugged[car_n] and (export_rate <= threshold) and not battery_low
 
         # Why it is off matters to the caller: "export_better" and "home_battery_low" are decisions to stop

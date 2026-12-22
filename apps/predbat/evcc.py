@@ -14,10 +14,10 @@ Reads the state of an evcc instance over its REST API and feeds it into Predbat'
 model, and optionally writes the loadpoint charging mode back so Predbat's own solar/grid
 decision is applied without a Home Assistant automation in between.
 
-The headline capability is that evcc keeps charging plans on the *vehicle*, not the
-loadpoint, so a departure time and target SoC can be read even while the car is away.
-That is what lets Predbat plan the car's demand - and pre-charge the home battery while
-import is cheap - before the car is ever plugged in.
+evcc keeps charging plans on the *vehicle*, not the loadpoint, so a departure time and
+target SoC can be read even while the car is away, and the plan is right from the first
+cycle after the car is plugged in. Predbat plans grid charging for a car evcc drives only
+while evcc has a plan for it; without one the car takes the solar surplus, or nothing.
 
 Auto-configuration is deliberately additive: any car_charging_* key the user set in
 apps.yaml themselves is left alone, because evcc is not the best source for all of them
@@ -452,10 +452,6 @@ class EvccAPI(ComponentBase):
         self.control_enabled = {}
         self.guest_hold_enabled = None
 
-        # Snapshot apps.yaml before any set_arg, so auto-config can tell a user's own value from
-        # one it wrote itself on an earlier cycle
-        self.args_at_startup = dict(getattr(self.base, "args", {}) or {})
-
         if not self.client.host:
             self.log("Warn: EvccAPI: evcc_host is not set, the component cannot start")
 
@@ -488,24 +484,25 @@ class EvccAPI(ComponentBase):
         """
         return bool(self.get_arg(self.control_key(car_n), self.control))
 
-    def user_configured(self, key):
+    def user_configured(self, key, value=None):
         """
-        True when the user set this key in apps.yaml themselves, so auto-config must not clobber it.
+        True when the user's apps.yaml sets this key to something other than value, so auto-config must not clobber it.
 
-        Uses the startup snapshot rather than the live args, because set_arg writes into the same
-        dict - without it the second cycle would treat its own values as user configuration.
+        Reads args_from_apps_yaml, the snapshot taken before Predbat or any component wrote to the args - the
+        live args also hold what this component and others (Ohme, the gateway) set on earlier cycles, which
+        are not the user's. Matches ComponentBase.note_apps_yaml_override, which set_arg_auto() uses.
         """
-        return self.args_at_startup.get(key) is not None
+        raw_value = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(key)
+        return raw_value is not None and raw_value != value
 
     def auto_set(self, key, value):
-        """Set an apps.yaml key from evcc unless the user configured it themselves."""
-        if self.user_configured(key):
-            if key not in self.overridden_keys:
-                self.overridden_keys.append(key)
-                self.log("EvccAPI: leaving {} as configured in apps.yaml, not overriding from evcc".format(key))
-            return False
-        self.set_arg(key, value)
-        return True
+        """
+        Set an apps.yaml key from evcc unless the user configured it themselves: set_arg_auto() with overwrite off,
+        which also logs the standard once-per-key note. A key left alone is listed in the status sensor's overridden.
+        """
+        if self.user_configured(key, value) and key not in self.overridden_keys:
+            self.overridden_keys.append(key)
+        self.set_arg_auto(key, value, overwrite=False)
 
     def loadpoint_index(self, spec, loadpoints):
         """
@@ -694,6 +691,15 @@ class EvccAPI(ComponentBase):
 
         plan = resolve_plan(vehicle, loadpoint, self.now_utc, self.local_tz, log=self.log)
         ready = plan_time_to_ready(plan["time"], self.now_utc, self.local_tz)
+        # Grid charging for an evcc car follows evcc's own plans: with none, Predbat plans no grid slots
+        # (car_charging_planned points here) and the car takes the solar surplus, or nothing
+        has_plan = known and ready != NO_PLAN
+        self.dashboard_item(
+            self.entity("binary_sensor", "has_plan", car_n),
+            state="on" if has_plan else "off",
+            attributes={"friendly_name": "Predbat evcc car has a charging plan", "icon": "mdi:calendar-check", "plan_source": plan["source"], "known": known},
+            app="evcc",
+        )
         self.dashboard_item(
             self.entity("sensor", "plan_time", car_n),
             state=ready,
@@ -779,9 +785,10 @@ class EvccAPI(ComponentBase):
         numbers in step by hand. Written only when it changes, so it does not fight the UI every poll.
 
         evcc also enforces it, which Predbat's own home_battery_low decision then does not need to -
-        see Output.publish_car_solar_slot. Flagged here rather than inferred from the component being
-        loaded, because a second car on a plain charger still needs Predbat to enforce it.
+        see Output.publish_car_solar_slot. Flagged per car, for the cars on an evcc loadpoint only and
+        afresh every poll, because a second car on a plain charger still needs Predbat to enforce it.
         """
+        self.base.car_charging_solar_min_soc_external = set()
         priority = self.state.get("prioritySoc")
         try:
             priority = float(priority)
@@ -799,6 +806,7 @@ class EvccAPI(ComponentBase):
 
         if not self.automatic or not self.solar:
             return priority
+        self.base.car_charging_solar_min_soc_external = set(self.loadpoint_map)
         # Only on change, so a value the user adjusts in Home Assistant is not overwritten every poll -
         # evcc wins when evcc's own setting moves, and stays out of the way otherwise
         if self.written_priority_soc is not None and abs(self.written_priority_soc - priority) < 0.01:
@@ -806,9 +814,20 @@ class EvccAPI(ComponentBase):
 
         self.log("EvccAPI: home battery priority SoC {}% from evcc".format(dp2(priority)))
         self.base.expose_config("car_charging_solar_min_soc", priority)
-        self.base.car_charging_solar_min_soc_external = True
         self.written_priority_soc = priority
         return priority
+
+    def publish_plan_external(self):
+        """
+        Tell the planner which cars' grid charging follows evcc's own plans: Fetch plans no grid slots for these
+        without car_charging_planned (binary_sensor.predbat_evcc_has_plan), even while car_charging_now says the
+        car is charging - that is evcc charging on its own, from the sun. Only with automatic configuration, and
+        only while the user has not pointed car_charging_planned somewhere else themselves.
+        """
+        if self.automatic and not self.user_configured("car_charging_planned"):
+            self.base.car_charging_plan_external = set(self.loadpoint_map)
+        else:
+            self.base.car_charging_plan_external = set()
 
     def publish_status(self, status):
         """Publish the component's own health sensor."""
@@ -853,9 +872,10 @@ class EvccAPI(ComponentBase):
             """Build the per-car entity list in car order, padding gaps with None."""
             return [self.entity(domain, name, car_n) if car_n in self.loadpoint_map else None for car_n in range(count)]
 
-        # Planned and plugged drive the plan itself, so they follow the identified car rather than the
-        # cable: a guest on the loadpoint is somebody else's charge and must not pull grid slots
-        self.auto_set("car_charging_planned", per_car("binary_sensor", "known_car"))
+        # Planned and plugged follow the identified car rather than the cable: a guest on the loadpoint is
+        # somebody else's charge and must not pull grid slots. Planned also needs an evcc plan - grid charging
+        # follows evcc's plans, so a car without one is not planned (see car_charging_plan_external)
+        self.auto_set("car_charging_planned", per_car("binary_sensor", "has_plan"))
         self.auto_set("car_charging_plugged", per_car("binary_sensor", "known_car"))
         self.auto_set("car_charging_soc", per_car("sensor", "soc"))
         self.auto_set("car_charging_battery_size", per_car("sensor", "battery_size"))
@@ -1396,6 +1416,7 @@ class EvccAPI(ComponentBase):
                     self.log("Warn: EvccAPI: failed to publish car {}: {}".format(car_n, error))
 
         self.publish_priority_soc()
+        self.publish_plan_external()
         self.guest_hold()
 
         signature = self.signature(loadpoints)

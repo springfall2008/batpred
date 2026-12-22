@@ -5750,6 +5750,46 @@ def run_execute_tests(my_predbat):
         assert_charge_rate=1000,
         assert_immediate_soc_target=90,
     )
+    # An unidentified evcc car is held exactly as the user's own car is: through a freeze export (the fleet's
+    # isExporting is set, but the inverter is in demand with discharge live, #5612), with the reserve from
+    # hold_reserve_percent, and with no hold claimed when the freeze already has the timed pause
+    failed |= run_execute_test(
+        my_predbat,
+        "discharge_freeze_guest",
+        export_window_best=export_window_best2,
+        export_limits_best=export_limits_best_frz,
+        assert_force_export=False,
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=9,
+        assert_status="Freeze exporting, Hold for car",
+        assert_pause_charge=False,
+        assert_charge_rate=0,
+        assert_discharge_rate=0,
+        assert_reserve=91,
+        assert_immediate_soc_target=90,
+        assert_immediate_discharge_soc_target_array=[90] * len(my_predbat.inverters),
+        has_timed_pause=False,
+        car_charging_from_battery=True,
+        evcc_guest_charging=True,
+    )
+    failed |= run_execute_test(
+        my_predbat,
+        "discharge_freeze_guest_timed_pause",
+        export_window_best=export_window_best2,
+        export_limits_best=export_limits_best_frz,
+        assert_force_export=False,
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=9,
+        assert_status="Freeze exporting",
+        assert_pause_charge=True,
+        assert_pause_discharge=False,
+        assert_charge_rate=1000,
+        assert_immediate_soc_target=90,
+        car_charging_from_battery=True,
+        evcc_guest_charging=True,
+    )
     failed |= run_execute_test(my_predbat, "no_charge5", set_charge_window=True, set_export_window=True)
     failed |= run_execute_test(
         my_predbat, "car", car_slot=charge_window_best_slot, set_charge_window=True, set_export_window=True, assert_status="Hold for car", assert_pause_discharge=True, assert_discharge_rate=1000, soc_kw=1, assert_immediate_soc_target=10
@@ -5861,6 +5901,27 @@ def run_execute_tests(my_predbat):
         has_timed_pause=False,
         assert_pause_discharge=False,
         assert_reserve=0,
+    )
+    # A guest car charging during a planned battery charge is deferred the same way (#5419): the discharge rate and
+    # reserve are left alone while the inverter charges, so the planned grid charge cannot stall
+    failed |= run_execute_test(
+        my_predbat,
+        "guest_charge_deferred",
+        charge_window_best=charge_window_best,
+        charge_limit_best=charge_limit_best,
+        soc_kw=5,
+        assert_charge_time_enable=True,
+        set_charge_window=True,
+        set_export_window=True,
+        assert_status="Charging, Hold for car",
+        assert_charge_start_time_minutes=-1,
+        assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_immediate_soc_target=100,
+        has_timed_pause=False,
+        assert_pause_discharge=False,
+        assert_reserve=0,
+        car_charging_from_battery=True,
+        evcc_guest_charging=True,
     )
     # #5419: nor may it pin the discharge rate to 0 while charging - a charging battery cannot feed the car, and
     # some GivEnergy inverters will not grid-charge at all with the rate at 0 and the SoC on the reserve. The

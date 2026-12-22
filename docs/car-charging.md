@@ -921,14 +921,16 @@ them in for you when you use it. Set them by hand and the model behaves identica
 
 When enabled for a car:
 
-- Predbat plans **no** grid/low-rate slots for that car (unless a departure plan is active).
+- Predbat plans **no** grid/low-rate slots for that car while `car_charging_planned` is off. With your own sensor that usually means
+  while the car is away: a plugged-in car is planned as normal, to `car_charging_limit` by its ready time. With the
+  [evcc component](components-chargers.md#evcc-ev-charger-evcc) `car_charging_planned` is on only while evcc has a charging plan, so a car without one takes the solar surplus alone.
 - In the forecast, the car takes the PV surplus that is left **after the house load is served** (it does not steal PV from the house), so the home battery SoC and
   export are lower on sunny days, and the modelled car SoC rises towards its limit.
 - The diversion is bounded by the available PV surplus, the configured power band, the remaining car capacity up to its solar limit, and a home battery SoC threshold.
 
 Configuration (all per-car, set in `apps.yaml` unless noted):
 
-- **switch.predbat_car_charging_solar** - one switch per car in Home Assistant (`_1`, `_2`, … for further cars), default off. Turns on the solar diversion model and suppresses grid scheduling for that car. It is a switch rather than an apps.yaml key so the model can be turned off without editing YAML and restarting.
+- **switch.predbat_car_charging_solar** - one switch per car in Home Assistant (`_1`, `_2`, … for further cars), default off. Turns on the solar diversion model, and drops that car's grid slots while `car_charging_planned` is off (see above). It is a switch rather than an apps.yaml key so the model can be turned off without editing YAML and restarting.
 - **car_charging_plugged** - optional sensor per car indicating the car is plugged in across the forecast horizon. If not supplied it falls back to **car_charging_now**.
   This is needed because "charging now" says nothing about future daylight slots.
 - **car_charging_solar_max_power** - maximum diversion power in kW. Defaults to the configured **car_charging_rate** and is uncapped (3-phase chargers can exceed the rate slider limit).
@@ -1038,7 +1040,8 @@ which is what the setting means, and the diversion resumes on its own once the b
 It is only published where Predbat is what enforces the number. With evcc the value comes from evcc's own `prioritySoc`,
 which evcc applies itself, so the charger has already stopped diverting and repeating the decision here would win nothing
 while costing a needless loadpoint shutdown - Predbat leaves it alone. Set the number by hand for a plain charger, or a
-Home Assistant automation reading the sensor, and Predbat enforces it.
+Home Assistant automation reading the sensor, and Predbat enforces it. This is per car: with one car on evcc and a second
+on a plain charger, Predbat still enforces the number for the second.
 
 Safeguards, so the switch can never leave the car short:
 

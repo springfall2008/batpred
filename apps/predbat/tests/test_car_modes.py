@@ -270,7 +270,7 @@ def run_car_charging_mode_tests(my_predbat):
     my_predbat.car_charging_plugged = [True]
     my_predbat.car_charging_solar_export_threshold = [CAR_SOLAR_EXPORT_ALWAYS]
     my_predbat.car_charging_solar_min_soc = 15.0
-    my_predbat.car_charging_solar_min_soc_external = False
+    my_predbat.car_charging_solar_min_soc_external = set()
     my_predbat.soc_max = 100.0
     my_predbat.car_charging_now = [False]
 
@@ -302,12 +302,18 @@ def run_car_charging_mode_tests(my_predbat):
 
     # A charger that applies the priority itself has already stopped diverting, so Predbat does not repeat it
     my_predbat.soc_kw = 5.0
-    my_predbat.car_charging_solar_min_soc_external = True
+    my_predbat.car_charging_solar_min_soc_external = {0}
     mode, reason = my_predbat.publish_car_charging_mode(0, "", False, *my_predbat.publish_car_solar_slot(0, ""))
     if (mode, reason) != ("solar", "solar"):
         print("ERROR: with the priority owned by the charger, expected (solar, solar), got ({}, {})".format(mode, reason))
         failed = True
-    my_predbat.car_charging_solar_min_soc_external = False
+    # Per car: evcc owning the priority for another car leaves this one's charger to Predbat to enforce
+    my_predbat.car_charging_solar_min_soc_external = {1}
+    mode, reason = my_predbat.publish_car_charging_mode(0, "", False, *my_predbat.publish_car_solar_slot(0, ""))
+    if (mode, reason) != ("off", "home_battery_low"):
+        print("ERROR: with the priority owned by another car's charger, expected (off, home_battery_low), got ({}, {})".format(mode, reason))
+        failed = True
+    my_predbat.car_charging_solar_min_soc_external = set()
 
     # A worse export rate still reads as export_better, so the battery reason only shows when it is the cause
     my_predbat.soc_kw = 5.0

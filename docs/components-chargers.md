@@ -214,10 +214,13 @@ becomes a 1.38kW minimum, 3.68kW maximum and a 0.23kW step - instead of you work
 
 ### Important notes (evcc)
 
-- **`evcc_solar` defaults to `true`**, which turns **switch.predbat_car_charging_solar** on for every car evcc drives a loadpoint for. Like the priority SoC it is only written when evcc's own answer changes, so turning the switch off in Home Assistant is not undone on the next poll. With that on, and
-  with no departure plan and no expected arrival time, Predbat plans **no** grid charging slots for the car -
-  the PV diversion is modelled instead. That is correct for evcc, but if you previously had grid slots for
-  that car you will see them disappear. Set `evcc_solar: False` to keep the old behaviour.
+- **Grid charging follows evcc's plans.** With `evcc_automatic` on, Predbat plans grid charging for an evcc car only
+  while evcc has a charging plan for it (**binary_sensor.predbat_evcc_has_plan**), to that plan's target SoC and
+  departure time. Without a plan Predbat plans **no** grid charging slots for the car, even when it is plugged in
+  or charging - not even to the default **select.predbat_car_charging_plan_time**. If you previously had nightly
+  grid slots for that car without an evcc plan, you will see them disappear: add a plan in evcc to get them back.
+- **`evcc_solar` defaults to `true`**, which turns **switch.predbat_car_charging_solar** on for every car evcc drives a loadpoint for. Like the priority SoC it is only written when evcc's own answer changes, so turning the switch off in Home Assistant is not undone on the next poll. With it on, the PV diversion is modelled, so
+  a car without an evcc plan takes the solar surplus. With it off, a car without an evcc plan is not charged at all.
 - **Auto-configuration never overwrites what you set yourself.** Any `car_charging_*` key already present in
   your `apps.yaml` is left alone and listed in the `overridden` attribute of `sensor.predbat_evcc_status`.
   This matters most for `car_charging_soc`: if you have a car integration in Home Assistant that reports a
@@ -240,8 +243,8 @@ becomes a 1.38kW minimum, 3.68kW maximum and a 0.23kW step - instead of you work
 - **Predbat only plans for a car evcc has identified.** A loadpoint that is connected with no
   `vehicleName` is a guest, or a car whose API is down; evcc gives it the loadpoint's own default
   mode rather than a vehicle's, so it charges to nobody's plan. Predbat treats it the same way:
-  `car_charging_planned` and `car_charging_plugged` are wired to **binary_sensor.predbat_evcc_known_car**
-  rather than to `connected`, so no grid slots are planned for it and its SoC never overwrites the
+  `car_charging_plugged` is wired to **binary_sensor.predbat_evcc_known_car** and `car_charging_planned` to
+  **binary_sensor.predbat_evcc_has_plan**, rather than to `connected`, so no grid slots are planned for it and its SoC never overwrites the
   remembered SoC of your own car. While the loadpoint is empty a single configured vehicle is still
   resolved, which is what keeps its departure plan readable with the car away.
 
@@ -270,7 +273,8 @@ Per car, with `_1`, `_2` … postfixes for later cars:
 | Entity | Meaning |
 | ------ | ------- |
 | `binary_sensor.predbat_evcc_connected` | A car is plugged in, identified or not |
-| `binary_sensor.predbat_evcc_known_car` | A car evcc has **identified** is plugged in - this is what the plan follows |
+| `binary_sensor.predbat_evcc_known_car` | A car evcc has **identified** is plugged in - this is what the solar diversion follows |
+| `binary_sensor.predbat_evcc_has_plan` | An identified car is plugged in **and** evcc has a charging plan for it - this is what grid charging follows |
 | `binary_sensor.predbat_evcc_guest_charging` | A car evcc could **not** identify is drawing power right now |
 | `binary_sensor.predbat_evcc_charging` | The car is drawing power |
 | `sensor.predbat_evcc_soc` | Vehicle SoC %, kept at its last observed value while disconnected (`stale`, `age_minutes`, `observed` attributes) |

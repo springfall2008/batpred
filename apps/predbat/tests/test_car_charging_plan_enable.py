@@ -128,6 +128,29 @@ def test_car_charging_plan_enable(my_predbat):
         print("Test 7b: a list shorter than num_cars leaves the cars past its end on, the default")
         failed |= _check("short list", _read(my_predbat, 3, [False, False]) == [False, False, True], my_predbat.car_charging_plan_enable)
 
+        print("Test 9: a car whose charger owns the plans (evcc) is not planned for charging now alone - it is charging on its own, from the sun")
+        _cars(my_predbat, 1, [True])
+        my_predbat.car_charging_planned = [False]
+        my_predbat.car_charging_now = [True]
+        my_predbat.car_charging_plan_external = {0}
+        my_predbat.fetch_sensor_data_car_planning()
+        failed |= _check("external no plan, no slots", my_predbat.car_charging_slots[0] == [], my_predbat.car_charging_slots)
+        failed |= _check("external no plan, not planned", 0 not in my_predbat.car_planned_by_predbat, my_predbat.car_planned_by_predbat)
+
+        print("Test 10: with a plan from its charger (car_charging_planned on) the same car is planned")
+        _cars(my_predbat, 1, [True])
+        my_predbat.car_charging_plan_external = {0}
+        my_predbat.fetch_sensor_data_car_planning()
+        failed |= _check("external with plan, planned", 0 in my_predbat.car_planned_by_predbat, my_predbat.car_planned_by_predbat)
+
+        print("Test 11: an ordinary car charging now is still planned - only the external cars wait for a plan")
+        _cars(my_predbat, 1, [True])
+        my_predbat.car_charging_planned = [False]
+        my_predbat.car_charging_now = [True]
+        my_predbat.car_charging_plan_external = set()
+        my_predbat.fetch_sensor_data_car_planning()
+        failed |= _check("ordinary charging now, planned", 0 in my_predbat.car_planned_by_predbat, my_predbat.car_planned_by_predbat)
+
         print("Test 8: an Octopus Intelligent car keeps the slots Octopus gave it, whatever the setting")
         _cars(my_predbat, 1, [False])
         my_predbat.args["octopus_intelligent_slot"] = [IOG_SENSOR]
@@ -136,6 +159,7 @@ def test_car_charging_plan_enable(my_predbat):
         my_predbat.fetch_sensor_data_car_planning()
         failed |= _check("IOG slots kept", my_predbat.car_charging_slots[0] == iog_slots, my_predbat.car_charging_slots)
     finally:
+        my_predbat.car_charging_plan_external = set()
         for arg, value in saved.items():
             if value is None:
                 my_predbat.args.pop(arg, None)

@@ -658,8 +658,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_solar_power_step = [0.0] * KERNEL_MAX_CARS
         self.car_charging_solar_limit = [100.0] * KERNEL_MAX_CARS
         self.car_charging_solar_min_soc = 0.0
-        # True once a charger that applies the home battery priority itself has supplied the number
-        self.car_charging_solar_min_soc_external = False
+        # Cars whose charger applies the home battery priority itself (evcc's prioritySoc), so Predbat does not repeat it
+        self.car_charging_solar_min_soc_external = set()
+        # Cars whose grid charging follows their charger's own plans (evcc): no plan, no grid slots, even while charging
+        self.car_charging_plan_external = set()
         # Raised by the evcc component when an unidentified car is charging and its hold switch is on
         self.evcc_guest_charging = False
         self.car_charging_solar_export_smart = False

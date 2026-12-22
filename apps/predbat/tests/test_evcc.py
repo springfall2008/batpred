@@ -88,6 +88,8 @@ class MockEvccAPI(EvccAPI):
         self.local_tz = COPENHAGEN
         self.entities = {}
         self.args = dict(kwargs.pop("args", {}) or {})
+        # The user's own apps.yaml, as PredBat snapshots it before anything writes to the args
+        self.args_from_apps_yaml = dict(self.args)
         self.log_messages = []
         self.count_errors = 0
         self.base = self
@@ -1043,16 +1045,22 @@ def test_priority_soc():
     print("**** Running Test: evcc_priority_soc ****")
     failures = []
     api = MockEvccAPI(host="http://evcc", automatic=True)
+    api.loadpoint_map = {1: 0}
 
     api.state = {"prioritySoc": 35.0}
     api.publish_priority_soc()
     check("published", api.entities["sensor.predbat_evcc_priority_soc"]["state"], 35.0, failures)
     check("written", api.config_written.get("car_charging_solar_min_soc"), 35.0, failures)
+    # evcc applies the priority only on its own loadpoints: car 1 here, so car 0 on a plain charger is still Predbat's
+    check("external_per_car", api.car_charging_solar_min_soc_external, {1}, failures)
 
     # Unchanged value must not be written again, so a user editing it in HA is not fought every poll
     api.config_written.pop("car_charging_solar_min_soc")
     api.publish_priority_soc()
     check("no_repeat", "car_charging_solar_min_soc" in api.config_written, False, failures)
+
+    # Re-flagged on every poll, not only when the value is written
+    check("external_kept", api.car_charging_solar_min_soc_external, {1}, failures)
 
     # A change in evcc does win
     api.state = {"prioritySoc": 50.0}
@@ -1065,6 +1073,7 @@ def test_priority_soc():
         api.state = bad
         check("ignored_{}".format(bad.get("prioritySoc")), api.publish_priority_soc(), None, failures)
         check("not_written_{}".format(bad.get("prioritySoc")), api.config_written, {}, failures)
+        check("not_external_{}".format(bad.get("prioritySoc")), api.car_charging_solar_min_soc_external, set(), failures)
 
     # Without automatic configuration evcc reports the value but does not own it
     manual = MockEvccAPI(host="http://evcc", automatic=False)
@@ -1072,7 +1081,58 @@ def test_priority_soc():
     manual.publish_priority_soc()
     check("manual_published", manual.entities["sensor.predbat_evcc_priority_soc"]["state"], 20.0, failures)
     check("manual_not_written", manual.config_written, {}, failures)
+    check("manual_not_external", manual.car_charging_solar_min_soc_external, set(), failures)
 
+    return failures
+
+
+def test_plan_external():
+    """With automatic configuration the evcc cars' grid charging follows evcc's plans, unless the user wired car_charging_planned"""
+    print("**** Running Test: evcc_plan_external ****")
+    failures = []
+
+    api = MockEvccAPI(host="http://evcc", automatic=True)
+    api.loadpoint_map = {0: 0, 2: 1}
+    api.publish_plan_external()
+    check("automatic", api.car_charging_plan_external, {0, 2}, failures)
+
+    manual = MockEvccAPI(host="http://evcc", automatic=False)
+    manual.loadpoint_map = {0: 0}
+    manual.publish_plan_external()
+    check("not_automatic", manual.car_charging_plan_external, set(), failures)
+
+    # The user's own car_charging_planned sensor decides, so Predbat plans that car the ordinary way
+    user = MockEvccAPI(host="http://evcc", automatic=True, args={"car_charging_planned": ["binary_sensor.my_plug"]})
+    user.loadpoint_map = {0: 0}
+    user.publish_plan_external()
+    check("user_planned", user.car_charging_plan_external, set(), failures)
+    return failures
+
+
+def test_auto_set_uses_apps_yaml():
+    """auto_set goes through set_arg_auto: only the user's own apps.yaml counts as configured, not what was written since"""
+    print("**** Running Test: evcc_auto_set ****")
+    failures = []
+
+    # Another component bound the key after startup: it is in the live args but not the user's apps.yaml
+    api = MockEvccAPI(host="http://evcc", automatic=True)
+    api.args["car_charging_planned"] = ["binary_sensor.ohme_plugged"]
+    api.auto_set("car_charging_planned", ["binary_sensor.predbat_evcc_has_plan"])
+    check("other_component_not_user", api.args["car_charging_planned"], ["binary_sensor.predbat_evcc_has_plan"], failures)
+    check("other_component_not_listed", api.overridden_keys, [], failures)
+
+    # The user's own value is kept and listed in the status sensor's overridden
+    user = MockEvccAPI(host="http://evcc", automatic=True, args={"car_charging_soc": ["sensor.my_car_soc"]})
+    user.auto_set("car_charging_soc", ["sensor.predbat_evcc_soc"])
+    check("user_kept", user.args["car_charging_soc"], ["sensor.my_car_soc"], failures)
+    check("user_listed", user.overridden_keys, ["car_charging_soc"], failures)
+    user.auto_set("car_charging_soc", ["sensor.predbat_evcc_soc"])
+    check("listed_once", user.overridden_keys, ["car_charging_soc"], failures)
+
+    # A user value equal to what evcc would write is not an override
+    same = MockEvccAPI(host="http://evcc", automatic=True, args={"car_charging_soc": ["sensor.predbat_evcc_soc"]})
+    same.auto_set("car_charging_soc", ["sensor.predbat_evcc_soc"])
+    check("same_not_listed", same.overridden_keys, [], failures)
     return failures
 
 
@@ -1198,10 +1258,27 @@ def test_only_plans_for_a_known_car():
     check("known_resolves", api.vehicle_for(state["loadpoints"][0])[0], "db:3", failures)
     check("known_on", api.entities["binary_sensor.predbat_evcc_known_car"]["state"], "on", failures)
 
-    # The plan follows the identified car, not the cable
+    # Grid charging follows evcc's plans: planned is the identified car with a plan, plugged the identified car
+    check("known_has_plan", api.entities["binary_sensor.predbat_evcc_has_plan"]["state"], "on", failures)
     api.automatic_config()
-    check("planned_wired", api.args["car_charging_planned"], ["binary_sensor.predbat_evcc_known_car"], failures)
+    check("planned_wired", api.args["car_charging_planned"], ["binary_sensor.predbat_evcc_has_plan"], failures)
     check("plugged_wired", api.args["car_charging_plugged"], ["binary_sensor.predbat_evcc_known_car"], failures)
+
+    # A guest has no plan of ours, whatever the loadpoint holds
+    api, state = publish_with(connected=True)
+    check("guest_no_plan", api.entities["binary_sensor.predbat_evcc_has_plan"]["state"], "off", failures)
+
+    # Identified and plugged in but with no plan in evcc: known, yet no plan - so no grid charging is planned
+    state = copy.deepcopy(SAMPLE_STATE)
+    state["vehicles"]["db:3"]["repeatingPlans"] = []
+    state["loadpoints"][0].update(connected=True, vehicleName="db:3")
+    api = MockEvccAPI(host="http://evcc", automatic=True)
+    api.state = state
+    api.loadpoint_map = {0: 0}
+    api.publish_car(0, state["loadpoints"][0])
+    check("no_plan_known", api.entities["binary_sensor.predbat_evcc_known_car"]["state"], "on", failures)
+    check("no_plan_off", api.entities["binary_sensor.predbat_evcc_has_plan"]["state"], "off", failures)
+    check("no_plan_time_off", api.entities["sensor.predbat_evcc_plan_time"]["state"], "off", failures)
 
     # A guest's SoC must not overwrite the remembered SoC of the car the plan is built around
     api = MockEvccAPI(host="http://evcc", soc_max_age_hours=24)
@@ -1303,6 +1380,8 @@ def test_evcc(my_predbat=None):
         test_desired_mode_and_gates,
         test_solar_enabled_switch,
         test_priority_soc,
+        test_plan_external,
+        test_auto_set_uses_apps_yaml,
         test_override_detection,
         test_apply_modes_writes,
         test_only_borrows_a_resting_loadpoint,

@@ -1360,6 +1360,8 @@ class Execute:
             # switch only controls whether EV energy is included in the CT-clamp house-load model, not
             # whether we enforce the discharge hold.
             carHolding = False
+            # Who the battery is held for, worded for the log: one of the user's cars, else a guest
+            hold_for = None
             if self.set_charge_window and not self.car_charging_from_battery:
                 for car_n in range(self.num_cars):
                     car_hold = False
@@ -1377,74 +1379,61 @@ class Execute:
                             self.log("Car charging from battery is off, next slot for car {} is {} - {}".format(car_n, self.time_abs_str(window["start"]), self.time_abs_str(window["end"])))
                             car_hold = True
                     if car_hold:
-                        # Don't disable discharge while this inverter is force exporting, but otherwise turn it off to prevent
-                        # draining the battery. Not isExporting: a freeze export sets that too, yet leaves the inverter in
-                        # demand with discharge live, so the hold is all that keeps the battery out of the car (#5612).
-                        if status_per_inverter.get(inverter.id) != RUN_STATE_EXPORTING:
-                            # Not while this inverter is actually charging, unless it can pause: the battery is being
-                            # filled from the grid, so it cannot be feeding the car. A discharge rate of 0 adds nothing
-                            # then, and some GivEnergy inverters will not grid-charge at all with it at 0 and the SoC on
-                            # the reserve (#5419); pinning reserve just above a rising SoC costs a write for every 1% of
-                            # the climb (#3899). Both are left to reset below for the duration, and applied once charging
-                            # stops - which is the point the inverter returns to demand and the hold starts to mean
-                            # something. A timed pause is one latched write that blocks only discharge, so it stays on
-                            # through the charge, covering the moments the inverter reaches its target before Predbat
-                            # sees it. The sibling iBoost hold below already sits out a charge for the same reason.
-                            hold_deferred = (not inverter.inv_has_timed_pause) and status_per_inverter.get(inverter.id) == RUN_STATE_CHARGING
-                            hold_applied = True
-                            if hold_deferred:
-                                self.log("Inverter {} is charging, so the hold for car {} leaves the discharge rate and reserve alone until charging stops".format(inverter.id, car_n))
-                            else:
-                                if inverter.inv_has_timed_pause:
-                                    if resetPause:
-                                        inverter.adjust_pause_mode(pause_discharge=True)
-                                        pause_discharge_requested = True
-                                        resetPause = False
-                                    # The timed pause is a single write per cycle: once a freeze has claimed it to pause
-                                    # charge only, discharge stays live, so don't log or publish a hold that didn't happen
-                                    hold_applied = pause_discharge_requested
-                                else:
-                                    if discharge_rate is None:
-                                        discharge_rate = 0
-                                    if self.set_reserve_enable:
-                                        inverter.adjust_reserve(hold_reserve_percent(inverter, inverter.soc_percent, no_discharge=True))
-                                        resetReserve = False
-                                if hold_applied:
-                                    self.log("Disabling battery discharge whilst car {} is charging".format(car_n))
-                                else:
-                                    self.log("Inverter {} timed pause is already pausing charge only, so the hold for car {} cannot also pause discharge".format(inverter.id, car_n))
-                            # carHolding still drives the charge freeze/stop service call after the loop, so it is kept even
-                            # when the timed pause could not be applied - only the published status follows hold_applied
-                            carHolding = True
-                            if hold_applied and (RUN_STATE_HOLD_FOR_CAR not in status) and (status_hold_car == ""):
-                                if status == RUN_STATE_DEMAND:
-                                    status = RUN_STATE_HOLD_FOR_CAR
-                                else:
-                                    status_hold_car = ", " + RUN_STATE_HOLD_FOR_CAR
+                        hold_for = "car {}".format(car_n)
                         break
 
             # An unidentified car charging? Predbat has planned nothing for it - see EvccAPI.guest_hold -
             # so hold the battery and let somebody else's charge come off the grid. Deliberately not
             # gated on car_charging_from_battery: that switch is about the user's own planned car.
-            if self.set_charge_window and self.evcc_guest_charging and not carHolding and not isExporting:
-                if inverter.inv_has_timed_pause:
-                    if resetPause:
-                        inverter.adjust_pause_mode(pause_discharge=True)
-                        resetPause = False
-                else:
-                    if resetDischarge:
-                        inverter.adjust_discharge_rate(0)
-                        resetDischarge = False
-                    if self.set_reserve_enable:
-                        inverter.adjust_reserve(min(inverter.soc_percent + 1, 100))
-                        resetReserve = False
-                carHolding = True
-                self.log("Disabling battery discharge whilst an unidentified car is charging")
-                if ("Hold for car" not in status) and (status_hold_car == ""):
-                    if status == "Demand":
-                        status = "Hold for car"
+            # Held exactly as the user's own car is, below, so the same guards apply to it.
+            if hold_for is None and self.set_charge_window and self.evcc_guest_charging:
+                hold_for = "an unidentified car"
+
+            if hold_for is not None:
+                # Don't disable discharge while this inverter is force exporting, but otherwise turn it off to prevent
+                # draining the battery. Not isExporting: a freeze export sets that too, yet leaves the inverter in
+                # demand with discharge live, so the hold is all that keeps the battery out of the car (#5612).
+                if status_per_inverter.get(inverter.id) != RUN_STATE_EXPORTING:
+                    # Not while this inverter is actually charging, unless it can pause: the battery is being
+                    # filled from the grid, so it cannot be feeding the car. A discharge rate of 0 adds nothing
+                    # then, and some GivEnergy inverters will not grid-charge at all with it at 0 and the SoC on
+                    # the reserve (#5419); pinning reserve just above a rising SoC costs a write for every 1% of
+                    # the climb (#3899). Both are left to reset below for the duration, and applied once charging
+                    # stops - which is the point the inverter returns to demand and the hold starts to mean
+                    # something. A timed pause is one latched write that blocks only discharge, so it stays on
+                    # through the charge, covering the moments the inverter reaches its target before Predbat
+                    # sees it. The sibling iBoost hold below already sits out a charge for the same reason.
+                    hold_deferred = (not inverter.inv_has_timed_pause) and status_per_inverter.get(inverter.id) == RUN_STATE_CHARGING
+                    hold_applied = True
+                    if hold_deferred:
+                        self.log("Inverter {} is charging, so the hold for {} leaves the discharge rate and reserve alone until charging stops".format(inverter.id, hold_for))
                     else:
-                        status_hold_car = ", Hold for car"
+                        if inverter.inv_has_timed_pause:
+                            if resetPause:
+                                inverter.adjust_pause_mode(pause_discharge=True)
+                                pause_discharge_requested = True
+                                resetPause = False
+                            # The timed pause is a single write per cycle: once a freeze has claimed it to pause
+                            # charge only, discharge stays live, so don't log or publish a hold that didn't happen
+                            hold_applied = pause_discharge_requested
+                        else:
+                            if discharge_rate is None:
+                                discharge_rate = 0
+                            if self.set_reserve_enable:
+                                inverter.adjust_reserve(hold_reserve_percent(inverter, inverter.soc_percent, no_discharge=True))
+                                resetReserve = False
+                        if hold_applied:
+                            self.log("Disabling battery discharge whilst {} is charging".format(hold_for))
+                        else:
+                            self.log("Inverter {} timed pause is already pausing charge only, so the hold for {} cannot also pause discharge".format(inverter.id, hold_for))
+                    # carHolding still drives the charge freeze/stop service call after the loop, so it is kept even
+                    # when the timed pause could not be applied - only the published status follows hold_applied
+                    carHolding = True
+                    if hold_applied and (RUN_STATE_HOLD_FOR_CAR not in status) and (status_hold_car == ""):
+                        if status == RUN_STATE_DEMAND:
+                            status = RUN_STATE_HOLD_FOR_CAR
+                        else:
+                            status_hold_car = ", " + RUN_STATE_HOLD_FOR_CAR
 
             # iBoost running?
             boostHolding = False
