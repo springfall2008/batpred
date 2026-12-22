@@ -415,6 +415,10 @@ def run_web_charts_tests(my_predbat):
         if "Export forecast range" in rates_html:
             print("  ERROR: the Rates chart should not draw an export range when there is none")
             failed += 1
+        # The tooltip and legend formatters are shared by every series, so they must format a [low, high] point too
+        if "Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1])" not in rates_html or "last = last[0] + ' - ' + last[1]" not in rates_html:
+            print("  ERROR: the Rates chart's tooltip and legend formatters should format a range point as low - high")
+            failed += 1
 
         # The live rate at now goes in time order, not after the last future slot: a point out of order makes the
         # chart draw a line from the end of the forecast back to now, and the Export area fills against it

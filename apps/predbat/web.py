@@ -2527,7 +2527,9 @@ var options = {
         text += "        }\n"
         text += "        var units = [{}];\n".format(units_array)
         text += "        var unit = units[seriesIndex] !== undefined ? units[seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        var rounded = (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);\n"
+        text += "        var round2 = function(v) { return (Math.round((v + Number.EPSILON) * 100) / 100).toFixed(2); };\n"
+        text += "        // A rangeArea point is [low, high]\n"
+        text += "        var rounded = Array.isArray(value) ? round2(value[0]) + ' - ' + round2(value[1]) : round2(value);\n"
         text += "        return unit ? rounded + ' ' + unit : rounded;\n"
         text += "      }\n"
         text += "    }\n"
@@ -2588,6 +2590,9 @@ var options = {
         text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
         text += "        if (last === null || typeof last === 'undefined') {\n"
         text += "            return seriesName;\n"
+        text += "        }\n"
+        text += "        if (Array.isArray(last)) {\n"
+        text += "            last = last[0] + ' - ' + last[1];\n"
         text += "        }\n"
         text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
         text += "    }\n"

@@ -131,6 +131,54 @@ def _test_fetch_agilepredict_band(my_predbat):
     return failed
 
 
+def _test_fetch_agilepredict_export_band(my_predbat):
+    """
+    Through the real fetch_sensor_data(): with only futurerate_adjust_export on, the AgilePredict export forecast's
+    range reaches the export band on the minutes it fills, and the import band stays empty.
+    """
+    import_entity = "sensor.metric_octopus_import_band_test"
+    export_entity = "sensor.metric_octopus_export_band_test"
+    ha = my_predbat.ha_interface
+    for entity, price in ((import_entity, 25.5), (export_entity, 15.0)):
+        ha.dummy_items[entity] = {"state": "on", "rates": [{"value_inc_vat": price, "valid_from": (my_predbat.midnight_utc).isoformat(), "valid_to": (my_predbat.midnight_utc + timedelta(hours=1)).isoformat()}]}
+
+    def payload(pred, low, high):
+        """Return an AgilePredict payload covering 01:00 to 03:00 at one price and range."""
+        prices = []
+        for slot in range(-2, 4):
+            when = my_predbat.midnight_utc + timedelta(minutes=120 + slot * 30)
+            prices.append({"date_time": when.isoformat(), "agile_pred": pred, "agile_low": low, "agile_high": high})
+        return [{"name": "Region | G", "created_at": my_predbat.midnight_utc.isoformat(), "prices": prices}]
+
+    def download(url):
+        """Serve the export forecast for the &export=true request and the import forecast otherwise."""
+        return payload(12.0, 9.0, 14.0) if url.endswith("&export=true") else payload(30.0, 28.0, 33.0)
+
+    args = {
+        "load_today": "sensor.load_today_test",
+        "metric_octopus_import": import_entity,
+        "metric_octopus_export": export_entity,
+        "futurerate_agilepredict": True,
+        "futurerate_agilepredict_region": "G",
+        "futurerate_adjust_auto": False,
+        "futurerate_adjust_import": False,
+        "futurerate_adjust_export": True,
+    }
+    try:
+        with patch.object(FutureRate, "download_agilepredict_data", side_effect=download):
+            _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=("rate_export", "rate_import_band", "rate_export_band"))
+    finally:
+        ha.dummy_items.pop(import_entity, None)
+        ha.dummy_items.pop(export_entity, None)
+    band = watched["rate_export_band"]
+    failed = _check("export forecast minute rate", watched["rate_export"].get(120), 12.0)
+    failed |= _check("export forecast minute range", band.get(120), (9.0, 14.0))
+    failed |= _check("last export forecast minute range", band.get(179), (9.0, 14.0))
+    failed |= _check("sensor-priced export minute has no forecast range", 0 in band, False)
+    failed |= _check("no import range", watched["rate_import_band"], {})
+    return failed
+
+
 def _test_fetch_slot_band(my_predbat):
     """
     Through the real fetch_sensor_data(): low / high keys on a metric_spot_import sensor's slots become the import
@@ -157,6 +205,31 @@ def _test_fetch_slot_band(my_predbat):
             failed |= _check(arg + " overridden slot has no range", 60 in band, False)
     finally:
         ha.dummy_items.pop(entity, None)
+    return failed
+
+
+def _test_fetch_slot_export_band(my_predbat):
+    """
+    Through the real fetch_sensor_data(): low / high keys on a metric_spot_export sensor's slots become the export
+    range, scaled like the price, and the import band stays empty.
+    """
+    entity = "sensor.spot_export_band_test"
+    ha = my_predbat.ha_interface
+    slots = []
+    for slot in range(4):
+        start = my_predbat.midnight_utc + timedelta(minutes=slot * 30)
+        slots.append({"start": start.isoformat(), "end": (start + timedelta(minutes=30)).isoformat(), "value": 0.15, "low": 0.10, "high": 0.20})
+    ha.dummy_items[entity] = {"state": "on", "raw_today": slots}
+    args = {"load_today": "sensor.load_today_test", "metric_spot_export": entity, "futurerate_agilepredict": False}
+    try:
+        _replans, watched = _run_fetch(my_predbat, args=args, save=False, watch=("rate_export", "rate_import_band", "rate_export_band"))
+    finally:
+        ha.dummy_items.pop(entity, None)
+    band = watched["rate_export_band"]
+    failed = _check("export slot rate", watched["rate_export"].get(0), 15.0)
+    failed |= _check("export slot range", band.get(0), (10.0, 20.0))
+    failed |= _check("last export slot range", band.get(119), (10.0, 20.0))
+    failed |= _check("no import range from an export sensor", watched["rate_import_band"], {})
     return failed
 
 
@@ -201,7 +274,7 @@ def test_rate_band(my_predbat=None):
             print("  FAIL: {}".format(name))
             failed = True
     if my_predbat is not None:
-        for name, fn in [("fetch_agilepredict_band", _test_fetch_agilepredict_band), ("fetch_slot_band", _test_fetch_slot_band), ("publish_range", _test_publish_range)]:
+        for name, fn in [("fetch_agilepredict_band", _test_fetch_agilepredict_band), ("fetch_agilepredict_export_band", _test_fetch_agilepredict_export_band), ("fetch_slot_band", _test_fetch_slot_band), ("fetch_slot_export_band", _test_fetch_slot_export_band), ("publish_range", _test_publish_range)]:
             if fn(my_predbat):
                 print("  FAIL: {}".format(name))
                 failed = True
