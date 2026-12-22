@@ -459,6 +459,7 @@ from tests.test_components import test_components_all
 from tests.test_openblas_env import test_openblas_env
 from tests.test_coordinator import test_coordinator_all
 from tests.test_bindings import test_bindings_all
+from tests.test_car_bindings import run_car_bindings_tests
 from tests.test_discovery_contract import run_discovery_contract_tests
 from tests.test_discovery_catalogue import test_discovery_catalogue_all
 from tests.test_discovery_automatic import test_discovery_automatic_all
@@ -1204,6 +1205,7 @@ def main():
         ("openblas_env", test_openblas_env, "OPENBLAS_THREAD_TIMEOUT set before NumPy loads", False),
         ("coordinator", test_coordinator_all, "Discovery catalogue coordinator tests", False),
         ("bindings", test_bindings_all, "Discovery bindings: manual slots, allocation and replay", False),
+        ("car_bindings", run_car_bindings_tests, "Discovery car bindings: charger order and car settings", False),
         ("discovery_contract", run_discovery_contract_tests, "Discovery reporter contract checks", False),
         ("discovery_catalogue", test_discovery_catalogue_all, "End-to-end discovery catalogue assembly and the observe-only invariant", False),
         ("discovery_automatic", test_discovery_automatic_all, "Discovery automatic inverter configuration: triggers and GE Cloud acceptance", False),
