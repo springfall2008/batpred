@@ -1070,6 +1070,48 @@ def test_dispatch_refuses_a_shared_stop_control(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_refuses_a_shared_status_or_failsafe(my_predbat=None):
+    """
+    A shared status sensor can suppress the other inverter's stop, and a shared failsafe leaves
+    its block unarmed.
+
+    disable_dispatch() treats a not-hot status reading as proof that this inverter's own block
+    stopped and clears its tracking without pressing anything. With one scalar status both
+    inverters read the same sensor, so one idle reading reports the other inverter's live block as
+    stopped. The failsafe interval is written per inverter, so a shared entity arms only the first
+    inverter's block - and that failsafe is what ends an export if Predbat dies mid-window. Both
+    therefore join the shared-block guard.
+    """
+    failed = False
+    print("**** Testing dispatch refuses a shared status sensor or failsafe ****")
+
+    for arg, entity in (
+        ("dispatch_status", "binary_sensor.solax_shared_dispatch_status"),
+        ("dispatch_failsafe_interval", "number.solax_shared_failsafe"),
+    ):
+        args = {
+            "dispatch_power": ["number.solax_dispatch_power", "number.solax_dispatch_power_2"],
+            "dispatch_apply_button": ["button.solax_apply_remote_dispatch", "button.solax_apply_remote_dispatch_2"],
+            "dispatch_control_mode": ["select.solax_dispatch_control_mode", "select.solax_dispatch_control_mode_2"],
+            "dispatch_master": ["switch.solax_dispatch_master", "switch.solax_dispatch_master_2"],
+            arg: entity,
+        }
+        base = _DispatchBase(args, dict(INITIAL_STATES))
+        stub0 = _stub_inverter(base, 0)
+        stub1 = _stub_inverter(base, 1)
+        base.inverters = [stub0, stub1]
+        if stub0.dispatch.enabled() or stub1.dispatch.enabled():
+            print("ERROR: dispatch enabled with a shared {} - one inverter's reading or failsafe would serve both".format(arg))
+            failed = True
+        if not any(arg in line for line in base.logs):
+            print("ERROR: the shared-{} refusal should name the arg, got: {}".format(arg, base.logs[-1:]))
+            failed = True
+
+    if not failed:
+        print("PASS: a shared status sensor or failsafe interval is refused for both inverters")
+    return 1 if failed else 0
+
+
 def test_dispatch_retries_a_discarded_disable(my_predbat=None):
     """
     A press the device accepts but does not apply must be retried from the status sensor.
@@ -1364,6 +1406,7 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_needs_a_way_to_stop(my_predbat)
     failed += test_dispatch_refuses_a_shared_block(my_predbat)
     failed += test_dispatch_refuses_a_shared_stop_control(my_predbat)
+    failed += test_dispatch_refuses_a_shared_status_or_failsafe(my_predbat)
     failed += test_dispatch_failed_power_write_blocks_apply(my_predbat)
     failed += test_dispatch_failed_staging_keeps_tracking(my_predbat)
     failed += test_dispatch_retries_an_unconfirmed_disable(my_predbat)

@@ -76,9 +76,20 @@ DISPATCH_REQUIRED_ARGS = ("dispatch_power", "dispatch_apply_button", "dispatch_c
 # first window to end force-turns the shared master off - stopping the other inverter's live
 # dispatch. That is the same "two inverters driving one block" outcome the guard refuses, so a
 # shared stop control has to be refused as well. SOC bounds are per-inverter planned depths: sharing
-# either entity makes the last writer set the other inverter's depth. Status/failsafe are reads or
-# per-block hints, not a control this code turns off on one inverter's behalf.
-DISPATCH_BLOCK_ARGS = DISPATCH_REQUIRED_ARGS + ("dispatch_master", "dispatch_disable_button", "dispatch_soc_min", "dispatch_soc_max")
+# either entity makes the last writer set the other inverter's depth. dispatch_status is not a
+# passive read either: disable_dispatch() treats a not-hot reading as proof that THIS inverter's
+# block stopped and clears its tracking without pressing anything, so a shared sensor lets one
+# inverter's idle state report the other's live block as stopped. dispatch_failsafe_interval is
+# written per inverter, so a shared one leaves every inverter but the first with no failsafe of
+# its own - and that failsafe is the net that ends an export if Predbat dies mid-window.
+DISPATCH_BLOCK_ARGS = DISPATCH_REQUIRED_ARGS + (
+    "dispatch_master",
+    "dispatch_disable_button",
+    "dispatch_soc_min",
+    "dispatch_soc_max",
+    "dispatch_status",
+    "dispatch_failsafe_interval",
+)
 
 
 class InverterDispatch:
