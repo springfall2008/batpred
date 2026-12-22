@@ -174,8 +174,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: rebuild Modern UI bundle"
-          # The branch only ever holds main plus this one commit, so replacing it is safe
-          git push --force origin "HEAD:refs/heads/$BUNDLE_BRANCH"
+          # Same files as the branch already holds (two merges close together build the same main):
+          # leave it, since a new commit would make the owner approve the PR again for no change
+          if git fetch --depth=1 origin "$BUNDLE_BRANCH" && git diff --quiet FETCH_HEAD HEAD; then
+            echo "The rebuild branch already holds this bundle"
+          else
+            # The branch only ever holds main plus this one commit, so replacing it is safe
+            git push --force origin "HEAD:refs/heads/$BUNDLE_BRANCH"
+          fi
           # Looked up after the push: an open PR merged in the meantime must not stop a new one opening
           open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BUNDLE_BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -z "$open_pr" ]; then
