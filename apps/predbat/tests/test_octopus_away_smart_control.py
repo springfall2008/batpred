@@ -277,6 +277,28 @@ def _rate_tests(my_predbat):
     return failed
 
 
+def _boost_tests(my_predbat):
+    """
+    A manual boost at home (#6907): an Ohme Max Charge on Intelligent, billed at the tariff, that Octopus reports back
+    as half-hourly completed dispatches with source unknown and location UNABLE_TO_IDENTIFY. Dispatches and Smart
+    Control readings as in the report's log: smart control until 15:58, BOOSTING 15:59-19:16, then not available.
+    """
+    failed = False
+    print("\n**** Away Smart Control: a manual boost at home (#6907) ****")
+    _reset(my_predbat)
+    my_predbat.minutes_now = 19 * 60 + 55
+    _watch(my_predbat, 15 * 60 + 30, 15 * 60 + 50, "SMART_CONTROL_NOT_AVAILABLE")
+    _watch(my_predbat, 15 * 60 + 52, 15 * 60 + 58, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
+    _watch(my_predbat, 15 * 60 + 59, 19 * 60 + 17, "BOOSTING")
+    _watch(my_predbat, 19 * 60 + 18, 19 * 60 + 55, "SMART_CONTROL_NOT_AVAILABLE")
+    slots = [_dispatch(my_predbat, minute, minute + 30, location="UNABLE_TO_IDENTIFY") for minute in range(15 * 60 + 30, 19 * 60 + 30, 30)]
+    rates = _rates(my_predbat, slots)
+    failed |= _check("boost_billed_at_tariff", all(rates[minute] == RATE_DAY for minute in range(16 * 60, 19 * 60 + 30)), [rates[minute] for minute in range(16 * 60, 19 * 60 + 30, 30)])
+    # Smart Control was charging when the boost took over at 15:57, so the half hour it started in stays off-peak
+    failed |= _check("boost_start_half_hour_smart", all(rates[minute] == RATE_LOW for minute in range(15 * 60 + 30, 16 * 60)), rates[15 * 60 + 30])
+    return failed
+
+
 def _storage_tests(my_predbat):
     """
     The record survives a restart through storage.
@@ -344,6 +366,7 @@ def run_octopus_away_smart_control_tests(my_predbat):
         failed |= _state_tests(my_predbat)
         failed |= _eligibility_tests(my_predbat)
         failed |= _rate_tests(my_predbat)
+        failed |= _boost_tests(my_predbat)
         failed |= _storage_tests(my_predbat)
     finally:
         for key, value in saved.items():
