@@ -1,6 +1,6 @@
 # Car chargers through discovery - design
 
-Date: 22 December 2026. Roadmap section 4. Status: draft, waiting for approval.
+Date: 22 December 2026. Roadmap section 4. Status: approved 22 December 2026, with every charger reporting, Sigenergy and GivEnergy included.
 
 ## What changes
 
@@ -14,7 +14,8 @@ settings it gets today.
 ## Rules
 
 1. **Which chargers count.** The ones each integration configures today, behind the same switches (such as `ge_cloud_automatic_evc` and
-   `myenergi_automatic_zappi`). The GivEnergy Hub still offers one charger.
+   `myenergi_automatic_zappi`). Every one reports its chargers to discovery: Ohme, myenergi, Wallbox, Hypervolt, GivEnergy Cloud and the GivEnergy
+   Hub do already, and Sigenergy and AlphaESS are added. The Hub still offers one charger for a car.
 2. **Order.** Ohme first, then the other integrations by component name, each in its own order as today. Charger N is car N. Ohme goes first because its
    Intelligent slots, ready time, charge limit and car charge level are all written for car 0.
 3. **The same charger reported twice** (same serial, such as a GivEnergy charger on both the Hub and GivEnergy Cloud) is added once, local before
@@ -31,7 +32,9 @@ settings it gets today.
 | `car_charging_soc` | Ohme only, at car 0, unless the user set one |
 | `octopus_intelligent_*`, `octopus_ready_time`, `octopus_charge_limit` | Not touched by the coordinator. Octopus, Kraken and Ohme go on writing them |
 
-AlphaESS and Sigenergy only report a charger's energy (and power, for AlphaESS). Those go after the chargers that have a car, and do not add a car.
+**Sigenergy and AlphaESS** know a charger's energy (and power, for AlphaESS) but not whether a car is plugged in, so there is nothing to plan a car from.
+Their chargers are reported to discovery without a car, and their energy and power go after those of the chargers that have one. As today, they do not
+raise `num_cars`. Sigenergy reports its AC and DC chargers separately, each once it has recorded energy.
 
 ## Charger control
 
