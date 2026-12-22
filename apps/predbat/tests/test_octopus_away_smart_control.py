@@ -140,6 +140,14 @@ def _state_tests(my_predbat):
     my_predbat.set_state_wrapper("binary_sensor.octopus_energy_intelligent_dispatching", "off", attributes={})
     my_predbat.set_state_wrapper("sensor.octopus_energy_intelligent_state", OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
     failed |= _check("state_integration_no_account", my_predbat.octopus_smart_state("binary_sensor.octopus_energy_intelligent_dispatching") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
+    # A state that says nothing about what the device was doing, or one not known yet, is not read, so it is never
+    # taken as watching the device and cannot refuse a dispatch
+    for state in ("LOST_CONNECTION", "SETUP_COMPLETE", "SOME_NEW_STATE"):
+        my_predbat.set_state_wrapper(INTEGRATION_STATE, state)
+        failed |= _check("state_not_watched_{}".format(state), my_predbat.octopus_smart_state(INTEGRATION_SENSOR) is None, my_predbat.octopus_smart_state(INTEGRATION_SENSOR))
+    for state in ("SMART_CONTROL_CAPABLE", "SMART_CONTROL_OFF", "BOOSTING"):
+        my_predbat.set_state_wrapper(INTEGRATION_STATE, state)
+        failed |= _check("state_watched_{}".format(state), my_predbat.octopus_smart_state(INTEGRATION_SENSOR) == state)
     for state in ("unavailable", "unknown"):
         my_predbat.set_state_wrapper(INTEGRATION_STATE, state)
         failed |= _check("state_integration_{}".format(state), my_predbat.octopus_smart_state(INTEGRATION_SENSOR) is None)
@@ -273,6 +281,13 @@ def _rate_tests(my_predbat):
     my_predbat.octopus_smart_seen = {}
     rates = _rates(my_predbat, slots)
     failed |= _check("cap_no_record_as_before", rates[660] == RATE_DAY and rates[120] == RATE_LOW, [rates[120], rates[660]])
+
+    # A state Predbat does not know throughout an away dispatch is not watching it, so the dispatch stays off-peak
+    print("\n**** Away Smart Control: an unknown state refuses nothing ****")
+    _reset(my_predbat)
+    _watch(my_predbat, 120, 150, "LOST_CONNECTION")
+    rates = _rates(my_predbat, [_dispatch(my_predbat, 120, 150)])
+    failed |= _check("rates_unknown_state_off_peak", all(rates[minute] == RATE_LOW for minute in range(120, 150)), rates[120])
 
     print("\n**** Away Smart Control: the log says why ****")
     _reset(my_predbat)

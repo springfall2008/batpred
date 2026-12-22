@@ -353,6 +353,10 @@ OFF_PEAK_REFUSED_NOT_CHARGED = "not_charged"  # Over, reported away, and Smart C
 OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
 OCTOPUS_SMART_BRIDGE_SECONDS = 10 * 60  # Two readings of it this close watched it all the time between them: longer than a plan run holds up the 15 second poll
 OCTOPUS_SMART_UNSEEN_SECONDS = 2 * 60  # A dispatch the state was watched for all of bar this, one refresh of its sensor, was watched throughout
+# The Smart Control states that say what the device was doing, so a reading of one counts as watching it. Any other
+# (set-up, test charge, lost connection, or one Octopus adds later) is not recorded, so dispatches it covers are priced
+# as before rather than refused
+OCTOPUS_SMART_WATCHED_STATES = ("SMART_CONTROL_IN_PROGRESS", "SMART_CONTROL_CAPABLE", "SMART_CONTROL_NOT_AVAILABLE", "SMART_CONTROL_OFF", "BOOSTING")
 OCTOPUS_SMART_STALE_SECONDS = 5 * 60  # The component's state read longer ago than this, two missed 2 minute polls, is one kept from before a failed query
 OCTOPUS_SMART_KEEP_DAYS = 6  # That record is kept this long, longer than the 5 days completed dispatches are kept for
 
@@ -4353,7 +4357,7 @@ class Octopus:
     def octopus_smart_state(self, entity_id, now=None):
         """
         Octopus's Smart Control state for the car whose dispatches come from entity_id (its octopus_intelligent_slot),
-        e.g. SMART_CONTROL_IN_PROGRESS, or None when it cannot be read.
+        e.g. SMART_CONTROL_IN_PROGRESS, or None when it cannot be read or is not one of OCTOPUS_SMART_WATCHED_STATES.
 
         Predbat's own Octopus component carries it as the current_state attribute of that sensor, with the time it was
         read in current_state_time. A failed dispatch query keeps the last known state, so given now, a state read more
@@ -4361,8 +4365,9 @@ class Octopus:
         watching a smart charge that ran meanwhile.
 
         The Octopus Energy integration has a sensor of its own for it, named after the dispatching sensor:
-        binary_sensor.octopus_energy_<account>_intelligent_dispatching has sensor.octopus_energy_<account>_intelligent_state,
-        and binary_sensor.octopus_energy_intelligent_dispatching has sensor.octopus_energy_intelligent_state.
+        binary_sensor.octopus_energy_<device_id>_intelligent_dispatching has sensor.octopus_energy_<device_id>_intelligent_state
+        (the integration's "Current State" sensor), and binary_sensor.octopus_energy_intelligent_dispatching has
+        sensor.octopus_energy_intelligent_state.
         """
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return None
@@ -4379,7 +4384,7 @@ class Octopus:
             match = re.match(r"^binary_sensor\.(octopus_energy(?:_.+)?)_intelligent_dispatching$", entity_id)
             if match:
                 state = self.get_state_wrapper(entity_id="sensor.{}_intelligent_state".format(match.group(1)))
-        if not isinstance(state, str) or not state or state.lower() in ("unknown", "unavailable"):
+        if not isinstance(state, str) or state.upper() not in OCTOPUS_SMART_WATCHED_STATES:
             return None
         return state.upper()
 
