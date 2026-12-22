@@ -3045,7 +3045,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         user_value = self.apps_yaml_value(setting)
                         # A single value is the user's for every inverter, a list is per slot
                         user = user_value if user_value is not None and not isinstance(user_value, (list, tuple)) else slot_value(user_value, slot)
-                        # A single value is left whole in args; a list's entry that has gone is compared like any other setting
+                        # The value in force at this slot: a single one left whole in args counts for every slot, one that has gone is compared like any other setting
                         kept = live if live is not None and not isinstance(live, (list, tuple)) else slot_value(live, slot)
                         if user is not None and kept is not None:
                             self._log_check_once("Info: Solis API: {}[{}] keeps your apps.yaml value {}".format(setting, slot, kept))

@@ -8907,6 +8907,17 @@ def test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat):
     return 0
 
 
+def test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat):
+    """A single value that equals an inverter's own reading still counts for every inverter: no Warn."""
+    print("**** test_fox_checker_single_export_limit_equal_to_the_inverters_own ****")
+    two = ("BATT001", "BATT002")
+    for value, has_setting in ((99999, False), ("number.predbat_fox_batt002_setting_exportlimit", True), ("number.predbat_fox_batt001_setting_exportlimit", True)):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": value}, serials=two, has_setting=has_setting)
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], (value, _fox_checker_warns(harness))
+    print("PASS: Fox checker compares the value in force")
+    return 0
+
+
 def test_fox_checker_export_limit_logs_the_live_value(my_predbat):
     """The kept line gives what is in use, not the apps.yaml text; a kept slot with no live value is a Warn."""
     print("**** test_fox_checker_export_limit_logs_the_live_value ****")
@@ -8918,6 +8929,35 @@ def test_fox_checker_export_limit_logs_the_live_value(my_predbat):
     warnings = fox.check_automatic_config([])
     assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
     print("PASS: Fox checker logs the live export_limit")
+    return 0
+
+
+def test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat):
+    """A second Fox inverter that joins late, or drops out of a report and returns, gets its own apps.yaml list entry, with no Warn."""
+    print("**** test_fox_export_limit_list_outlives_a_late_or_returning_inverter ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    two = ("BATT001", "BATT002")
+
+    def report(fox, serials):
+        """Give fox one battery inverter per serial, each a copy of BATT001, and file its report."""
+        fox.device_list = [dict(device_list[0], deviceSN=serial) for serial in serials]
+        fox.device_detail = {serial: dict(device_detail["BATT001"], deviceSN=serial) for serial in serials}
+        fox.device_settings = {serial: dict(device_settings["BATT001"]) for serial in serials}
+        fox.refresh_discovery()
+
+    for start in (two[:1], two):
+        base, harness, fox = _fox_export_site(my_predbat, {"export_limit": [2000, 1600]}, serials=start)
+        for serials in (two[:1], two):
+            report(fox, serials)
+        assert base.args["export_limit"] == [2000, 1600], (start, base.args["export_limit"])
+        assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    base, harness, fox = _fox_export_site(my_predbat, {"export_limit": ["re:(sensor.no_such_cap)"]})
+    base.args["export_limit"] = [None]
+    harness.coordinator.configure()
+    assert base.args.get("export_limit") is None, "every entry unset, so no key: {}".format(base.args.get("export_limit"))
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and warnings[0].startswith("Warn: Fox API: discovery set export_limit[0] to None"), warnings
+    print("PASS: Fox keeps a late inverter's export_limit")
     return 0
 
 
@@ -9308,6 +9348,8 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_checker_reports_a_kept_export_limit_as_info(my_predbat)
         failed |= test_fox_checker_export_limit_beside_a_manual_inverter(my_predbat)
         failed |= test_fox_checker_export_limit_logs_the_live_value(my_predbat)
+        failed |= test_fox_checker_single_export_limit_equal_to_the_inverters_own(my_predbat)
+        failed |= test_fox_export_limit_list_outlives_a_late_or_returning_inverter(my_predbat)
         failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)

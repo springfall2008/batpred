@@ -853,22 +853,44 @@ def _user_owns_slot(entry, setting, apps_yaml):
     return setting in entry.get("skip_settings", ()) or (setting in entry.get("keep_user_settings", ()) and slot_value(apps_yaml.get(setting), entry["slot"]) is not None)
 
 
+def _unresolved_at_slot(entry, setting, apps_yaml, args):
+    """Whether a slot's setting is the user's and unset because it never resolved: no live entry, and the snapshot's is a re: pattern."""
+    if not _user_owns_slot(entry, setting, apps_yaml) or slot_value(args.get(setting), entry["slot"]) is not None:
+        return False
+    user = slot_value(apps_yaml.get(setting), entry["slot"])
+    return isinstance(user, str) and user.startswith("re:")
+
+
 def _discovered_value(entry, setting, apps_yaml, args):
     """A discovered slot's entry for one binding setting.
 
-    A skipped setting, or a kept one the snapshot gives a value at this slot (a re: pattern counts), is not
-    touched (a kept one the snapshot gives as a single value, and a skipped summed one, are not decided at all - see desired_args()):
-    a slot-indexed one keeps the live args entry, which may be a resolved pattern or another writer's value. A kept summed one
-    takes the snapshot's entry, since replay rewrites those lists and a live index stops meaning a slot. Otherwise it is the bound entity id or value, None when unbound - except pv_power, which is a fixed 0,
-    and an INVERT_SETTINGS member, which is whether the descriptor of the setting it describes is marked invert (False when
-    that setting is unbound or carries no invert). An invert follows the setting it describes: where that one is skipped or
-    kept at this slot the live entity is the user's, so the invert keeps its live entry (_live_invert) too; where it is the
-    user's value kept because the record does not bind it, the invert is the user's own flag from the baseline (user_invert).
+    A skipped setting, or a kept one the snapshot gives a value at this slot (a re: pattern counts), is the user's (a
+    kept one the snapshot gives as a single value, and a skipped summed one, are not decided at all - see desired_args()).
+    A slot-indexed one keeps the live args entry, which may be a resolved pattern or another writer's value, or takes the
+    snapshot's entry where the live list has none: a pass with fewer slots shortened it, and an inverter that joins later
+    must still get the user's entry for its slot. An unresolved re: pattern is never written: the slot is left unset
+    (None). A kept summed one takes the snapshot's entry, since replay rewrites those lists and a live index stops meaning
+    a slot. Otherwise it is the bound entity id or value, None when unbound - except pv_power, which is a fixed 0, and an
+    INVERT_SETTINGS member, which is whether the descriptor of the setting it describes is marked invert (False when that
+    setting is unbound or carries no invert). An invert follows the setting it describes: where that one is skipped or
+    kept at this slot the entity is the user's, so the invert keeps its live entry (_live_invert) too, or the snapshot's
+    where the live list has none, unless the setting is left unset by an unresolved pattern. Where it is the user's value
+    kept because the record does not bind it, the invert is the user's own flag from the baseline (user_invert).
     """
-    if setting in INVERT_SETTINGS and (_user_owns_slot(entry, setting, apps_yaml) or _user_owns_slot(entry, INVERT_SETTINGS[setting], apps_yaml)):
-        return _live_invert(args, setting, entry["slot"])
-    if _user_owns_slot(entry, setting, apps_yaml):
-        return slot_value(apps_yaml.get(setting), entry["slot"]) if setting in SUMMED_SETTINGS else slot_value(args.get(setting), entry["slot"])
+    if setting in INVERT_SETTINGS:
+        described = INVERT_SETTINGS[setting]
+        if _user_owns_slot(entry, setting, apps_yaml) or _user_owns_slot(entry, described, apps_yaml):
+            live = _live_invert(args, setting, entry["slot"])
+            if live is not None or _unresolved_at_slot(entry, described, apps_yaml, args):
+                return live
+            return _live_invert(apps_yaml, setting, entry["slot"])
+    elif _user_owns_slot(entry, setting, apps_yaml):
+        if setting in SUMMED_SETTINGS:
+            return slot_value(apps_yaml.get(setting), entry["slot"])
+        live = slot_value(args.get(setting), entry["slot"])
+        if live is not None or _unresolved_at_slot(entry, setting, apps_yaml, args):
+            return live
+        return slot_value(apps_yaml.get(setting), entry["slot"])
     if setting in INVERT_SETTINGS:
         descriptor = entry["settings"].get(INVERT_SETTINGS[setting])
         if isinstance(descriptor, dict) and "user_invert" in descriptor:
