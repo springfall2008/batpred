@@ -917,11 +917,28 @@ def test_alphaess_car_settings_resolve_the_apps_yaml_pattern():
     """An re: entry, as the shipped template has, comes back resolved; one that matches nothing is removed."""
     pattern = {"car_charging_energy": "re:(sensor.wallbox_portal_added_energy)", "car_charging_power": "re:(sensor.no_such_charger)"}
     base, client = _car_site((SN_A,), apps_yaml=pattern)
-    base.resolve_arg_re = types.MethodType(UserInterface.resolve_arg_re, base)
-    real_get_state = base.get_state_wrapper
-    base.get_state_wrapper = lambda entity_id=None, **kwargs: {"sensor.wallbox_portal_added_energy": {}} if entity_id is None else real_get_state(entity_id, **kwargs)
+    client.state["sensor.wallbox_portal_added_energy"] = 1.0
     _unbind_and_run(client, SN_A, (SN_B,), ())
     assert _car_args(base) == {"car_charging_energy": "sensor.wallbox_portal_added_energy"}, _car_args(base)
+    return False
+
+
+def test_alphaess_car_settings_stay_ours_after_restoring_a_template():
+    """A restored apps.yaml template is still what was stored, so a charger found later is mapped again.
+
+    The base expands templates as PredBat.get_arg() does: judging ownership by the expanded value would take the
+    restored setting for another component's.
+    """
+    base, client = _car_site((SN_A,), apps_yaml={"charger": "wallbox", "car_charging_energy": ["sensor.{charger}_energy"]})
+    base.get_arg = types.MethodType(UserInterface.get_arg, base)
+    base.resolve_arg = types.MethodType(UserInterface.resolve_arg, base)
+    base.get_ha_config = lambda name, default: (None, default)  # PredBat's gives the pair, no HA config here
+    _unbind_and_run(client, SN_A, (SN_B,), ())
+    assert _car_args(base) == {"car_charging_energy": ["sensor.{charger}_energy"]}, _car_args(base)
+    assert base.get_arg("car_charging_energy", indirect=False) == ["sensor.wallbox_energy"], base.get_arg("car_charging_energy", indirect=False)
+    client._ev_present[SN_B] = True
+    assert _poll(client, first=False, serials=(SN_B,), energy=_energy((SN_B,), (SN_B,))) is True
+    assert _car_args(base) == _car(client, SN_B), _car_args(base)
     return False
 
 
@@ -1198,6 +1215,7 @@ def run_alphaess_publish_tests(my_predbat):
         ("car_settings_follow_the_remaining_charger", test_alphaess_car_settings_follow_the_remaining_charger),
         ("car_settings_go_back_to_apps_yaml", test_alphaess_car_settings_go_back_to_apps_yaml),
         ("car_settings_resolve_the_apps_yaml_pattern", test_alphaess_car_settings_resolve_the_apps_yaml_pattern),
+        ("car_settings_stay_ours_after_restoring_a_template", test_alphaess_car_settings_stay_ours_after_restoring_a_template),
         ("car_settings_keep_a_system_whose_load_apps_yaml_counts", test_alphaess_car_settings_keep_a_system_whose_load_apps_yaml_counts),
         ("car_settings_arrive_with_a_late_energy_poll", test_alphaess_car_settings_arrive_with_a_late_energy_poll),
         ("car_settings_add_a_system_found_later", test_alphaess_car_settings_add_a_system_found_later),

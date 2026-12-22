@@ -30,6 +30,7 @@ class MockAlphaESS(AlphaESSAPI):
         self.local_tz = pytz.timezone("Europe/London")
         self.base = MagicMock()
         self.base.args = {"user_id": "test-alphaess-1"}
+        self.base.get_arg = lambda arg, default=None, **kwargs: self.base.args.get(arg, default)
         # A real clock, not a MagicMock attribute: ComponentBase.minutes_now derives from
         # base.now_utc (GH#4804), so the mock base has to carry a coherent now_utc/midnight_utc
         # pair. set_mock_clock() below moves it; writing base.minutes_now alone does nothing.
@@ -52,6 +53,11 @@ class MockAlphaESS(AlphaESSAPI):
             control_enable=control_enable,
             api_delay=0,
         )
+
+    @property
+    def args(self):
+        """The base's args, as ComponentBase.__init__ takes them, following a base a test replaces."""
+        return self.base.args
 
     def set_mock_clock(self, minutes_now):
         """Move the mock base's clock to minutes_now past midnight.
@@ -77,7 +83,9 @@ class MockAlphaESS(AlphaESSAPI):
         self.state[entity] = state
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
-        """Read back whatever the test (or dashboard_item) put in self.state."""
+        """Read back whatever the test (or dashboard_item) put in self.state; every state with no entity id, as PredBat does."""
+        if entity_id is None:
+            return self.state
         return self.state.get(entity_id, default)
 
     async def set_state_external(self, entity_id, state, attributes=None):

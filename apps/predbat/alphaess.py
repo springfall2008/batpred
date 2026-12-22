@@ -924,7 +924,7 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a
         # permanent 0.0 and pointing Predbat at it would look identical to a charger that is never used
         self._car_chargers_seen |= {sn for sn, values in self.device_energy.items() if self._ev_present.get(sn) and "ev_energy_today" in values}
-        load_today = self.base.args.get("load_today") or []
+        load_today = self.get_arg("load_today", indirect=False) or []
         load_today = load_today if isinstance(load_today, list) else [load_today]
         chargers = [sn for sn in self.device_list if sn in self._car_chargers_seen]
         chargers += sorted(sn for sn in self._car_chargers_seen.difference(self.device_list) if self._sensor_name(sn, "load_today") in load_today)
@@ -964,7 +964,8 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
 
         Ohme, Wallbox, Myenergi, Hypervolt, GE Cloud and the gateway write the car settings too, and theirs is left alone.
         """
-        if setting not in self._car_values or self.base.args.get(setting) == self._car_values[setting]:
+        # self.args, not get_arg(): that expands {...} and +[...], so a restored apps.yaml value would never match what was stored
+        if setting not in self._car_values or self.args.get(setting) == self._car_values[setting]:
             return True
         self._log_automatic_once("Info: AlphaESS is leaving {} as it is, as it has been set since AlphaESS wrote it".format(setting))
         return False
@@ -981,7 +982,7 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         try:
             writer(setting, value)
         finally:
-            if self.base.args.get(setting) == value:
+            if self.args.get(setting) == value:  # As stored, for the reason in _car_setting_is_ours()
                 self._car_values[setting] = copy.deepcopy(value)
 
     def _restore_car_setting(self, setting):
@@ -991,16 +992,13 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         would: a pattern that matches nothing leaves the setting unset.
         """
         value = copy.deepcopy(self.apps_yaml_value(setting))
-        resolve = getattr(self.base, "resolve_arg_re", None)
-        if value is not None and callable(resolve):
-            matched, value = resolve(setting, value, (self.base.get_state_wrapper() or {}).keys())
+        if value is not None:
+            matched, value = self.resolve_arg_re(setting, value, self.get_state_wrapper().keys())
             if not matched:
                 value = None
         self._store_car_setting(setting, value, self.set_arg)
         # set_arg_auto() recorded that discovery had replaced the user's value, which it no longer has
-        overridden = getattr(self.base, "apps_yaml_overridden", None)
-        if overridden is not None:
-            overridden.discard(setting)
+        self.forget_apps_yaml_override(setting)
 
     async def _after_opt_in(self):
         """Set the car settings and log any system still undecided between hybrid and AC coupling; safe to repeat."""

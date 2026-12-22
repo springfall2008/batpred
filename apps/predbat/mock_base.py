@@ -83,6 +83,7 @@ class MockBase:
         # discovery coordinator and set_arg_auto() decide by it
         self.args_from_apps_yaml = copy.deepcopy(self.args)
         self.apps_yaml_override_warned = set()
+        self.apps_yaml_overridden = set()
         self.ha_interface = MockHAInterface()
 
     def get_currency_code(self):
@@ -99,13 +100,22 @@ class MockBase:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
-        """Return a stored entity state, one of its attributes, or the whole record when raw is set."""
+        """Return a stored entity state, one of its attributes, or the whole record when raw is set; every record with no entity id, as PredBat does."""
+        if entity_id is None:
+            return self.entities
         entity = self.entities.get(entity_id, {})
         if raw:
             return entity
         if attribute is not None:
             return entity.get("attributes", {}).get(attribute, default)
         return entity.get("state", default)
+
+    def resolve_arg_re(self, arg, arg_value, state_keys):
+        """Resolve re: patterns with PredBat's own method; returns (matched, value)."""
+        # Imported here so the command-line runs that never resolve a pattern do not load it
+        from userinterface import UserInterface
+
+        return UserInterface.resolve_arg_re(self, arg, arg_value, state_keys)
 
     def set_state_wrapper(self, entity_id, state, attributes=None, app=None, required_unit=None):
         """Store an entity's state and attributes in memory.
