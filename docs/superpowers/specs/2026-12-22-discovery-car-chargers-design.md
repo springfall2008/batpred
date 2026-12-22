@@ -8,8 +8,8 @@ Each charger integration writes its own chargers into Predbat's car lists starti
 the other, whose charger drops out of the plan. As with inverters, a home may have more than one. The discovery coordinator will
 write the lists instead, and **add every charger**.
 
-Everything else stays as it is. Each integration keeps its automatic configuration rules, and a home with one charger integration gets exactly the
-settings it gets today.
+Each integration keeps its automatic configuration rules, and a home with one charger integration gets the settings it gets today, apart from
+`num_cars` and hand-wired cars (rules 4 and 6).
 
 ## Rules
 
@@ -20,10 +20,13 @@ settings it gets today.
    Intelligent slots, ready time, charge limit and car charge level are all written for car 0.
 3. **The same charger reported twice** (same serial, such as a GivEnergy charger on both the Hub and GivEnergy Cloud) is added once, local before
    cloud, as for inverters. Charger records do not say whether they are local or cloud yet, so that field is added.
-4. **`num_cars`** is raised to the number of chargers and never lowered. Two exceptions are kept: the Hub on its own sets it
-   to 1, and myenergi on its own leaves it alone, as today.
+4. **`num_cars` is managed by discovery.** With none in `apps.yaml` it is set from the chargers found, and Octopus and Kraken go on raising it for
+   their cars. With nothing found it stays at the default of 1. A `num_cars` in `apps.yaml` is a minimum: discovery raises it, with a log line, and never
+   lowers it. This replaces the Hub always setting 1 and myenergi never setting it.
 5. **Values the user wrote** follow each integration's rule for that setting, below. Where two integrations differ, the user's value is
    kept only if every charger present would keep it.
+6. **Cars wired by hand.** A minimum above the number of chargers normally means the user has wired another car. Its entries in the car lists
+   are kept if they are there, at the numbers the user gave them. Today they are lost when a charger is found. Entries at a charger's number follow rule 5.
 
 | Setting | Rule today, kept |
 | --- | --- |
@@ -34,7 +37,7 @@ settings it gets today.
 | `octopus_intelligent_*`, `octopus_ready_time`, `octopus_charge_limit` | Not touched by the coordinator. Octopus, Kraken and Ohme go on writing them |
 
 **Sigenergy and AlphaESS** know a charger's energy (and power, for AlphaESS) but not whether a car is plugged in, so there is nothing to plan a car from.
-Their chargers are reported to discovery without a car, and their energy and power go after those of the chargers that have one. As today, they do not
+Their chargers are reported to discovery without a car, and their energy and power go after the entries of the cars. As today, they do not
 raise `num_cars`. Sigenergy reports its AC and DC chargers separately, each once it has recorded energy.
 
 ## Charger control
@@ -55,6 +58,13 @@ second integration connects later, and the old plan still showing just after a r
 - **Numbers can move after a restart** if an integration earlier in the order cannot connect. They move back when it does.
 - **Rule 3 needs matching serials.** The Hub uses the charge point id as its serial. Whether that equals GivEnergy Cloud's serial needs checking on
   a real charger; if not, a home with both turned on would count that charger twice.
+- **A hand-wired car must come after the chargers.** If the list in `apps.yaml` has the hand-wired car first and the discovered charger second,
+  the charger's own old entry is kept as car 1 and counted twice. The log names each kept entry.
+- **A Zappi with `num_cars: 0`** now gets a car, as other chargers already do. Needs a release note.
+
+## Templates
+
+Templates that set `num_cars: 1`, and the `apps.yaml` Predbat ships with, have it commented out, as 1 is the default. Those that set 0 keep it: leaving it out would mean 1.
 
 ## Left for later
 

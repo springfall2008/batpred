@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A home with several chargers has all of them in Predbat's car lists, each driven from its own car's plan, with
-every integration's automatic configuration rules unchanged.
+every integration's automatic configuration rules unchanged, and `num_cars` managed by discovery.
 
 **Architecture:** Pure functions in a new `car_bindings.py` order the reported chargers and work out the car settings. The coordinator
 runs them as a second, separate pass inside `configure()` and keeps a `{device_id: car}` map. `CarChargerControl` and the Hub read that map
@@ -36,8 +36,10 @@ from `main` once that has merged. Pushing a branch and opening a PR need the mai
 - The coordinator writes only `car_charging_planned`, `car_charging_plugged`, `car_charging_now`, `car_charging_energy`,
   `car_charging_power` and `num_cars`. It never writes `car_charging_soc` or any `octopus_*` setting.
 - Order: Ohme first, then component name (the registry name, such as `gecloud`), then the integration's own order.
-- With one integration, the settings equal what it writes today. A single value and a list of that one value count as equal.
-- `num_cars` is raised, never lowered, and never past `PREDBAT_MAX_CARS` (8). Alone, the Hub sets 1 and myenergi leaves it.
+- With one integration, the settings equal what it writes today, apart from `num_cars` and hand-wired cars. A single value and a list of that one
+  value count as equal.
+- `num_cars` is raised to the number of chargers, never lowered, and never past `PREDBAT_MAX_CARS` (8). A value in `apps.yaml` is a minimum. The same for every integration.
+- Octopus and Kraken go on raising `num_cars` for their own cars. Neither file is edited.
 - A failure in the car pass must not undo the inverter pass, nor the reverse.
 - With no coordinator an integration logs once
   `"Warn: <name>: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"` and writes nothing.
@@ -52,7 +54,9 @@ from `main` once that has merged. Pushing a branch and opening a PR need the mai
 3. One charger on an account cannot be read at start-up: the others keep their numbers. Pinned by
    `test_unread_charger_keeps_its_number` (Task 4).
 4. `num_cars` in `apps.yaml` is text, missing or 0: it is raised without an exception. Pinned by `test_num_cars_values` (Task 1).
-5. The user's own `car_charging_energy` also lists a heat pump: they still get today's warning naming what was dropped.
+5. A hand-wired car after the chargers, with some of its sensors missing: what is there is kept, and nothing else moves.
+   Pinned by `test_hand_wired_car_kept` (Task 1).
+6. The user's own `car_charging_energy` also lists a heat pump: they still get today's warning naming what was dropped.
    Pinned by `test_replaced_energy_still_warns` (Task 2).
 
 ---
@@ -70,13 +74,13 @@ from `main` once that has merged. Pushing a branch and opening a PR need the mai
 - Produces, all pure (no Home Assistant, no args written, no logging):
   - `CAR_SETTINGS = ("car_charging_planned", "car_charging_plugged", "car_charging_now", "car_charging_energy", "car_charging_power")`
   - A *source* is a dict: `name`, `records` (its charger records), and the options `keep_user_settings` (frozenset), `keep_resolved_user_settings`
-    (frozenset), `first`, `single_car`, `raises_num_cars` (bools) and `device_ids` (tuple, or None for all).
+    (frozenset), `first` (bool) and `device_ids` (tuple, or None for all).
   - `place_chargers(sources: list[dict]) -> dict` returning `{"cars": [...], "energy_only": [...], "standby": [...], "waiting": [...], "over_limit": [...]}`.
     Each entry is `{"source", "device_id", "entities": {setting: entity_id}}`; a standby entry adds `"active_source"`.
   - `car_map(placement: dict) -> dict[str, int]`, `{device_id: car number}`.
   - `kept_settings(placement, sources, raw, resolved, desired) -> frozenset`, the settings left to the user.
-  - `desired_car_settings(placement: dict) -> dict[str, list[str]]`.
-  - `desired_num_cars(placement, sources, live, cars_changed: bool) -> int | None`, None for "leave alone".
+  - `desired_car_settings(placement: dict, resolved: dict, user_num_cars: int) -> dict[str, list[str]]`.
+  - `desired_num_cars(placement, live) -> int | None`, None for "leave alone".
 
 **Rules the tests pin:**
 
@@ -85,8 +89,9 @@ from `main` once that has merged. Pushing a branch and opening a PR need the mai
 - A car charger missing any of the five settings goes in `waiting` and takes no number, so a list never has a gap.
 - Two sources' car chargers with the same serial (compared case-insensitively, at least `MIN_SERIAL_LENGTH` characters) are one car: `connection`
   local before cloud, then source name. The other is `standby`.
-- `desired_car_settings()`: cars in order, then energy-only entries, for energy and power; cars only for the other three. A setting with no
-  entries is left out.
+- `desired_car_settings()`: the chargers in order; then the user's hand-wired cars, which are the entries of `resolved` (the baseline) from the number of chargers up to
+  `user_num_cars`, stopping at the first blank and leaving out an entity a charger already binds; then, for energy and power, the energy-only entries.
+  `user_num_cars` is what `apps.yaml` gives (0 when missing or not a number), not the live value, which Octopus may have raised. A setting with no charger entry is left out, so it is not written.
 - `kept_settings()`: a setting is kept only if every source with a placed entry binding it keeps it. For `keep_user_settings` the user has set it when
   `raw` (`args_from_apps_yaml`) has it and it differs from `desired`, as `set_arg_auto(overwrite=False)` decides. For `keep_resolved_user_settings`
   the user has set it when `resolved` (the baseline, unmatched `re:` dropped) has it and it is not `desired`. When energy is kept by a
@@ -111,14 +116,22 @@ def test_same_serial_is_one_car():
 def test_num_cars_values():
     """Raised from None, 0, "1" and junk; never lowered; never past 8."""
     for live, expected in ((None, 2), (0, 2), ("1", 2), ("junk", 2), (2, None), (5, None)):
-        assert desired_num_cars(TWO_CARS, SOURCES, live, True) == expected
+        assert desired_num_cars(TWO_CARS, live) == expected
+
+def test_hand_wired_car_kept():
+    """num_cars 2 with one charger: the user's car 1 entries stay where they are there; at num_cars 1 they go, as today."""
+    resolved = {"car_charging_planned": ["binary_sensor.old", "binary_sensor.car_1"], "car_charging_energy": "sensor.old"}
+    desired = desired_car_settings(ONE_CAR, resolved, 2)
+    assert desired["car_charging_planned"] == ["binary_sensor.wallbox_connected", "binary_sensor.car_1"]
+    assert desired["car_charging_energy"] == ["sensor.wallbox_energy"]
+    assert desired_car_settings(ONE_CAR, resolved, 1)["car_charging_planned"] == ["binary_sensor.wallbox_connected"]
 ```
 
   Also: `test_energy_only_after_cars`, `test_missing_entity_waits`, `test_short_serial_not_matched`, `test_over_limit` (nine chargers, eight cars),
   `test_kept_needs_every_source` (Wallbox and the Hub: `car_charging_now` not kept; Wallbox and Hypervolt: kept),
   `test_ohme_energy_kept_leaves_power`, `test_unmatched_pattern` (`"re:x"` in `raw`: kept under `keep_user_settings`, not under
-  `keep_resolved_user_settings`), `test_single_car_alone` (Hub alone gives 1 only when `cars_changed`; with another source, the total),
-  `test_myenergi_alone_leaves_num_cars`, `test_device_ids_filter`, `test_no_chargers_no_settings`.
+  `keep_resolved_user_settings`), `test_hand_wired_stops_at_a_blank`, `test_hand_wired_skips_a_charger_entity`,
+  `test_hand_wired_before_energy_only`, `test_device_ids_filter`, `test_no_chargers_no_settings`.
 - [ ] **Step 2: Run** `--test car_bindings`. Expected: FAIL, no module `car_bindings`.
 - [ ] **Step 3: Implement** `car_bindings.py`.
 - [ ] **Step 4: Run** `--test car_bindings`. Expected: PASS.
@@ -135,7 +148,7 @@ def test_num_cars_values():
 
 - Consumes: Task 1.
 - Produces:
-  - `Coordinator.allow_automatic_chargers(component_name, keep_user_settings=(), keep_resolved_user_settings=(), first=False, single_car=False, raises_num_cars=True, device_ids=None) -> bool`.
+  - `Coordinator.allow_automatic_chargers(component_name, keep_user_settings=(), keep_resolved_user_settings=(), first=False, device_ids=None) -> bool`.
     A separate opt-in from `allow_automatic()`: GivEnergy Cloud, the Hub, AlphaESS and Sigenergy use both, behind different switches. Runs a pass.
   - `Coordinator.charger_car(component_name, device_id) -> tuple[int | None, datetime] | None`: the car and when it was given; None when the component has not opted in.
   - `ComponentBase.allow_automatic_charger_config(**options) -> bool` (False with no coordinator) and
@@ -153,6 +166,7 @@ def test_num_cars_values():
   `apps_yaml_overridden` and the once-only notes are as now.
 - With no chargers left it writes nothing, so the last values stay (as myenergi does today), with one exception: when only energy-only
   chargers were placed before, the energy and power it wrote go back to the baseline, or are removed (as AlphaESS does today).
+- Logs once `"Coordinator: num_cars raised from {old} to {new}"` when `apps.yaml` sets it, and once for each hand-wired entry it keeps.
 - Logs once per change `"Coordinator: car {n} is charger {device_id} ({source})"`, an Info line for a standby or waiting charger, and a Warn for one over the limit.
 - `assemble()` adds `"car": n` to a placed charger's entry, as `slot` is added to inverters.
 
@@ -173,7 +187,8 @@ def test_two_integrations_both_added():
 ```
 
   Also: `test_unchanged_report_writes_nothing`, `test_number_change_updates_its_time` (Hypervolt joining moves Wallbox to 1 with a newer time; a pass
-  that does not move it keeps the time), `test_not_opted_in_writes_nothing`, `test_car_failure_keeps_inverters` and its reverse, `test_user_now_kept`,
+  that does not move it keeps the time), `test_not_opted_in_writes_nothing`, `test_octopus_raising_num_cars_keeps_no_extra_entry` (`apps.yaml` says 1 and lists a heat pump second; live is 2),
+  `test_car_failure_keeps_inverters` and its reverse, `test_user_now_kept`,
   `test_replaced_energy_still_warns` (raw energy lists a heat pump: `"car_charging_energy" in base.apps_yaml_overridden`, and
   `Fetch.car_charging_energy_check()` names it), `test_last_charger_gone_leaves_values`, `test_energy_only_gone_restores_user_value`,
   `test_catalogue_carries_cars`, `test_connection_validated`, `test_car_plan_published_is_cycle_start`.
@@ -246,7 +261,8 @@ def test_no_command_before_a_newer_plan():
 **Files:**
 
 - Modify: `apps/predbat/wallbox.py`, `apps/predbat/hypervolt.py`
-- Modify: `docs/ev-chargers.md`, `docs/components-chargers.md`, `docs/car-charging.md`, `docs/discovery-catalogue.md`
+- Modify: `docs/ev-chargers.md`, `docs/components-chargers.md`, `docs/car-charging.md`, `docs/apps-yaml.md`, `docs/discovery-catalogue.md`
+- Modify: `apps/predbat/config/apps.yaml` and the templates that set `num_cars: 1`
 - Test: `apps/predbat/tests/test_wallbox.py`, `test_hypervolt.py`, `test_discovery_cars.py`
 
 **Interfaces:**
@@ -272,10 +288,13 @@ def test_no_command_before_a_newer_plan():
 - [ ] **Step 2: Run** `--test wallbox --test hypervolt --test discovery_cars`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement**, removing the `set_arg` calls from both.
 - [ ] **Step 4: Run** the same tests. Expected: PASS.
-- [ ] **Step 5: Update the docs.** `ev-chargers.md` line 326 ("charger N follows car N") becomes: with several makes, the Ohme is first and the rest follow in
+- [ ] **Step 5: Templates.** Comment out `num_cars: 1` in `apps/predbat/config/apps.yaml` and every template that sets it, with the note
+  `# Set by discovery; set it here only for a car you wire up by hand`. Leave `num_cars: 0`. Some templates have CRLF line endings: edit bytes, and check that
+  `git diff --stat` shows only the lines meant. Check nothing (tests, the web editor, the annual tool) needs the key to be there.
+- [ ] **Step 6: Update the docs.** `apps-yaml.md` and `car-charging.md` say discovery manages `num_cars` and that a value set there is a minimum. `ev-chargers.md` line 326 ("charger N follows car N") becomes: with several makes, the Ohme is first and the rest follow in
   name order, and the log says which car each charger is. Say that a supplier's car takes the first number, so with two chargers it may be matched to the wrong one.
-- [ ] **Step 6: Run** the whole quick suite and `pre-commit run --all-files`. Expected: PASS.
-- [ ] **Step 7: Commit** `feat(discovery): add Wallbox and Hypervolt chargers together`.
+- [ ] **Step 7: Run** the whole quick suite and `pre-commit run --all-files`. Expected: PASS.
+- [ ] **Step 8: Commit** `feat(discovery): add Wallbox and Hypervolt chargers together`.
 
 ### Task 5: myenergi and GivEnergy Cloud
 
@@ -284,17 +303,18 @@ def test_no_command_before_a_newer_plan():
 - Modify: `apps/predbat/myenergi.py`, `apps/predbat/gecloud.py`, `docs/ev-chargers.md`, `docs/components-chargers.md`
 - Test: `apps/predbat/tests/test_myenergi.py`, `apps/predbat/tests/test_ge_cloud.py`, `test_discovery_cars.py`
 
-**Interfaces:** Consumes Task 4's recipe. Both pass `keep_user_settings=("car_charging_now",)`; myenergi adds `raises_num_cars=False`. Both report `connection="cloud"`.
+**Interfaces:** Consumes Task 4's recipe. Both pass `keep_user_settings=("car_charging_now",)`. Both report `connection="cloud"`.
 
 **Behaviour:**
 
 - myenergi opts in only with `automatic and automatic_zappi`, and still writes `iboost_energy_today` itself. Its records stay in `controlled_zappis()` order, live
   Zappis only, so a Zappi that dies gives up its number as now. Its own clearing of the control caches (`control_zappi_ids`) goes, as Task 3 does it.
+- `ev-chargers.md` line 201, which says myenergi does not change `num_cars`, is replaced.
 - GivEnergy Cloud's `async_automatic_config_evc()` opts in under `ge_cloud_automatic_evc` only, whatever `ge_cloud_automatic` says. A charger with no serial
   yet is still skipped with its warning.
 
 - [ ] **Step 1: Write the failing tests:** the existing automatic configuration expectations through a real coordinator, plus
-  `test_zappi_alone_leaves_num_cars`, `test_zappi_and_wallbox_raise_num_cars`, `test_zappi_offline_then_back` (numbers move and return, with no command
+  `test_zappi_raises_num_cars` (from 0, 1 and unset), `test_zappi_offline_then_back` (numbers move and return, with no command
   from an old plan), `test_evc_without_inverter_automatic` (`ge_cloud_automatic: false`, `ge_cloud_automatic_evc: true`: the charger is configured, no inverter setting is written).
 - [ ] **Step 2: Run** `--test myenergi --test discovery_cars` and `--test ge_cloud`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.**
@@ -308,7 +328,7 @@ def test_no_command_before_a_newer_plan():
 - Modify: `apps/predbat/gateway.py`, `docs/ev-chargers.md`
 - Test: `apps/predbat/tests/test_gateway.py`, `test_discovery_cars.py`
 
-**Interfaces:** Consumes Task 2. Opts in with `single_car=True, device_ids=(<the chosen charger's device_id>,)` and no `keep_user_settings`.
+**Interfaces:** Consumes Task 2. Opts in with `device_ids=(<the chosen charger's device_id>,)` and no `keep_user_settings`.
 
 **Behaviour:**
 
@@ -318,8 +338,8 @@ def test_no_command_before_a_newer_plan():
   tick sends nothing until the plan is newer than the number.
 - The charge rate goes to `car_charging_rate`, or `car_charging_rate_{n}` for car n, and again if the number changes.
 
-- [ ] **Step 1: Write the failing tests:** the existing `_register_ev_car` expectations through a real coordinator, plus `test_hub_alone_sets_num_cars_1`
-  (user value 2, as today), `test_hub_beside_ohme_is_car_1` (windows, rate setting and start all from car 1), `test_hub_waits_for_a_newer_plan`,
+- [ ] **Step 1: Write the failing tests:** the existing `_register_ev_car` expectations through a real coordinator, plus `test_hub_keeps_a_larger_num_cars`
+  (user value 2 stays 2; unset gives 1), `test_hub_beside_ohme_is_car_1` (windows, rate setting and start all from car 1), `test_hub_waits_for_a_newer_plan`,
   `test_hub_and_cloud_same_serial_is_one_car`, `test_hub_charger_without_id`.
 - [ ] **Step 2: Run** `--test gateway --test discovery_cars`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.**
