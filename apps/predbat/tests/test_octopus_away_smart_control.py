@@ -220,6 +220,8 @@ def _state_tests(my_predbat):
     _watch(my_predbat, 482, 510, "SMART_CONTROL_NOT_AVAILABLE")
     failed |= _check("partly_2_minutes_watched", my_predbat.octopus_smart_control_ran(0, 480, 510) is False)
     failed |= _check("partly_4_minutes_unread", my_predbat.octopus_smart_control_ran(0, 478, 510) is None)
+    # A dispatch no longer than the 2 minute allowance, with no reading during it, is unread, not "not charging"
+    failed |= _check("partly_short_dispatch_unread", my_predbat.octopus_smart_control_ran(0, 600, 602) is None)
     return failed
 
 

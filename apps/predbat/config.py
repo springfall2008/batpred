@@ -3474,7 +3474,10 @@ APPS_SCHEMA = {
     },
     "octopus_ready_time": {"type": "sensor|sensor_list", "sensor_type": "string", "entries": "num_cars", "optional_entries": True, "description": "Entity for each car containing the time by which Intelligent Octopus should complete charging."},
     "octopus_charge_limit": {"type": "sensor|sensor_list", "sensor_type": "float", "entries": "num_cars", "optional_entries": True, "description": "Entity for each car containing the energy or state-of-charge target supplied by Intelligent Octopus."},
-    "octopus_slot_low_rate": {"type": "boolean", "description": "Treats all Intelligent Octopus dispatch slots as low-rate import periods in the battery plan."},
+    "octopus_slot_low_rate": {
+        "type": "boolean",
+        "description": "Treats Intelligent Octopus dispatch slots as low-rate import periods in the battery plan: every slot reported at home, and a completed slot reported away only when Smart Control was seen charging in it.",
+    },
     "octopus_slot_max": {"type": "integer", "description": "Maximum number of Intelligent Octopus dispatch slots Predbat imports into one plan."},
     "intelligent_dispatch_billing": {
         "type": "string",

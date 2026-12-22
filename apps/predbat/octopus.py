@@ -4464,7 +4464,8 @@ class Octopus:
                 return True
             period += OCTOPUS_SMART_PERIOD_SECONDS
         watched = sum(max(0, min(span_end, end_ts) - max(span_start, start_ts)) for span_start, span_end in record["seen"])
-        return False if end_ts - start_ts - watched <= OCTOPUS_SMART_UNSEEN_SECONDS else None
+        # Some of it must have been watched: a dispatch no longer than the allowance is otherwise "watched" from nothing
+        return False if watched > 0 and end_ts - start_ts - watched <= OCTOPUS_SMART_UNSEEN_SECONDS else None
 
     def octopus_smart_state_saved(self):
         """
