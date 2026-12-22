@@ -935,6 +935,16 @@ class Execute:
                     if self.set_export_window:
                         inverter.adjust_force_export(False)
                         inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+                elif self.set_export_window and inverter.dispatch.enabled():
+                    # A RAM dispatch block ignores the target, reserve and timed-slot registers
+                    # written above, so target 100 does not stop an export this block is driving:
+                    # it keeps force-discharging at the previous cycle's power against the
+                    # full-rate charge calibration until its failsafe (10 minutes by default).
+                    # The plan run cannot stop it either - the per-inverter loop is skipped while
+                    # anything calibrates, so both intent dicts stay empty and apply_dispatch_intent()
+                    # skips every inverter. Stop it here, under the same guard as the stock call
+                    # above so Monitor mode still writes nothing.
+                    inverter.dispatch.disable_dispatch()
             # Those writes go through the ordinary helpers, so they CONFER ownership - in
             # exactly the mode where the inverter's own firmware is driving its settings.
             # A value found moved next cycle is the inverter calibrating, not a third

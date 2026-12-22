@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(__file__) + "/..")
 
 from inverter import Inverter
 from dispatch import InverterDispatch, dispatch_power_for_rate, DISABLE_MAX_ATTEMPTS
-from const import EXPORT_MODE_TARGET
+from const import EXPORT_MODE_TARGET, RUN_STATE_CALIBRATION
 from config import SOLAX_SOLIS_MODES_FB00
 from utils import pack_export_limit
 from tests.fleet_rig import FleetInverter, setup_fleet
@@ -1036,6 +1036,38 @@ def test_dispatch_through_execute_plan(my_predbat):
         if inverter.dispatch.active:
             print("ERROR: dispatch is still marked active after the window ended")
             failed = True
+
+        # Calibration begins while an export is being driven through dispatch. The RAM block
+        # ignores the target/reserve/timed-slot writes the calibration branch makes, and the
+        # per-inverter loop is skipped, so nothing else in the plan run can stop it: it would keep
+        # force-discharging at the old power against the full-rate charge calibration until the
+        # failsafe (10 minutes by default).
+        calls[:] = []
+        my_predbat.export_window_best = [{"start": minutes, "end": minutes + 30, "average": 1}]
+        my_predbat.execute_plan()
+        if not inverter.dispatch.active:
+            print("ERROR: the re-armed export did not apply the block")
+            failed = True
+        calls[:] = []
+        inverter.in_calibration = True
+        # A real calibration cycle is a later execution cycle: disable_dispatch() will not press
+        # twice in the same base.now_utc, and the window ending above already pressed once.
+        my_predbat.now_utc += datetime.timedelta(minutes=5)
+        status, _ = my_predbat.execute_plan()
+        disables = [call for call in calls if call[0] == "button/press" and call[1].get("entity_id") == "button.solax_disable_remote_dispatch"]
+        if status != RUN_STATE_CALIBRATION:
+            print("ERROR: expected a calibration cycle, got status {}".format(status))
+            failed = True
+        if not disables:
+            print("ERROR: a calibrating inverter's dispatch block was left running")
+            failed = True
+        if ha.dummy_items.get("switch.solax_dispatch_master") != "off":
+            print("ERROR: the dispatch master was left on through calibration")
+            failed = True
+        if inverter.dispatch.active:
+            print("ERROR: dispatch is still marked active during calibration")
+            failed = True
+        inverter.in_calibration = False
     finally:
         ha.call_service = saved_call_service
         ha.service_store_enable = saved_store
@@ -1362,6 +1394,50 @@ def test_dispatch_poll_does_not_repress_apply(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_dispatch_discards_intent_while_calibrating(my_predbat=None):
+    """
+    A calibration cycle must drop the stored intent and the applied-rate record, and write nothing.
+
+    They are the only state that stops the 60s poll acting on pre-calibration rates: if either
+    survives, a poll landing after calibration ends compares the new rate against a stale record
+    and can skip the re-apply, leaving the window stopped until the next plan run.
+    """
+    failed = False
+    print("**** Testing a calibrating inverter discards the poll's stored state ****")
+
+    base = _DispatchBase(dict(DISPATCH_ARGS), dict(INITIAL_STATES))
+    stub = _stub_inverter(base)
+    stub.in_calibration = True
+    base.inverters = [stub]
+    execute = _fake_execute([stub])
+    execute.inverter_rate_intent = {0: {"discharge_rate": 1000}}
+    execute.dispatch_intent = {0: 35}
+    execute.dispatch_applied_rate = {0: 1000}
+    execute.balance_inverters_enable = True
+    execute.set_read_only = False
+    execute.balance_inverter_rates = lambda intent: None
+    execute.apply_rate_intent = lambda intent: None
+
+    execute.rebalance_inverter_rates()
+
+    if execute.inverter_rate_intent:
+        print("ERROR: the rate intent survived a calibration cycle")
+        failed = True
+    if execute.dispatch_intent:
+        print("ERROR: the dispatch intent survived a calibration cycle")
+        failed = True
+    if execute.dispatch_applied_rate:
+        print("ERROR: the applied-rate record survived a calibration cycle")
+        failed = True
+    if _services(base):
+        print("ERROR: the poll wrote to the inverter while it was calibrating")
+        failed = True
+
+    if not failed:
+        print("PASS: a calibration cycle clears the poll's stored state and writes nothing")
+    return 1 if failed else 0
+
+
 def test_dispatch_retries_a_discarded_disable(my_predbat=None):
     """
     A press the device accepts but does not apply must be retried from the status sensor.
@@ -1660,6 +1736,7 @@ def run_dispatch_control_tests(my_predbat):
     failed += test_dispatch_failed_power_write_blocks_apply(my_predbat)
     failed += test_dispatch_failed_staging_keeps_tracking(my_predbat)
     failed += test_dispatch_retries_an_unconfirmed_disable(my_predbat)
+    failed += test_dispatch_discards_intent_while_calibrating(my_predbat)
     failed += test_dispatch_retries_a_discarded_disable(my_predbat)
     failed += test_dispatch_disable_ignores_idle_status(my_predbat)
     failed += test_dispatch_disable_is_idempotent(my_predbat)
