@@ -914,9 +914,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             return
         self.transport = HypervoltTransport(self.log, username, password, self.http_session)
 
-    def entity_prefix(self, charger):
-        """Return the entity name prefix for a charger, e.g. predbat_hypervolt_12345."""
-        return "{}_hypervolt_{}".format(self.prefix, charger.charger_id)
+    def entity_prefix(self, charger_id):
+        """Return the entity name prefix for a charger id, e.g. predbat_hypervolt_12345 - by id, as discovery also names a charger not read yet."""
+        return "{}_hypervolt_{}".format(self.prefix, charger_id)
 
     def update_car_order(self, listed_ids):
         """Give every listed charger a place in the car order, keeping the places already handed out; new chargers are appended in id order."""
@@ -953,7 +953,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         cars = []
         for charger_id in self.car_order:
             charger = self.transport.chargers.get(charger_id)
-            prefix = "{}_hypervolt_{}".format(self.prefix, charger_id)
+            prefix = self.entity_prefix(charger_id)
             entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
@@ -1122,7 +1122,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     def charger_for_entity(self, entity_id):
         """Find the charger an entity belongs to, or None. The trailing underscore anchors the match to a whole id."""
         for charger in self.ordered_chargers():
-            if "{}_".format(self.entity_prefix(charger)) in entity_id:
+            if "{}_".format(self.entity_prefix(charger.charger_id)) in entity_id:
                 return charger
         return None
 
@@ -1204,7 +1204,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_publish_guest("hypervolt")
         now = time.time()
         for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
+            prefix = self.entity_prefix(charger.charger_id)
             status_attributes = self.charger_attributes(charger, "status")
             status_attributes.update(
                 {

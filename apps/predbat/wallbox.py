@@ -557,9 +557,9 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             return
         self.transport = WallboxTransport(self.log, username, password, self.http_session)
 
-    def entity_prefix(self, charger):
-        """Return the entity name prefix for a charger, e.g. predbat_wallbox_12345."""
-        return "{}_wallbox_{}".format(self.prefix, charger.charger_id)
+    def entity_prefix(self, charger_id):
+        """Return the entity name prefix for a charger id, e.g. predbat_wallbox_12345 - by id, as discovery also names a charger not read yet."""
+        return "{}_wallbox_{}".format(self.prefix, charger_id)
 
     def update_car_order(self, listed_ids):
         """Give every listed charger a place in the car order, keeping the places already handed out.
@@ -603,7 +603,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         cars = []
         for charger_id in self.car_order:
             charger = self.chargers.get(charger_id)
-            prefix = "{}_wallbox_{}".format(self.prefix, charger_id)
+            prefix = self.entity_prefix(charger_id)
             entities = {
                 "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
@@ -767,7 +767,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             self.dashboard_item("switch.{}_wallbox_control".format(self.prefix), state="on" if self.charger_control_enabled else "off", attributes=wallbox_attribute_table["control"], app="wallbox")
             self.charger_control_publish_guest("wallbox")
         for charger in self.ordered_chargers():
-            prefix = self.entity_prefix(charger)
+            prefix = self.entity_prefix(charger.charger_id)
             status_attributes = self.charger_attributes(charger, "status")
             status_attributes.update(
                 {
@@ -816,7 +816,9 @@ class WallboxAPI(ComponentBase, CarChargerControl):
                 # Seen live: an unlock is accepted but has no effect while the backend holds the charger
                 self.log("Warn: wallbox: {} is locked by its OCPP backend, so Wallbox will refuse to pause or resume it, and unlocking it from Predbat or the Wallbox app has no effect".format(charger.name))
             else:
-                self.log("Warn: wallbox: {} is locked, so Wallbox will refuse to pause or resume it. Unlock it with switch.{}_locked or in the Wallbox app; Predbat does not unlock chargers itself".format(charger.name, self.entity_prefix(charger)))
+                self.log(
+                    "Warn: wallbox: {} is locked, so Wallbox will refuse to pause or resume it. Unlock it with switch.{}_locked or in the Wallbox app; Predbat does not unlock chargers itself".format(charger.name, self.entity_prefix(charger.charger_id))
+                )
         if once:
             self.lock_warned.add(charger.charger_id)
         return True
@@ -842,7 +844,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
         claim charger 101's entities.
         """
         for charger in self.chargers.values():
-            if "{}_".format(self.entity_prefix(charger)) in entity_id:
+            if "{}_".format(self.entity_prefix(charger.charger_id)) in entity_id:
                 return charger
         return None
 
