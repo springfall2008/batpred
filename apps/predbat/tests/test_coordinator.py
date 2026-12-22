@@ -1437,6 +1437,37 @@ def test_configure_unresolvable_reserve_max_template():
     return 0
 
 
+def test_configure_names_the_slot_whose_reserve_limit_changed():
+    """A pass that changes only inverter_reserve_max names each slot whose effective limit changed, and no other: a single value counts for every inverter, a missing entry is 100."""
+    cases = (
+        # apps.yaml value, the limits read after the pass, and the slots the pass must name
+        (98, [45, 98], [0]),
+        (30, [30, 30], []),
+        (None, [45, 100], [0]),
+        ([98], [45, 100], [0]),
+        ([98, 98], [45, 98], [0]),
+        ("{my_reserve}", [30, 30], []),
+    )
+    for given, expected, named in cases:
+        args = {"my_reserve": 30} if given is None else {"my_reserve": 30, "inverter_reserve_max": given}
+        base = _TemplatingBase(args=args)
+        coordinator = _Components(base, {"hanchu": _GECloud()}).coordinator
+        coordinator.allow_automatic("hanchu")
+        coordinator.report("hanchu", _reserve_records(None, None))
+        base.log_messages.clear()
+        coordinator.report("hanchu", _reserve_records(45, None))
+        assert _reserve_read(base, 2) == expected, (given, base.args)
+        lines = [line for line in base.log_messages if "configured from" in line]
+        assert lines == ["Coordinator: inverter slot {} configured from hanchu (hanchu:h{})".format(slot, slot) for slot in named], (given, base.log_messages)
+        # A later change to the first inverter's limit alone names its slot and not the other
+        base.log_messages.clear()
+        coordinator.report("hanchu", _reserve_records(20, None))
+        lines = [line for line in base.log_messages if "configured from" in line]
+        assert lines == ["Coordinator: inverter slot 0 configured from hanchu (hanchu:h0)"], (given, base.log_messages)
+    print("PASS: reserve limit change names its slot")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
@@ -1508,6 +1539,7 @@ def test_coordinator_all(my_predbat=None):
     failures += test_configure_expands_templated_reserve_max()
     failures += test_configure_expands_templated_reserve_max_in_a_list()
     failures += test_configure_unresolvable_reserve_max_template()
+    failures += test_configure_names_the_slot_whose_reserve_limit_changed()
     failures += test_schema_version_is_two()
     failures += test_capabilities_dict_keeps_known_bool_keys()
     failures += test_capabilities_drops_unknown_key_and_non_bool()

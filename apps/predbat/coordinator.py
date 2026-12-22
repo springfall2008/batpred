@@ -36,8 +36,8 @@ from utils import is_secret_key
 
 SCHEMA_VERSION = 2
 
-# Settings indexed by slot, so a whole-value write to one can be traced to the slots whose entry changed
-SLOT_INDEXED_SETTINGS = (BINDING_SETTINGS - set(COMPACT_SETTINGS)) | {"inverter_type"}
+# Settings indexed by slot (every per-slot binding setting, inverter_type and the limited settings), so a whole-value write to one can be traced to the slots whose entry changed
+SLOT_INDEXED_SETTINGS = (BINDING_SETTINGS - set(COMPACT_SETTINGS)) | {"inverter_type"} | set(LIMITED_SETTINGS)
 
 # The settings bindings.py is handed from the baseline rather than the apps.yaml snapshot (see Coordinator.configure())
 BASELINE_OVER_SNAPSHOT = SUMMED_SETTINGS + tuple(LIMITED_SETTINGS)
@@ -89,6 +89,12 @@ def _expanded(raw, resolved, args):
             return raw
         return [expand_template(entry, got, args) for entry, got in zip(raw, resolved)]
     return expand_template(raw, resolved, args)
+
+
+def _limit_entry(value, slot, default):
+    """A LIMITED_SETTINGS args value as Predbat reads it for one inverter: a single value counts for every inverter, and default where there is none."""
+    entry = slot_value(value, slot) if isinstance(value, (list, tuple)) else value
+    return default if entry is None else entry
 
 
 def capture_baseline(args, read=None):
@@ -889,6 +895,8 @@ class Coordinator:
     def _changed_slots(self, written, before, bindings):
         """The discovered slots this pass wrote: an indexed write's slot, and for a whole-value write to a slot-indexed setting each slot whose entry changed.
 
+        A write to a LIMITED_SETTINGS member, indexed or whole, names a slot only where the limit Predbat reads for it changed.
+
         A compact summed list (load_today and the like) leaves unbound slots out, so its index is not a slot
         and its writes name no slot here.
         """
@@ -897,17 +905,33 @@ class Coordinator:
         for setting, index in written:
             if setting in COMPACT_SETTINGS:
                 continue
-            if index is not None:
+            if index is not None and setting not in LIMITED_SETTINGS:
                 candidates = [index]
             elif setting in SLOT_INDEXED_SETTINGS:
                 old = before.get(setting)
                 old = None if old is _ABSENT else old
                 new = self.base.args.get(setting)
-                candidates = [slot for slot in range(len(entries)) if slot_value(old, slot) != slot_value(new, slot)]
+                candidates = range(len(entries)) if index is None else [index]
+                if setting in LIMITED_SETTINGS:
+                    # Even an indexed write: filling a missing entry with Predbat's default changes nothing it reads
+                    candidates = [slot for slot in candidates if self._limit_changed(setting, old, new, slot)]
+                else:
+                    candidates = [slot for slot in candidates if slot_value(old, slot) != slot_value(new, slot)]
             else:
                 candidates = []
             slots.update(slot for slot in candidates if slot < len(entries) and entries[slot].get("origin") == "discovered")
         return slots
+
+    def _limit_changed(self, setting, old, new, slot):
+        """Whether a write to a LIMITED_SETTINGS member changed what Predbat reads for one inverter.
+
+        An old entry still written as a {name} template is compared by what it stood for, which the baseline holds.
+        """
+        default = LIMITED_SETTINGS[setting]
+        was = _limit_entry(old, slot, default)
+        if _template_fields(was) is not None:
+            was = _limit_entry(self.args_baseline.get(setting), slot, default)
+        return was != _limit_entry(new, slot, default)
 
     def _warn_unconverted(self, reports, automatic):
         """Warn about a component that configures inverters itself (automatic, with a driven inverter) alongside the opted-in ones."""
