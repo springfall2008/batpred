@@ -1189,7 +1189,7 @@ class HanchuAPI(DiscoveryConfigMixin, ComponentBase):
         # Deliberately NOT auto-mapped. The discharge power bound is the inverter's own limit, not
         # the site's grid connection cap, and a G98/G99-capped site can sit well below it. Nothing
         # measures and reports this error back, so a guess would over-export silently.
-        log("Warn: Hanchu does not report an export power limit; set export_limit in apps.yaml if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
+        log("Warn: Hanchu does not report an export power limit; set export_limit in apps.yaml, as a list with one entry per inverter, if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
         # battery_min_soc is deliberately NOT mapped: the discharge floor key is a field Predbat
         # writes, so reading it back as the floor would be circular.
 

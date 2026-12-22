@@ -607,7 +607,8 @@ def test_accept_alphaess_one_inverter():
     assert_matches_legacy(base, client)
     assert checker_warnings(lines, "AlphaESS") == [], lines
     assert "AlphaESS: discovery configuration matches the previous automatic configuration" in lines, lines
-    assert len([line for line in lines if "export_limit" in line]) == 1, lines
+    export_lines = [line for line in lines if "export_limit" in line]
+    assert len(export_lines) == 1 and "as a list with one entry per inverter" in export_lines[0], lines
     return False
 
 

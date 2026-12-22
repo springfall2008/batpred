@@ -607,7 +607,8 @@ def test_accept_hanchu_one_inverter():
     assert base.args["inverter_reserve_max"] == [45], base.args.get("inverter_reserve_max")
     assert checker_warnings(lines, "Hanchu") == [], lines
     assert "Hanchu: discovery configuration matches the previous automatic configuration" in lines, lines
-    assert len([line for line in lines if "export_limit" in line]) == 1, lines
+    export_lines = [line for line in lines if "export_limit" in line]
+    assert len(export_lines) == 1 and "as a list with one entry per inverter" in export_lines[0], lines
 
 
 def test_accept_hanchu_two_inverters():
