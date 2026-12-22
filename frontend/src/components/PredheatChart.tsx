@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import { Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip } from 'chart.js'
 
 import { useStoredState } from '../hooks/useStoredState'
@@ -20,17 +21,12 @@ const series = [
 ] as const
 
 /** Show measured temperatures alongside PredHeat's temperature and heating forecasts. */
-export default function PredheatChart({ data }: { data: PredheatChartData }) {
+export default function PredheatChart({ data, timezone }: { data: PredheatChartData; timezone?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [hours, setHours] = useStoredState<number>('predbat-chart-predheat-range', 24, [12, 24, 48])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const window = useMemo(() => getChartWindow(data.generated_at, hours), [data.generated_at, hours])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -49,7 +45,7 @@ export default function PredheatChart({ data }: { data: PredheatChartData }) {
           borderDash: forecast ? [6, 4] : undefined,
           stepped: key === 'target' || key === 'heat_to',
           pointRadius: 0,
-          tension: 0.15
+          cubicInterpolationMode: 'monotone'
         }))
       },
       options: {
@@ -58,21 +54,21 @@ export default function PredheatChart({ data }: { data: PredheatChartData }) {
         scales: {
           x: {
             type: 'linear', min: window.start, max: window.end, grid: { color: grid },
-            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }
+            ticks: { color: text, maxTicksLimit: 9, callback: (value) => formatChartTimestamp(value, { weekday: 'short', hour: '2-digit', minute: '2-digit' }, timezone) }
           },
           y: { grid: { color: grid }, ticks: { color: text, callback: (value) => `${value} °C` } }
         },
         plugins: {
           legend: { display: false },
           tooltip: { callbacks: {
-            title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, timezone),
             label: (item) => `${item.dataset.label}: ${Number(item.parsed.y).toFixed(1)} °C`
           } }
         }
       }
     })
     return () => chart.destroy()
-  }, [data.series, themeRevision, window])
+  }, [data.series, themeRevision, window, timezone])
 
   return (
     <section className="battery-chart-card" aria-labelledby="predheat-chart-heading">

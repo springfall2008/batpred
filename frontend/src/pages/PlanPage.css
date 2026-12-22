@@ -70,6 +70,20 @@
   background: var(--color-text);
 }
 
+.plan-key-rate-estimated,
+.plan-key-rate-adjusted {
+  font-weight: 700;
+}
+
+.plan-key-rate-estimated {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.plan-key-rate-adjusted {
+  color: var(--color-current);
+}
+
 .plan-page-header {
   display: flex;
   align-items: center;
@@ -118,6 +132,39 @@
   background: var(--color-surface);
   color: var(--color-primary);
   box-shadow: var(--shadow-sm);
+}
+
+.plan-history-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  color: var(--color-text);
+  font-size: 0.85rem;
+}
+
+.plan-history-picker button {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-history-picker button.is-active {
+  background: var(--color-primary);
+  color: white;
+}
+
+.plan-history-event {
+  color: var(--color-warning-text);
+}
+
+/* The warning colour is unreadable on the active button's primary background */
+.plan-history-picker button.is-active .plan-history-event {
+  color: inherit;
 }
 
 .plan-view-empty {
@@ -186,7 +233,12 @@
   width: 100%;
   min-width: 1050px;
   border-collapse: collapse;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
+}
+
+/* Compact drops most columns, so its few columns share the width instead of keeping the full table's minimum */
+.plan-table.is-compact {
+  min-width: 100%;
 }
 
 .plan-table th {
@@ -205,7 +257,7 @@
 }
 
 .plan-table td {
-  padding: 0.55rem 0.7rem;
+  padding: 0.4rem 0.55rem;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
   color: var(--color-text-secondary);
   vertical-align: middle;
@@ -412,9 +464,18 @@
     gap: 0;
   }
 
-  .plan-table .plan-column-label,
   .plan-table .plan-column-heading .plan-tooltip-trigger {
     display: none;
+  }
+
+  /* Hidden visually, but still the column's name for screen readers. */
+  .plan-table .plan-column-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .plan-table .plan-column-label-mobile {

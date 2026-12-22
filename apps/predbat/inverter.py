@@ -636,6 +636,13 @@ class Inverter(BatteryCurve):
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]
         self.inv_write_and_poll_sleep = INVERTER_DEF[self.inverter_type]["write_and_poll_sleep"]
+        # Seconds to wait after the export window times are rewritten, before the mode write and discharge_start_service (#4180)
+        discharge_window_service_write_delay = INVERTER_DEF[self.inverter_type].get("discharge_window_service_write_delay", 30)
+        try:
+            self.inv_discharge_window_service_write_delay = max(0.0, float(discharge_window_service_write_delay))
+        except (TypeError, ValueError):
+            self.log("Warn: Inverter {}: discharge_window_service_write_delay {} is not a number of seconds, using 30".format(self.id, discharge_window_service_write_delay))
+            self.inv_discharge_window_service_write_delay = 30.0
         # Only take effect when a row sets them explicitly - currently only GWMQTT does
         self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
         self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
@@ -3013,10 +3020,10 @@ class Inverter(BatteryCurve):
                 return
             self.eco_toggle_warned = None
 
-        if changed_start_end:
+        if changed_start_end and self.inv_discharge_window_service_write_delay > 0:
             # XXX: Workaround for GivTCP window state update time to take effort
-            self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
-            self.sleep(30)
+            self.base.log("Sleeping (workaround) {:g} seconds as start/end of discharge window was just adjusted".format(self.inv_discharge_window_service_write_delay))
+            self.sleep(self.inv_discharge_window_service_write_delay)
         old_inverter_mode = self.base.get_arg("inverter_mode", index=self.id)
 
         if self.inv_has_ge_eco_toggle:
@@ -3531,6 +3538,10 @@ class Inverter(BatteryCurve):
         new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
         return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
+    def service_hash_key(self, domain):
+        """Key of this inverter's "previously called" service record for a domain (charge/discharge)."""
+        return "{}_{}".format(self.id, domain)
+
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
         Call a service template with data
@@ -3544,7 +3555,11 @@ class Inverter(BatteryCurve):
         if not isinstance(service_list, list):
             service_list = [service_list]
 
-        hash_index = domain
+        # Each inverter keeps its own record per domain. A record shared by every inverter judged this
+        # inverter against whatever the previous inverter had just sent: divergent start/freeze calls
+        # overwrote each other and were re-sent every cycle, and an identical stop already sent by
+        # another inverter skipped this inverter's stop, leaving it force charging (#5627).
+        hash_index = self.service_hash_key(domain)
         last_service_hash = self.base.last_service_hash.get(hash_index, "")
         this_service_hash = hash(str(service) + "_" + str(data) + "_" + str(extra_data))
         service_repeat = last_service_hash == this_service_hash
@@ -3576,8 +3591,8 @@ class Inverter(BatteryCurve):
                         use_index = None
                         if isinstance(value, list):
                             use_index = self.id
-                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default="", extra_args=full_data)
-                        if value:
+                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default=None, extra_args=full_data)
+                        if value is not None:
                             service_data[key] = value
 
             if service_name and service_repeat and not service_always:

@@ -456,17 +456,18 @@ Note that if you have configured [battery scaling](apps-yaml-advanced.md#battery
 
 ## Battery status
 
-The following sensors are set based on what Predbat is currently controlling the battery to do:
+These sensors show how Predbat is controlling the battery and whether an export slot is active in the plan.
 
 - binary_sensor.predbat_charging - Set to 'on' while Predbat is running a charge slot, or 'off' otherwise.
 It stays on for the whole slot, whether the battery is being charged (from solar, or if that is insufficient, from grid import) or held at a level (`Freeze charging` or `Hold charging`).
 To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
-- binary_sensor.predbat_exporting - Set to 'on' when Predbat is force discharging the battery for export income, 'off' otherwise.
-- binary_sensor.predbat_force_export_slot - Set to 'on' when the plan has a force export slot running now, 'off' otherwise.
-Unlike binary_sensor.predbat_exporting this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
-includes freeze export slots, and still reports when Predbat is in read-only mode - see [charging from solar surplus](car-charging-solar.md#charging-from-solar-surplus)
+- binary_sensor.predbat_exporting - Set to 'on' when Predbat is executing an export, including Freeze Export.
+It is 'off' in read-only mode and during `Hold exporting`.
+- binary_sensor.predbat_force_export_slot - With export control enabled, this is 'on' for the whole planned export slot, including Freeze Export.
+It follows the plan, so it can stay 'on' in read-only mode or during `Hold exporting`.
 
-These are useful for automations if for example, you want to turn off car charging when the battery is being exported.
+Neither export sensor confirms that the battery is discharging.
+The [solar EV charging example](car-charging-solar.md#example-alert-for-hypervolt-super-eco) uses a separate battery discharge sensor.
 
 ## Export trigger
 
