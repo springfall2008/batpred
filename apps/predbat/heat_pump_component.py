@@ -214,6 +214,9 @@ class HeatPumpForecast(ComponentBase):
             if day == today + timedelta(days=1) or (day == today and key not in self.forecast_log):
                 self.forecast_log[key] = dp2(float(np.sum(hourly)))
                 self.forecast_log_hourly[key] = [round(float(value), 3) for value in hourly]
+            elif day == today and key not in self.forecast_log_hourly:
+                # A total kept before the hourly forecasts were: keep today's hours from this run
+                self.forecast_log_hourly[key] = [round(float(value), 3) for value in hourly]
 
     def forecast_hourly(self, today):
         """The day-ahead hourly forecasts (kWh in each hour from local midnight) kept for yesterday and today, by date."""

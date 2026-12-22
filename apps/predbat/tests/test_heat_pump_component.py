@@ -296,6 +296,10 @@ def _test_forecast_check():
     component.log_forecast({today: [2.0] * 24, tomorrow: [0.75] * 24}, today)
     failed = _check(failed, component.forecast_log[today.isoformat()] == 24.0, "today's forecast should be kept from its first run, got {}".format(component.forecast_log))
     failed = _check(failed, component.forecast_log[tomorrow.isoformat()] == 18.0, "tomorrow's should be the latest, got {}".format(component.forecast_log))
+    # A total kept without hours (an earlier version) gets today's hours from the next run, leaving the total alone
+    component.forecast_log_hourly.pop(today.isoformat())
+    component.log_forecast({today: [3.0] * 24, tomorrow: [0.75] * 24}, today)
+    failed = _check(failed, component.forecast_log[today.isoformat()] == 24.0 and component.forecast_log_hourly[today.isoformat()] == [3.0] * 24, "today's hours should be filled in without changing its total")
     hourly = component.forecast_hourly(tomorrow)
     failed = _check(failed, list(hourly) == [today.isoformat(), tomorrow.isoformat()] and hourly[tomorrow.isoformat()] == [0.75] * 24, "yesterday's and today's day-ahead hourly forecasts should be kept, got {}".format(hourly))
 
