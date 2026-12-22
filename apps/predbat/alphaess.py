@@ -893,7 +893,9 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         # grid-connection limit, and a G98/G99-capped site can sit far below it. Unlike
         # battery_rate_max, nothing measures and reports this error back, so a guess would
         # over-export silently. Predbat falls back to 99999W until the user sets it.
-        log("Warn: AlphaESS does not report an export power limit; set export_limit in apps.yaml, as a list with one entry per inverter, if your grid connection is capped below the inverter rating, otherwise Predbat will plan exports it cannot deliver")
+        log(
+            "Warn: AlphaESS does not report an export power limit; if your grid connection is capped below the inverter rating, set export_limit in apps.yaml as a list with one entry per inverter that adds up to the cap, otherwise Predbat will plan exports it cannot deliver"
+        )
         # battery_min_soc is deliberately NOT mapped: batUseCap is a field Predbat writes,
         # so reading it back as the floor would be circular.
 
