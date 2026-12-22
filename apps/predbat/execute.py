@@ -746,8 +746,14 @@ class Execute:
         SoC is today's, as the SoC at the start is not known yet, and the PV is forecast over the whole
         window. The running window re-solves it every cycle from the real SoC, so this only has to be
         close enough to open at the right order of rate rather than at the inverter's maximum.
+
+        The target is this inverter's share of the fleet target, as the running window works it out
+        (adjust_battery_target_multi()), not the fleet percentage of its own capacity: on an uneven fleet
+        the two differ, and where the flat figure is the lower one the battery would open at full power.
         """
-        target_soc = calc_percent_limit(self.charge_limit_best[0], self.soc_max)
+        is_freeze_charge = self.is_freeze_charge(self.charge_limit_best[0])
+        target_soc = calc_percent_limit(self.charge_limit_best[0], self.soc_max) if not is_freeze_charge else calc_percent_limit(inverter.soc_kw, inverter.soc_max)
+        inv_target_soc_percent = self.adjust_battery_target_multi(inverter, target_soc, True, False, check=True, isFreezeCharge=is_freeze_charge)
         pv_window_kwh = 0.0
         for pv_minute in range(window["start"], window["end"]):
             pv_window_kwh += self.pv_forecast_minute.get(pv_minute, 0.0)
@@ -755,7 +761,7 @@ class Execute:
             window["start"],
             inverter.soc_kw,
             window,
-            target_soc * inverter.soc_max / 100.0,
+            inv_target_soc_percent * inverter.soc_max / 100.0,
             inverter.battery_rate_max_charge,
             inverter.soc_max,
             rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge),
@@ -772,8 +778,8 @@ class Execute:
         )
         new_charge_rate = int(new_charge_rate * MINUTE_WATT)
         self.log(
-            "Inverter {} charge window starts at {}: setting the low-power charge rate {}W (real {}W) with it, target SoC {}%".format(
-                inverter.id, self.time_abs_str(window["start"]), new_charge_rate, dp0(new_charge_rate_real * MINUTE_WATT), dp0(target_soc)
+            "Inverter {} charge window starts at {}: setting the low-power charge rate {}W (real {}W) with it, target SoC {}% (this inverter {}%)".format(
+                inverter.id, self.time_abs_str(window["start"]), new_charge_rate, dp0(new_charge_rate_real * MINUTE_WATT), dp0(target_soc), dp0(inv_target_soc_percent)
             )
         )
         return new_charge_rate
@@ -1205,11 +1211,9 @@ class Execute:
                                     # rate_owner stays "demand": the fleet is not charging yet, and claiming "charge" would
                                     # make balance_inverters() treat batteries covering the house in the lead-in as
                                     # cross-charging and zero their discharge rate. apply_inverter_rates() writes
-                                    # charge_rate whatever the owner. Not with set_freeze_export_during_demand: the lead-in
-                                    # is Demand, where that switch stops charging and zeroes the rate below, so the window
-                                    # opens at 0 W until it runs.
-                                    if not self.set_freeze_export_during_demand:
-                                        charge_rate = self.charge_rate_ahead_of_window(inverter, window)
+                                    # charge_rate whatever the owner. With set_freeze_export_during_demand the Demand block
+                                    # below zeroes it on an inverter without a timed pause, so the window opens at 0 W.
+                                    charge_rate = self.charge_rate_ahead_of_window(inverter, window)
                         else:
                             # If there is a previous set charge window, but its more than the set window minutes in the future but we are not close to it then we can leave it enabled for now
                             # saves register writes and avoids turning off the window before the inverter knows it finished

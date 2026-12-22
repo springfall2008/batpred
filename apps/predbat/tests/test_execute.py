@@ -4714,6 +4714,33 @@ def run_execute_tests(my_predbat):
         my_predbat.set_freeze_export_during_demand = saved_freeze_demand
         return failed
 
+    # An uneven fleet: each inverter opens at the rate for its own share of the fleet target, as the
+    # running window splits it (adjust_battery_target_multi()), not the fleet percentage of its capacity.
+    # Fleet 8 of 10 kWh to a 9 kWh target: +1 kWh split by rate share takes inverter 0 from 4.5 to 5.0 kWh
+    # (100%) and inverter 1 from 3.5 to 4.0 kWh (80%). The flat 90% would put inverter 0 at its target
+    # already, so it would open at full power (2000 W) - the burst #6190 is about.
+    failed |= run_execute_test(
+        my_predbat,
+        "charge_later_low_power_rate_ahead_uneven_fleet",
+        charge_window_best=charge_window_best_long,
+        charge_limit_best=[9, 9],
+        assert_charge_time_enable=True,
+        set_charge_window=True,
+        set_export_window=True,
+        set_charge_low_power=True,
+        charge_rate_ahead_of_window=True,
+        assert_status="Demand",
+        assert_charge_start_time_minutes=my_predbat.minutes_now + 30,
+        assert_charge_end_time_minutes=my_predbat.minutes_now + 150,
+        battery_max_rate=2000,
+        soc_kw=8,
+        soc_kw_array=[4.5, 3.5],
+        assert_charge_rate_array=[400, 400],
+    )
+    if failed:
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
+        return failed
+
     # Without the capability the early-armed window keeps the inverter's maximum, as before.
     failed |= run_execute_test(
         my_predbat,
@@ -4754,8 +4781,9 @@ def run_execute_tests(my_predbat):
         my_predbat.set_freeze_export_during_demand = saved_freeze_demand
         return failed
 
-    # Freeze export during demand stops charging in the lead-in (it is Demand), so the window is armed at 0 W
-    # rather than the low-power rate, and the running window sets the rate once it starts.
+    # Freeze export during demand stops charging in the lead-in (it is Demand): on an inverter without a timed
+    # pause, as HanchuCloud, the Demand block zeroes the rate after the ahead-of-window rate is written, so the
+    # window is armed at 0 W and the running window sets the rate once it starts. This pins that outcome.
     my_predbat.set_freeze_export_during_demand = True
     try:
         failed |= run_execute_test(
