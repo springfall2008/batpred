@@ -139,7 +139,7 @@ def cumulative_results(steps, start_time, step_minutes=STEP_MINUTES):
 class HeatPumpForecast(ComponentBase):
     """Forecasts the heat pump's energy from the outdoor temperature and publishes it for the load forecast."""
 
-    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_forecast_shadow=False, load_exclude_energy=None):
+    def initialize(self, heat_pump_forecast_enable, heat_pump_energy, heat_pump_forecast_shadow=True, load_exclude_energy=None):
         """Set up the component from apps.yaml: the meters are heat_pump_energy, else load_exclude_energy's heat_pump entries."""
         self.enabled = bool(heat_pump_forecast_enable)
         self.shadow = bool(heat_pump_forecast_shadow)
@@ -393,6 +393,7 @@ class HeatPumpForecast(ComponentBase):
                     "curve_rmse": dp2(curve.rmse),
                     "curve_temp_min": dp2(curve.temp_min),
                     "curve_bias": dp2(curve.bias),
+                    "curve_outliers": [day.isoformat() for day in curve.outliers],
                 }
             )
         rows, mae = check if check else ([], None)
@@ -417,7 +418,9 @@ class HeatPumpForecast(ComponentBase):
             self.prune_table(today)
             steps, curve, hourly_by_day = self.build_forecast(today)
             if curve and (self.curve is None or curve.days != self.curve.days):
-                self.log("HeatPumpForecast: curve {:.2f} + {:.2f}*D + {:.4f}*D^2 below {} C from {} days (error {:.1f} kWh/day)".format(curve.a, curve.b, curve.c, curve.base, curve.days, curve.rmse))
+                self.log(
+                    "HeatPumpForecast: curve {:.2f} + {:.2f}*D + {:.4f}*D^2 below {} C from {} days, typically within {:.1f} kWh a day; {} unusual days left out".format(curve.a, curve.b, curve.c, curve.base, curve.days, curve.rmse, len(curve.outliers))
+                )
             elif not curve and self.curve is None and first:
                 self.log("HeatPumpForecast: not enough history for the curve yet ({} days); forecasting the heat pump from its recent average day".format(len(self.table)))
             if first:

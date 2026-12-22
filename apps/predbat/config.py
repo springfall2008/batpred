@@ -3213,7 +3213,7 @@ APPS_SCHEMA = {
         "type": "boolean",
         "description": "Forecasts the heat pump's energy from the outdoor temperature forecast and adds it to the load forecast (needs heat_pump_energy, or a heat_pump entry in load_exclude_energy, and temperature_enable).",
     },
-    "heat_pump_forecast_shadow": {"type": "boolean", "description": "Read-only mode for the heat-pump forecast: it is published, with each day's forecast against the actual, but the load history and plan are left unchanged."},
+    "heat_pump_forecast_shadow": {"type": "boolean", "description": "Read-only mode for the heat-pump forecast, on unless set to false: it is published, with each day's forecast against the actual, but the load history and plan are left unchanged."},
     "heat_pump_energy": {
         "type": "sensor|sensor_list",
         "sensor_type": "float",

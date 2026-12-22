@@ -899,7 +899,7 @@ COMPONENT_LIST = {
         "args": {
             "heat_pump_forecast_enable": {"required_true": True, "config": "heat_pump_forecast_enable", "default": False},
             "heat_pump_energy": {"required": False, "config": "heat_pump_energy", "default": None},
-            "heat_pump_forecast_shadow": {"required": False, "config": "heat_pump_forecast_shadow", "default": False},
+            "heat_pump_forecast_shadow": {"required": False, "config": "heat_pump_forecast_shadow", "default": True},
             "load_exclude_energy": {"required": False, "config": "load_exclude_energy", "default": None, "shared_config": True},
         },
         "phase": 2,  # After the temperature component (phase 1), whose forecast and location it reads

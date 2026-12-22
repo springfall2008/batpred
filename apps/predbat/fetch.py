@@ -5052,7 +5052,7 @@ class Fetch:
         (applied, meters) for the heat-pump forecast (#6157): whether it is on and not read-only, and the heat pump's
         energy entity ids (heat_pump_energy, else the heat_pump entries of load_exclude_energy).
         """
-        applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", False))
+        applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", True))
         meters = heat_pump_meters(self.get_arg("heat_pump_energy", None, indirect=False), self.get_arg("load_exclude_energy", None, indirect=False))
         return applied, meters
 

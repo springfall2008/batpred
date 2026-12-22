@@ -1364,7 +1364,7 @@ def heat_pump_meters(heat_pump_energy, load_exclude_energy=None):
 
 
 def heat_pump_forecast_applied(enable, shadow):
-    """True when the heat-pump forecast is on and not in read-only (heat_pump_forecast_shadow) mode."""
+    """True when the heat-pump forecast is on and read-only mode (heat_pump_forecast_shadow, on unless set false) is off."""
     return bool(enable) and not bool(shadow)
 
 

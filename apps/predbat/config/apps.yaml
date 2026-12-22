@@ -68,13 +68,13 @@ pred_bat:
   #load_forecast:
   #  - predheat.heat_energy$external
   #
-  # Heat pump forecast: forecasts your heat pump's energy from the outdoor temperature and adds it to the load
-  # forecast, taking its meter out of the load history. Needs temperature_enable. heat_pump_forecast_shadow publishes
-  # the forecast without changing the plan, to check it first.
+  # Heat pump forecast: forecasts your heat pump's energy based on the outdoor temperature and adds it to the load
+  # forecast, taking its meter out of the load history. Needs temperature_enable. It starts read-only, publishing the
+  # forecast without changing the plan; set heat_pump_forecast_shadow to false to use it.
   # See https://springfall2008.github.io/batpred/heat-pump-forecast/
   #heat_pump_forecast_enable: true
   #heat_pump_energy: sensor.ashp_energy_today
-  #heat_pump_forecast_shadow: true
+  #heat_pump_forecast_shadow: false
   #
   # If you enable ge_cloud_data then the load/import and export data will be fetched from the GE cloud instead of from GivTCP
   # this is usually less efficient and of course prone to internet downtime, but could be useful if you lost your GivTCP data

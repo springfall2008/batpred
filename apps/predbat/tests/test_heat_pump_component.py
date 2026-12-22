@@ -325,6 +325,8 @@ def _test_fetch_wiring(my_predbat):
         failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "with the forecast off nothing should be read")
 
         my_predbat.args["heat_pump_forecast_enable"] = True
+        my_predbat.args.pop("heat_pump_forecast_shadow", None)
+        failed = _check(failed, my_predbat.load_exclude_entities() == [], "read-only should be the default, leaving the meter in the load")
         my_predbat.args["heat_pump_forecast_shadow"] = True
         failed = _check(failed, my_predbat.load_exclude_entities() == [], "in read-only mode the meter must stay in the load")
         failed = _check(failed, my_predbat.fetch_heat_pump_forecast() == {}, "in read-only mode nothing should be added")

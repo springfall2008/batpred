@@ -65,6 +65,17 @@ SHAPE_SIGMA = 2.0
 # Fallback profile until the curve is ready
 FALLBACK_DAYS = 7
 
+# A day with next to no energy while it was cold enough to heat is a meter that stopped counting, not a day off
+STUCK_ENERGY = 0.05
+STUCK_TEMP = 10.0
+
+# Days further from the first fit than all of OUTLIER_MIN_KWH, OUTLIER_SIGMAS robust standard deviations and
+# OUTLIER_FRACTION of the curve's value are left out of the refit and the recent bias: a partly working meter, a
+# catch-up spike, a day away. The fraction keeps cold days, whose spread is naturally larger, in the fit
+OUTLIER_SIGMAS = 4.0
+OUTLIER_MIN_KWH = 3.0
+OUTLIER_FRACTION = 0.5
+
 
 @dataclass
 class DayRecord:
@@ -78,6 +89,10 @@ class DayRecord:
     def valid(self):
         """True when the day can be used: finite temperature and a non-negative finite energy."""
         return self.mean_temp is not None and self.energy is not None and np.isfinite(self.mean_temp) and np.isfinite(self.energy) and self.energy >= 0
+
+    def plausible(self):
+        """True when the day is valid and not a stuck meter (next to no energy on a day cold enough to heat)."""
+        return self.valid() and not (self.energy < STUCK_ENERGY and self.mean_temp < STUCK_TEMP)
 
     def valid_hourly(self):
         """True when the day also has 24 usable hourly energies with a positive total."""
@@ -101,6 +116,7 @@ class HeatingCurve:
     energy_max: float
     rmse: float
     bias: float = 1.0
+    outliers: tuple = ()
 
     def raw(self, temp):
         """The curve's value at a daily mean temperature, without the cold limit, never below zero."""
@@ -114,9 +130,9 @@ class HeatingCurve:
 
 
 def usable_days(days, today, window_days=WINDOW_DAYS):
-    """The valid days before today and inside the window, oldest first."""
+    """The plausible days (valid, and not a stuck meter) before today and inside the window, oldest first."""
     start = today - timedelta(days=window_days)
-    return sorted((d for d in days if d.valid() and start <= d.day < today), key=lambda d: d.day)
+    return sorted((d for d in days if d.plausible() and start <= d.day < today), key=lambda d: d.day)
 
 
 def curve_ready(days, today, min_days=MIN_DAYS, min_temp_span=MIN_TEMP_SPAN):
@@ -139,7 +155,7 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
 
     Weighted least squares, recent days counting more (weight exp(-age/decay_days)). The balance point is the grid
     value with the smallest weighted error. A negative squared term is refitted without it, so the curve never bends
-    down in the cold.
+    down in the cold. Stuck-meter days are left out, and days far from a first fit are left out of a second (outliers).
     """
     if not curve_ready(days, today, min_days, min_temp_span):
         return None
@@ -148,8 +164,42 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
     energy = np.array([d.energy for d in usable], dtype=float)
     ages = np.array([(today - d.day).days for d in usable], dtype=float)
     weights = np.exp(-ages / decay_days)
-    root_w = np.sqrt(weights)
 
+    best = _fit_grid(temps, energy, weights, curved)
+    if best is None:
+        return None
+    # Leave out days far from the first fit, then fit again
+    residuals = energy - best[3]
+    limit = np.maximum(max(OUTLIER_SIGMAS * 1.4826 * float(np.median(np.abs(residuals))), OUTLIER_MIN_KWH), OUTLIER_FRACTION * best[3])
+    keep = np.abs(residuals) <= limit
+    outliers = tuple(d.day for d, kept in zip(usable, keep) if not kept)
+    if outliers and int(keep.sum()) >= min_days:
+        refit = _fit_grid(temps[keep], energy[keep], weights[keep], curved)
+        if refit is not None:
+            best = refit
+            temps, energy = temps[keep], energy[keep]
+    else:
+        outliers = ()
+
+    _, base, coefficients, fitted = best
+    rmse = float(np.sqrt(np.mean((energy - fitted) ** 2)))
+    return HeatingCurve(
+        base=base,
+        a=float(coefficients[0]),
+        b=float(coefficients[1]),
+        c=float(coefficients[2]),
+        days=len(energy),
+        temp_min=float(temps.min()),
+        temp_max=float(temps.max()),
+        energy_max=float(energy.max()),
+        rmse=rmse,
+        outliers=outliers,
+    )
+
+
+def _fit_grid(temps, energy, weights, curved):
+    """Weighted least squares at each balance point on the grid; returns (error, base, coefficients, fitted) for the best, or None."""
+    root_w = np.sqrt(weights)
     best = None
     for base in np.arange(BASE_GRID_MIN, BASE_GRID_MAX + BASE_GRID_STEP / 2, BASE_GRID_STEP):
         degree = np.maximum(0.0, base - temps)
@@ -170,12 +220,7 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
         error = float(np.sum(weights * (energy - fitted) ** 2))
         if best is None or error < best[0]:
             best = (error, float(base), coefficients, fitted)
-
-    if best is None:
-        return None
-    error, base, coefficients, fitted = best
-    rmse = float(np.sqrt(np.mean((energy - fitted) ** 2)))
-    return HeatingCurve(base=base, a=float(coefficients[0]), b=float(coefficients[1]), c=float(coefficients[2]), days=len(usable), temp_min=float(temps.min()), temp_max=float(temps.max()), energy_max=float(energy.max()), rmse=rmse)
+    return best
 
 
 def similar_day_shape(days, today, target_temp, shape_days=SHAPE_DAYS, sigma=SHAPE_SIGMA):
@@ -215,7 +260,7 @@ def recent_bias(curve, days, today, bias_days=BIAS_DAYS):
     if curve is None:
         return 1.0
     start = today - timedelta(days=bias_days)
-    recent = [d for d in days if start <= d.day < today and d.valid()]
+    recent = [d for d in days if start <= d.day < today and d.plausible() and d.day not in curve.outliers]
     if len(recent) < BIAS_MIN_DAYS:
         return 1.0
     predicted = sum(curve.predict_day(d.mean_temp) for d in recent)

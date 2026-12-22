@@ -1,6 +1,6 @@
 # Heat pump forecast
 
-Predbat can forecast your heat pump's electricity from the outdoor temperature forecast and add it to the load forecast.
+Predbat can forecast your heat pump's electricity based on the outdoor temperature forecast and add it to the load forecast.
 It is for houses where heating makes up a large share of the load, so a cold spell would otherwise be planned for as an average day.
 
 ## Table of Contents
@@ -25,7 +25,7 @@ When a cold spell arrives the recent history doesn't contain one, and the foreca
 The heat pump forecast fits a heating curve to your heat pump's own history (energy used each day against the day's mean outdoor temperature) and applies it to the temperature forecast.
 Your heat pump meter is taken out of the house load history, so ML load prediction or `days_previous` forecasts the rest of the house, and the heat pump forecast is added on top.
 
-In testing on several houses, this roughly halved the 48-hour forecast error for the heat pump compared with `days_previous`, and did better still on cold days.
+In testing on several houses its 48-hour heat pump forecast was much closer to what was used than `days_previous`, with the biggest gain on cold days, when the load forecast otherwise falls furthest short.
 
 ## What you need
 
@@ -48,28 +48,29 @@ predbat:
 
   heat_pump_forecast_enable: true
   heat_pump_energy: sensor.ashp_energy_today
-  # Optional: publish the forecast without changing the plan, to check it first
-  # heat_pump_forecast_shadow: true
+  # It starts read-only. Once you're happy with its forecast, set this to false to add it to the plan
+  heat_pump_forecast_shadow: true
 ```
 
 | Option | Type | Default | Description |
 | ------ | ---- | ------- | ----------- |
 | `heat_pump_forecast_enable` | Boolean | false | Turns the heat pump forecast on |
 | `heat_pump_energy` | Sensor or list | none | The heat pump's energy meter(s), kWh counting up |
-| `heat_pump_forecast_shadow` | Boolean | false | Read-only mode: publish the forecast and its accuracy, but leave the load and the plan unchanged |
+| `heat_pump_forecast_shadow` | Boolean | true | Read-only mode: publish the forecast and its accuracy, but leave the load and the plan unchanged. Set to false to use the forecast |
 
 If you already list your heat pump under [`load_exclude_energy`](apps-yaml.md#excluding-other-loads) with the name `heat_pump` (or `heatpump`, or `heat_pump_2` and so on for more than one), you can leave out `heat_pump_energy`: those entries are used as the meter.
 
 ## Trying it in read-only mode
 
-With `heat_pump_forecast_shadow: true` the forecast is worked out and published as normal, but your load history and plan stay exactly as they were.
+The heat pump forecast starts in read-only mode (`heat_pump_forecast_shadow` is true unless you set it to false), so using it in your plan is a deliberate step.
+In read-only mode the forecast is worked out and published as normal, but your load history and plan stay exactly as they were.
 Each day's forecast is kept and compared with what the heat pump actually used, so you can see how well it does on your house before you rely on it.
 
-1. Turn on `heat_pump_forecast_enable` and `heat_pump_forecast_shadow`, and restart Predbat.
+1. Turn on `heat_pump_forecast_enable` and restart Predbat.
 2. Leave it for a few days, ideally including some change in the weather.
 3. Look at the `forecast_check` attribute of `sensor.predbat_heat_pump_forecast`: each day's forecast against the actual, with the average error in `forecast_check_mae`.
    The log also has a line each morning such as `HeatPumpForecast: 2026-12-20 forecast 31.2 kWh, actual 29.8 kWh (+1.4)`.
-4. When you're happy, remove `heat_pump_forecast_shadow` (or set it to false) and restart.
+4. When you're happy, set `heat_pump_forecast_shadow: false` and restart.
 
 If your heat pump is also listed in `load_exclude_energy`, it stays out of the load history in read-only mode too, as it did before.
 
@@ -80,9 +81,12 @@ If your heat pump is also listed in `load_exclude_energy`, it stays out of the l
 > energy per day = a + b × D + c × D²
 
 where D is the number of degrees the day's mean outdoor temperature is below a **balance point**.
-The balance point is the daily mean temperature above which the house needs no heating, because sunshine, people and appliances keep it warm. It is typically 12–16 °C, and the fit finds it from your data (between 6 and 18 °C).
+The balance point is the daily mean temperature above which the house needs no heating, because sunshine, people and appliances keep it warm. It is typically 12–16 °C, and the component works it out from your data (between 6 and 18 °C).
 Above the balance point the forecast is the baseline a, which is mostly hot water; below it the energy rises as it gets colder.
 The last 365 days are used, with recent days counting more (weighting halves about every 60 days), so the curve follows changes to your heat pump's settings or your house.
+
+**Meter faults and unusual days.** A day with next to no energy while it was cold enough to heat (below 10 °C) is taken as a meter that stopped counting, and left out.
+Days far from the curve (more than 3 kWh, four times the typical spread and half the curve's value), such as a catch-up spike when a meter comes back or a day away, are left out of a second fit. They are listed in `curve_outliers`.
 
 **The daily shape.** Each forecast day's energy is spread across the hours using days in the last 28 that had a similar temperature, so your heating schedule, setbacks and hot water timing are kept.
 
@@ -127,38 +131,41 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `curve_base`, `curve_a`, `curve_b`, `curve_c` | The fitted balance point (°C) and curve |
 | `curve_days`, `curve_rmse`, `curve_temp_min` | Days used, the fit's typical daily error (kWh) and the coldest day seen |
 | `curve_bias` | The recent-change scaling |
+| `curve_outliers` | Days left out of the fit as unusual |
 | `points`, `curve_points` | The last 120 days and the curve, for charting |
 | `days_in_table` | Days of history kept |
 
 ## Charting the curve
 
-With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can plot each day against the fitted curve, which shows what the component has learned and makes a bad meter reading easy to spot:
+With the [Plotly graph card](https://github.com/dbuezas/lovelace-plotly-graph-card) you can plot each day against the fitted curve, which shows what the component has learned and makes a bad meter reading easy to spot:
 
 ```yaml
-type: custom:apexcharts-card
-header:
-  show: true
-  title: Heat pump energy against temperature
-graph_span: 1d
-apex_config:
+type: custom:plotly-graph
+title: Heat pump energy against temperature
+hours_to_show: 1
+layout:
   xaxis:
-    type: numeric
-    title:
-      text: Daily mean temperature (°C)
+    type: linear
+    title: Daily mean temperature (°C)
   yaxis:
-    title:
-      text: kWh per day
-series:
+    title: kWh per day
+entities:
   - entity: sensor.predbat_heat_pump_forecast
+    attribute: curve_base
     name: Days
-    type: scatter
-    data_generator: |
-      return entity.attributes.points.map(p => [p[1], p[2]]);
+    mode: markers
+    extend_to_present: false
+    filters:
+      - fn: |-
+          ({meta}) => ({ xs: meta.points.map(p => p[1]), ys: meta.points.map(p => p[2]) })
   - entity: sensor.predbat_heat_pump_forecast
+    attribute: curve_base
     name: Curve
-    type: line
-    data_generator: |
-      return entity.attributes.curve_points;
+    mode: lines
+    extend_to_present: false
+    filters:
+      - fn: |-
+          ({meta}) => ({ xs: meta.curve_points.map(p => p[0]), ys: meta.curve_points.map(p => p[1]) })
 ```
 
 ## Troubleshooting

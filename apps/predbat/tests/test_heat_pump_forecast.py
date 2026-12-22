@@ -72,6 +72,42 @@ def _test_fit_recovers_curve():
     assert 9.0 <= curve.base <= 15.0, "balance point {} far from 12".format(curve.base)
 
 
+def _test_stuck_meter_days_left_out():
+    """A meter that stopped counting for a cold week (0 kWh a day) neither drags the curve down nor the bias."""
+    days = _synthetic_days(noise=0.0)
+    clean = fit_heating_curve(days, TODAY)
+    stuck = [DayRecord(day=d.day, mean_temp=d.mean_temp, energy=0.0, hourly=[0.0] * HOURS_PER_DAY) if d.day >= TODAY - timedelta(days=10) and d.mean_temp < 10.0 else d for d in days]
+    stuck_days = sum(1 for d in stuck if d.energy == 0.0 and d.mean_temp < 10.0)
+    assert stuck_days >= 3, "the synthetic week should have some cold stuck days"
+    curve = fit_heating_curve(stuck, TODAY)
+    assert curve.days == clean.days - stuck_days, "stuck days should not be fitted ({} vs {} - {})".format(curve.days, clean.days, stuck_days)
+    assert abs(curve.predict_day(0.0) - clean.predict_day(0.0)) < 0.5
+    assert abs(recent_bias(curve, stuck, TODAY) - 1.0) < 0.05, "stuck days should not pull the bias down"
+    # A genuinely idle warm day (summer, hot water every few days) is kept
+    assert DayRecord(day=TODAY, mean_temp=18.0, energy=0.0).plausible()
+    assert not DayRecord(day=TODAY, mean_temp=5.0, energy=0.0).plausible()
+
+
+def _test_outliers_left_out():
+    """A catch-up spike and a half-working day are left out of the refit; cold days above the curve are kept."""
+    days = _synthetic_days(noise=0.0)
+    spike_day, low_day = days[-20].day, days[-30].day
+    faulty = []
+    for d in days:
+        if d.day == spike_day:
+            faulty.append(DayRecord(day=d.day, mean_temp=4.0, energy=_synthetic_energy(4.0) * 3.0))
+        elif d.day == low_day:
+            faulty.append(DayRecord(day=d.day, mean_temp=2.0, energy=_synthetic_energy(2.0) * 0.3))
+        else:
+            faulty.append(d)
+    # A cold, windy day 30% above the curve is real and must stay in
+    windy_day = days[-40].day
+    faulty = [DayRecord(day=d.day, mean_temp=-1.0, energy=_synthetic_energy(-1.0) * 1.3) if d.day == windy_day else d for d in faulty]
+    curve = fit_heating_curve(faulty, TODAY)
+    assert set(curve.outliers) == {spike_day, low_day}, "expected the spike and the low day as outliers, got {}".format(curve.outliers)
+    assert abs(curve.predict_day(4.0) - _synthetic_energy(4.0)) < 1.5
+
+
 def _test_not_ready_too_few_days():
     """With fewer than 14 usable days there is no curve."""
     days = _synthetic_days(count=13)
@@ -252,6 +288,8 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_warm_only_history_not_ready,
         _test_flat_when_no_temperature_response,
         _test_cold_limit,
+        _test_stuck_meter_days_left_out,
+        _test_outliers_left_out,
         _test_recent_bias,
         _test_forecast_follows_recent_change,
         _test_recent_days_weigh_more,

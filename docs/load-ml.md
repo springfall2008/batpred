@@ -282,6 +282,8 @@ predbat:
 
 The temperature data significantly improves prediction accuracy for homes with heating/cooling systems, as energy consumption is often correlated with outside temperature.
 
+If you have a heat pump with its own energy meter, the [heat pump forecast](heat-pump-forecast.md) is more accurate in cold spells. It takes the heat pump out of the history ML load prediction learns from and forecasts it based on the outdoor temperature instead, so ML load prediction forecasts the rest of the house.
+
 ### Optional: Add PV Generation Data
 
 Your PV data will be picked from the pv_today setting in Predbat already
@@ -609,4 +611,5 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 - [Components Documentation](components.md) - Overview of all Predbat components
 - [Configuration Guide](configuration-guide.md) - General configuration guidance
 - [Temperature Component](components-energy.md#temperature-api-temperature) - Setup guide for temperature forecasts
+- [Heat pump forecast](heat-pump-forecast.md) - Temperature-based forecast for a metered heat pump
 - [Customisation Guide](customisation.md) - Advanced customisation options

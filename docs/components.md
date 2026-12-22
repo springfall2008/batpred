@@ -460,7 +460,7 @@ See the comprehensive [ML Load Prediction documentation](load-ml.md) for:
 
 ### Heat Pump Forecast (heat_pump_forecast)
 
-Forecasts the heat pump's energy from the outdoor temperature forecast with a heating curve fitted to its own history, takes its meter out of the load history and adds the forecast on top of the load forecast.
+Forecasts the heat pump's energy based on the outdoor temperature forecast, with a heating curve fitted to its own history, takes its meter out of the load history and adds the forecast on top of the load forecast.
 Turned on by `heat_pump_forecast_enable`, with `heat_pump_energy` and the temperature component. See [Heat pump forecast](heat-pump-forecast.md).
 
 ## Managing Components
