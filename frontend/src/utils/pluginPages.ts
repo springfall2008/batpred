@@ -13,21 +13,24 @@
  * is passed on, so the plugin handler sees its own parameters as it would on
  * the classic page.
  */
-export function predbatWebRoot(pathname: string): string {
-  const uiPath = pathname.lastIndexOf('/ui/')
-  if (uiPath >= 0) return pathname.slice(0, uiPath + 1)
-  if (pathname.endsWith('/ui')) return pathname.slice(0, -2) + '/'
-  return '/'
+export function pluginFragmentUrl(search: string): string {
+  return '../api/plugin_page' + search
 }
 
-/** Build an API URL under Predbat's browser-visible root, preserving ingress prefixes. */
-export function predbatApiUrl(base: string, route: string): string {
-  const root = base.endsWith('/') ? base : base + '/'
-  return root + 'api/' + route.replace(/^\/+/, '')
+export type PredbatHelper = {
+  base: string
+  api: (route: string) => string
 }
 
-export function pluginFragmentUrl(search: string, base: string): string {
-  return predbatApiUrl(base, 'plugin_page' + search)
+/**
+ * The window.predbat helper a fragment's scripts use to reach their endpoints, for the
+ * page at `href`. Like every modern page, /ui/plugin is one level below Predbat's web
+ * root, so the base keeps any ingress or proxy prefix. The classic page defines the same
+ * helper in WebInterface.html_plugin_page().
+ */
+export function predbatHelper(href: string): PredbatHelper {
+  const base = new URL('../', href).pathname
+  return { base, api: (route) => base + 'api/' + String(route).replace(/^\/+/, '') }
 }
 
 type ScriptLike = {

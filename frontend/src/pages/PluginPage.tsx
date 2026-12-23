@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { PluginPageSummary } from '../types/status'
-import { activatePluginScripts, pluginFragmentUrl, predbatApiUrl, predbatWebRoot } from '../utils/pluginPages'
+import { activatePluginScripts, pluginFragmentUrl, predbatHelper, type PredbatHelper } from '../utils/pluginPages'
 
 import './PluginPage.css'
 
 declare global {
   interface Window {
-    predbat?: {
-      base: string
-      api: (route: string) => string
-    }
+    predbat?: PredbatHelper
   }
 }
 
@@ -32,10 +29,9 @@ export default function PluginPage({ pages }: { pages: PluginPageSummary[] }) {
   const [state, setState] = useState<FragmentState>({ status: 'loading' })
   const contentRef = useRef<HTMLDivElement>(null)
 
-  const webRoot = predbatWebRoot(window.location.pathname)
   const load = useCallback((signal?: AbortSignal) => {
     setState({ status: 'loading' })
-    fetch(pluginFragmentUrl(window.location.search, webRoot), { cache: 'no-store', signal })
+    fetch(pluginFragmentUrl(window.location.search), { cache: 'no-store', signal })
       .then(async (response) => {
         const text = await response.text()
         if (!response.ok) throw new Error(text.trim() || `HTTP ${response.status}`)
@@ -45,7 +41,7 @@ export default function PluginPage({ pages }: { pages: PluginPageSummary[] }) {
         if (signal?.aborted) return
         setState({ status: 'error', message: error instanceof Error ? error.message : String(error) })
       })
-  }, [webRoot])
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -65,15 +61,10 @@ export default function PluginPage({ pages }: { pages: PluginPageSummary[] }) {
       container.innerHTML = ''
       return
     }
-    // Establish the shared API contract before running plugin-authored scripts.
-    const base = webRoot
-    window.predbat = {
-      base,
-      api: (route: string) => predbatApiUrl(base, route),
-    }
+    window.predbat = predbatHelper(window.location.href)
     container.innerHTML = state.html
     activatePluginScripts(container)
-  }, [state, webRoot])
+  }, [state])
 
   return (
     <section className="plugin-page" aria-busy={state.status === 'loading'}>

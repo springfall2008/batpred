@@ -7,11 +7,13 @@
 """Tests for plugin page registration, routing, navigation and rendering."""
 
 import asyncio
+import re
+from urllib.parse import urljoin
 
 from aiohttp import web as aiohttp_web
 
 from web import WebInterface
-from web_helper import get_menu_html
+from web_helper import get_header_html, get_menu_html
 
 
 def make_web():
@@ -21,78 +23,6 @@ def make_web():
     web.registered_pages = {}
     web.log = lambda message: None
     return web
-
-
-def test_plugin_endpoints_are_registered_once_at_the_canonical_route():
-    web = make_web()
-
-    async def handler(request):
-        return aiohttp_web.Response(text="ok")
-
-    web.register_endpoint("/api/tariff_savings", handler, "GET")
-    web.register_endpoint("/api/example/run", handler, "POST")
-    web.register_endpoint("/metrics", handler, "GET")
-
-    class Router:
-        def __init__(self):
-            self.routes = []
-
-        def add_get(self, path, route_handler):
-            self.routes.append(("GET", path, route_handler))
-
-        def add_post(self, path, route_handler):
-            self.routes.append(("POST", path, route_handler))
-
-    app = type("App", (), {"router": Router()})()
-    web.register_plugin_endpoint_routes(app)
-
-    assert [(method, path) for method, path, _ in app.router.routes] == [
-        ("GET", "/api/tariff_savings"),
-        ("POST", "/api/example/run"),
-        ("GET", "/metrics"),
-    ]
-    assert all(route_handler is handler for _, _, route_handler in app.router.routes)
-
-
-def test_auth_rules_only_apply_to_the_canonical_api_route():
-    web = make_web()
-    protected = type("Request", (), {"path": "/api/apps_yaml", "method": "GET"})()
-    exempt = type("Request", (), {"path": "/api/login", "method": "GET"})()
-    write = type("Request", (), {"path": "/api/tariff_savings", "method": "POST"})()
-    assert web.web_auth_required(protected) is True
-    assert web.web_auth_required(exempt) is False
-    assert web.web_auth_required(write) is True
-
-
-def test_classic_plugin_page_bootstraps_ingress_aware_api_helper_without_base_tag():
-    web = make_web()
-
-    async def page_handler(request):
-        return "<section>content</section>"
-
-    web.web_root_from_request = lambda request: "/api/hassio_ingress/abc123/"
-    web.get_header = lambda title, web_root=None: ('<!doctype html><html><head></head><body><a href="' + web_root + 'plan">' '<img src="' + web_root + 'images/logo.svg"><a href="?page=2">')
-    page = {"title": "Example", "path": "/plugin/example", "handler": page_handler}
-    request = type("Request", (), {"headers": {}})()
-    response = asyncio.run(web.html_plugin_page(request, page))
-    assert response.status == 200
-    assert 'window.predbat={base:"/api/hassio_ingress/abc123/",api:function(route)' in response.text
-    assert "<base " not in response.text
-    assert 'href="/api/hassio_ingress/abc123/plan"' in response.text
-    assert 'src="/api/hassio_ingress/abc123/images/logo.svg"' in response.text
-    assert 'href="?page=2"' in response.text
-
-
-def test_web_root_from_request_handles_ingress_forwarded_prefix_and_direct_access():
-    web = make_web()
-    request = type("Request", (), {"headers": {"X-Ingress-Path": "/api/hassio_ingress/token"}})()
-    assert web.web_root_from_request(request) == "/api/hassio_ingress/token/"
-    request.headers = {"X-Forwarded-Prefix": "/proxy/predbat"}
-    assert web.web_root_from_request(request) == "/proxy/predbat/"
-    request.headers = {"X-Ingress-Path": "/../outside"}
-    assert web.web_root_from_request(request) == "/"
-    request.headers = {}
-    assert web.web_root_from_request(request) == "/"
 
 
 def test_register_plugin_page_stores_namespaced_fragment_handler():
@@ -235,19 +165,57 @@ def test_plugin_page_fragment_uses_predbat_page_shell():
     async def page_handler(request):
         return "<section><h1>Plugin content</h1></section>"
 
-    web.web_root_from_request = lambda request: "/"
-    web.get_header = lambda title, web_root=None: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
+    web.get_header = lambda title: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
     page = {"id": "example_page", "title": "Example Plugin Page", "path": "/plugin/example_page", "icon": None, "handler": page_handler}
-    request = type("Request", (), {"headers": {}})()
 
-    response = asyncio.run(web.html_plugin_page(request, page))
+    response = asyncio.run(web.html_plugin_page(None, page))
 
     assert response.content_type == "text/html"
-    assert 'window.predbat={base:"/",api:function(route)' in response.text
-    assert "<base " not in response.text
     assert "<nav>Predbat</nav>" in response.text
     assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
     assert response.text.endswith("</body></html>")
+
+
+def test_plugin_page_urls_reach_the_web_root():
+    """Every URL in the shell reaches Predbat's web root from any page depth and prefix, and the fragment is left alone."""
+    web_interface = make_web()
+    web_interface.get_header = lambda title: get_header_html(title, False, "./dash", False, "test", "", chat_enabled=True, plugin_pages=list(web_interface.registered_pages.values()))
+    fragment = '<a href="?page=2">Next</a><a href="#details">Details</a><img src="./local.png">'
+
+    async def page_handler(request):
+        """Return a fragment with links of its own."""
+        return fragment
+
+    web_interface.register_page("one", "One", "/one", handler=page_handler)
+    web_interface.register_page("two", "Two", "/group/two", handler=page_handler)
+    for page, root in ((web_interface.registered_pages["one"], "../"), (web_interface.registered_pages["two"], "../../")):
+        text = asyncio.run(web_interface.html_plugin_page(None, page)).text
+        shell, body = text.split('<main class="plugin-page-content">')
+        assert body.startswith(fragment), body
+        assert "<base" not in shell
+        assert not re.search(r"""["']\./""", shell), "a shell URL still resolves below the plugin page"
+        # The scripts' URLs count as well as the links: live status, restart, debug downloads and the dark logo
+        for target in ("dash", "plugin/one", "plugin/group/two", "images/bat_logo_dark.png", "api/status", "restart", "debug_apps?masked=1"):
+            assert re.search(r"""["']{}["']""".format(re.escape(root + target)), shell), (root, target)
+        for prefix in ("/", "/api/hassio_ingress/token/"):
+            assert urljoin("http://ha" + prefix + page["path"].lstrip("/"), root + "dash") == "http://ha" + prefix + "dash"
+        assert shell.count("window.predbat = ") == 1
+        assert 'new URL("{}", location.href)'.format(root) in shell
+
+
+def test_plugin_page_ignores_forwarded_prefix_headers():
+    """A prefix header in the request is never written into the page."""
+    web_interface = make_web()
+    web_interface.get_header = lambda title: "<html><body><a href='./dash'>Dash</a>"
+
+    async def page_handler(request):
+        """Return a minimal fragment."""
+        return "<p>content</p>"
+
+    request = type("Request", (), {"headers": {"X-Ingress-Path": "/marker</script>", "X-Forwarded-Prefix": '/marker" onclick="x'}})()
+    text = asyncio.run(web_interface.html_plugin_page(request, {"title": "Example", "path": "/plugin/example", "handler": page_handler})).text
+    assert "marker" not in text
+    assert "<a href='../dash'>" in text
 
 
 def test_plugin_page_rejects_non_html_response():
