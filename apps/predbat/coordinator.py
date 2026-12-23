@@ -697,6 +697,12 @@ class Coordinator:
             report = self.reports.get(source) or {}
             return copy.deepcopy(report.get("inverters", []))
 
+    def charger_records(self, source):
+        """A deep copy of one source's validated charger records, in report order; [] when it has not reported."""
+        with self.lock:
+            report = self.reports.get(source) or {}
+            return copy.deepcopy(report.get("chargers", []))
+
     def hybrid_override(self):
         """inverter_hybrid_override from apps.yaml: None when unset, True or False, or a list by inverter slot of True, False or None.
 

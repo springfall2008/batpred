@@ -6,6 +6,8 @@ The coordinator is real; the base and the component registry are the small stubs
 """
 
 import copy
+import functools
+import itertools
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -20,11 +22,13 @@ from hypervolt import HypervoltAPI
 from mock_base import CoordinatorHarness, MockBase
 from myenergi import DEVICE_KIND_ZAPPI, MyEnergiAPI, normalise_direct_device
 from ohme import ENERGY_TODAY_ENTITY, POWER_WATTS_ENTITY, OhmeAPI
+from tests import test_alphaess_publish as alphaess_stubs
 from tests import test_gateway as hub_stubs
 from tests import test_ge_cloud as ge_stubs
 from tests import test_hypervolt as hypervolt_stubs
 from tests import test_myenergi as myenergi_stubs
 from tests import test_ohme as ohme_stubs
+from tests import test_sigenergy as sigenergy_stubs
 from tests import test_wallbox as wallbox_stubs
 from tests.test_discovery_automatic import _Base, _Components, _record
 from tests.test_infra import run_async
@@ -629,11 +633,13 @@ def test_energy_only_keeps_hand_wired_cars():
 
 def test_energy_only_gone_leaves_later_writes():
     """A setting something else has written since is not taken back."""
-    base, coordinator = _setup()
-    _join(coordinator, "alphaess", report=_energy_report("alphaess"))
-    base.args["car_charging_energy"] = ["sensor.other"]
-    coordinator.report("alphaess", {"automatic": True})
-    assert base.args == {"car_charging_energy": ["sensor.other"]}, base.args
+    for index, value in ((None, ["sensor.other"]), (0, "sensor.other")):
+        base, coordinator = _setup()
+        _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+        # The whole list, or one entry of it in place
+        base.set_arg("car_charging_energy", value, index=index)
+        coordinator.report("alphaess", {"automatic": True})
+        assert base.args == {"car_charging_energy": ["sensor.other"]}, (index, base.args)
     print("PASS: energy-only chargers gone leaves later writes")
     return 0
 
@@ -1304,6 +1310,137 @@ def test_ohme_energy_beside_wallbox():
     return 0
 
 
+def _start_alphaess(base):
+    """Run a real AlphaESSAPI, whose one system has an EV charger, through its first cycle; returns a function running another."""
+    serial = alphaess_stubs.SN_A
+    alphaess = alphaess_stubs.MockAlphaESS(automatic=True)
+    alphaess.base = base
+    alphaess._ev_present = {serial: True}
+    _register(base, "alphaess", alphaess)
+
+    def cycle(first=False):
+        """One run() cycle."""
+        assert alphaess_stubs._poll(alphaess, first=first, serials=(serial,), energy=alphaess_stubs._energy((serial,), (serial,))) is True
+
+    cycle(first=True)
+    return cycle
+
+
+def _start_sigenergy(base):
+    """Run a real SigenergyAPI, whose one system has an AC and a DC charger, through a cycle; returns a function running another."""
+    api = sigenergy_stubs._sig_api({"SIG001": {"TO_LOAD": 100.0, "TO_EVAC": 50.0, "TO_EVDC": 20.0}})
+    sigenergy_stubs._sig_attach(api, base, base.components)
+    sigenergy_stubs._stub_run(api)
+
+    def cycle():
+        """One run() cycle."""
+        assert run_async(api.run(300, False)) is True
+
+    cycle()
+    return cycle
+
+
+SIGENERGY_ENERGY = ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime", "sensor.predbat_sigenergy_sig001_dc_ev_charge_lifetime"]
+
+
+def test_sigenergy_beside_wallbox():
+    """In either start order a Wallbox replaces a car_charging_energy the user set and both are listed, which is all Sigenergy says; when the Wallbox goes the user's value is back, and it says that."""
+    for order in (("wallbox", "sigenergy"), ("sigenergy", "wallbox")):
+        base = _charger_base({"car_charging_energy": "sensor.user_energy"})
+        cycles = {}
+        for name in order:
+            if name == "sigenergy":
+                cycles[name] = _start_sigenergy(base)
+            else:
+                _start_charger(base, name)
+        coordinator = base.components.coordinator
+        coordinator.configure()
+        cycles["sigenergy"]()
+        sigenergy = base.components.get_component("sigenergy")
+        assert base.args["car_charging_energy"] == ["sensor.predbat_wallbox_101_session_energy"] + SIGENERGY_ENERGY, (order, base.args)
+        assert base.args["num_cars"] == 1 and base.args["car_charging_planned"] == ["binary_sensor.predbat_wallbox_101_connected"], (order, base.args)
+        assert sigenergy_stubs._sig_ev_lines(sigenergy) == [], (order, "nothing is said until start up is over")
+
+        base.car_plan_published = base.now_utc
+        for _ in range(2):
+            cycles["sigenergy"]()
+        lines = sigenergy_stubs._sig_ev_lines(sigenergy)
+        assert len(lines) == 1 and "mapped to their lifetime energy" in lines[0], (order, lines)
+
+        coordinator.report("wallbox", {"automatic": True})
+        for _ in range(2):
+            cycles["sigenergy"]()
+        assert base.args["car_charging_energy"] == "sensor.user_energy", (order, base.args)
+        lines = sigenergy_stubs._sig_ev_lines(sigenergy)
+        assert len(lines) == 2 and "so it is kept" in lines[1] and ", ".join(SIGENERGY_ENERGY) in lines[1], (order, lines)
+    print("PASS: Sigenergy beside a Wallbox")
+    return 0
+
+
+# The Hub's sensors, and the Wallbox's and Hypervolt's, in the order of HAND_WIRED
+HUB_LEAVES = (("binary_sensor", "connected"), ("binary_sensor", "plugged"), ("binary_sensor", "charging"), ("sensor", "session_energy"), ("sensor", "power"))
+PORTAL_LEAVES = (("binary_sensor", "connected"), ("binary_sensor", "plugged"), ("sensor", "power"), ("sensor", "session_energy"), ("sensor", "power"))
+
+
+def _settings(planned, plugged, now, energy, power):
+    """What one integration's charger puts in each car setting."""
+    return dict(zip(HAND_WIRED, ([planned], [plugged], [now], [energy], [power])))
+
+
+def _every_integration():
+    """{integration: {setting: [its entries]}} for the charger each starts with in these tests, in the order they are numbered, those with no car last."""
+    hypervolt = "predbat_hypervolt_{}".format(hypervolt_stubs.V3_ID)
+    hub, evc, zappi, wallbox = "predbat_gateway_ev_cp0001", "predbat_gecloud_evc100_evc", "predbat_myenergi_zappi_12345678", "predbat_wallbox_101"
+    alphaess = "sensor.predbat_alphaess_{}_".format(alphaess_stubs.SN_A.lower())
+    return {
+        "ohme": _settings(OHME_PLANNED, "binary_sensor.predbat_ohme_plugged", POWER_WATTS_ENTITY, ENERGY_TODAY_ENTITY, POWER_WATTS_ENTITY),
+        "gateway": _settings(*("{}.{}_{}".format(kind, hub, leaf) for kind, leaf in HUB_LEAVES)),
+        "gecloud": _settings(
+            "binary_sensor.{}_car_connected".format(evc),
+            "binary_sensor.{}_car_plugged".format(evc),
+            "sensor.{}_power_active_import".format(evc),
+            "sensor.{}_energy_active_import_register".format(evc),
+            "sensor.{}_power_active_import".format(evc),
+        ),
+        "hypervolt": _settings(*("{}.{}_{}".format(kind, hypervolt, leaf) for kind, leaf in PORTAL_LEAVES)),
+        "myenergi": _settings("sensor.{}_plug_status".format(zappi), "binary_sensor.{}_plugged".format(zappi), "sensor.{}_power".format(zappi), "sensor.{}_session_energy".format(zappi), "sensor.{}_power".format(zappi)),
+        "wallbox": _settings(*("{}.{}_{}".format(kind, wallbox, leaf) for kind, leaf in PORTAL_LEAVES)),
+        "alphaess": {"car_charging_energy": [alphaess + "ev_energy_today"], "car_charging_power": [alphaess + "ev_power"]},
+        "sigenergy": {"car_charging_energy": SIGENERGY_ENERGY},
+    }
+
+
+def test_every_pair_adds_both():
+    """Every pair of the eight integrations, each a real one, in either start order: both are in every list they have an entity for, at the same places, and a repeated cycle changes nothing."""
+    every = _every_integration()
+    starts = {name: functools.partial(_start_charger, name=name) for name in every}
+    starts.update(alphaess=_start_alphaess, sigenergy=_start_sigenergy)
+    for pair in itertools.combinations(every, 2):
+        expected = {setting: [entry for name in pair for entry in every[name].get(setting, [])] for setting in HAND_WIRED}
+        expected = {setting: entries for setting, entries in expected.items() if entries}
+        cars = [name for name in pair if "car_charging_planned" in every[name]]
+        for order in (pair, pair[::-1]):
+            base = _charger_base()
+            cycles = {name: starts[name](base) for name in order}
+            assert {setting: base.args[setting] for setting in HAND_WIRED if setting in base.args} == expected, (order, base.args)
+            assert base.args.get("num_cars") == (len(cars) or None), (order, base.args.get("num_cars"))
+            coordinator = base.components.coordinator
+            numbers = [coordinator.charger_car(name, record["device_id"])[0] for name in pair for record in coordinator.charger_records(name)]
+            assert [number for number in numbers if number is not None] == list(range(len(cars))), (order, numbers)
+
+            coordinator.configure()
+            before = copy.deepcopy(base.args)
+            lines = len(base.components.log_lines)
+            coordinator.configure()
+            for name in ("alphaess", "sigenergy"):
+                if name in cycles:
+                    cycles[name]()
+            assert base.args == before, order
+            assert not [line for line in base.components.log_lines[lines:] if line.startswith(("Coordinator:", "Warn: Coordinator:"))], (order, base.components.log_lines[lines:])
+    print("PASS: every pair adds both")
+    return 0
+
+
 def test_num_cars_left_out(my_predbat):
     """num_cars left out of apps.yaml is no car until one is wired: a car setting naming a sensor counts one, whoever wrote it."""
     args, errors, num_cars = dict(my_predbat.args), dict(my_predbat.arg_errors), my_predbat.num_cars
@@ -1464,6 +1601,8 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_hub_displaced_by_ohme()
     failures += test_ohme_keeps_user_energy_and_power()
     failures += test_ohme_energy_beside_wallbox()
+    failures += test_sigenergy_beside_wallbox()
+    failures += test_every_pair_adds_both()
     failures += test_num_cars_left_out(my_predbat)
     failures += test_wired_car_counted_before_settings_are_registered(my_predbat)
     failures += test_start_up_order_gives_no_false_advice()

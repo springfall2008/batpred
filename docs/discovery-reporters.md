@@ -141,4 +141,6 @@ call site rather than a key silently dropped from a user's dump.
 
 For `chargers` and `cars`, use `charger_record()` and `car_record()` the same way. A charger with
 no vehicle data at all can use `charger_with_stub_car()`, which returns the charger and its stub
-car already cross-linked (`serves_cars` / `charged_by`).
+car already cross-linked (`serves_cars` / `charged_by`). A charger that cannot say whether a car is
+plugged in (AlphaESS, Sigenergy) is a `charger_record()` with no `serves_cars`: the coordinator adds
+its energy and power sensors after the cars and does not count it in `num_cars`.

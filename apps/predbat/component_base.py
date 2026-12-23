@@ -373,17 +373,6 @@ class ComponentBase(ABC):
         """
         return note_apps_yaml_override(self.base, self.log, arg, value, overwrite)
 
-    def forget_apps_yaml_override(self, arg):
-        """Record that auto-discovery no longer replaces the user's apps.yaml value of arg, as note_apps_yaml_override() records that it does.
-
-        For a component that puts the user's own value back.
-        """
-        self.base.apps_yaml_overridden.discard(arg)
-
-    def resolve_arg_re(self, arg, arg_value, state_keys):
-        """Resolve the re: patterns in arg_value against the entity ids in state_keys, as auto_config() does; returns (matched, value)."""
-        return self.base.resolve_arg_re(arg, arg_value, state_keys)
-
     def apps_yaml_value(self, arg):
         """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.
 

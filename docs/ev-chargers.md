@@ -334,7 +334,7 @@ If the same charger is also on your GivEnergy Cloud account with **ge_cloud_auto
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the Ohme and one from the GivEnergy Gateway), numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the Ohme and one from the GivEnergy Gateway), numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. AlphaESS and Sigenergy chargers are not cars to Predbat, as neither says whether a car is plugged in: only their energy is added, after the cars'. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
