@@ -43,8 +43,10 @@ function currencyFormatter(code: string, symbol: string): Intl.NumberFormat | nu
 export function formatMajorCurrency(value: number, symbol: string, code?: string | null): string {
   const formatter = code ? currencyFormatter(code, symbol) : null
   if (formatter) return formatter.format(value)
-  const sign = value < 0 ? '-' : ''
-  return `${sign}${symbol}${Math.abs(value).toFixed(2)}`
+  const amount = Math.abs(value).toFixed(2)
+  // Sign from the rounded figure, so a value that shows as 0.00 never prints "-0.00".
+  const sign = value < 0 && Number(amount) !== 0 ? '-' : ''
+  return `${sign}${symbol}${amount}`
 }
 
 /** Format a major-unit amount, in the minor unit below 1 (88.0p rather than £0.88) so small sums keep their precision. */

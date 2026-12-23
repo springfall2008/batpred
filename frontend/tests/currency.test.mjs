@@ -35,6 +35,7 @@ test('currency values and rates use their configured symbols', () => {
 
   assert.equal(formatMajorCurrency(1.25, '€'), '€1.25')
   assert.equal(formatMajorCurrency(-0.5, '$'), '-$0.50')
+  assert.equal(formatMajorCurrency(-0.004, '£'), '£0.00')
   assert.equal(formatRate(12.345, 'c'), '12.35c/kWh')
 })
 
