@@ -338,6 +338,14 @@ class ComponentBase(ABC):
         """
         return self.base.set_arg(arg, value)
 
+    def expose_config(self, name, value, **kwargs):
+        """
+        Write a setting the user can change in Home Assistant, as PredBat.expose_config() does.
+
+        get_arg() reads these from the UI before apps.yaml, so set_arg() would not change them.
+        """
+        return self.base.expose_config(name, value, **kwargs)
+
     def set_arg_auto(self, arg, value, overwrite=True):
         """
         Like set_arg(), but for auto-discovery code (typically automatic_config()) binding an

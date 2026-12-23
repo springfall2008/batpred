@@ -853,7 +853,7 @@ class GatewayMQTT(ComponentBase):
                 replaced = self._ev_rate_replaced
             # car_charging_rate is a UI config item (input_number), so update it via expose_config. get_arg() consults
             # HA/UI config before args, so set_arg() would be ignored
-            self.base.expose_config(setting, self._ev_rate_kw)
+            self.expose_config(setting, self._ev_rate_kw)
             self._ev_rate_written = wanted
             self._ev_rate_replaced = replaced
         except Exception as e:
@@ -870,7 +870,7 @@ class GatewayMQTT(ComponentBase):
         car, _, rate = self._ev_rate_written
         setting = self._ev_rate_setting(car)
         if self._ev_rate_replaced is not None and self.get_arg(setting, None) == rate:
-            self.base.expose_config(setting, self._ev_rate_replaced)
+            self.expose_config(setting, self._ev_rate_replaced)
         self._ev_rate_written = None
 
     def _refresh_ev_windows(self):
