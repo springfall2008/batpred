@@ -279,19 +279,27 @@ class Fetch:
             return 1.0
         return (24 * 60 - minutes_now) / (24 * 60)
 
-    def inday_adjustment_at(self, minute_absolute, scale_today):
+    def inday_adjustment_at(self, minute_absolute, scale_today, carry=0.0, minutes_now=0):
         """
         In-day load adjustment factor to apply at a given minute from midnight today.
 
-        Today keeps the factor in full. Tomorrow it decays on exactly the curve load_today_comparison() will
-        use when it seeds tomorrow's factor from today's final value, so the plan agrees with what Predbat
-        will actually apply a few hours later - resetting to 1.0 at midnight instead left tonight's overnight
-        charge sized against a forecast Predbat was about to correct (batpred#4732). Beyond tomorrow there is
-        no measurement left to carry and the factor is neutral.
+        Today's factor blends what today has measured with what yesterday left behind. carry is yesterday's part
+        (its final factor less 1, before any limit), and it fades: a slot later today only gets the weight yesterday will still have
+        when that slot arrives, not the weight it has at minutes_now. The measured part applies to today in full.
+
+        Tomorrow the factor decays on exactly the curve load_today_comparison() will use when it seeds tomorrow's
+        factor from today's final value, so the plan agrees with what Predbat will actually apply a few hours
+        later - resetting to 1.0 at midnight instead left tonight's overnight charge sized against a forecast
+        Predbat was about to correct (batpred#4732). It starts from the factor now, not the faded one at the end
+        of today: carrying the faded one into tomorrow was tried and was no better. Beyond tomorrow there is no
+        measurement left to carry and the factor is neutral.
         """
         day_offset = minute_absolute // (24 * 60)
         if day_offset <= 0:
-            return scale_today
+            if not carry:
+                return scale_today
+            faded = scale_today + carry * (self.inday_yesterday_weight(minute_absolute) - self.inday_yesterday_weight(minutes_now))
+            return min(max(faded, 0.5), 2.0)
         if day_offset > 1:
             return 1.0
         return 1.0 + (scale_today - 1.0) * self.inday_yesterday_weight(minute_absolute % (24 * 60))
@@ -314,9 +322,12 @@ class Fetch:
         flip=False,
         load_adjust=None,
         load_baseline=None,
+        scale_today_carry=0.0,
     ):
         """
         Create cached step data for historical array
+
+        scale_today_carry is the part of scale_today that came from yesterday, which fades through today
         """
         if load_baseline is None:
             load_baseline = {}
@@ -337,7 +348,7 @@ class Fetch:
 
             # Carry the in-day adjustment over midnight on the decay curve load_today_comparison() will
             # apply tomorrow, rather than resetting it to 1.0 (batpred#4732)
-            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today)
+            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today, scale_today_carry, minutes_now)
 
             if type_load and not forward:
                 if self.load_forecast_only:
@@ -1552,10 +1563,11 @@ class Fetch:
                 return None if value is None else repr(float(value))
 
             self.log(
-                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
+                "Replay input: state soc_kw {} soc_max {} inday {} inday_carry {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
                     exact(self.soc_kw),
                     exact(self.soc_max),
                     exact(self.load_inday_adjustment),
+                    exact(self.load_inday_carry),
                     exact(self.cost_today_sofar),
                     exact(self.load_minutes_now),
                     exact(self.import_today_now),
@@ -2278,6 +2290,7 @@ class Fetch:
             self.load_inday_adjustment = self.load_today_comparison(self.load_minutes, self.load_forecast, self.car_charging_energy, self.import_today, self.minutes_now, save=save)
         else:
             self.load_inday_adjustment = 1.0
+            self.load_inday_carry = 0.0
 
         force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed
         # Compare on the change-detection signature, not the raw slots, so the per-cycle re-clocking
@@ -5591,6 +5604,7 @@ class Fetch:
         self.get_car_charging_planned()
         self.dynamic_load_car_check_config()
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
 
         self.combine_rate_threshold = self.get_arg("combine_rate_threshold")
         self.combine_export_slots = self.get_arg("combine_export_slots")
@@ -5662,7 +5676,6 @@ class Fetch:
         self.log("Predbat mode is set to {}".format(self.predbat_mode))
 
         self.calculate_export_oncharge = self.get_arg("calculate_export_oncharge")
-        self.calculate_export_on_pv = self.get_arg("calculate_export_on_pv")
         self.calculate_second_pass = self.get_arg("calculate_second_pass")
         self.prediction_kernel_enable = self.get_arg("prediction_kernel_enable", True)
         self.calculate_inday_adjustment = self.get_arg("calculate_inday_adjustment")

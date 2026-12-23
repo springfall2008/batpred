@@ -68,7 +68,8 @@
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
-// ABI 18 (17 is claimed by other open branches): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
+// ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
+// ABI 18 (after main's 17): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
 #define PK_ABI_VERSION 18
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
@@ -98,7 +99,8 @@
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-// Parity 31 (29 and 30 are claimed by other open branches): metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
+// Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
+// Parity 31 (after main's 29; 30 is claimed by another open branch): metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
 // charge demand (lost generation subsidy and the like), after a gone car's share of the import, in forced-charge steps only.
 #define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
@@ -393,7 +395,6 @@ struct PkContext {
     int32_t set_export_window;
     int32_t set_discharge_during_charge;
     int32_t set_export_low_power;
-    int32_t calculate_export_on_pv;
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
     int32_t inverter_reserve_full_only_above_80;
@@ -1492,11 +1493,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     const double over_limit = total_inverted - inverter_limit;
                     battery_draw = std::max(battery_draw - over_limit * inverter_loss, 0.0);
                 }
-            }
-
-            // Score against forced export from PV - prediction.py:891-894
-            if (!c->calculate_export_on_pv && battery_draw > 0) {
-                metric_keep += pv_ac * export_rate * 5;
             }
 
             // Once force discharge starts the four hour rule is disabled - prediction.py:901-902

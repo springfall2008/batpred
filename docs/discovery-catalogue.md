@@ -134,7 +134,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`) and **Sunsynk** (`sunsynk_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`) and **Deye** (`deye_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -532,6 +532,12 @@ Sunsynk does the same, logging `Sunsynk: discovery configuration matches the pre
 reports it and a rating per inverter, and only what the previous configuration bound is compared. A
 `battery_size_power` you set in `apps.yaml` is yours and is an `Info` line. A hand-written slot whose entities name an
 inverter's serial is taken over; it warns about any other inverter you configured by hand as `SK` or `SunsynkCloud`.
+
+Deye does the same, logging `DEYE: discovery configuration matches the previous automatic configuration` or a
+`Warn: DEYE: discovery ...` line per difference. As with Sunsynk, an energy total is bound only when every inverter
+reports it and a rating per inverter, and only what the previous configuration bound is compared. A hand-written slot
+whose entities name an inverter's serial is taken over; it warns about any other inverter you configured by hand as
+`DeyeCloud`.
 
 ## What is, and is not, redacted
 

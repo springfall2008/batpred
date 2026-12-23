@@ -564,6 +564,12 @@ class Coordinator:
         self.configure()
         return True
 
+    def automatic_skip_settings(self, component_name):
+        """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""
+        with self.lock:
+            options = self.automatic.get(component_name)
+            return None if options is None else options["skip_settings"]
+
     def configure(self):
         """One automatic configuration pass: build the bindings, replay what differs into args, then check. Never raises.
 

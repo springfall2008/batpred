@@ -1167,6 +1167,51 @@ type ColumnHeadingProps = {
   help: string
 }
 
+// A footnote mark on a billed cell: the title for mouse users, the same words for screen readers
+function BillingMark({ mark, text }: { mark: string; text: string }) {
+  return (
+    <span className="plan-billing-mark" title={text}>
+      <span aria-hidden="true">{mark}</span>
+      <span className="visually-hidden">{` (${text})`}</span>
+    </span>
+  )
+}
+
+// What the supplier billed for a slot, with the classic page's markers for slots the bill can't match Predbat's own cost
+function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number) => string; minor: string }) {
+  const billed = typeof row.billed === 'number' ? row.billed : null
+  const buckets = billed === null ? '' : Object.entries(row.billed_buckets ?? {}).map(([label, bucket]) => `${label}: ${bucket.kwh} kWh ${Math.round(bucket.cost * 100)}${minor}`).join('\n')
+  const minorAmount = (value: number) => `${Math.round(value * 100)}${minor}`
+  return (
+    <td className={['plan-number', 'plan-billed', row.billing_event ? 'has-billing-event' : ''].filter(Boolean).join(' ')} title={buckets || undefined}>
+      {billed === null ? '—' : money(billed)}
+      {billed !== null && row.billing_pending_export && (
+        <span className="plan-billing-note" title="Import only: the export for this slot hasn't been billed yet, so there is no Diff"> (import, export not billed yet)</span>
+      )}
+      {row.billing_credit && (
+        <BillingMark mark="*" text={row.billing_credit === 'pending' ? 'Weekend Happy Hour: billed at the full rate, refunded later as an account credit (not posted yet)' : 'Weekend Happy Hour: billed at the full rate and refunded as an account credit, shown in the Credits total'} />
+      )}
+      {typeof row.billing_axle === 'number' && (
+        <BillingMark mark="†" text={`Axle VPP event: Predbat priced in the event price, which isn’t on the bill; ${minorAmount(row.billing_axle)} estimated from Predbat’s recorded kWh, taken off the Diff and shown in the Axle (est.) total`} />
+      )}
+      {typeof row.billing_saving === 'number' && (
+        <BillingMark mark="§" text={`Octopus saving session: rewarded in Octopoints, not money, so the price Predbat gave the session is left out of its cost and the Diff; about ${row.billing_saving} points${typeof row.billing_saving_value === 'number' ? ` (worth about ${minorAmount(row.billing_saving_value)})` : ''} estimated from Predbat’s recorded kWh, counted in the Saving session (est.) total`} />
+      )}
+      {row.billing_event && (
+        <span className="plan-billing-note" title={`${row.billing_event} in this slot: the bill may not show it the way Predbat priced it`}> ({row.billing_event})</span>
+      )}
+    </td>
+  )
+}
+
+// Billed less Predbat's cost: more is red, less green, judged on the whole minor unit shown
+function BillingDiffCell({ diff, money }: { diff: number | null | undefined; money: (value: number) => string }) {
+  if (typeof diff !== 'number') return <td className="plan-number plan-billed-diff">—</td>
+  const minorUnits = Math.round(diff * 100)
+  const tone = minorUnits > 0 ? 'is-more' : minorUnits < 0 ? 'is-less' : ''
+  return <td className={['plan-number', 'plan-billed-diff', tone].filter(Boolean).join(' ')}>{minorUnits > 0 ? '+' : ''}{money(diff)}</td>
+}
+
 function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHeadingProps) {
   const mobileName = mobileLabel ?? label
   const helpId = useId()
@@ -1230,7 +1275,11 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
-  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showCarbon ? 2 : 0)
+  // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
+  const showBilling = rows.some((row) => row.billed !== undefined)
+  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+
+  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1359,8 +1408,8 @@ export default function PlanTable({
   const tableRef = useRef<HTMLTableElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
-  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'total'])
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
       `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
@@ -1489,7 +1538,7 @@ export default function PlanTable({
           <colgroup>
             <col className="plan-time-column" />
             {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
-            {Array.from({ length: (compact ? compactColumns.size : columnCount) - 1 }, (_, index) => <col key={index} />)}
+            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
@@ -1623,6 +1672,26 @@ export default function PlanTable({
                   help="The estimated change in energy cost during this plan slot."
                 />
               </th>
+
+              {showBilling && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="Billed"
+                      mobileLabel="Billed"
+                      help="What your supplier billed for this slot (hover for the rate buckets). Blank until they publish it, usually 1-2 days later."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="Diff"
+                      mobileLabel="Diff"
+                      help="Billed less the Cost column: red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both."
+                    />
+                  </th>
+                </>
+              )}
 
               <th>
                 <ColumnHeading
@@ -2107,6 +2176,13 @@ export default function PlanTable({
                       </span>
                     </td>
 
+                    {showBilling && (
+                      <>
+                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                      </>
+                    )}
+
                     <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
 
                     {showCarbon && (
@@ -2165,6 +2241,12 @@ export default function PlanTable({
                 <td>—</td>
                 <td>{plan.totals.soc_percent}%</td>
                 <td>—</td>
+                {showBilling && (
+                  <>
+                    <td>—</td>
+                    <td>—</td>
+                  </>
+                )}
                 <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
                 {showCarbon && (
                   <>
