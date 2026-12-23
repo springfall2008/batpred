@@ -909,37 +909,36 @@ class AdditionalLoad:
             if source == "yaml" and energy_total is None and slot_energy == 0 and duration == 0 and not duration_configured:
                 continue
 
-            # Positional arguments shared by every published record variant for this load
-            record_args = (
-                entity_id,
-                enabled,
-                mode,
-                energy_total,
-                slot_energy,
-                duration,
-                weighting,
-                load_mode,
-                plan_interval,
-                requested_start_minutes,
-                requested_end_minutes,
-                periods,
-                weights,
-                weight_total,
-                source,
-                auto_expire,
-                expires_minutes,
-            )
+            record_args = {
+                "entity_id": entity_id,
+                "enabled": enabled,
+                "mode": mode,
+                "energy_total": energy_total,
+                "slot_energy": slot_energy,
+                "duration": duration,
+                "weighting": weighting,
+                "load_mode": load_mode,
+                "plan_interval": plan_interval,
+                "requested_start_minutes": requested_start_minutes,
+                "requested_end_minutes": requested_end_minutes,
+                "periods": periods,
+                "weights": weights,
+                "weight_total": weight_total,
+                "source": source,
+                "auto_expire": auto_expire,
+                "expires_minutes": expires_minutes,
+            }
             if not enabled or start_minutes is None or (energy_total is None and slot_energy == 0) or (energy_total == 0) or duration == 0 or end_minutes is None:
-                forecasts[name] = self.additional_load_forecast_record(*record_args, selection_locked=selection_locked, state="off")
+                forecasts[name] = self.additional_load_forecast_record(**record_args, selection_locked=selection_locked, state="off")
                 continue
 
             if mode == "flexible" and selected_start_minutes is None:
-                forecasts[name] = self.additional_load_forecast_record(*record_args, selection_reason="pending_prediction_metric", selection_locked=selection_locked, state="off")
+                forecasts[name] = self.additional_load_forecast_record(**record_args, selection_reason="pending_prediction_metric", selection_locked=selection_locked, state="off")
                 continue
 
             if mode == "flexible" and selected_start_minutes is not None and not selection_locked:
                 forecasts[name] = self.additional_load_forecast_record(
-                    *record_args,
+                    **record_args,
                     suggested_start_minutes=start_minutes,
                     suggested_end_minutes=end_minutes,
                     selection_reason=load_item.get("_selection_reason", "prediction_metric"),
@@ -978,7 +977,7 @@ class AdditionalLoad:
                     target_times.append({"start": self.additional_load_minutes_to_iso(slot_start), "end": self.additional_load_minutes_to_iso(slot_end), "energy": energy})
 
             forecasts[name] = self.additional_load_forecast_record(
-                *record_args,
+                **record_args,
                 target_times=target_times,
                 total_energy=total_energy,
                 suggested_start_minutes=start_minutes if mode == "flexible" and target_times else None,
@@ -1108,17 +1107,19 @@ class AdditionalLoad:
             modified_load[minute_relative] = dp4(max(0.0, modified_load.get(minute_relative, 0.0) + bucket_energy))
         return modified_load
 
-    def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step):
+    def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=True):
         """
         Select flexible additional load start times using full prediction metric impact.
+
+        With persist=False the selected profile is returned for a modelling pass without changing live forecast state.
         """
-        self.house_load_additional_selected_forecast_adjust = {}
         flexible_forecasts = {name: forecast for name, forecast in self.house_load_additional_forecasts.items() if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False)}
         if not flexible_forecasts:
-            return False, load_minutes_step, load_minutes_step10
+            return False, load_minutes_step, load_minutes_step10, {}
 
         selected_flexible = {}
         selected_load_adjust = {}
+        selection_changed = False
         kernel_static_cache = {}
 
         # Cap how far ahead a flexible load may be searched/placed, defaults to the forecast horizon (typically 48 hours).
@@ -1141,7 +1142,8 @@ class AdditionalLoad:
             latest_start = min(end_minutes - duration_minutes, self.minutes_now + flexible_max_minutes - duration_minutes)
             if latest_start < candidate:
                 continue
-            eligible_forecasts.append((name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start))
+            score_end_record = min(self.forecast_minutes, max(self.end_record, latest_start + duration_minutes - self.minutes_now))
+            eligible_forecasts.append((name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start, score_end_record))
             for minute, adjustment in forecast.get("_selected_adjust", {}).items():
                 previous_load_adjust[minute] = dp4(previous_load_adjust.get(minute, 0.0) + adjustment)
 
@@ -1157,9 +1159,9 @@ class AdditionalLoad:
             "car_cancel": active_prediction.car_cancel,
         }
 
-        for name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start in eligible_forecasts:
+        for name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start, score_end_record in eligible_forecasts:
             baseline_prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, working_load_step, working_load_step10, load_minutes_step90=working_load_step90, kernel_static_cache=kernel_static_cache, **prediction_context)
-            baseline_metric = self.score_flexible_additional_load_prediction(baseline_prediction)
+            baseline_metric = self.score_flexible_additional_load_prediction(baseline_prediction, score_end_record)
             best_start = None
             best_metric = None
             candidate_count = 0
@@ -1172,7 +1174,7 @@ class AdditionalLoad:
                 candidate_prediction = Prediction(
                     self, pv_forecast_minute_step, pv_forecast_minute10_step, candidate_load_step, candidate_load_step10, load_minutes_step90=candidate_load_step90, kernel_static_cache=kernel_static_cache, **prediction_context
                 )
-                candidate_metric = self.score_flexible_additional_load_prediction(candidate_prediction)
+                candidate_metric = self.score_flexible_additional_load_prediction(candidate_prediction, score_end_record)
                 candidate_count += 1
                 if best_metric is None or candidate_metric < best_metric:
                     best_metric = candidate_metric
@@ -1180,6 +1182,8 @@ class AdditionalLoad:
                 candidate += plan_interval
 
             if best_start is not None:
+                existing_start = self.additional_load_stamp_to_minutes(forecast.get("suggested_start")) if forecast.get("suggested_start") else None
+                selection_changed |= existing_start != best_start
                 best_adjust, _, _ = self.additional_load_candidate_profile(forecast, best_start)
                 for minute, adjustment in best_adjust.items():
                     selected_load_adjust[minute] = dp4(selected_load_adjust.get(minute, 0.0) + adjustment)
@@ -1196,7 +1200,7 @@ class AdditionalLoad:
                     "_baseline_metric": dp2(baseline_metric),
                     "_expires_minutes": best_start + duration_minutes if forecast.get("auto_expire", False) else None,
                 }
-                if forecast.get("auto_expire", False):
+                if persist and forecast.get("auto_expire", False):
                     self.update_additional_load_api_command_metadata(
                         name,
                         {
@@ -1208,20 +1212,23 @@ class AdditionalLoad:
                 self.log("Flexible additional load {} selected {}-{} using prediction metric {} from {} candidates".format(name, self.time_abs_str(best_start), self.time_abs_str(best_start + duration_minutes), dp2(best_metric), candidate_count))
 
         if not selected_flexible:
-            return False, load_minutes_step, load_minutes_step10
+            return False, load_minutes_step, load_minutes_step10, {}
 
-        load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast(selected_flexible=selected_flexible)
-        self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
-        self.house_load_additional_selected_forecast_adjust = {
+        selected_forecast_adjust = {
             minute: dp4(selected_load_adjust.get(minute, 0.0) - previous_load_adjust.get(minute, 0.0)) for minute in selected_load_adjust.keys() | previous_load_adjust.keys() if selected_load_adjust.get(minute, 0.0) != previous_load_adjust.get(minute, 0.0)
         }
-        self.publish_additional_load_forecasts()
-        return True, working_load_step, working_load_step10
+        if persist:
+            load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast(selected_flexible=selected_flexible)
+            self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
+            self.publish_additional_load_forecasts()
+        return selection_changed, working_load_step, working_load_step10, selected_forecast_adjust
 
-    def score_flexible_additional_load_prediction(self, prediction):
+    def score_flexible_additional_load_prediction(self, prediction, end_record=None):
         """
         Score a flexible additional load candidate using the same full metric as the optimiser.
         """
+        if end_record is None:
+            end_record = self.end_record
         (
             cost,
             import_kwh_battery,
@@ -1235,16 +1242,16 @@ class AdditionalLoad:
             final_iboost,
             final_carbon_g,
             *_prediction_detail,
-        ) = prediction.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_NOMINAL, self.end_record)
+        ) = prediction.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_NOMINAL, end_record)
         if self.export_window_best:
-            key = prediction_cache_key(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, PV_SCENARIO_NOMINAL, self.end_record, PREDICT_STEP)
+            key = prediction_cache_key(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, PV_SCENARIO_NOMINAL, end_record, PREDICT_STEP)
             prediction.prediction_cache_export_end[key] = export_end_soc_from_series(_prediction_detail[0], self.export_window_best, self.minutes_now, self.export_limits_best)
         soc90 = None
         cost90 = None
         final_iboost90 = 0.0
         if self.pv_metric90_weight > 0:
             cost90, _, _, _, _, soc90, _, _, _, final_iboost90, _, *_prediction_detail90 = prediction.run_prediction(
-                self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_PV90, self.end_record, series=False
+                self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_PV90, end_record, series=False
             )
         (
             cost10,
@@ -1259,9 +1266,9 @@ class AdditionalLoad:
             final_iboost10,
             _final_carbon_g10,
             *_prediction_detail10,
-        ) = prediction.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_PV10, self.end_record, series=False)
+        ) = prediction.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_PV10, end_record, series=False)
         metric, _battery_value = self.compute_metric(
-            self.end_record,
+            end_record,
             soc,
             soc10,
             cost,

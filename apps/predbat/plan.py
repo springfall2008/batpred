@@ -2993,15 +2993,15 @@ class Plan:
             self.plan_last_updated_minutes = self.minutes_now
 
         if self.calculate_best and recompute:
-            flexible_selected, load_minutes_step, load_minutes_step10 = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step)
-            if flexible_selected:
-                load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, self.house_load_additional_selected_forecast_adjust, allow_negative=True)
+            flexible_changed, load_minutes_step, load_minutes_step10, selected_load_adjust = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step, persist=publish)
+            if flexible_changed:
+                load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, selected_load_adjust, allow_negative=True)
                 self.load_minutes_step = load_minutes_step
                 self.load_minutes_step10 = load_minutes_step10
                 self.load_minutes_step90 = load_minutes_step90
                 self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
                 self.prediction.batch_threads = resolve_batch_threads(self.get_arg("threads", "auto"), available_cpu_count())
-            if flexible_selected:
+            if flexible_changed:
                 self.log("Re-optimising plan after flexible additional load selection")
                 plan_prev = (self.charge_limit_best.copy(), clone_windows(self.charge_window_best), clone_windows(self.export_window_best), self.export_limits_best.copy())
                 preclip_prev = self.plan_preclip

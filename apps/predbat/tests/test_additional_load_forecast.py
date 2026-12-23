@@ -10,6 +10,7 @@
 
 """Tests for named additional house load forecasts."""
 
+import copy
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -32,7 +33,6 @@ def configure_additional_load_test(my_predbat):
     my_predbat.house_load_additional_forecast_adjust = {}
     my_predbat.house_load_additional_forecast_today = {}
     my_predbat.house_load_additional_flexible_selections = {}
-    my_predbat.house_load_additional_selected_forecast_adjust = {}
     my_predbat.prediction = SimpleNamespace(pv_forecast_minute90_step={}, load_minutes_step90={}, car_charging_slots=[], car_cancel=None)
     if "load_forecast_delta_api" in my_predbat.config_index:
         my_predbat.config_index["load_forecast_delta_api"]["value"] = "off"
@@ -559,7 +559,7 @@ def test_additional_load_flexible_api_reselects_before_suggested_start(my_predba
 
     try:
         additional_load_module.Prediction = FakePrediction
-        selected, load_step, _ = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
+        selected, load_step, _, _selected_adjust = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
     finally:
         additional_load_module.Prediction = original_prediction
 
@@ -648,10 +648,10 @@ def test_additional_load_flexible_locked_selection_not_reselected(my_predbat):
     my_predbat.rebuild_additional_load_forecasts()
 
     forecast = my_predbat.house_load_additional_forecasts.get("dishwasher", {})
-    selected, _load_step, _load10_step = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
+    selected, _load_step, _load10_step, selected_adjust = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
     forecast_after = my_predbat.house_load_additional_forecasts.get("dishwasher", {})
 
-    if selected or my_predbat.house_load_additional_selected_forecast_adjust:
+    if selected or selected_adjust:
         print("ERROR: Locked flexible forecast should not be reselected or change the predicted load")
         failed = 1
     if not forecast.get("selection_locked") or not forecast_after.get("selection_locked"):
@@ -935,7 +935,7 @@ def test_additional_load_flexible_prediction_metric_selection(my_predbat):
     try:
         additional_load_module.Prediction = FakePrediction
         my_predbat.compute_metric = fake_compute_metric
-        selected, load_step, _ = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
+        selected, load_step, _, _selected_adjust = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
     finally:
         additional_load_module.Prediction = original_prediction
         my_predbat.compute_metric = original_compute_metric
@@ -1006,7 +1006,7 @@ def test_additional_load_flexible_prediction_uses_pv90_and_car_cancel(my_predbat
     try:
         additional_load_module.Prediction = FakePrediction
         base.compute_metric = fake_compute_metric
-        selected, _, _ = base.select_flexible_additional_loads({}, {}, {}, {})
+        selected, _, _, _selected_adjust = base.select_flexible_additional_loads({}, {}, {}, {})
     finally:
         additional_load_module.Prediction = original_prediction
         base.compute_metric = original_compute_metric
@@ -1114,8 +1114,125 @@ def test_additional_load_flexible_max_hours_caps_search(my_predbat):
     return failed
 
 
+def test_additional_load_flexible_scoring_covers_search_window(my_predbat):
+    """Test every candidate is scored through the end of the flexible search window."""
+    from unit_test import create_predbat
+
+    failed = 0
+    base = create_predbat()
+    configure_additional_load_test(base)
+    set_additional_load_test_clock(base, 10 * 60)
+    base.forecast_minutes = 2 * 60
+    base.end_record = 60
+    base.pv_metric90_weight = 0.0
+    base.args["house_load_additional_forecast"] = [
+        {"name": "dishwasher", "mode": "flexible", "start_time": "10:00", "end_time": "12:00", "duration": 0.5, "energy": 0.3},
+    ]
+    base.house_load_additional_forecast_adjust, base.house_load_additional_forecasts = base.fetch_additional_load_forecast()
+    base.charge_limit_best = []
+    base.charge_window_best = []
+    base.export_window_best = []
+    base.export_limits_best = []
+    end_records = []
+    original_prediction = additional_load_module.Prediction
+    original_compute_metric = base.compute_metric
+
+    class FakePrediction:
+        """Mirror the real record gate so an unscored candidate appears free."""
+
+        def __init__(self, base_arg, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
+            """Store the nominal candidate load."""
+            self.load_step = load_step
+
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, series=True):
+            """Return zero for a baseline or a load beginning outside the scored record."""
+            end_records.append(end_record)
+            starts = [minute for minute, value in self.load_step.items() if value > 0]
+            cost = 0.0 if not starts or min(starts) >= end_record else abs(min(starts) - 30) + 1.0
+            return (cost, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}, [], [], False, False, False)
+
+    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh, soc90=None, cost90=None, final_iboost90=0.0):
+        """Use the nominal fake cost as the candidate metric."""
+        return (cost, 0)
+
+    try:
+        additional_load_module.Prediction = FakePrediction
+        base.compute_metric = fake_compute_metric
+        changed, _, _, _ = base.select_flexible_additional_loads({}, {}, {}, {})
+    finally:
+        additional_load_module.Prediction = original_prediction
+        base.compute_metric = original_compute_metric
+
+    forecast = base.house_load_additional_forecasts.get("dishwasher", {})
+    if not changed or "T10:30:00" not in forecast.get("suggested_start", ""):
+        print("ERROR: Scoring the complete search window should select 10:30, got {}".format(forecast))
+        failed = 1
+    if not end_records or set(end_records) != {2 * 60}:
+        print("ERROR: Every candidate should use a 120-minute scoring record, got {}".format(sorted(set(end_records))))
+        failed = 1
+    return failed
+
+
+def test_additional_load_flexible_non_publishing_selection_is_pure(my_predbat):
+    """Test a modelling-only selection returns its load without changing live forecast state."""
+    from unit_test import create_predbat
+
+    failed = 0
+    base = create_predbat()
+    configure_additional_load_test(base)
+    set_additional_load_test_clock(base, 10 * 60)
+    base.forecast_minutes = 2 * 60
+    base.end_record = 2 * 60
+    base.args["house_load_additional_forecast"] = []
+    base.api_select("load_forecast_delta_api", "dishwasher?mode=flexible&start_time=10:00&end_time=12:00&duration=0.5&energy=0.3")
+    base.rebuild_additional_load_forecasts()
+    base.charge_limit_best = []
+    base.charge_window_best = []
+    base.export_window_best = []
+    base.export_limits_best = []
+    selector_value = base.config_index["load_forecast_delta_api"]["value"]
+    forecasts = copy.deepcopy(base.house_load_additional_forecasts)
+    load_adjust = dict(base.house_load_additional_forecast_adjust)
+    yaml_selections = copy.deepcopy(base.house_load_additional_flexible_selections)
+    sensor_id = base.additional_load_entity_name("dishwasher")
+    dashboard_value = copy.deepcopy(base.dashboard_values.get(sensor_id))
+    original_prediction = additional_load_module.Prediction
+    original_score = base.score_flexible_additional_load_prediction
+
+    class FakePrediction:
+        """Expose the candidate load to deterministic scoring."""
+
+        def __init__(self, base_arg, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
+            """Store the nominal candidate load."""
+            self.load_step = load_step
+
+    def score(prediction, end_record=None):
+        """Prefer the candidate beginning 30 minutes from now."""
+        starts = [minute for minute, value in prediction.load_step.items() if value > 0]
+        return abs(min(starts) - 30) if starts else 1000.0
+
+    try:
+        additional_load_module.Prediction = FakePrediction
+        base.score_flexible_additional_load_prediction = score
+        changed, _, _, selected_adjust = base.select_flexible_additional_loads({}, {}, {}, {}, persist=False)
+    finally:
+        additional_load_module.Prediction = original_prediction
+        base.score_flexible_additional_load_prediction = original_score
+
+    if not changed or not selected_adjust:
+        print("ERROR: Modelling-only selection should return a changed load profile")
+        failed = 1
+    if base.config_index["load_forecast_delta_api"]["value"] != selector_value or base.house_load_additional_forecasts != forecasts or base.house_load_additional_forecast_adjust != load_adjust:
+        print("ERROR: Modelling-only selection changed API or forecast state")
+        failed = 1
+    if base.house_load_additional_flexible_selections != yaml_selections or base.dashboard_values.get(sensor_id) != dashboard_value:
+        print("ERROR: Modelling-only selection changed YAML cache or dashboard state")
+        failed = 1
+    return failed
+
+
 def test_additional_load_flexible_selection_skips_fast_plan_cycle(my_predbat):
-    """Test non-recompute plan cycles do not run the flexible candidate search."""
+    """Test fast cycles skip selection and non-publishing replans select without persistence."""
     from unit_test import create_predbat
 
     failed = 0
@@ -1126,15 +1243,19 @@ def test_additional_load_flexible_selection_skips_fast_plan_cycle(my_predbat):
     test_predbat.plan_last_updated_minutes = test_predbat.minutes_now
     selector_calls = []
 
-    def record_selector(load_step, load_step10, pv_step, pv_step10):
+    def record_selector(load_step, load_step10, pv_step, pv_step10, persist=True):
         """Record an unexpected flexible candidate search."""
-        selector_calls.append(True)
-        return False, load_step, load_step10
+        selector_calls.append(persist)
+        return False, load_step, load_step10, {}
 
     test_predbat.select_flexible_additional_loads = record_selector
     recomputed = test_predbat.calculate_plan(recompute=False, publish=False)
     if recomputed or selector_calls:
         print("ERROR: Fast plan cycle should not recompute or select flexible loads, got recompute {} calls {}".format(recomputed, len(selector_calls)))
+        failed = 1
+    recomputed = test_predbat.calculate_plan(recompute=True, publish=False)
+    if not recomputed or selector_calls != [False]:
+        print("ERROR: Non-publishing replan should select once with persist=False, got recompute {} calls {}".format(recomputed, selector_calls))
         failed = 1
     return failed
 
@@ -1171,11 +1292,10 @@ def test_additional_load_flexible_followup_retains_better_plan(my_predbat):
         test_predbat.charge_limit_best, test_predbat.charge_window_best, test_predbat.export_window_best, test_predbat.export_limits_best = copy_plan(selected)
         return copy_plan(selected)
 
-    def fake_select(load_step, load_step10, pv_step, pv_step10):
+    def fake_select(load_step, load_step10, pv_step, pv_step10, persist=True):
         """Simulate a changed flexible-load selection that requires a second optimisation."""
         test_predbat.house_load_additional_forecast_adjust = {900: 0.5}
-        test_predbat.house_load_additional_selected_forecast_adjust = {900: 0.5}
-        return True, load_step, load_step10
+        return True, load_step, load_step10, {900: 0.5}
 
     def fake_run_prediction_metric(charge_limit, charge_window, export_window, export_limits, end_record=None):
         """Score plan B one unit better, below the configured replacement threshold."""
@@ -1308,13 +1428,13 @@ def test_additional_load_flexible_unchanged_selection_not_marked_changed(my_pred
     try:
         additional_load_module.Prediction = FakePrediction
         my_predbat.compute_metric = fake_compute_metric
-        selected, _, _ = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
+        selected, _, _, _selected_adjust = my_predbat.select_flexible_additional_loads({}, {}, {}, {})
     finally:
         additional_load_module.Prediction = original_prediction
         my_predbat.compute_metric = original_compute_metric
 
-    if not selected or "T01:00:00" not in my_predbat.house_load_additional_forecasts["dishwasher"]["suggested_start"]:
-        print("ERROR: Unchanged flexible selection should retain its selected start and load-aware prediction")
+    if selected or "T01:00:00" not in my_predbat.house_load_additional_forecasts["dishwasher"]["suggested_start"]:
+        print("ERROR: Unchanged flexible selection should retain its start without requesting a second optimisation")
         failed = 1
     return failed
 
@@ -2043,7 +2163,7 @@ def test_flexible_reselection_replaces_previous_energy(my_predbat):
         baseline = {minute: 0.02 for minute in range(0, 360, 5)}
         previous = base.add_additional_load_to_step_data(baseline, adjust)
 
-        def score(prediction):
+        def score(prediction, end_record=None):
             """Prefer the candidate whose added energy begins at 13:00."""
             starts = [minute for minute, value in prediction.load_step.items() if value > 0.02001]
             return abs(600 + min(starts) - 780) if starts else 10000.0
@@ -2052,14 +2172,14 @@ def test_flexible_reselection_replaces_previous_energy(my_predbat):
         base.score_flexible_additional_load_prediction = score
         try:
             additional_load_module.Prediction = FakePrediction
-            selected, nominal, downside = base.select_flexible_additional_loads(previous, previous.copy(), {}, {})
+            selected, nominal, downside, upside_adjust = base.select_flexible_additional_loads(previous, previous.copy(), {}, {})
         finally:
             additional_load_module.Prediction = original_prediction
         assert selected and "T13:00:00" in base.house_load_additional_forecasts["dishwasher"]["suggested_start"]
         assert abs(sum(nominal.values()) - sum(baseline.values()) - 0.6) < 0.0001
         assert nominal == downside
         assert nominal[120] == baseline[120] and nominal[180] > baseline[180]
-        upside = base.add_additional_load_to_step_data(previous, base.house_load_additional_selected_forecast_adjust, allow_negative=True)
+        upside = base.add_additional_load_to_step_data(previous, upside_adjust, allow_negative=True)
         assert upside == nominal, (source, upside, nominal)
     return 0
 
@@ -2089,10 +2209,9 @@ def test_flexible_followup_restores_pruned_candidates(my_predbat):
         base.export_limits_best = [100.0]
         return (base.charge_limit_best.copy(), [dict(window) for window in base.charge_window_best], [dict(window) for window in base.export_window_best], base.export_limits_best.copy())
 
-    def select(load_step, load_step10, pv_step, pv10_step):
+    def select(load_step, load_step10, pv_step, pv10_step, persist=True):
         """Supply the newly selected flexible load and its scenario adjustment."""
-        base.house_load_additional_selected_forecast_adjust = {780: 0.6}
-        return True, load_step, load_step10
+        return True, load_step, load_step10, {780: 0.6}
 
     def metric(charge_limit, charge_window, export_window, export_limits, end_record=None):
         """The previously pruned candidate is substantially better with the appliance load."""
@@ -2167,6 +2286,8 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_flexible_prediction_uses_pv90_and_car_cancel,
         test_additional_load_flexible_candidate_energy_conserved,
         test_additional_load_flexible_max_hours_caps_search,
+        test_additional_load_flexible_scoring_covers_search_window,
+        test_additional_load_flexible_non_publishing_selection_is_pure,
         test_additional_load_flexible_selection_skips_fast_plan_cycle,
         test_additional_load_flexible_followup_retains_better_plan,
         test_additional_load_optimisation_merges_export_steps,
