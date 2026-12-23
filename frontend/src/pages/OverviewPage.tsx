@@ -19,6 +19,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
 import RainCanvas from '../components/RainCanvas'
+import cat from '../assets/house/cat.webp'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
@@ -29,7 +30,7 @@ import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, pickCarScene, rainSpread, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, isCatOnCar, pickCarScene, rainSpread, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -657,6 +658,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
           {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
+          {!customImage && isCatOnCar(sceneKey, weather, now) && <img className="overview-cat" src={cat} alt="" />}
           <svg className="overview-flow-lines" viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <marker id="overview-arrow-solar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker>

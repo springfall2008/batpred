@@ -507,6 +507,16 @@
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
 }
 
+/* On the bonnet of the built-in art's car */
+.overview-scene > .overview-cat {
+  position: absolute;
+  top: 70.3%;
+  left: 42.5%;
+  width: 4.2%;
+  filter: none;
+  pointer-events: none;
+}
+
 /* Sun and moon sit behind the house render, so the roof covers them if they meet it. */
 .overview-sky-body {
   position: absolute;

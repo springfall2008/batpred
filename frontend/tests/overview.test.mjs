@@ -9,7 +9,7 @@ const planSource = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.u
 const planModule = runTs(planSource)
 const planTime = loadTs(new URL('../src/utils/planTime.ts', import.meta.url))
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, isCarPluggedIn, mapOverviewImagePoint, pickCarScene } = runTs(source, {
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, isCarPluggedIn, isCatOnCar, mapOverviewImagePoint, pickCarScene } = runTs(source, {
   require(specifier) {
     if (specifier === './planTime') return planTime
     if (specifier === './plan') return planModule
@@ -275,4 +275,14 @@ test('wind strength grows from 15 to 60 km/h and keeps its direction across the 
   assert.equal(gale.strength, 1)
   // A westerly blows towards the east, on the left in the northern hemisphere
   assert.ok(gale.rightward < -0.99)
+})
+
+test('the cat sits on the car for some of the sunny, warm hours and no others', () => {
+  const hours = (scene, weather) => Array.from({ length: 1000 }, (_, hour) => new Date(Date.UTC(2026, 5, 1, hour))).filter((now) => isCatOnCar(scene, weather, now)).length
+  const sunny = { state: 'sunny', temperature: 18, temperature_unit: '°C' }
+  for (const scene of ['day-car', 'day-car-heat-pump']) assert.ok(hours(scene, sunny) > 180 && hours(scene, sunny) < 320)
+  for (const scene of ['day-house', 'night-car']) assert.equal(hours(scene, sunny), 0)
+  for (const change of [{ state: 'partlycloudy' }, { temperature: 10 }, { temperature: null }, { temperature: 50, temperature_unit: '°F' }]) assert.equal(hours('day-car', { ...sunny, ...change }), 0)
+  assert.ok(hours('day-car', { ...sunny, temperature: 51, temperature_unit: '°F' }) > 0)
+  assert.equal(hours('day-car', null), 0)
 })

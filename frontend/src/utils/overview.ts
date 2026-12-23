@@ -257,6 +257,13 @@ export function pickCarScene(carScene: string, noCarScene: string, onlyWhenPlugg
   return customImages.includes(carScene) && !customImages.includes(noCarScene) ? carScene : noCarScene
 }
 
+/** Whether a cat is sunning itself on the car: about one hour in four while it's sunny and above 10°C. */
+export function isCatOnCar(sceneKey: string, weather: PowerFlowData['weather'], now: Date): boolean {
+  if (!sceneKey.startsWith('day-car') || weather?.state !== 'sunny' || weather.temperature === null) return false
+  if (weather.temperature <= (weather.temperature_unit.toUpperCase().includes('F') ? 50 : 10)) return false
+  return rainSpread(Math.floor(now.getTime() / 3600000), 9) < 0.25
+}
+
 const WEATHER_LABELS: Record<string, string> = {
   'clear-night': 'Clear night',
   cloudy: 'Cloudy',
