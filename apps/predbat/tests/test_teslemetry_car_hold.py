@@ -290,9 +290,9 @@ CHARGE_END = CHARGE_START + 35
 RUN_END = CHARGE_START + 75
 
 
-def car_harness(charge_end, percent_refresh_offset=0):
-    """A charge from 45% at 02:00 with a 7 kW car charging throughout, on a cloud whose SoC moves on every 5 minutes."""
-    harness = TeslemetryHoldHarness(soc_percent=45, windows=[PlanWindow(CHARGE_START, charge_end, 100)], load_w=lambda now: 7400.0, percent_refresh_minutes=5, percent_refresh_offset=percent_refresh_offset)
+def car_harness(charge_end, percent_refresh_offset=0, percent_refresh_minutes=5):
+    """A charge from 45% at 02:00 with a 7 kW car charging throughout, on a cloud whose SoC moves on every percent_refresh_minutes."""
+    harness = TeslemetryHoldHarness(soc_percent=45, windows=[PlanWindow(CHARGE_START, charge_end, 100)], load_w=lambda now: 7400.0, percent_refresh_minutes=percent_refresh_minutes, percent_refresh_offset=percent_refresh_offset)
     harness.startup(CHARGE_START)
     my_predbat = harness.my_predbat
     my_predbat.num_cars = 1
@@ -326,10 +326,14 @@ def test_sim_hold_for_car_after_a_charge():
 
     The raised reserve is an estimate, so it can land just above the real SoC and be topped up to from the grid: once,
     by a fraction of a percent (0.15 kWh is 1.1%).
+
+    With a refresh every 5 minutes each Predbat cycle has a new reading. The slower ones leave the first cycle after the
+    hold on a reading from before it (every 12 minutes at offset 5: read at 02:29, next at 02:41), which must not undo
+    the raise. A reading more than HOLD_LIFT_MAX_PERCENT behind is not raised at all: at this charge rate, one 9-10 minutes old.
     """
     problems = []
-    for offset in range(5):
-        harness = car_harness(CHARGE_END, percent_refresh_offset=offset)
+    for period, offset in [(5, offset) for offset in range(5)] + [(10, offset) for offset in range(10)] + [(12, 5)]:
+        harness = car_harness(CHARGE_END, percent_refresh_offset=offset, percent_refresh_minutes=period)
         with harness.patched():
             for minute in range(CHARGE_START + 5, RUN_END + 1, 5):
                 harness.step(minute)
@@ -339,9 +343,9 @@ def test_sim_hold_for_car_after_a_charge():
         start_soc = [row.soc_percent for row in harness.fake.trace if row.sim_time <= harness.sim_time(CHARGE_END)][-1]
         lost = start_soc - hold.soc_min
         reserves = [reserve for _, reserve in harness.result(CHARGE_END, RUN_END + 1).reserve_writes]
-        summary = "refresh offset {}: SoC {:.1f}% when the hold began, lowest {:.1f}%, grid charge {:.2f} kWh, reserves {}".format(offset, start_soc, hold.soc_min, hold.grid_charge_kwh, reserves)
+        summary = "refresh every {} minutes at offset {}: SoC {:.1f}% when the hold began, lowest {:.1f}%, grid charge {:.2f} kWh, reserves {}".format(period, offset, start_soc, hold.soc_min, hold.grid_charge_kwh, reserves)
         print("Car hold after a charge, {}".format(summary))
-        if lost > 2.0:
+        if lost > 1.0:
             problems.append("the car took {:.1f}% - {}".format(lost, summary))
         if hold.grid_charge_kwh > 0.15:
             problems.append("the grid filled the battery - {}".format(summary))
