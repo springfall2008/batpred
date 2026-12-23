@@ -7,7 +7,7 @@ import ts from 'typescript'
 const source = fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8')
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 
-function navigate(current, href, options = {}) {
+function navigate(current, href, options = {}, shownPage) {
   let prevented = false, pushed, dispatched, scrolled = false, focused = false, closed = false
   const dropdown = options.dropdown && { removeAttribute: name => { closed = name === 'open' } }
   const link = { href, target: options.linkTarget ?? '', hasAttribute: name => name === 'download' && !!options.download, closest: selector => selector === 'details[name]' ? dropdown : null }
@@ -15,7 +15,7 @@ function navigate(current, href, options = {}) {
   const window = { location: { href: current }, history: { pushState: (_state, _title, url) => { pushed = url } }, dispatchEvent: event => { dispatched = event.type }, scrollTo: (x, y) => { scrolled = x === 0 && y === 0 } }
   const module = { exports: {} }
   vm.runInNewContext(code, { module, exports: module.exports, URL, URLSearchParams, window, document: { getElementById: id => id === 'main-content' ? { focus: options => { focused = options.preventScroll === true } } : null }, PopStateEvent: class { constructor(type) { this.type = type } } })
-  module.exports.navigatePlanPage(event)
+  module.exports.navigatePlanPage(event, shownPage)
   return options.dropdown ? { prevented, pushed, closed } : { prevented, pushed, dispatched, scrolled, focused }
 }
 
@@ -50,19 +50,33 @@ test('page resolution handles ingress, trailing slashes, queries and plugin page
     ['/ui/', '?page=charts', 'charts'], ['/ui/plugin', '?id=x&page=2', 'plugin'],
     ['/ui/plugin/', '?page=2', 'plugin']
   ]) assert.equal(resolve(path, search), expected)
+  // The default page only applies to a bare URL; explicit links and plugin pages win.
+  for (const [path, search, expected] of [
+    ['/ui/', '', 'plan'], ['/ui', '', 'plan'], ['/api/hassio_ingress/token/ui/', '', 'plan'],
+    ['/ui/charts', '', 'charts'], ['/api/hassio_ingress/token/ui/', '?page=entity', 'entity'],
+    ['/ui/plugin', '?page=cards&id=example', 'plugin']
+  ]) assert.equal(resolve(path, search, 'plan'), expected)
 })
 
 test('app and navigation connect fast navigation and lazy chart loading', () => {
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const menu = fs.readFileSync(new URL('../src/components/AppNavigation.tsx', import.meta.url), 'utf8')
   assert.match(app, /addEventListener\('popstate', update\)/)
-  assert.equal((app.match(/<main[^>]*onClick=\{navigatePlanPage\}/g) ?? []).length, 2)
-  assert.match(menu, /<nav[^>]*onClick=\{navigatePlanPage\}/)
+  assert.match(app, /const navigate = \(event: MouseEvent<HTMLElement>\) => navigatePlanPage\(event, currentPage\)/)
+  assert.equal((app.match(/<main[^>]*onClick=\{navigate\}/g) ?? []).length, 2)
+  assert.match(menu, /<nav[^>]*onClick=\{event => navigatePlanPage\(event, currentPage\)\}/)
   assert.match(app, /ChartsPage = lazy\(reloadOnChunkError\(\(\) => import\('\.\/pages\/ChartsPage'\)\)\)/)
   // A chunk that still fails after the reload must not unmount the whole app.
   assert.match(app, /<PageLoadBoundary>\s*<Suspense fallback=\{[^}]*\}>\s*<ChartsPage /)
   assert.match(app, /static getDerivedStateFromError\(\)/)
-  for (const source of [app, menu]) assert.match(source, /resolvePage\(window\.location\.pathname, window\.location\.search\)/)
+  assert.match(app, /resolvePage\(window\.location\.pathname, window\.location\.search, initialDefaultPage\)/)
+})
+
+test('a bare URL showing a default editor page keeps normal navigation', () => {
+  const base = 'https://example.test/ui/'
+  assert.equal(navigate(base, base + 'plan', {}, 'config').prevented, false)
+  assert.equal(navigate(base, base + 'plan', {}, 'charts').prevented, true)
+  assert.equal(navigate(base, base + 'plan').prevented, true)
 })
 
 test('fast navigation closes the top-layout dropdown it was chosen from', () => {

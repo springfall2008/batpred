@@ -494,7 +494,7 @@ class ComponentBase(ABC):
             return []
         return coordinator.standby_records(self.component_name)
 
-    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 
         False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
@@ -503,7 +503,19 @@ class ComponentBase(ABC):
         coordinator = self._coordinator()
         if not coordinator:
             return False
-        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids)
+        return coordinator.allow_automatic(
+            self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids, match_own_entities=match_own_entities
+        )
+
+    def held_skip_settings(self):
+        """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).
+
+        The coordinator outlives the component, so after a restart a new instance finds the previous one's here.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return None
+        return coordinator.automatic_skip_settings(self.component_name)
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.

@@ -708,14 +708,32 @@ class Plan:
 
     def dynamic_load_car_is_octopus(self, car_n):
         """
-        Whether car_n's slots were built by Octopus Intelligent charging (load_octopus_slots() marks them).
+        Whether car_n is an Octopus Intelligent car: its slots were built by Octopus Intelligent charging
+        (load_octopus_slots() marks them), or it is on Intelligent (car_on_octopus_intelligent()) with no
+        dispatch listed this cycle.
 
-        Only those are ever cancelled. Predbat-led charging is a different mechanism: Predbat itself
+        Only those slots are ever cancelled. Predbat-led charging is a different mechanism: Predbat itself
         decides when the car charges and its car_charging_slot sensor drives the charger, so cancelling
-        a slot would stop the very charge the check is waiting to see.
+        a slot would stop the very charge the check is waiting to see. A car on Intelligent never has
+        Predbat-led slots (fetch_sensor_data_car_planning() skips it), so between its dispatches it is
+        still an Octopus car - otherwise, with octopus_intelligent_trust_slots Off, a cycle with no slots
+        listed would store it as trusted and the next dispatch would start trusted (#6820).
         """
         slots = self.car_charging_slots[car_n] if car_n < len(self.car_charging_slots) else []
-        return any(slot.get("octopus", False) for slot in slots)
+        return any(slot.get("octopus", False) for slot in slots) or (not slots and self.car_on_octopus_intelligent(car_n))
+
+    def car_on_octopus_intelligent(self, car_n):
+        """
+        Whether car_n is on Octopus Intelligent: octopus_intelligent_charging is on and the car has an
+        octopus_intelligent_slot entity of its own, as fetch_sensor_data_cars() reads them.
+        """
+        if not self.octopus_intelligent_charging:
+            return False
+        iog_entities = self.get_arg("octopus_intelligent_slot", indirect=False)
+        if iog_entities and not isinstance(iog_entities, list):
+            iog_entities = [iog_entities]
+        iog_entities = iog_entities or []
+        return car_n < len(iog_entities) and bool(iog_entities[car_n])
 
     def dynamic_load_car_trusted_by_default(self, car_n):
         """
@@ -1161,11 +1179,7 @@ class Plan:
         if not self.octopus_intelligent_trust_slots and self.octopus_intelligent_dynamic and self.octopus_intelligent_charging and not self.car_energy_reported_load:
             # Only cars on Octopus Intelligent (with a slot sensor of their own, as fetch_sensor_data_cars()
             # reads them) have Intelligent slots to distrust
-            iog_entities = self.get_arg("octopus_intelligent_slot", indirect=False)
-            if iog_entities and not isinstance(iog_entities, list):
-                iog_entities = [iog_entities]
-            iog_entities = iog_entities or []
-            cars = [car_n for car_n in range(self.num_cars) if car_n < len(iog_entities) and iog_entities[car_n] and car_n not in self.dynamic_load_car_sensors]
+            cars = [car_n for car_n in range(self.num_cars) if self.car_on_octopus_intelligent(car_n) and car_n not in self.dynamic_load_car_sensors]
         if cars != self.dynamic_load_car_warned:
             if cars:
                 self.log("Warn: octopus_intelligent_trust_slots is Off but car(s) {} have no car_charging_now sensor and are outside the CT clamp, so their Intelligent slots will never be trusted".format(cars))
@@ -1269,9 +1283,16 @@ class Plan:
 
         # Every car's reading first, so a car judged on another car's sensor sees this tick's start
         self.dynamic_load_car_note_readings(now)
+        if self.octopus_slots_planned is None:
+            # The plan failed after advancing the clock but before refreshing the slots.
+            return False
         due = False
         for car_n in range(self.num_cars):
             if car_n not in self.dynamic_load_car_sensors:
+                continue
+            # A poll can cross the half hour before the fetch that sees a withdrawal (#6876).
+            # Keep the sensor edge above, but wait for this half hour's plan before confirming it.
+            if minute // 30 > self.minutes_now // 30 and self.octopus_slots_planned.get(car_n):
                 continue
             if self.dynamic_load_car_target(car_n, minute, now) != self.dynamic_load_car_cancelled.get(car_n, False):
                 due = True
@@ -2739,6 +2760,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=self.load_scaling,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2752,6 +2774,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling10,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2773,6 +2796,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling90,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2976,6 +3000,9 @@ class Plan:
                 # clip and prune decisions, while its pre-clip snapshot can tie with the new plan's - so comparing
                 # would keep the old decisions in force. Always replace it.
                 self.log("Previous plan was made by Predbat {}, now running {} - using new plan".format(self.plan_made_by_version or "(unknown version)", self.running_version))
+            elif charge_window_best_prev is not None and not debug_mode and self.exports_in_blocked_slot(export_window_best_prev, export_limits_best_prev):
+                # The new plan was built without these slots, so keeping the old one would export where it is now blocked (#3325)
+                self.log("Previous plan exports where import is cheaper than export after losses - using new plan")
             elif charge_window_best_prev is not None and not debug_mode:
                 # Score the plans as optimised rather than as clipped - see plan_scoring_pair()
                 score_new, score_prev = self.plan_scoring_pair(
@@ -4063,12 +4090,6 @@ class Plan:
 
         return best_export, best_start, best_metric, best_cost, best_soc_min, best_soc_min_minute, best_keep, best_cycle, best_carbon, best_import, best_metric_plan
 
-    def window_sort_func(self, window):
-        """
-        Helper sort index function
-        """
-        return float(window["key"])
-
     def window_sort_func_start(self, window):
         """
         Helper sort index function
@@ -4154,7 +4175,7 @@ class Plan:
                 else:
                     average_export = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_c%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                sort_key = (False, -average, -dp2(average_export), -window_start, "c%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "c"
@@ -4169,7 +4190,7 @@ class Plan:
                         average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                     average += self.metric_self_sufficiency
                     average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                    sort_key = "%04.2f_%04.2f_%04d_cf%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                    sort_key = (False, -average, -dp2(average_export), -window_start, "cf%02d" % id)
                     window_sort.append(sort_key)
                     window_links[sort_key] = {}
                     window_links[sort_key]["type"] = "cf"
@@ -4198,10 +4219,7 @@ class Plan:
                 else:
                     average_import = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_d%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                if not self.calculate_export_first:
-                    # Push export last if first is not set
-                    sort_key = "zz_" + sort_key
+                sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "d%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "d"
@@ -4220,10 +4238,7 @@ class Plan:
                             carbon_intensity = self.carbon_intensity.get(window["start"] - self.minutes_now, 0)
                             average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                         average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                        sort_key = "%04.2f_%04.2f_%04d_df%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                        if not self.calculate_export_first:
-                            # Push export last if first is not set
-                            sort_key = "zz_" + sort_key
+                        sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "df%02d" % id)
                         window_sort.append(sort_key)
                         window_links[sort_key] = {}
                         window_links[sort_key]["type"] = "df"
@@ -4281,20 +4296,7 @@ class Plan:
         """
         Sort the charge windows by highest price first, return a list of window IDs
         """
-        window_with_id = clone_windows(windows)
-        wid = 0
-        for window in window_with_id:
-            window["id"] = wid
-            if reverse_time:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], 999 - window["id"])
-            else:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], window["id"])
-            wid += 1
-        window_with_id.sort(key=self.window_sort_func)
-        id_list = []
-        for window in window_with_id:
-            id_list.append(window["id"])
-        return id_list
+        return sorted(range(len(windows)), key=lambda index: (-dp2(windows[index]["average"]), -index if reverse_time else index))
 
     def discard_unused_charge_slots(self, charge_limit_best, charge_window_best, reserve):
         """
@@ -7662,6 +7664,24 @@ class Plan:
         if total_kwh > 0.0001:
             return dp2(total_cost / total_kwh)
         return None
+
+    def exports_in_blocked_slot(self, export_windows, export_limits):
+        """
+        Whether a previous plan must be replaced because an export it plans, from now on, falls in a minute
+        set_export_block_cheap_import blocked (export_blocked_minutes, from export_rates_without_cheap_import()).
+        An idle window plans nothing. Only when Predbat plans the export windows itself: otherwise the plan
+        starts from the inverter's own export windows, which the switch does not filter, so a new plan would
+        hold the same export and replacing the old one on every cycle would only defeat metric_min_improvement_plan.
+        """
+        if not self.export_blocked_minutes or not (self.calculate_best_export and self.set_export_window):
+            return False
+        for window, limit in zip(export_windows, export_limits):
+            if export_mode_of(limit) == EXPORT_MODE_IDLE:
+                continue
+            for minute in range(max(window["start"], self.minutes_now), window["end"]):
+                if minute in self.export_blocked_minutes:
+                    return True
+        return False
 
     def export_freeze_over_car(self, window_start, window_end):
         """

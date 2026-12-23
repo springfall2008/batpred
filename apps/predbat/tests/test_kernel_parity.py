@@ -113,7 +113,6 @@ SCENARIO_STATE_ATTRS = [
     "set_export_window",
     "set_discharge_during_charge",
     "set_export_low_power",
-    "calculate_export_on_pv",
     "battery_charge_power_curve",
     "battery_discharge_power_curve",
     "battery_temperature",
@@ -283,7 +282,6 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     my_predbat.set_export_window = rng.choice([True, True, False])
     my_predbat.set_discharge_during_charge = rng.choice([True, False])
     my_predbat.set_export_low_power = rng.choice([True, False])
-    my_predbat.calculate_export_on_pv = rng.choice([True, False])
 
     # Random battery power curves (percent -> multiplier), sometimes empty
     if rng.random() < 0.5:

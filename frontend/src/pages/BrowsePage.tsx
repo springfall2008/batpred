@@ -119,7 +119,7 @@ export default function BrowsePage() {
         files={files}
         isLoading={loading}
         layout="list"
-        height="calc(100dvh - 8rem)"
+        height="auto"
         primaryColor="#3b82f6"
         fontFamily="inherit"
         className="browse-file-manager"

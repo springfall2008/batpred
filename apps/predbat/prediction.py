@@ -181,7 +181,6 @@ class Prediction(PredictionBatch):
             self.set_export_low_power = base.set_export_low_power
             self.set_charge_window = base.set_charge_window
             self.set_export_window = base.set_export_window
-            self.calculate_export_on_pv = base.calculate_export_on_pv
             self.charge_low_power_margin = base.charge_low_power_margin
             self.low_power_pv_threshold_w = base.low_power_pv_threshold_w
             self.set_charge_low_power_solar_full_rate = base.set_charge_low_power_solar_full_rate
@@ -843,7 +842,6 @@ class Prediction(PredictionBatch):
         rate_curves = self.rate_curves
         curve_temperature = None
         charge_rate_curve = discharge_rate_curve = charge_rate_lookup = discharge_rate_lookup = None
-        calculate_export_on_pv = self.calculate_export_on_pv
 
         # For the PV10 case we apply some de-rating to the battery charge rate to be more pessimistic.
         # PV90 is the upside case and gets no de-rate.
@@ -1282,11 +1280,10 @@ class Prediction(PredictionBatch):
                         over_limit = total_inverted - inverter_limit
                         battery_draw = max(battery_draw - over_limit * inverter_loss, 0)
 
-                # If the configuration is to not calculate export on PV then score
-                # against this forced export to prevent it from appearing in the plan
-                if not calculate_export_on_pv and battery_draw > 0:
-                    metric_keep += pv_ac * export_rate * 5  # Give a strong incentive to use PV in this case
-
+                # A forced export while PV is generating is scored like any other export. The calculate_export_on_pv
+                # switch used to add pv_ac * export_rate * 5 here, which grew with the export price, froze the battery
+                # through paid export events and blocked exports that make room ahead of clipping or negative prices,
+                # so the switch and its penalty were removed (GH#6841).
                 if battery_draw < 0:
                     battery_state = "f/"
                 else:

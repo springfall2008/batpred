@@ -16,6 +16,10 @@ const navigationModule = { exports: {} }
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: navigationModule, exports: navigationModule.exports, URLSearchParams })
 const source = fs.readFileSync(new URL('../src/components/AppNavigation.tsx', import.meta.url), 'utf8')
 const module = { exports: {} }
+const defaultPage = { exports: {} }
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/defaultPage.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS }
+}).outputText, { module: defaultPage, exports: defaultPage.exports, URLSearchParams })
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
 }).outputText, {
@@ -25,6 +29,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   require(specifier) {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
+    if (specifier === '../utils/defaultPage') return defaultPage.exports
     if (specifier === './RestartDialog') return { default: () => null }
     if (specifier === '../utils/uiNavigation') return navigationModule.exports
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
@@ -93,4 +98,13 @@ test('old plans and failed plan refreshes are explicitly cached', () => {
     assert.equal(node.props.className, 'navigation-plan-status is-stale')
     assert.equal(node.props.children.props.icon.iconName, 'circle-question')
   }
+})
+
+test('default page options come from the internal navigation links', () => {
+  const options = module.exports.defaultPageOptions
+  const values = options.map(option => option.value)
+  for (const page of ['dash', 'plan', 'overview', 'charts', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
+  assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
+  assert.ok(!values.includes('chat'), 'chat may be hidden from the menu, so it is never a start page')
+  assert.equal(new Set(values).size, values.length)
 })

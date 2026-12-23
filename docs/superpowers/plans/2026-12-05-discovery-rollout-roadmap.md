@@ -41,6 +41,9 @@ component's own exceptions.
    are), opt in with `match_account_ids=True`: each id one record carries then takes over a hand-written slot whose
    entities name it as a whole word (`bindings.slot_account_ids()`). Check the ids are long enough not to be found by
    chance in another device's entity names. Without it (the default) a record's `account_ids` never take a slot over.
+   If the entities carry no serial or account id at all (Teslemetry's `predbat_teslemetry_*`), opt in with
+   `match_own_entities=True` instead: a hand-written slot whose per-inverter entry is exactly one of the record's own
+   entity ids is taken over (`bindings.slot_own_entities()`).
 7. predbat.com: roll out on the alpha ring and compare each site's configuration before and after.
 
 ## 1. Gateway (PredBat Hub, `gateway.py`), next
@@ -74,7 +77,7 @@ Questions to settle in the spec:
       gains a battery size, a new charger) becomes a `refresh_discovery()` call. Check how a deferred
       configuration (no battery telemetry yet, or a `gateway_inverter_serial` that matches nothing) maps to
       reporting no record.
-- [ ] **Startup with stored records.** Deferred: not in the first Hub PR. `_load_discovery()` keeps each unit's record across restarts. Should
+- [x] **Startup with stored records.** Dropped (maintainer, 21 Dec 2026). `_load_discovery()` keeps each unit's record across restarts. The question was: should
       the Hub report from stored records before the first telemetry, so a restarted engine has
       `inverter_type` straight away instead of assuming GE? That would remove the "no inverter_type is set,
       so GivEnergy is assumed" warning after a restart while the hub is offline.
@@ -106,6 +109,9 @@ Work:
 
 Agreed as the follow-up to #6514, with no spec written yet.
 
+Held until batch C (section 3) is done (maintainer, 21 Dec 2026). A Hub that has lost its cloud link runs its
+last plan itself, so switching away from it could leave two controllers driving one inverter.
+
 - [ ] Spec: switch from the active source when its records go `online: false`, waiting 10 minutes before
       switching either way.
 - [ ] A liveness check in the coordinator, and re-evaluation on a timer as well as on a report.
@@ -133,7 +139,11 @@ already binds are listed first, then each one's extras.
 - [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt (#6564); hand-written cloud slots
       named by an account id are taken over (#6561), for a component that opts in with `match_account_ids`.
 - [x] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk (spec docs/superpowers/specs/2026-12-08-discovery-batch-b-design.md).
-- [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
+- [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs; spec
+      docs/superpowers/specs/2026-12-21-discovery-batch-c-design.md).
+  - [x] Deye.
+  - [ ] AlphaESS.
+  - [ ] Hanchu.
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
 
@@ -209,9 +219,10 @@ Stopping the replay into args needs every reader moved first.
 
 These carry over from #5228 and matter once the coordinator writes the settings.
 
-- [ ] (a) Deye and AlphaESS drop their energy bindings when a poll comes back incomplete, while Sunsynk keeps
+- [x] (a) Deye and AlphaESS dropped their energy bindings when a poll came back incomplete, while Sunsynk keeps
       them once it has seen them. Under the coordinator that difference makes the configuration flip back
-      and forth. Pick one rule (probably Sunsynk's) before batch C.
+      and forth. Decided (21 Dec 2026): Sunsynk's rule. A total is kept once seen, and bound only when every
+      inverter has reported it. Deye follows it; AlphaESS and Hanchu do when they are converted.
 - [ ] (b) `inverter_definition` reads the battery level in kWh first (`soc_kw`), but `inverter.py` reads the
       percentage first (`soc_percent`). Make them agree.
 - [ ] (c) Fox `export_limit`/`import_limit` ratings are numeric only, but live settings may return strings.

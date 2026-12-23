@@ -67,9 +67,9 @@
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-// ABI 16 (main): site_import_limit follows pv_ac_limit in PkContext (#5490).
-// ABI 19: curtail_mode (const.py CURTAIL_MODE_*) follows has_iboost_plan in PkContext (#3986), merged with main's ABI 16
-// (17 and 18 are taken on other open branches).
+// ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
+// ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
+// ABI 19: curtail_mode (const.py CURTAIL_MODE_*) follows has_iboost_plan in PkContext (#3986). ABI 18 is taken on another open branch.
 #define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
@@ -96,14 +96,15 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-// Parity 26 to 28 (main): the site import limit (#5490) - a battery charge is clamped so the site's grid import stays within
-// site_import_limit, on a hybrid that clamp moves no more PV to the AC side than the inverter passes, and the limit caps the
-// charge window's charge rate instead of clamping every battery charge.
-// Parity 32: curtailment on a negative export price (#3986), merged with main's parity 28 (29 to 31 are taken on other open
-// branches) - the export limit is 0 in a step
-// with a negative export rate, PV is off there in solar_production_off, and in curtail_excess_and_negative_buy PV is off in
-// a charge window (charging or holding) at a negative import rate. A hybrid charging with a DC charge limit above its AC one
-// keeps the PV that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends.
+// Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
+// Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+// Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
+// Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
+// Parity 32: curtailment on a negative export price (#3986) - the export limit is 0 in a step with a negative export
+// rate, PV is off there in solar_production_off, and in curtail_excess_and_negative_buy PV is off in a charge window
+// (charging or holding) at a negative import rate. A hybrid charging with a DC charge limit above its AC one keeps the PV
+// that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends. Parity 30 and 31
+// are taken on other open branches.
 #define PK_PARITY_REVISION 32
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
@@ -399,7 +400,6 @@ struct PkContext {
     int32_t set_export_window;
     int32_t set_discharge_during_charge;
     int32_t set_export_low_power;
-    int32_t calculate_export_on_pv;
     int32_t inverter_can_charge_during_export;
     int32_t inverter_support_feedin_first;
     int32_t inverter_reserve_full_only_above_80;
@@ -1522,11 +1522,6 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     const double over_limit = total_inverted - inverter_limit;
                     battery_draw = std::max(battery_draw - over_limit * inverter_loss, 0.0);
                 }
-            }
-
-            // Score against forced export from PV - prediction.py:891-894
-            if (!c->calculate_export_on_pv && battery_draw > 0) {
-                metric_keep += pv_ac * export_rate * 5;
             }
 
             // Once force discharge starts the four hour rule is disabled - prediction.py:901-902

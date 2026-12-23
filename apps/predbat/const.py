@@ -120,6 +120,11 @@ DISPATCH_SOURCE_CHARGER_SCHEDULE = "charger-schedule"
 DISPATCH_SOURCE_CHARGING_UNLISTED = "charging-unlisted"
 TIMEOUT = 60 * 5
 CONFIG_REFRESH_PERIOD = 60 * 8
+# Once the quick apps.yaml validation retries are used up and errors remain, re-check every 15 minutes
+# for the first hour and then hourly, so a sensor that recovers later clears its own warning (#6881)
+VALIDATE_CONFIG_SLOW_RETRY_MINUTES = 15
+VALIDATE_CONFIG_SLOW_RETRY_COUNT = 4
+VALIDATE_CONFIG_HOURLY_RETRY_MINUTES = 60
 INVERTER_MAX_RETRY = 10  # Maximum number of retries for inverter commands
 # How Inverter spends one write_and_poll_sleep interval while waiting for a written value to appear
 # on an entity Predbat publishes itself. The interval is a timeout, not a known duration, so it is
