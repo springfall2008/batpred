@@ -126,7 +126,6 @@ pred_bat:
   discharge_freeze_service:
     - service: solis_modbus.solis_dispatch
       mode: feed_in_priority
-      # Unlike Freeze Charge, Freeze Export allows the battery to cover house load.
       disable_discharge: false
       allow_grid_charge: false
       failsafe_minutes: 10
