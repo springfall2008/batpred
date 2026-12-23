@@ -645,7 +645,7 @@ class CarChargerControl:
             }
             with FORCE_HOLD_PUBLISH_LOCK:
                 # Only the component restarted: what the planner still has from before is this hold's own to clear
-                published = (getattr(self.base, "car_force_hold_until", None) or {}).get(hold["car"])
+                published = self.base.car_force_hold_until.get(hold["car"])
                 if published == end:
                     self.charger_control_force_hold_published[hold["car"]] = published
 
