@@ -114,7 +114,7 @@ BINDING_SETTINGS = frozenset(
 # User tuning a record may name (Solis's slot power caps, say). These stay out of BINDING_SETTINGS, so they are never
 # cleared and never mark a slot manual; desired_args() writes one only where some discovered record binds it, and only
 # at a slot apps.yaml gives no value (a single value is inverter 0's). A manual slot keeps its live entry.
-WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
+WRITTEN_TUNING = frozenset({"battery_export_permitted", "battery_size_power_source_is_dc", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
 
 # The per-inverter settings a discovered slot keeps the user's own apps.yaml value of when its record does not bind
 # them (_fill_user_fallbacks()): every binding setting but the invert flags, which follow the setting they describe, the
@@ -991,10 +991,10 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     entries twice whenever num_inverters is below the discovered slot count. Left undecided, args keep it exactly
     as apps.yaml (resolved) had it, as when GE Cloud never wrote a skipped load_today.
 
-    A WRITTEN_TUNING member is decided only when some discovered slot's record binds it. Each slot's entry follows
-    the kept-setting rule whatever the source's options: the user's own value wherever apps.yaml gives the slot one (a
-    single value is inverter 0's), else the record's; a manual slot keeps its live entry. It is never cleared: when no
-    entry has a value, or no record binds it, args keep whatever they hold.
+    A WRITTEN_TUNING member is decided only when some discovered slot's record binds it and it is not user_owned
+    above. Each slot's entry follows the kept-setting rule whatever the source's options: the user's own value wherever
+    apps.yaml gives the slot one (a single value is inverter 0's), else the record's; a manual slot keeps its live entry.
+    It is never cleared: when no entry has a value, or no record binds it, args keep whatever they hold.
 
     With no discovered slot, only pv_today and pv_power can be decided, where a source counts PV-only devices beside
     inverters configured by hand (_pv_only_beside_manual()); otherwise nothing is: {}.
@@ -1011,7 +1011,7 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     for setting in sorted((BINDING_SETTINGS | {"inverter_type"}) - user_owned):
         values = _setting_values(entries, setting, apps_yaml, args, extras)
         desired[setting] = values if any(value is not None for value in values) else None
-    for setting in sorted(_bound_tuning(entries)):
+    for setting in sorted(_bound_tuning(entries) - user_owned):
         values = [_tuning_entry(entry, setting, apps_yaml, args) for entry in entries]
         if any(value is not None for value in values):
             desired[setting] = values

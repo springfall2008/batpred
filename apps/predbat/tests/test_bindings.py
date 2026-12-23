@@ -94,7 +94,7 @@ def test_binding_settings_leave_tuning_alone():
 
     The ones a record may bind (WRITTEN_TUNING) are written where the user gives none, never cleared (test_replay_written_tuning_*).
     """
-    tuning = {"inverter_battery_rate_min", "inverter_limit_charge", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override", "battery_export_permitted", "soc_max_fallback", "inverter_reserve_max"}
+    tuning = {"inverter_battery_rate_min", "inverter_limit_charge", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override", "battery_export_permitted", "battery_size_power_source_is_dc", "soc_max_fallback", "inverter_reserve_max"}
     assert not tuning & BINDING_SETTINGS, sorted(tuning & BINDING_SETTINGS)
     assert "givtcp_rest" not in BINDING_SETTINGS and "inverter_mode" in BINDING_SETTINGS
     assert WRITTEN_TUNING <= tuning and not WRITTEN_TUNING & BINDING_SETTINGS, sorted(WRITTEN_TUNING)
@@ -1737,6 +1737,40 @@ def test_unbound_user_setting_reads_the_baseline_not_live_args():
     return 0
 
 
+def test_unbound_dc_flag_scalar_survives_multi_inverter_replay():
+    """A scalar DC-source setting stays scalar when GivTCP discovery does not bind it, so it applies to every inverter."""
+    apps_yaml = {"battery_size_power_source_is_dc": True}
+    args = copy.deepcopy(apps_yaml)
+    source = _group_source(
+        "givtcp",
+        _group_record("local", "givtcp:AA111111", "AA111111"),
+        _group_record("local", "givtcp:BB222222", "BB222222"),
+    )
+    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+
+    assert [entry["origin"] for entry in bindings["inverters"]] == ["discovered", "discovered"], bindings["inverters"]
+    desired = desired_args(bindings, apps_yaml, args)
+    assert "battery_size_power_source_is_dc" not in desired, desired
+    written = _apply(bindings, apps_yaml, args)
+    assert not [item for item in written if item[0] == "battery_size_power_source_is_dc"], written
+    assert args["battery_size_power_source_is_dc"] is True, args
+
+    apps_yaml = {"battery_size_power_source_is_dc": False}
+    args = copy.deepcopy(apps_yaml)
+    records = [
+        _rec("cc333333", {"battery_size_power_source_is_dc": {"value": True, "access": "r"}}),
+        _rec("dd444444", {"battery_size_power_source_is_dc": {"value": True, "access": "r"}}),
+    ]
+    source = _src(records, keep_user_settings=("battery_size_power_source_is_dc",))
+    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+    desired = desired_args(bindings, apps_yaml, args)
+    assert "battery_size_power_source_is_dc" not in desired, desired
+    _apply(bindings, apps_yaml, args)
+    assert args["battery_size_power_source_is_dc"] is False, args
+    print("PASS: a scalar DC-source setting survives multi-inverter discovery replay")
+    return 0
+
+
 def _rec_extras(serial, entities, extras):
     """A GE Cloud-shaped driven record with extra_entities {setting: [entity_id, ...]} as read-only descriptors."""
     record = _rec(serial, entities)
@@ -2038,6 +2072,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_duplicate_url_cleared_wording()
     failures += test_unbound_user_setting_kept_where_the_record_cannot_bind_it()
     failures += test_unbound_user_setting_reads_the_baseline_not_live_args()
+    failures += test_unbound_dc_flag_scalar_survives_multi_inverter_replay()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()
