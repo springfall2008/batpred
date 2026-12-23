@@ -3153,6 +3153,7 @@ APPS_SCHEMA = {
     },
     "inverter_limit_charge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum AC battery charging power for each inverter in watts."},
     "inverter_limit_charge_dc": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum DC battery charging power for each inverter in watts."},
+    "shared_power_groups": {"type": "dict_list", "description": "Optional groups of cars and inverters that share a grid-to-DC conversion limit in kW, with EV charging taking priority in prediction."},
     "inverter_limit_discharge": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum battery discharge power for each inverter in watts."},
     "inverter_limit_export": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters", "description": "Maximum inverter export power for each inverter in watts."},
     "inverter_limit_override": {

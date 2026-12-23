@@ -760,6 +760,7 @@ At most 10 branches are shown, any more are ignored (with a warning in the log),
 <a id="pv_ac_limit"></a>
 <a id="export_limit"></a>
 <a id="site_import_limit"></a>
+<a id="shared_power_groups"></a>
 <a id="battery_export_permitted"></a>
 <a id="inverter_limit_charge-and-inverter_limit_discharge"></a>
 <a id="inverter_limit_export"></a>
@@ -1090,6 +1091,27 @@ whether you are within an Octopus Energy "smart charge" slot
 - **hypervolt_password** - Password for the above Hypervolt account
 - **hypervolt_automatic** - Register the Hypervolt chargers with Predbat as cars (default `True`)
 - **hypervolt_control** - Let Predbat stop and start the Hypervolt chargers from its own car charging plan (default `False`)
+
+### Shared DC charging capacity
+
+Set `shared_power_groups` only for DC EV chargers and home batteries that share a grid-to-DC conversion budget. For example:
+
+```yaml
+  shared_power_groups:
+    - id: grid_to_dc
+      limit_kw: 10.5
+      priority: ev_first
+      cars: [0]
+      inverters: [0]
+```
+
+`limit_kw` is the combined **DC output** in kW. The 10.5 kW example reflects measurements on one Sigenergy installation; it is not a default or a whole-site AC limit. Use the hardware specification or measurements for your installation. The separate `site_import_limit` is the site's **AC grid import** budget, configured in watts; either limit can bind independently.
+
+`cars` and `inverters` contain zero-based indexes. A car or inverter can belong to only one group. `ev_first` is the only allocation policy: predicted EV delivery consumes capacity first and the remainder limits grid-powered battery charging. If predicted EV delivery exceeds the budget, Predbat leaves it intact and allocates no grid-powered charging to that group's batteries. Predbat uses `car_charging_loss` to convert EV input to DC energy delivered, and models inverter and battery losses separately when calculating grid import and stored energy. Direct DC solar-to-battery charging does not consume the shared capacity.
+
+The budget is applied to energy within each prediction step, not to instantaneous power. Ordinary partial slots are prorated and EV completion uses only the energy delivered. For cars with Octopus dispatches or cancellable slots, the model uses the existing step-aligned EV forecast so cancellation and tariff pricing are unchanged.
+
+This changes prediction and optimisation only. It does not throttle or reschedule EV charging, add charger or inverter commands, or change Home Assistant automations. Leave it unset for installations with no shared conversion limit; existing predictions and plans are then unchanged.
 
 ## myenergi Integration
 

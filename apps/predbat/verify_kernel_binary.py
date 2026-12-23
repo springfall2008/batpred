@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prediction_kernel
 from unit_test import create_predbat
 from tests.test_kernel_parity import run_edge_case_tests, run_random_sweep_tests
+from tests.test_shared_power import run_shared_power_tests
 
 
 def main():
@@ -58,6 +59,7 @@ def main():
     my_predbat = create_predbat()
     failed = run_edge_case_tests(my_predbat)
     failed |= run_random_sweep_tests(my_predbat)
+    failed |= run_shared_power_tests(create_predbat(), kernel_already_verified=True)
     print("Checked-in kernel binary {}: {}".format(so_path, "FAILED parity" if failed else "PASSED parity"))
     return 1 if failed else 0
 

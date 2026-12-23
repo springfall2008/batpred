@@ -36,6 +36,7 @@ from car_cancel import cancelled_mask, step_reverted
 from prediction_batch import EXPORT_FLOOR_SCENARIOS, PredictionBatch, export_end_soc_from_series, floor_export_limits, prediction_cache_key
 from battery_rate_grid import rate_grid_curve
 from prediction_kernel import create_kernel_context, kernel_supported, release_export_limit_buffers, run_prediction_kernel
+from shared_power import build_shared_power_model, car_slot_average, shared_battery_charge_limit
 
 # The limit an inactive export window reads as. Built once at import rather than per minute:
 # run_prediction consults it on every step of the horizon for every simulation.
@@ -244,6 +245,14 @@ class Prediction(PredictionBatch):
             self.inverter_reserve_full_only_above_80 = base.inverter_reserve_full_only_above_80
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
+            groups = base.shared_power_groups
+            self.shared_power_group_limit, self.shared_power_group_battery_rate, self.shared_power_car_group, self.shared_power_unconstrained_battery_rate = build_shared_power_model(
+                groups, base.inverters, self.battery_rate_max_charge, self.num_cars, base.num_inverters
+            )
+            cancelled_cars = {slot.car_n for slot in car_cancel.slots} if groups and car_cancel is not None else set()
+            # Main's cancellation table and dispatch premiums are keyed to the slot at the step's
+            # start. Use its EV forecast verbatim for those cars; only average ordinary slots.
+            self.shared_power_average_slots = tuple(group >= 0 and car_n not in cancelled_cars and not any(slot.get("octopus", False) for slot in self.car_charging_slots[car_n]) for car_n, group in enumerate(self.shared_power_car_group))
             self.plan_interval_minutes = base.plan_interval_minutes
             self.charge_scaling10 = base.charge_scaling10
 
@@ -1018,6 +1027,7 @@ class Prediction(PredictionBatch):
             car_load_energy_bypass = 0  # Amount of car energy bypassing the CT clamp
             car_gone_kwh = 0  # Car energy in a dispatch that has gone away, kept off the battery (see below)
             car_gone_cost = 0  # ...and what it costs at the rate the nominal case pays for it
+            shared_power_ev_energy = [0.0] * len(self.shared_power_group_limit) if self.shared_power_group_limit else None
 
             # Simulate car charging
             if car_enable:
@@ -1025,6 +1035,9 @@ class Prediction(PredictionBatch):
 
                 # Car charging?
                 for car_n in range(self.num_cars):
+                    shared_group = self.shared_power_car_group[car_n] if shared_power_ev_energy is not None else -1
+                    if shared_group >= 0 and self.shared_power_average_slots[car_n]:
+                        car_load[car_n] = car_slot_average(minute_absolute, step, self.car_charging_slots[car_n])
                     if car_load[car_n] > 0.0:
                         car_load_scale = car_load[car_n] * step / 60.0
                         car_load_scale = car_load_scale * self.car_charging_loss
@@ -1041,6 +1054,8 @@ class Prediction(PredictionBatch):
                                 continue
                         car_load_scale = max(min(car_load_scale, self.car_charging_limit[car_n] - car_soc[car_n]), 0)
                         car_soc[car_n] = car_soc[car_n] + car_load_scale
+                        if shared_group >= 0:
+                            shared_power_ev_energy[shared_group] += car_load_scale
 
                         if dispatch_gone:
                             # Worst case the dispatch has gone away. The car is still charged, at the rate the
@@ -1414,6 +1429,13 @@ class Prediction(PredictionBatch):
                         battery_state = "fz-"
                     else:
                         battery_state = "fz~"
+
+            # Keep the solar contribution outside the shared DC budget. Include ECO charging:
+            # the AC-coupled balance may buy grid energy for conversion losses even in that mode.
+            if shared_power_ev_energy is not None and battery_draw < 0:
+                solar_charge = pv_dc if inverter_hybrid else max(pv_ac - load_yesterday - car_load_energy_bypass - car_gone_kwh, 0.0) * inverter_loss
+                grid_charge_limit = shared_battery_charge_limit(step, self.shared_power_group_limit, self.shared_power_group_battery_rate, shared_power_ev_energy, self.shared_power_unconstrained_battery_rate, battery_rate_max_scaling)
+                battery_draw = max(battery_draw, -(solar_charge + grid_charge_limit))
 
             # Clamp at inverter limit
             if inverter_hybrid:

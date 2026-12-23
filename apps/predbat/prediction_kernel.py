@@ -31,20 +31,24 @@ import weakref
 from car_cancel import CAR_CANCEL_MAX_SLOTS
 from const import PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
 from utils import in_car_slot, in_iboost_slot
+from shared_power import car_slot_average
 
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
-KERNEL_ABI_VERSION = 16
+# ABI 17: optional shared DC conversion groups in PkContext.
+KERNEL_ABI_VERSION = 17
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 # Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 # Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-KERNEL_PARITY_REVISION = 28
+# Parity 29: EV-first shared DC conversion capacity for grid-powered battery charging.
+# Parity 30: preserve physical DC group limits when a prediction omits configured cars.
+KERNEL_PARITY_REVISION = 30
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -162,6 +166,11 @@ class PkContext(ctypes.Structure):
         ("iboost_on_export", ctypes.c_int32),
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
+        ("n_shared_power_groups", ctypes.c_int32),
+        ("shared_power_car_group", ctypes.c_int32 * KERNEL_MAX_CARS),
+        ("shared_power_group_limit", ctypes.c_double * KERNEL_MAX_CARS),
+        ("shared_power_group_battery_rate", ctypes.c_double * KERNEL_MAX_CARS),
+        ("shared_power_unconstrained_battery_rate", ctypes.c_double),
     ]
 
 
@@ -786,6 +795,8 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
         if num_cars > 0:
             car_load, car_rate_slot = in_car_slot(minute_absolute, num_cars, pred.car_charging_slots)
             for car_n in range(num_cars):
+                if pred.shared_power_average_slots[car_n]:
+                    car_load[car_n] = car_slot_average(minute_absolute, PREDICT_STEP, pred.car_charging_slots[car_n])
                 car_load_flat[car_n * n_steps + k] = car_load[car_n]
                 car_rate_flat[car_n * n_steps + k] = car_rate_slot[car_n]
 
@@ -833,7 +844,8 @@ def create_kernel_context(pred, static_cache=None):
 
         # Keyed on the shape the arrays were built for, so a cache handed to a differently shaped
         # Prediction rebuilds rather than returning arrays of the wrong length
-        shape = (n_steps, minutes_now, num_cars)
+        # Averaging changes the static EV arrays. Group rates and membership are copied fresh below.
+        shape = (n_steps, minutes_now, num_cars, pred.shared_power_average_slots)
         static = static_cache.get("arrays") if static_cache is not None else None
         if static is None or static[0] != shape:
             static = (shape, build_static_context_arrays(pred, n_steps, minutes_now, num_cars))
@@ -880,6 +892,12 @@ def create_kernel_context(pred, static_cache=None):
         ctx.export_limit = pred.export_limit
         ctx.pv_ac_limit = pred.pv_ac_limit
         ctx.site_import_limit = pred.site_import_limit
+        ctx.n_shared_power_groups = len(pred.shared_power_group_limit)
+        if ctx.n_shared_power_groups:
+            ctx.shared_power_car_group[:num_cars] = pred.shared_power_car_group
+            ctx.shared_power_group_limit[: ctx.n_shared_power_groups] = pred.shared_power_group_limit
+            ctx.shared_power_group_battery_rate[: ctx.n_shared_power_groups] = pred.shared_power_group_battery_rate
+            ctx.shared_power_unconstrained_battery_rate = pred.shared_power_unconstrained_battery_rate
         ctx.battery_rate_min = pred.battery_rate_min
         ctx.battery_rate_max_charge = pred.battery_rate_max_charge
         ctx.battery_rate_max_charge_dc = pred.battery_rate_max_charge_dc
