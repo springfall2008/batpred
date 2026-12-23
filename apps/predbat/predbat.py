@@ -95,8 +95,10 @@ from const import (
     VALIDATE_CONFIG_HOURLY_RETRY_MINUTES,
     INVERTER_QUICK_UPDATE_SECONDS,
     DEBUG_ENABLE_MAX_HOURS,
+    CAR_SOLAR_EXPORT_ALWAYS,
 )
 from config import APPS_SCHEMA, CONFIG_ITEMS
+from prediction_kernel import KERNEL_MAX_CARS
 import debug_history
 from utils import (
     normalise_currency_code,
@@ -472,6 +474,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.predict_soc = {}
         self.predict_soc_best = {}
         self.predict_iboost_best = {}
+        self.predict_car_solar_best = {}
+        self.predict_car_solar_possible_best = {}
         self.predict_clipped_best = {}
         self.predict_export_best = {}
         self.predict_carbon_best = {}
@@ -645,6 +649,24 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_charging_max_rate_saved = None  # the held caps last written to storage, so a write only happens on a change
         self.spot_rates_warned = set()  # one-off spot rate warnings already logged, keyed by message type
         self.car_charging_loss = 1.0
+        # Per-car lists are re-sized to num_cars by get_car_charging_planned every fetch cycle, but num_cars can
+        # be raised without one (debug replays, scenario runs), so start them at the kernel's maximum car count
+        self.car_charging_solar = [False] * KERNEL_MAX_CARS
+        self.car_charging_plugged = [False] * KERNEL_MAX_CARS
+        self.car_charging_solar_max_power = [7.4] * KERNEL_MAX_CARS
+        self.car_charging_solar_min_power = [0.0] * KERNEL_MAX_CARS
+        self.car_charging_solar_power_step = [0.0] * KERNEL_MAX_CARS
+        self.car_charging_solar_limit = [100.0] * KERNEL_MAX_CARS
+        self.car_charging_solar_min_soc = 0.0
+        # Cars whose charger applies the home battery priority itself (evcc's prioritySoc), so Predbat does not repeat it
+        self.car_charging_solar_min_soc_external = set()
+        # Cars whose grid charging follows their charger's own plans (evcc): no plan, no grid slots, even while charging
+        self.car_charging_plan_external = set()
+        # Raised by the evcc component when an unidentified car is charging and its hold switch is on
+        self.evcc_guest_charging = False
+        self.car_charging_solar_export_smart = False
+        # Export rate at or below which solar may be diverted to the car; CAR_SOLAR_EXPORT_ALWAYS = no limit
+        self.car_charging_solar_export_threshold = [CAR_SOLAR_EXPORT_ALWAYS] * KERNEL_MAX_CARS
         self.export_window = []
         self.export_limits = []
         self.export_limits_best = []

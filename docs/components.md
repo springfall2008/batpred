@@ -17,6 +17,7 @@ This document provides a comprehensive overview of all Predbat components, their
     - [Octopus Energy Direct (octopus)](components-energy.md#octopus-energy-direct-octopus)
     - [Axle Energy VPP (axle)](components-energy.md#axle-energy-vpp-axle)
     - [Ohme Charger (ohme)](components-chargers.md#ohme-charger-ohme)
+    - [evcc EV Charger (evcc)](components-chargers.md#evcc-ev-charger-evcc)
     - [myenergi (myenergi)](components-chargers.md#myenergi-myenergi)
     - [Wallbox Charger (wallbox)](components-chargers.md#wallbox-charger-wallbox)
     - [Hypervolt Charger (hypervolt)](components-chargers.md#hypervolt-charger-hypervolt)
@@ -351,6 +352,7 @@ These sections have moved to their own page, [Energy supplier and data component
 These sections have moved to their own page, [EV charger components](components-chargers.md):
 
 - [Ohme Charger (ohme)](components-chargers.md#ohme-charger-ohme)
+- [evcc EV Charger (evcc)](components-chargers.md#evcc-ev-charger-evcc)
 - [myenergi (myenergi)](components-chargers.md#myenergi-myenergi)
 - [Wallbox Charger (wallbox)](components-chargers.md#wallbox-charger-wallbox)
 - [Hypervolt Charger (hypervolt)](components-chargers.md#hypervolt-charger-hypervolt)
