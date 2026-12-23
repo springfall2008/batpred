@@ -4158,17 +4158,14 @@ def _test_component_marks_itself_alive_during_training():
         """Captures the kwargs the component passes, and pulses the callback like a real run."""
 
         def train_curriculum(self, *args, **kwargs):
-            """Record every call's progress callback and fire it once, as an epoch would.
-
-            Every call, not just the last: with is_initial the component runs the initial curriculum
-            and then a fine-tune pass, so keeping only the most recent kwargs would let an unwired
-            first call hide behind a correctly wired second one.
-            """
+            """Record every call's progress callback and fire it once, as an epoch would."""
             callback = kwargs.get("progress_callback")
             recorded.setdefault("calls", []).append(callback)
             if callback:
                 callback()
             return 0.05
+
+        train = train_curriculum  # a fine-tune trains directly, without the curriculum
 
     component = LoadMLComponent.__new__(LoadMLComponent)
     component.base = FakeBase()
@@ -4198,18 +4195,18 @@ def _test_component_marks_itself_alive_during_training():
     component.last_train_time = None
     component.initial_training_done = False
 
-    # Both paths, because _do_training picks a different train_curriculum call site for each - the
-    # initial curriculum or the fine-tune - and wiring only one of them up leaves the other able to
-    # blow past the liveness window unnoticed
+    # Both paths, because _do_training makes a different call for each - train_curriculum for the
+    # initial training, train for a fine-tune - and wiring only one of them up leaves the other able
+    # to blow past the liveness window unnoticed
     for is_initial in (False, True):
         recorded.clear()
         component.last_success_timestamp = None
         asyncio.run(component._do_training(is_initial=is_initial))
 
         calls = recorded.get("calls", [])
-        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 train_curriculum call, got {len(calls)}"
+        assert len(calls) == 1, f"is_initial={is_initial}: expected exactly 1 training call, got {len(calls)}"
         for n, callback in enumerate(calls):
-            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to train_curriculum"
+            assert callback is not None, f"_do_training(is_initial={is_initial}) call {n + 1} must pass a progress_callback to the predictor"
             assert callback == component.update_success_timestamp, f"is_initial={is_initial} call {n + 1}: the callback must be the component's own update_success_timestamp, not some other hook"
         assert component.last_success_timestamp is not None, f"is_initial={is_initial}: firing the callback must move last_success_timestamp so components.is_alive() sees a recent success"
 

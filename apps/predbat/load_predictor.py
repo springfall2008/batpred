@@ -970,7 +970,7 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius}
             import_rates: Dict of {minute: rate_per_kwh}
             export_rates: Dict of {minute: rate_per_kwh}
-            is_finetune: If True, only use last 24 hours; else use full data with time-decay
+            is_finetune: True when fine-tuning; the full data with time-decay is used either way
             time_decay_days: Time constant for exponential decay weighting
             validation_holdout_hours: Hours of most recent data to hold out for validation
 
@@ -1495,7 +1495,7 @@ class LoadPredictor:
             temp_minutes: Dict of {minute: temperature_celsius} Temperature (backwards for history, negative for future)
             import_rates: Dict of {minute: rate_per_kwh} Import rates (backwards for history, negative for future)
             export_rates: Dict of {minute: rate_per_kwh} Export rates (backwards for history, negative for future)
-            is_initial: If True, full training; else fine-tuning on last 24h
+            is_initial: If True, initial training; else fine-tuning the existing weights. Both use the full dataset
             epochs: Number of training epochs
             time_decay_days: Time constant for sample weighting
             patience: Early stopping patience

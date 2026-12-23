@@ -137,14 +137,14 @@ Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (
 
 ### Curriculum Training
 
-Both the first training on a new or reset dataset and each later fine-tune use **curriculum learning** rather than a single pass over all available data.
+The first training on a new or reset dataset uses **curriculum learning** rather than a single pass over all available data. Later fine-tunes do not: see [Fine-tuning](#fine-tuning) below.
 
 **How it works:**
 
 1. The available history is divided into progressively larger windows starting from the oldest data.
 2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 24 h of *that slice*.
-3. Each following window is larger by a fixed step: 5 days for the first training, 1 day (`ml_curriculum_step_days`) for a fine-tune.
-4. Only the largest intermediate windows are used - at most 8 for the first training and 4 (`ml_curriculum_max_passes`) for a fine-tune - and the final pass then trains on the complete dataset with the standard 48-hour holdout.
+3. Each following window is larger by a fixed step of 5 days (`ml_curriculum_step_days`).
+4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the standard 48-hour holdout.
    With less than 7 days of history there are no intermediate passes and the model is trained in a single pass.
 
 **Why curriculum training?**
@@ -155,10 +155,10 @@ Training directly on months of mixed data can make it hard for the network to sp
 - Progressively refines those patterns as newer data is added
 - Arrives at the final full-data pass with a much better initialisation than random weights would provide
 
-**Fine-tuning:**
+### Fine-tuning
 
 - Runs once the model age reaches the retrain interval (default 2 hours) rather than on a fixed clock tick, so restarts do not reset the interval unnecessarily
-- Uses curriculum passes with 1-day steps (at most 4) followed by a final pass over the full dataset
+- Makes one training pass over the full dataset, without the curriculum: the model is already trained, and the curriculum's smaller windows would leave out the most recent days
 - Fetches from HA and merges with accumulated database history (up to `load_ml_database_days` total)
 - Uses 30 epochs with early stopping to quickly adapt to recent changes
 - Applies same time-weighted sampling to prioritize recent data
@@ -168,9 +168,9 @@ Training directly on months of mixed data can make it hard for the network to sp
 This lets the model slowly track long-term shifts in feature distributions (e.g. seasonal load changes, new tariff rates) without sudden jumps that could destabilise existing weights.
 - Every normalised input is held within 5 standard deviations of its training mean, in training and in prediction. A price far outside anything the model has seen, such as a saving session or an Axle VPP event on an otherwise flat tariff, therefore reaches the network as an unusually high price rather than a value tens of standard deviations out, which could turn the forecast into a flat line.
 
-**Why does fine-tuning end with the full dataset?**
+**Why does fine-tuning use the full dataset?**
 
-Although fine-tuning uses up to 30 epochs per pass (vs 100 for initial training), its final pass still uses the full dataset with time-weighted sampling. This approach:
+Although fine-tuning uses up to 30 epochs (vs 100 per pass for initial training), it still uses the full dataset with time-weighted sampling. This approach:
 
 - **Prevents catastrophic forgetting**: Using only recent data would cause the model to gradually forget older patterns
 - **Balances adaptation**: Time weighting ensures recent changes are prioritized while maintaining long-term pattern knowledge
@@ -584,9 +584,9 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `ml_curriculum_window_days` | 7 | Size (days) of the initial training window in the first curriculum pass |
-| `ml_curriculum_step_days` | 1 | Days added to the training window for each subsequent curriculum pass when fine-tuning (the first training always uses 5) |
-| `ml_curriculum_max_passes` | 4 | Maximum number of intermediate curriculum passes before the final full-data pass when fine-tuning (the first training always uses 8); `0` means unlimited |
+| `ml_curriculum_window_days` | 7 | Size (days) of the smallest curriculum window in the first training |
+| `ml_curriculum_step_days` | 5 | Days added to the training window for each subsequent curriculum pass in the first training |
+| `ml_curriculum_max_passes` | 8 | Maximum number of intermediate curriculum passes before the final full-data pass in the first training; `0` means unlimited |
 | `ml_dropout_rate` | 0.1 | Fraction of hidden neurons randomly dropped during training to reduce over-fitting |
 | `ml_weight_decay` | 0.01 | L2 regularization coefficient for AdamW (larger = more regularization) |
 | `ml_learning_rate` | 0.001 | Adam optimiser learning rate |
