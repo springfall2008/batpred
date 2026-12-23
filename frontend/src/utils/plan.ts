@@ -108,6 +108,11 @@ export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType:
   return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
 }
 
+/** Whether the server accepts an override for a slot: it must start less than 48 hours after now (MANUAL_TIME_MAX_MINUTES in const.py). */
+export function withinOverrideLimit(currentSlotTime: string, time: string): boolean {
+  return Date.parse(time) - Date.parse(currentSlotTime) < 48 * 60 * 60 * 1000
+}
+
 /** Slots being batch selected, by row time. While `period` is set, the next slot picked ends a period that starts at `anchor`. */
 export type SlotBatch = { times: string[]; anchor: string; period: boolean }
 

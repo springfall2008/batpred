@@ -609,11 +609,11 @@
 }
 
 .plan-action-menu-icon.is-charge {
-  color: var(--color-flow-battery-charge);
+  color: var(--color-charge);
 }
 
 .plan-action-menu-icon.is-export {
-  color: var(--color-flow-export);
+  color: var(--color-export);
 }
 
 .plan-action-menu-check {
@@ -647,6 +647,14 @@
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.plan-row.is-too-far-ahead {
+  opacity: 0.5;
+}
+
+.plan-row.is-too-far-ahead button {
+  cursor: default;
 }
 
 .plan-row.is-pickable :is(button, .plan-tooltip-trigger) {
