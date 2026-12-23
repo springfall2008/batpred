@@ -99,7 +99,6 @@ REPLAY_INPUTS = {
     "best_soc_keep": ("config", None),
     "best_soc_keep_weight": ("config", None),
     "best_soc_min": ("config", None),
-    "calculate_export_on_pv": ("config", None),
     "car_charging_from_battery": ("config", None),
     "car_charging_loss": ("config", None),
     "carbon_enable": ("config", None),
