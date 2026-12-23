@@ -1,4 +1,4 @@
-import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type CSSProperties, type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
@@ -18,6 +18,7 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
+import RainCanvas from '../components/RainCanvas'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
@@ -28,7 +29,7 @@ import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, pickCarScene, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, pickCarScene, rainSpread, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -303,40 +304,6 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, 
   )
 }
 
-const RAIN_DROP_COUNT = 500
-// Fixed pseudo-random spread (no Math.random) so the drops don't reshuffle on every render
-function rainSpread(index: number, salt: number): number {
-  let hash = Math.imul(index ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b)
-  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
-  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296
-}
-
-/** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
-function RainDrops({ angle, speed }: { angle: number; speed: number }) {
-  const slowdown = 1 / speed
-  return (
-    <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
-      {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
-        // The referenced CodePen's spreads (opacity 1-90%, 0.15-2.25s per fall), at half its drop size
-        const step = (salt: number, steps: number) => 1 + Math.floor(rainSpread(index, salt) * steps)
-        return (
-          <i
-            key={index}
-            className="overview-rain-drop"
-            style={{
-              left: `${(step(2, 1200) / 10 - 10).toFixed(1)}%`,
-              opacity: step(3, 90) / 100,
-              width: `${step(4, 80) / 20}vmin`,
-              animationDuration: `${(step(1, 15) * 0.15 * slowdown).toFixed(2)}s`,
-              animationDelay: `${-step(5, 25) * 0.5}s`,
-            }}
-          />
-        )
-      })}
-    </div>
-  )
-}
-
 function SkyBody({ body, latitude, moon }: { body: OverviewSkyBody; latitude: number; moon?: OverviewMoon }) {
   const point = getOverviewSkyPoint(body, latitude)
   // Moon terminator: an outer half circle and a half ellipse whose width follows the lit fraction
@@ -408,7 +375,7 @@ function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed, sleet }: { ef
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
       {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
-      {raining && <RainDrops angle={rainAngle} speed={rainSpeed} />}
+      {raining && <RainCanvas angle={rainAngle} speed={rainSpeed} />}
     </div>
   )
 }

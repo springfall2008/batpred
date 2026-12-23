@@ -658,22 +658,12 @@
   animation-direction: reverse;
 }
 
-/* Thin wedge-shaped streaks, each rotated to the fall angle and slid along it. The wedge is a clip path
-   matching the CodePen's border-corner wedge, which some browsers draw as a dot. */
 .overview-rain {
   position: absolute;
   inset: 0;
-  overflow: hidden;
-  container-type: size;
-}
-
-.overview-rain-drop {
-  position: absolute;
-  top: -5vmin;
-  height: 0.125vmin;
-  background: #abc2e9;
-  clip-path: polygon(0 100%, 100% 0, 100% 100%);
-  animation: overview-rain-fall ease-in infinite;
+  width: 100%;
+  height: 100%;
+  color: #abc2e9;
 }
 
 /* Wind: each gust draws in, sweeps across and fades; a leftward wind mirrors the whole layer. */
@@ -705,16 +695,9 @@
   stroke: rgb(100 116 139 / 13.75%);
 }
 
-/* Fewer drops on small or slow screens */
-@media (max-width: 900px), (update: slow) {
-  .overview-rain-drop:nth-child(n + 201) {
-    display: none;
-  }
-}
-
 /* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */
-:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain-drop {
-  background: #6f8fbf;
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain {
+  color: #6f8fbf;
 }
 
 .overview-weather-effect.is-storm {
@@ -1208,11 +1191,6 @@
   100% { stroke-dashoffset: -100; opacity: 0; }
 }
 
-@keyframes overview-rain-fall {
-  from { transform: rotate(var(--rain-angle, 90deg)) translateX(0); }
-  to { transform: rotate(var(--rain-angle, 90deg)) translateX(calc(115cqh + 10vmin)); }
-}
-
 @keyframes overview-snow-fall {
   to { transform: translateY(600px); }
 }
@@ -1230,7 +1208,6 @@
   .overview-snow-layer,
   .overview-snow-layer::before,
   .overview-snow-layer::after,
-  .overview-rain-drop,
   .overview-wind-wisp,
   .overview-wind-wisp path,
   .overview-card-ashp.is-running .overview-card-icon > svg,
@@ -1238,6 +1215,10 @@
   .overview-battery-soc.is-charging .overview-battery-track span::after {
     animation: none;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-rain { display: none; }
 }
 
 @media (pointer: coarse) {

@@ -97,6 +97,13 @@ export function getOverviewActions(rows: PlanRow[], now = new Date()): { current
   }
 }
 
+/** Fixed pseudo-random spread from 0 to 1 (no Math.random), so the rain and wind don't reshuffle on every render. */
+export function rainSpread(index: number, salt: number): number {
+  let hash = Math.imul(index ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b)
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
+  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296
+}
+
 /** Select the matching transparent house render without changing its dimensions. */
 export function getOverviewSceneKey(sunState: string | null, hasCar: boolean, hasHeatPump: boolean, hasSnow = false): string {
   const time = sunState === 'below_horizon' ? 'night' : 'day'
