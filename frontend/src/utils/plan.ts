@@ -108,19 +108,26 @@ export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType:
   return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
 }
 
-/** Whether the server accepts an override for a slot: it must start less than 48 hours after now (MANUAL_TIME_MAX_MINUTES in const.py). */
-export function withinOverrideLimit(currentSlotTime: string, time: string): boolean {
-  return Date.parse(time) - Date.parse(currentSlotTime) < 48 * 60 * 60 * 1000
+/** How far ahead of the current slot the server accepts overrides (MANUAL_TIME_MAX_MINUTES in const.py). */
+export const OVERRIDE_LIMIT_MS = 48 * 60 * 60 * 1000
+
+/**
+ * When each slot starts, which identifies it from one plan to the next. The current slot's `time` can't: it is the time the plan was made,
+ * so it moves every 5 minutes. `slot_minute` is always the slot's start, and the last row's `time` says when that is.
+ */
+export function slotStarts(rows: Pick<PlanRow, 'time' | 'slot_minute'>[]): number[] {
+  const last = rows.at(-1)
+  return last ? rows.map((row) => Date.parse(last.time) + (row.slot_minute - last.slot_minute) * 60 * 1000) : []
 }
 
-/** Slots being batch selected, by row time. While `period` is set, the next slot picked ends a period that starts at `anchor`. */
-export type SlotBatch = { times: string[]; anchor: string; period: boolean }
+/** Slots being batch selected, by slotStarts() value. While `period` is set, the next slot picked ends a period that starts at `anchor`. */
+export type SlotBatch = { times: number[]; anchor: number; period: boolean }
 
 /**
  * The batch after a slot is picked: `range` (shift-click) or a pending period adds every slot from the last one picked, otherwise the slot toggles.
  * `available` holds the times that can be changed, in plan order; an anchor that has since passed can't start a range.
  */
-export function pickBatchSlot(batch: SlotBatch, available: string[], time: string, range: boolean): SlotBatch {
+export function pickBatchSlot(batch: SlotBatch, available: number[], time: number, range: boolean): SlotBatch {
   const from = available.indexOf(batch.anchor)
   const to = available.indexOf(time)
   if ((range || batch.period) && from >= 0 && to >= 0) {

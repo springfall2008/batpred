@@ -16,14 +16,16 @@ function load(path, globals = {}) {
 }
 
 /** PlanTable with working state but no DOM: `find` renders it afresh and searches the element tree. */
-function planTable({ rows, overrides = {}, readOnly = false, reply }) {
+function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
   const state = []
   const posts = []
   const keyListeners = new Set()
+  const pressListeners = new Set()
   let cleanups = []
   let effects = []
   let index = 0
-  const page = { openTip: false, focused: null }
+  const page = { rows, readOnly, openTip: false, focused: null, submitted: 0, clock: 1000 }
+  const listeners = { keydown: keyListeners, pointerdown: pressListeners }
   const react = {
     ...require('react'),
     useState(initial) {
@@ -33,22 +35,24 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
     },
     useEffect: (effect) => effects.push(effect),
     useLayoutEffect() {},
-    // The table's ref is the only one the tests need: focusing a row's action records which row
-    useRef: (current) => ({ current: current ?? { querySelectorAll: () => rows.map((row, slot) => ({ querySelector: () => ({ focus() { page.focused = slot } }) })) } }),
+    // The table's ref is the only empty one the tests need: focusing a row's action records which row
+    useRef: (current) => react.useState({ current: current ?? { querySelectorAll: () => page.rows.map((row, slot) => ({ querySelector: () => ({ focus() { page.focused = slot } }) })) } })[0],
     useId: () => 'id'
   }
   const { default: PlanTable } = load('components/PlanTable.tsx', {
     FormData,
+    performance: { now: () => page.clock },
+    ...(now && { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [now])) } } }),
     window: {},
     document: {
-      activeElement: { closest: () => ({}) },
-      querySelector: () => page.openTip ? {} : null,
-      addEventListener: (type, listener) => type === 'keydown' && keyListeners.add(listener),
-      removeEventListener: (type, listener) => keyListeners.delete(listener)
+      querySelector: (selector) => selector.includes(':focus-visible') || page.openTip ? {} : null,
+      addEventListener: (type, listener) => listeners[type]?.add(listener),
+      removeEventListener: (type, listener) => listeners[type]?.delete(listener)
     },
     fetch: async (url, { body }) => {
       posts.push([url, body.get('action'), body.get('time')])
-      return { ok: reply.success, status: 400, json: async () => reply }
+      const answer = typeof reply === 'function' ? await reply(posts.length) : reply
+      return { ok: answer.success, status: 400, json: async () => answer }
     },
     require(name) {
       if (name === 'react') return react
@@ -58,7 +62,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
       return require(name)
     }
   })
-  const plan = { rows, timezone: 'Europe/London', reason_templates: {}, currency_symbols: ['£', 'p'], num_cars: 0 }
+  const plan = { timezone: 'Europe/London', reason_templates: {}, currency_symbols: ['£', 'p'], num_cars: 0 }
   const allOverrides = { manual_charge_times: [], manual_export_times: [], manual_freeze_charge_times: [], manual_freeze_export_times: [], manual_demand_times: [], ...overrides }
 
   function search(node, predicate, found = []) {
@@ -77,7 +81,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
       index = 0
       cleanups.forEach((cleanup) => cleanup?.())
       effects = []
-      const tree = PlanTable({ plan, overrides: allOverrides, debugEnabled: false, readOnly, onOverrideSubmitted() {} })
+      const tree = PlanTable({ plan: { ...plan, rows: page.rows }, overrides: allOverrides, debugEnabled: false, readOnly: page.readOnly, onOverrideSubmitted() { page.submitted += 1 } })
       cleanups = effects.map((effect) => effect())
       return search(tree, predicate)
     },
@@ -92,8 +96,13 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
       table.openMenu(row)
       table.menuItem(label).props.onClick()
     },
+    button: (label) => table.find((node) => node.type === 'button' && text(node) === label && node.props.role !== 'menuitem').at(-1),
+    press() {
+      table.find(() => false)
+      pressListeners.forEach((listener) => listener({}))
+    },
     async apply(label) {
-      table.find((node) => node.type === 'button' && text(node) === label).at(-1).props.onClick()
+      table.button(label).props.onClick()
       await new Promise((resolve) => setImmediate(resolve))
     },
     escape() {
@@ -131,6 +140,7 @@ test('a batch action sends every selected slot in one request, then ends the bat
   assert.deepEqual(table.posts, [['../plan_override', 'Manual Export', 'Thu 00:30,Thu 02:00,Thu 03:00']])
   assert.equal(table.bar(), undefined)
   assert.equal(table.page.focused, 6)
+  assert.equal(table.page.submitted, 1)
 })
 
 test('a batch cannot start while a save is running, as that save would end it', async () => {
@@ -146,16 +156,20 @@ test('a batch cannot start while a save is running, as that save would end it', 
   assert.equal(table.menuItem('Batch select').props.disabled, false)
 })
 
-test('a refused batch keeps its slots and error, and a press on the bar does not reach the handler that clears it', async () => {
+test('a refused batch keeps its slots and error, even when refused behind a history view', async () => {
   const table = planTable({ rows, reply: { success: false, message: 'Not today' } })
   table.start(1, 'Select period')
   table.pick(3)
   await table.apply('Charge')
   assert.match(table.status(), /^3 slots selected/)
   assert.match(table.error(), /Not today/)
-  let stopped = false
-  table.bar().props.onPointerDown({ stopPropagation() { stopped = true } })
-  assert.ok(stopped)
+  table.press()
+  assert.match(table.error(), /Not today/)
+  table.page.readOnly = true
+  assert.equal(table.bar(), undefined)
+  table.press()
+  table.page.readOnly = false
+  assert.match(table.error(), /Not today/)
 })
 
 test('Automatic sends only the selected slots that have an override', async () => {
@@ -195,4 +209,102 @@ test('batch select is usable by keyboard and stays off the history views', () =>
   assert.equal(table.bar(), undefined)
   assert.equal(table.page.focused, 3)
   assert.ok(planTable({ rows, readOnly: true }).byClass('plan-row').every((row) => row.props.onClickCapture === undefined))
+})
+
+/** Rows as output.py builds them: the current slot's time is when the plan was made. */
+const planMadeAt = (minutes) => rows.slice(Math.floor(minutes / 30)).map((row, index) => index ? row : { ...row, time: new Date(Date.UTC(2099, 0, 1, 0, minutes)).toISOString() })
+
+test('the current slot stays in a batch when a new plan moves its time', async () => {
+  const table = planTable({ rows: planMadeAt(610), now: '2099-01-01T10:12:00Z', reply: { success: true } })
+  table.start(0, 'Select period')
+  table.page.rows = planMadeAt(615)
+  assert.match(table.status(), /^1 slot selected/)
+  table.pick(3)
+  assert.match(table.status(), /^4 slots selected/)
+  await table.apply('Charge')
+  assert.deepEqual(table.posts, [['../plan_override', 'Manual Charge', 'Thu 10:15,Thu 10:30,Thu 11:00,Thu 11:30']])
+})
+
+test('the second tap of a double tap on the menu item does not reach the bar', () => {
+  const table = planTable({ rows, reply: { success: true } })
+  const reaches = () => {
+    let reached = true
+    table.byClass('plan-batch-actions')[0].props.onClickCapture({ timeStamp: table.page.clock, stopPropagation() { reached = false } })
+    return reached
+  }
+  table.start(2)
+  table.page.clock += 200
+  assert.equal(reaches(), false)
+  table.page.clock += 200
+  assert.equal(reaches(), true)
+})
+
+test('past slots drop out, and the 48 hours count from the start of the current slot', () => {
+  const table = planTable({ rows, now: '2099-01-01T00:10:00Z', reply: { success: true } })
+  table.start(0)
+  table.pick(2)
+  assert.match(table.status(), /^2 slots selected/)
+  const later = planTable({ rows, now: '2099-01-01T01:10:00Z', reply: { success: true } })
+  assert.equal(later.byClass('plan-row')[1].props.className.includes('is-past'), true)
+  later.start(2)
+  later.pick(97)
+  assert.match(later.status(), /^2 slots selected/)
+  later.pick(98)
+  assert.match(later.status(), /^2 slots selected/)
+  assert.equal(later.byClass('plan-row')[1].props.onClickCapture, undefined)
+  // Made at 01:10: 48 hours on from 01:00 is refused, though it is only 47h50m away
+  const midSlot = planTable({ rows: planMadeAt(70), now: '2099-01-01T01:12:00Z', reply: { success: true } })
+  midSlot.start(0)
+  midSlot.pick(96)
+  assert.match(midSlot.status(), /^1 slot selected/)
+})
+
+test('actions wait for the end of a period, for a slot, and for a running save', async () => {
+  let finish
+  const table = planTable({ rows, reply: () => new Promise((resolve) => { finish = resolve }) })
+  table.start(1, 'Select period')
+  assert.equal(table.button('Charge').props.disabled, true)
+  table.pick(2)
+  assert.equal(table.button('Charge').props.disabled, false)
+  table.pick(1)
+  table.pick(2)
+  assert.equal(table.button('Charge').props.disabled, true)
+  table.pick(3)
+  await table.apply('Charge')
+  assert.equal(table.button('Charge').props.disabled, true)
+  assert.equal(table.button('Cancel').props.disabled, true)
+  table.pick(5)
+  table.escape()
+  assert.match(table.status(), /^1 slot selected/)
+  finish({ success: false, message: 'No' })
+  await new Promise((resolve) => setImmediate(resolve))
+  table.button('Cancel').props.onClick()
+  assert.equal(table.bar(), undefined)
+})
+
+test('a slot save that lands late neither ends a newer batch nor hides that another save is running', async () => {
+  const finish = []
+  const table = planTable({ rows, reply: () => new Promise((resolve) => finish.push(resolve)) })
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  table.openMenu(1)
+  table.menuItem('Charge').props.onClick()
+  table.openMenu(2)
+  table.menuItem('Export').props.onClick()
+  finish[0]({ success: true })
+  await settle()
+  table.openMenu(3)
+  assert.equal(table.menuItem('Batch select').props.disabled, true)
+  finish[1]({ success: true })
+  await settle()
+
+  table.openMenu(1)
+  table.menuItem('Charge').props.onClick()
+  table.openMenu(2)
+  table.menuItem('Export').props.onClick()
+  finish[3]({ success: true })
+  await settle()
+  table.start(4)
+  finish[2]({ success: true })
+  await settle()
+  assert.match(table.status(), /^1 slot selected/)
 })

@@ -653,11 +653,11 @@
   opacity: 0.5;
 }
 
-.plan-row.is-too-far-ahead button {
+.plan-table .plan-row.is-too-far-ahead :is(button, .plan-tooltip-trigger) {
   cursor: default;
 }
 
-.plan-row.is-pickable :is(button, .plan-tooltip-trigger) {
+.plan-table .plan-row.is-pickable :is(button, .plan-tooltip-trigger) {
   cursor: inherit;
 }
 
@@ -709,9 +709,25 @@
   }
 }
 
-/* Room to scroll the last slots clear of the bar */
+/* Room to scroll the last slots clear of the bar, and to keep a slot reached by keyboard out from behind it */
 .plan-table-card:has(.plan-batch-bar) {
   margin-bottom: 12rem;
+}
+
+html:has(.plan-batch-bar),
+.plan-table-card:has(.plan-batch-bar) .plan-table-scroll {
+  scroll-padding-bottom: 12rem;
+}
+
+/* A rate's tip covers the rows below it, so while selecting a click goes through to the row under the pointer */
+.plan-table-card:has(.plan-batch-bar) .plan-row .popup {
+  pointer-events: none;
+}
+
+/* The app's notices share the foot of the screen and would hide the bar's buttons */
+body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-error-notice) {
+  top: 4.5rem;
+  bottom: auto;
 }
 
 .plan-batch-status {
@@ -762,8 +778,12 @@
 }
 
 .plan-batch-bar .plan-action-menu-error {
-  flex-basis: 100%;
-  margin-top: 0;
+  /* Above the bar, so the buttons stay put when it appears and a repeat press is a retry */
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
+  left: 0;
+  margin: 0;
 }
 
 .plan-target {

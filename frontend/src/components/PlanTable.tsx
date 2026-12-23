@@ -46,7 +46,8 @@ import {
   pastSlotClickOpensExplanation,
   fitTableToWidth,
   pickBatchSlot,
-  withinOverrideLimit,
+  slotStarts,
+  OVERRIDE_LIMIT_MS,
   type ActionType,
   type SlotBatch,
   type SocBoundaries
@@ -1264,25 +1265,29 @@ export default function PlanTable({
   const [openCellEditor, setOpenCellEditor] = useState<string | null>(null)
 
   const [slotBatch, setSlotBatch] = useState<SlotBatch | null>(null)
-  // The history views share this component, so a batch started on the plan waits until the plan is shown again
+  // A batch belongs to the plan, not the history views that share this component
   const batch = readOnly ? null : slotBatch
+  const hasBatch = slotBatch !== null
   const batching = batch !== null
   // The server refuses a whole batch if any slot is too far ahead
-  const availableRows = rows.slice(Math.max(0, currentRowIndex)).filter((row, _, future) => withinOverrideLimit(future[0].time, row.time))
+  const starts = slotStarts(rows)
+  const firstAvailable = Math.max(0, currentRowIndex)
+  const isAvailable = (index: number) => index >= firstAvailable && starts[index] - starts[firstAvailable] < OVERRIDE_LIMIT_MS
   // Slots that have passed since they were picked drop out
-  const batchRows = batch ? availableRows.filter((row) => batch.times.includes(row.time)) : []
+  const batchRows = batch ? rows.filter((_, index) => isAvailable(index) && batch.times.includes(starts[index])) : []
   const batchOverrideRows = batchRows.filter((row) => getManualOverride(row.slot_minute, overrides))
 
   const tableRef = useRef<HTMLTableElement>(null)
+  const batchStartedAt = useRef(0)
 
-  function focusSlot(time: string) {
-    const row = tableRef.current?.querySelectorAll('.plan-row')[rows.findIndex((item) => item.time === time)]
-    row?.querySelector<HTMLElement>('.plan-action')?.focus({ preventScroll: true })
+  function focusSlot(start: number, options?: FocusOptions) {
+    const row = tableRef.current?.querySelectorAll('.plan-row')[starts.indexOf(start)]
+    row?.querySelector<HTMLElement>('.plan-action')?.focus(options)
   }
 
-  /** Closing or disabling the bar drops keyboard focus to the page, so hand it to the last slot picked first. */
+  /** Closing or disabling the bar drops keyboard focus to the page, so hand it to the last slot picked first. A mouse user keeps their place. */
   function leaveBatchBar() {
-    if (batch && document.activeElement?.closest('.plan-batch-bar')) focusSlot(batch.anchor)
+    if (batch && document.querySelector('.plan-batch-bar :focus-visible')) focusSlot(batch.anchor)
   }
 
   function endBatch() {
@@ -1295,10 +1300,10 @@ export default function PlanTable({
   useEffect(() => {
     if (!batching || savingOverrideTime !== null) return
     function handleKeyDown(event: KeyboardEvent) {
-      // Escape closes an open tip or explanation first; the next press ends the batch
-      if (event.key === 'Escape' && !document.querySelector('.popup:not([hidden]), .plan-action-menu')) endBatch()
+      // Escape closes an open tip, explanation or dialog first; the next press ends the batch
+      if (event.key === 'Escape' && !document.querySelector('.popup:not([hidden]), .plan-action-menu, .modal-dialog')) endBatch()
     }
-    // Capture, to look before the tip's own handler closes it
+    // Capture, to look before its own handler closes it
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
   })
@@ -1451,7 +1456,8 @@ export default function PlanTable({
   useEffect(() => {
     function closeMenu() {
       setOpenOverrideTime(null)
-      setOverrideError(null)
+      // A batch stays open, so its error does too, even from a history view
+      if (!hasBatch) setOverrideError(null)
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1469,7 +1475,7 @@ export default function PlanTable({
 
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [])
+  }, [hasBatch])
 
   // Keep hooks above this return: a later poll can populate an initially empty plan.
   if (rows.length === 0) {
@@ -1480,17 +1486,19 @@ export default function PlanTable({
     )
   }
 
-  function startBatch(row: PlanRow, period: boolean) {
+  function startBatch(start: number, period: boolean) {
     // The menu closes, so hand keyboard focus back to the slot
-    focusSlot(row.time)
+    focusSlot(start, { preventScroll: true })
     setOpenOverrideTime(null)
     setOverrideError(null)
-    setSlotBatch({ times: [row.time], anchor: row.time, period })
+    batchStartedAt.current = performance.now()
+    setSlotBatch({ times: [start], anchor: start, period })
   }
 
   async function setPlanOverride(targets: PlanRow[], action: OverrideAction | 'Clear') {
+    const saving = targets[0].time
     leaveBatchBar()
-    setSavingOverrideTime(targets[0].time)
+    setSavingOverrideTime(saving)
 
     setOverrideError(null)
 
@@ -1512,7 +1520,8 @@ export default function PlanTable({
       }
 
       setOpenOverrideTime(null)
-      setSlotBatch(null)
+      // Null when this save came from a slot's own menu, which must not end a batch started since
+      if (batch) setSlotBatch(null)
 
       /*
        * The override handler has now marked Predbat's plan as
@@ -1525,7 +1534,8 @@ export default function PlanTable({
 
       setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
     } finally {
-      setSavingOverrideTime(null)
+      // Another save may have started since
+      setSavingOverrideTime((current) => (current === saving ? null : current))
     }
   }
 
@@ -1551,8 +1561,9 @@ export default function PlanTable({
 
       {batch && (
         // Before the table so it is a short way back by keyboard; it is fixed to the foot of the screen.
-        // The document's pointerdown handler clears the error, which would move the buttons out from under a retry
-        <div className="plan-batch-bar" role="group" aria-label="Batch select" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="plan-batch-bar" role="group" aria-label="Batch select">
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
+
           <div className="plan-batch-status" role="status">
             <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
             <span>
@@ -1562,12 +1573,18 @@ export default function PlanTable({
             </span>
           </div>
 
-          <div className="plan-batch-actions">
+          <div
+            className="plan-batch-actions"
+            onClickCapture={(event) => {
+              // On a phone the bar appears where the menu item was just tapped, so ignore the second tap of a double tap
+              if (event.timeStamp - batchStartedAt.current < 400) event.stopPropagation()
+            }}
+          >
             {OVERRIDE_OPTIONS.map((option) => (
               <button
                 key={option.action}
                 type="button"
-                disabled={batchRows.length === 0 || savingOverrideTime !== null}
+                disabled={batchRows.length === 0 || batch.period || savingOverrideTime !== null}
                 onClick={() => void setPlanOverride(batchRows, option.action)}
               >
                 <FontAwesomeIcon
@@ -1579,7 +1596,7 @@ export default function PlanTable({
             ))}
 
             {batchOverrideRows.length > 0 && (
-              <button type="button" disabled={savingOverrideTime !== null} onClick={() => void setPlanOverride(batchOverrideRows, 'Clear')}>
+              <button type="button" disabled={batch.period || savingOverrideTime !== null} onClick={() => void setPlanOverride(batchOverrideRows, 'Clear')}>
                 <FontAwesomeIcon icon={faRotateLeft} />
                 Automatic
               </button>
@@ -1594,8 +1611,6 @@ export default function PlanTable({
               Cancel
             </button>
           </div>
-
-          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
         </div>
       )}
 
@@ -1803,13 +1818,13 @@ export default function PlanTable({
 
               const saving = savingOverrideTime === row.time
 
-              const available = availableRows.includes(row)
+              const available = isAvailable(index)
 
               const pickable = batch !== null && available
 
               const tooFarAhead = batching && !isPast && !available
 
-              const batchSelected = pickable && batch.times.includes(row.time)
+              const batchSelected = pickable && batch.times.includes(starts[index])
 
               const isSavingSession =
                 row.import_rate_adjust_type === 'saving' ||
@@ -1826,7 +1841,7 @@ export default function PlanTable({
               ].filter(Boolean).join(' ')
 
               return (
-                <Fragment key={row.time}>
+                <Fragment key={readOnly ? row.time : starts[index]}>
                   {newDay && (
                     <tr className="plan-day-row">
                       <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
@@ -1841,9 +1856,11 @@ export default function PlanTable({
                     title={tooFarAhead ? 'Overrides can only be set up to 48 hours ahead' : undefined}
                     onClickCapture={batch && !isPast ? (event) => {
                       event.stopPropagation()
+                      // The explanation of a past slot, which covers the bar on a phone
+                      setOpenOverrideTime(null)
                       if (!available || savingOverrideTime !== null) return
                       setOverrideError(null)
-                      setSlotBatch(pickBatchSlot(batch, availableRows.map((item) => item.time), row.time, event.shiftKey))
+                      setSlotBatch(pickBatchSlot(batch, starts.filter((_, item) => isAvailable(item)), starts[index], event.shiftKey))
                     } : undefined}
                   >
                     <td className="plan-time">
@@ -2029,23 +2046,6 @@ export default function PlanTable({
                                   </>
                                 )}
 
-                                {/* A save that lands ends the batch, so a new one can't start until then */}
-                                {available && (
-                                  <>
-                                    <div className="plan-action-menu-divider" />
-
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(row, false)}>
-                                      <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
-                                      <span>Batch select</span>
-                                    </button>
-
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(row, true)}>
-                                      <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
-                                      <span>Select period</span>
-                                    </button>
-                                  </>
-                                )}
-
                                 {saving && (
                                   <div className="plan-action-menu-status">Updating plan…</div>
                                 )}
@@ -2054,6 +2054,23 @@ export default function PlanTable({
                                   <div className="plan-action-menu-error" role="alert">
                                     {overrideError}
                                   </div>
+                                )}
+
+                                {/* The bar can only follow one save, so a batch waits for any that is running */}
+                                {available && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
+                                      <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
+                                      <span>Batch select</span>
+                                    </button>
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
+                                      <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
+                                      <span>Select period</span>
+                                    </button>
+                                  </>
                                 )}
                               </>
                             )}
