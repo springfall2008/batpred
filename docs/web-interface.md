@@ -455,7 +455,7 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
-Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the Overview options described below.
+Open **Theme & UI** from the modern interface's menu to change how it looks. **Appearance** chooses light, dark or automatic mode (following your device), puts the menu along the top or down the side, and offers a larger text size. **Plan** chooses whether the Detailed Plan colours each slot with dots or fills whole cells, and, under **On phones and tablets**, how it fits screens up to 1024 px wide: **Fit to width** (the default) shrinks the whole table to fit the screen, **Compact** keeps only the Time, Action, Import, Export, SOC, Cost and Total columns at full size, and **Scroll** keeps every column at full size and scrolls sideways. These choices apply straight away and are saved in this browser only. The page also holds the theme colours, the battery SOC levels and the [Overview settings](#overview-settings).
 
 ### Restart Predbat and use the Debug panel
 
@@ -523,7 +523,7 @@ pred_bat:
 
 The EV card's **Energy today** is the energy charged since midnight, worked out from the `car_charging_energy` history Predbat already loads for planning, so its units and `car_charging_energy_scale` are applied and a session, daily or lifetime sensor all work. A per-session sensor that resets from below 1 kWh outside midnight is read as a small dip rather than a reset, so the start of that new session can be missed. It updates with each 5-minute fetch cycle rather than live, and while a newly added sensor has less than a day of history it shows everything recorded so far.
 
-With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car (see [Overview display options](#overview-display-options) to hide it while unplugged). When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
+With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car (see [Overview settings](#overview-settings) to hide it while unplugged). When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
 
 Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
 
@@ -578,19 +578,18 @@ When PredHeat is configured in `pump` mode, Overview enables the ASHP card autom
 
 Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
 
-#### Overview display options
+The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 
-Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These options apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop.
+### Overview settings
+
+Select the settings button at the bottom right of Overview, which opens the **Overview** section of the **Theme & UI** page, to choose what Overview shows. These switches apply straight away and are saved in this browser only, so a wall tablet can show something different from a desktop. You can also open **Theme & UI** from the menu and scroll down to **Overview**. The same section holds the [custom house images](#customise-the-overview-house), which every browser shares.
 
 - **Weather effects** (on by default): rain, snow, fog and storm effects over the house. Clouds drift over the sky to match the weather entity's `cloud_coverage` attribute (few, some or many clouds), or follow the condition (partly cloudy, cloudy, or windy and cloudy) when the entity has no coverage. The sun and moon (with its current phase) sit above the roof, moving left to right through the day from their real positions, worked out from the `zone.home` location. They are hidden in rain, snow, fog and storms. In wind of 15 km/h or more the rain leans the way the wind blows, using the entity's `wind_speed` and `wind_bearing` attributes. The rain falls faster the more rain is forecast for the current hour (from 1 mm/h up to 4 mm/h), or by the condition (pouring is faster) when the forecast has no amount. Snow and rain shows the snow with slow rain over it. When it's dry and the wind is 15 km/h or more, faint horizontal lines sweep across the scene the way the wind blows, more and faster as it strengthens.
 - **Detailed weather forecast** (off by default): turns the solar card into a **Solar & Weather** card. It shows the outdoor temperature beside the solar power, the current conditions with today's high and low, and the weather for the next 12 hours in two-hour steps, with the chance of rain where it is 20% or more.
 - **Daily forecast** (on by default, needs the detailed forecast): adds today and the next three days, with each day's high and low.
-
 - **Only display car when plugged in** (off by default, listed when Predbat has a car): shows the house without the car while every car is unplugged. The EV card and the charger on the wall stay. Predbat uses each car's `car_charging_plugged` sensor, which most of its charger integrations set for you, and otherwise its `car_charging_status` text, such as `unplugged`, `disconnected` or `available`. A car that is charging always counts as plugged in, and the car stays on show when its state isn't known. `car_charging_planned` is not used, as many chargers turn it off when a charge finishes. If you have uploaded an image with the car but not the matching one without it, your image stays.
 
-The forecast comes from Home Assistant's `weather.get_forecasts` action on the same weather entity. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
-
-The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
+For both forecast settings, the forecast comes from Home Assistant's `weather.get_forecasts` action on the weather entity Overview uses. Predbat fetches it at most once every 15 minutes. If the weather integration doesn't provide hourly or daily forecasts, that row is left out.
 
 ### Customise the Overview house
 
