@@ -1083,6 +1083,128 @@ def test_hub_charger_missing_from_a_status_keeps_its_car():
     return 0
 
 
+def _restart_hub(base, **options):
+    """Restart the Hub's component: a new instance on the same base, coordinator and saved settings; returns (hub, sent)."""
+    settings = dict(base.settings)
+    hub, sent = hub_stubs.make_hub(base, **dict({"gateway_evc_control": True}, **options))
+    base.settings.update(settings)
+    return hub, sent
+
+
+def test_hub_restart_takes_its_charger_back():
+    """A restarted Hub whose first status leaves its charger out keeps the charger's car; nothing is sent until it is seen again and a plan newer than its number is out."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    other = hub_stubs.ev_charger("CP0002", connected=False)
+    for away in ((), (other,), (hub_stubs.ev_charger("CP0002"),), (hub_stubs.ev_charger(""),)):
+        for plan_first in (False, True):
+            case = (away, plan_first)
+            base, coordinator, hub, _ = _hub_home(other, charging)
+            _join(coordinator, "wallbox")
+            answers = [("gateway", "gateway:evc:CP0001"), ("wallbox", "wallbox:1")]
+            before = [coordinator.charger_car(*answer) for answer in answers]
+            assert [car for car, _ in before] == [0, 1], before
+            report, args = hub.build_discovery(), copy.deepcopy(base.args)
+
+            hub, sent = _restart_hub(base)
+            # From the cycle the number was given in, or newer
+            hub_stubs.publish_car_plan(base, outside=(0, 1), newer=plan_first)
+            assert _hub_actions(hub, sent) == [], (case, "nothing has been heard")
+            for seen in (away, (), away) if plan_first else ((), away):
+                hub_stubs.hub_telemetry(hub, *seen)
+                assert _hub_actions(hub, sent) == [], (case, "it cannot be seen")
+                assert [coordinator.charger_car(*answer) for answer in answers] == before, case
+                assert base.args == args, (case, base.args)
+                held = [record for record in hub.build_discovery()["chargers"] if record["device_id"] == "gateway:evc:CP0001"]
+                assert held == report["chargers"][1:], (case, "the same record, its serial included", held)
+            base.expose_config.assert_not_called()
+
+            hub_stubs.hub_telemetry(hub, *away[:1], charging)
+            assert [coordinator.charger_car(*answer) for answer in answers] == before, case
+            assert _hub_actions(hub, sent) == (["RemoteStopTransaction"] if plan_first else []), (case, "seen again")
+            if not plan_first:
+                hub_stubs.publish_car_plan(base, outside=(0, 1))
+                assert _hub_actions(hub, sent) == ["RemoteStopTransaction"], case
+            assert {command["charge_point_id"] for command in sent} == {"CP0001"}, (case, sent)
+            assert base.settings == {"car_charging_rate": 7.36}, (case, base.settings)
+
+    # Listed but offline, beside another that was there before and is connected: still the same car, as without a restart
+    base, coordinator, _, _ = _hub_home(other, charging)
+    before = coordinator.charger_car("gateway", "gateway:evc:CP0001")
+    hub, sent = _restart_hub(base)
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("CP0002"), hub_stubs.ev_charger("CP0001", connected=False, session_active=True))
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0001") == before and _hub_actions(hub, sent) == []
+    assert [record["device_id"] for record in hub.build_discovery()["chargers"]] == ["gateway:evc:CP0002", "gateway:evc:CP0001"]
+    print("PASS: hub restart takes its charger back")
+    return 0
+
+
+def test_hub_restart_chooses_as_before():
+    """What a restarted Hub takes back does not stop it using a new charger, one with no charge point id is still never controlled, and with the setting off nothing is taken back."""
+    base, coordinator, _, _ = _hub_home()
+    hub, _ = _restart_hub(base)
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("CP0003"))
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0001") is None, "replaced while the Hub was restarting"
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0003")[0] == 0 and hub._ev_control_cp_id == "CP0003"
+    assert base.args["num_cars"] == 1 and base.args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_cp0003_connected"], base.args
+
+    base, coordinator, _, _ = _hub_home(hub_stubs.ev_charger(""))
+    hub, sent = _restart_hub(base)
+    hub_stubs.hub_telemetry(hub)
+    assert coordinator.charger_car("gateway", "gateway:evc:unknown")[0] == 0 and hub._ev_control_cp_id is None
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == []
+    assert "hardware_ids" not in hub.build_discovery()["chargers"][0], hub.build_discovery()["chargers"]
+
+    for options in ({"gateway_evc_automatic": False}, {"gateway_display_only": True}):
+        base, _, _, _ = _hub_home()
+        hub, _ = _restart_hub(base, **options)
+        hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("CP0002"))
+        assert [record["device_id"] for record in hub.build_discovery()["chargers"]] == ["gateway:evc:CP0002"], options
+    print("PASS: hub restart chooses as before")
+    return 0
+
+
+def test_hub_restart_beside_cloud():
+    """GivEnergy Cloud's copy of the Hub's charger never has a car, and is sent nothing, across a restart of the Hub's component, however many statuses leave the charger out."""
+    other = hub_stubs.ev_charger("CP0002")
+    for first, away in (((), ()), ((hub_stubs.ev_charger("CP0002", connected=False),), (other,))):
+        base = _charger_base()
+        commands = []
+        gecloud = _make_gecloud(base, commands)
+        hub, sent = hub_stubs.make_hub(base, gateway_evc_control=True)
+        hub_stubs.hub_telemetry(hub, *first, hub_stubs.ev_charger("EVC100"))
+        assert run_async(gecloud.run(0, True)) is True
+        coordinator = base.components.coordinator
+        gecloud.evc_device["evc-1"]["status"] = "Charging"
+        writes = []
+        real_set_arg = base.set_arg
+
+        def set_arg(arg, value, index=None, real=real_set_arg, writes=writes):
+            """Record each car setting written, then write it."""
+            if arg in HAND_WIRED or arg == "num_cars":
+                writes.append((arg, copy.deepcopy(value)))
+            real(arg, value, index=index)
+
+        base.set_arg = set_arg
+        hub, sent = _restart_hub(base)
+        given = coordinator.charger_car("gateway", "gateway:evc:EVC100")
+        assert given[0] == 0, given
+        for seen in ((), away, away, (*away, hub_stubs.ev_charger("EVC100")), away):
+            if seen or not away:
+                hub_stubs.hub_telemetry(hub, *seen)
+            for plans in ({"outside": (0, 1)}, {"inside": (0, 1)}):
+                hub_stubs.publish_car_plan(base, **plans)
+                assert run_async(gecloud.run(60, False)) is True
+                run_async(gecloud.charger_control_tick(gecloud.now_utc_exact))
+                assert commands == [], (away, seen, plans, commands)
+            assert coordinator.charger_car("gecloud", "gecloud:EVC100")[0] is None, (away, seen)
+            assert coordinator.charger_car("gateway", "gateway:evc:EVC100") == given, (away, seen)
+        assert writes == [] and base.args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_evc100_connected"], (away, writes)
+    print("PASS: hub restart beside GivEnergy Cloud")
+    return 0
+
+
 def test_hub_rate_put_back_when_its_number_changes():
     """An Ohme that joins after a plan takes car 0: its rate setting gets back what the Hub replaced, before any plan is made with the Hub's, unless the user has set it since."""
     for changed in (None, 11.0):
@@ -1596,6 +1718,9 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_hub_plan_checked_around_the_windows_being_read()
     failures += test_hub_without_a_car_sends_nothing()
     failures += test_hub_charger_missing_from_a_status_keeps_its_car()
+    failures += test_hub_restart_takes_its_charger_back()
+    failures += test_hub_restart_chooses_as_before()
+    failures += test_hub_restart_beside_cloud()
     failures += test_hub_rate_put_back_when_its_number_changes()
     failures += test_hub_number_change_starts_the_retries_afresh()
     failures += test_hub_charger_without_id()

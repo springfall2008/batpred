@@ -2330,6 +2330,10 @@ class _LegacyApplyingCoordinator:
     def report(self, name, report):
         """Reports are not needed here."""
 
+    def charger_records(self, source):
+        """No previous instance has reported a charger."""
+        return []
+
 
 def _legacy_harness(gw):
     """A base.components (a MagicMock, as before) whose coordinator writes the gateway's _legacy_bindings() on opt-in."""
@@ -2356,6 +2360,10 @@ class _RecordingCoordinator:
     def report(self, name, report):
         """Record a filed report."""
         self.reports.append((name, report))
+
+    def charger_records(self, source):
+        """No previous instance has reported a charger."""
+        return []
 
 
 def ev_charger(charge_point_id="CP0001", connected=True, session_active=False, status="Preparing", max_current_a=32, voltage_v=230, **fields):

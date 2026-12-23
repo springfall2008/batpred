@@ -434,8 +434,10 @@ class GatewayMQTT(ComponentBase):
     _ev_unavailable_warned = False
     _last_ev_status = None
     _ev_device_id = None  # discovery device_id of the charger _register_ev_car() chose, whether or not it has a charge point id
+    _configured_ev_chargers = frozenset()  # replaced, never changed in place
+    _ev_control_cp_id = None  # its charge point id
     _ev_place = 0  # its place among the chargers of the status it was registered from
-    _ev_rate_kw = None  # its charge rate when it was registered
+    _ev_rate_kw = None  # its charge rate when it was registered, None for one _take_back_ev_charger() took back
     _ev_rate_written = None  # (car number, device_id, rate) of the charge rate setting that holds the hub's value, None for none
     _ev_rate_replaced = None  # what that setting held before
     _ev_windows_car = None  # the car whose plan _ev_windows holds, None when there is no plan to act on
@@ -554,7 +556,7 @@ class GatewayMQTT(ComponentBase):
         self._mqtt_connected = False
         self._gateway_online = False
         self._last_telemetry_time = 0  # monotonic time (see monotonic()) of the last status with an inverter in it, 0 until one arrives
-        self._last_ev_status = None  # the last /status that carried EV chargers, for EVC control
+        self._last_ev_status = None  # the last /status, once one has carried EV chargers, for EVC control; it may have none itself
         self._last_ev_status_time = 0  # monotonic time it arrived - also refreshed when it has no inverters
         self._last_plan_data = None
         self._last_plan_publish_time = 0  # monotonic time of the last plan publish, 0 for none yet
@@ -588,7 +590,7 @@ class GatewayMQTT(ComponentBase):
         self._discovery_dirty = False
         self._discovery_save_retry_at = 0
         self._unavailable_inverters = ((), ())
-        self._configured_ev_chargers = frozenset()  # EV charge point ids registered at the last auto-config
+        self._configured_ev_chargers = frozenset()  # EV charge point ids an auto-config has seen, or a previous instance of this component
         self._ev_control_cp_id = None  # charge point id of the charger _register_ev_car() chose, the one gateway_evc_control drives
         self._ev_last_soc = {}  # EV charge point id -> the last SoC the charger reported for the car
         self._last_published_plan = None
@@ -793,6 +795,25 @@ class GatewayMQTT(ComponentBase):
         """The device_id a charger is reported to discovery under, for the report and the control alike."""
         return "gateway:evc:{}".format(ev.charge_point_id or "unknown")
 
+    def _take_back_ev_charger(self):
+        """Register the charger a previous instance of this component did, which the coordinator still holds with its car.
+
+        Without it a restarted Hub whose first status leaves the charger out would give its car to GivEnergy Cloud's copy of the
+        same charger. Its charge rate is not held, so that waits until the charger is seen and registered again.
+        """
+        coordinator = self._coordinator()
+        if self._ev_device_id or not coordinator or not self.gateway_evc_automatic or self.gateway_display_only:
+            return
+        held = [record["device_id"] for record in coordinator.charger_records(self.component_name)]
+        for place, device_id in enumerate(held):
+            told = self.discovery_charger_car(device_id)
+            if told is not None and told[0] is not None:
+                # The device_id is "gateway:evc:{charge point id}", "unknown" standing for none (_ev_discovery_id())
+                ids = [None if held_id == self._ev_discovery_id(pb.EvCharger()) else held_id.split(":", 2)[2] for held_id in held]
+                self._ev_device_id, self._ev_place, self._ev_control_cp_id = device_id, place, ids[place]
+                self._configured_ev_chargers = frozenset(cp_id for cp_id in ids if cp_id)
+                return
+
     def _ev_planned_car(self):
         """The car number discovery gave the registered charger, once a car plan from a cycle that began after it did is published; None until then.
 
@@ -823,7 +844,7 @@ class GatewayMQTT(ComponentBase):
             self._put_back_ev_charge_rate()
             car = self._ev_planned_car()
             wanted = (car, self._ev_device_id, self._ev_rate_kw)
-            if car is None or wanted == self._ev_rate_written:
+            if car is None or self._ev_rate_kw is None or wanted == self._ev_rate_written:
                 return
             setting = self._ev_rate_setting(car)
             replaced = self.get_arg(setting, None)
@@ -2593,7 +2614,8 @@ class GatewayMQTT(ComponentBase):
 
         A status that leaves the registered charger out, or lists none, must not cost it its car: the chargers after it would
         change number and back, and GivEnergy Cloud would take over its copy of the same charger, stop it, and start it again on
-        letting go. So it is kept, in its place, until _register_ev_car() chooses another.
+        letting go. So it is kept, in its place, until _register_ev_car() chooses another. That holds over a restart of this
+        component too (_take_back_ev_charger()).
 
         The entities are the five the coordinator writes the car settings from, under the
         {prefix}_gateway_{_ev_suffix()} stem. Their names are fixed by the charger, so none is left out for not
@@ -2614,6 +2636,7 @@ class GatewayMQTT(ComponentBase):
         OCPP id, and the catalogue keeps a declared serial readable wherever it appears (the device_id and
         the cross-links included) rather than taking a long digit run in it for a misfiled identifier.
         """
+        self._take_back_ev_charger()
         chargers = []
         cars = []
         reported = {self._ev_discovery_id(ev): ev for ev in status.ev_chargers}
@@ -2685,7 +2708,10 @@ class GatewayMQTT(ComponentBase):
 
         self._auto_configured = True
         self._configured_inverter_serials = self._usable_serials(status) | frozenset(self._inverter_slot_serials)
-        self._configured_ev_chargers = frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
+        self._configured_ev_chargers |= frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
+        if self._ev_rate_kw is None:
+            # Taken back but not seen yet: registered when it is, which gives its charge rate
+            self._configured_ev_chargers -= {self._ev_control_cp_id}
         self.log(f"Info: GatewayMQTT: auto-config complete: {num_inverters} inverter(s) registered")
         return num_inverters
 
@@ -3048,13 +3074,21 @@ class GatewayMQTT(ComponentBase):
         chargers = list(status.ev_chargers)
         if not chargers:
             return
+        order = list(dict.fromkeys(self._ev_discovery_id(c) for c in chargers))
+        new = {c.charge_point_id for c in chargers if c.charge_point_id} - self._configured_ev_chargers - {self._ev_control_cp_id}
+        if self._ev_device_id and self._ev_rate_kw is None and not new:
+            # Taken back (_take_back_ev_charger()) and not registered by this instance yet. A restart alone must not move its car
+            # to another charger that was there before, so it is this one, or none until it is seen
+            chargers = [c for c in chargers if self._ev_discovery_id(c) == self._ev_device_id]
+            if not chargers:
+                return
 
         # Every charger is reported, but only one is a car; multi-charger support needs work
         ev = next((c for c in chargers if c.connected), chargers[0])
         # gateway_evc_control drives this charger and no other, so it enforces the plan made for it
         self._ev_control_cp_id = ev.charge_point_id or None
         self._ev_device_id = self._ev_discovery_id(ev)
-        self._ev_place = list(dict.fromkeys(self._ev_discovery_id(c) for c in chargers)).index(self._ev_device_id)
+        self._ev_place = order.index(self._ev_device_id)
         self._ev_rate_kw = self._ev_charge_rate_kw(ev)
         if self.allow_automatic_charger_config(device_ids=(self._ev_device_id,)):
             self.log(f"Info: GatewayMQTT: registered EV charger '{ev.charge_point_id or 'unknown'}' as a car")
