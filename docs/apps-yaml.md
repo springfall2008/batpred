@@ -1008,8 +1008,8 @@ List each sensor in only one place. A sensor also in **car_charging_energy** or 
 
 - **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.
     - If one of Predbat's charger integrations sets **car_charging_energy** for you (myenergi, Wallbox, Hypervolt, GivEnergy EV chargers, AlphaESS or a GivEnergy Gateway OCPP charger), it replaces your whole list
-      with its own chargers (GivEnergy EV chargers, the GivEnergy Gateway, Hypervolt, myenergi and Wallbox keep the entries of a [car you wire up by hand](car-charging.md#configure-appsyaml-for-your-car-charging)), so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
-      (Ohme leaves a list you set alone.)
+      with its own chargers (GivEnergy EV chargers, the GivEnergy Gateway, Hypervolt, myenergi, Ohme and Wallbox keep the entries of a [car you wire up by hand](car-charging.md#configure-appsyaml-for-your-car-charging)), so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
+      (Ohme leaves a list you set alone when it is the only charger set up for you.)
     - Otherwise they are still removed for now, but only while **switch.predbat_car_charging_hold** is On, and Predbat logs a message when the list is longer than **num_cars**.
       With more than one car, an entry in a car's place in the list is also read as that car's charger when Predbat [tracks the car's charge itself](car-charging.md#predbat-led-charging),
       so a heat pump there would be counted as charging the car.

@@ -19,14 +19,16 @@ from gecloud import GECloudDirect
 from hypervolt import HypervoltAPI
 from mock_base import CoordinatorHarness, MockBase
 from myenergi import DEVICE_KIND_ZAPPI, MyEnergiAPI, normalise_direct_device
+from ohme import ENERGY_TODAY_ENTITY, POWER_WATTS_ENTITY, OhmeAPI
 from tests import test_gateway as hub_stubs
 from tests import test_ge_cloud as ge_stubs
 from tests import test_hypervolt as hypervolt_stubs
 from tests import test_myenergi as myenergi_stubs
+from tests import test_ohme as ohme_stubs
 from tests import test_wallbox as wallbox_stubs
 from tests.test_discovery_automatic import _Base, _Components, _record
 from tests.test_infra import run_async
-from wallbox import WallboxAPI
+from wallbox import WallboxAPI, normalise_charger
 
 START = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
 
@@ -583,27 +585,119 @@ def test_car_plan_published_is_cycle_start(my_predbat):
     return 0
 
 
-def _both_components(order):
-    """A real WallboxAPI and HypervoltAPI with stub transports on one base with a real Coordinator, first run in `order`."""
-    base = MockBase()
+def _charger_base(args=None):
+    """A MockBase with a real Coordinator, no car plan published yet, for real charger components."""
+    base = MockBase(**(args or {}))
     base.local_tz = wallbox_stubs.CONTROL_TZ
-    # No car plan has been published yet
-    base.car_plan_published = None
-    harness = CoordinatorHarness(base)
+    CoordinatorHarness(base)
+    return base
+
+
+def _register(base, name, component):
+    """Register a component with the base's Coordinator under its own name, and return it."""
+    component.component_name = name
+    component.local_tz = wallbox_stubs.CONTROL_TZ
+    base.components.register(name, component)
+    return component
+
+
+def _make_wallbox(base):
+    """A real WallboxAPI, controlling one paused charger over a stub transport."""
     wallbox = WallboxAPI(base, username="user@example.com", password="secret", wallbox_control=True)
     wallbox.transport = wallbox_stubs._StubTransport({101: wallbox_stubs._status(status_id=182, power=0)})
-    charger = hypervolt_stubs._charger(release_state="released", pilot_status="B")
+    return _register(base, "wallbox", wallbox)
+
+
+def _make_hypervolt(base):
+    """A real HypervoltAPI, controlling one released charger over a stub transport."""
     hypervolt = HypervoltAPI(base, username="user@example.com", password="secret", hypervolt_control=True)
-    hypervolt.transport = hypervolt_stubs._StubTransport([charger])
+    hypervolt.transport = hypervolt_stubs._StubTransport([hypervolt_stubs._charger(release_state="released", pilot_status="B")])
     hypervolt.first_wait_seconds = 0
-    components = {"wallbox": wallbox, "hypervolt": hypervolt}
-    for name, component in components.items():
-        component.component_name = name
-        component.local_tz = wallbox_stubs.CONTROL_TZ
-        harness.register(name, component)
+    return _register(base, "hypervolt", hypervolt)
+
+
+def _make_myenergi(base, commands):
+    """A real MyEnergiAPI, controlling one Stopped Zappi; the modes it is set to are added to commands."""
+    zappi = normalise_direct_device(dict(myenergi_stubs.MOCK_DIRECT_ZAPPI, zmo=4), DEVICE_KIND_ZAPPI)
+    myenergi = MyEnergiAPI(base, hub_serial="99887766", api_key="secret-key", zappi_control=True)
+
+    async def fetch_devices():
+        """The one Zappi, Stopped."""
+        return [zappi]
+
+    async def set_mode(device, mode):
+        """Record a mode command."""
+        commands.append(("myenergi", mode))
+
+    myenergi.transport.fetch_devices = fetch_devices
+    myenergi.transport.set_mode = set_mode
+    return _register(base, "myenergi", myenergi)
+
+
+def _make_gecloud(base, commands):
+    """A real GECloudDirect, controlling one GivEnergy charger; what it is sent is added to commands."""
+    gecloud = GECloudDirect(base, ge_cloud_direct=False, api_key="key", automatic=False, automatic_evc=True, evc_control=True, evc_direct=True)
+    ge_stubs._stub_run(gecloud, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+
+    async def send(uuid, command, params):
+        """Record a charger command."""
+        commands.append(("gecloud", command))
+        return {"success": True}
+
+    gecloud.async_send_evc_command = send
+    return _register(base, "gecloud", gecloud)
+
+
+def _make_ohme(base):
+    """A real OhmeAPI, controlling one charger over a mock client."""
+    base.load_previous_value_from_ha = lambda entity_id, attribute=None: None
+    base.car_arg_configured = lambda arg, car_n, entity=False: Fetch.car_arg_configured(base, arg, car_n, entity=entity)
+    ohme = OhmeAPI(base, email="test@example.com", password="test_password", ohme_automatic=True, ohme_control=True)
+    ohme.client = ohme_stubs.MockOhmeApiClient()
+    return _register(base, "ohme", ohme)
+
+
+def _start_charger(base, name):
+    """Run integration `name`'s first cycle on base; returns a function giving the starts and stops one control tick of it then sends."""
+    commands = []
+    if name == "gateway":
+        hub, sent = hub_stubs.make_hub(base, gateway_evc_control=True)
+        hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger())
+        words = {"RemoteStartTransaction": "start", "RemoteStopTransaction": "stop"}
+        return lambda: [words[action] for action in _hub_actions(hub, sent) if action in words]
+    if name in ("myenergi", "gecloud"):
+        component = {"myenergi": _make_myenergi, "gecloud": _make_gecloud}[name](base, commands)
+        words = {"Fast": "start", "Stopped": "stop", "start-charge": "start", "stop-charge": "stop"}
+        tick, sent = component.charger_control_tick, lambda: [words[command] for _, command in commands]
+    elif name == "wallbox":
+        component = _make_wallbox(base)
+        tick, sent = component.control_tick, lambda: [{"resume": "start", "pause": "stop"}[call[0]] for call in component.transport.calls if call[0] in ("resume", "pause")]
+    elif name == "hypervolt":
+        component = _make_hypervolt(base)
+        tick, sent = component.control_tick, lambda: ["stop" if call[3]["release"] else "start" for call in component.transport.calls if call[0] == "request"]
+    else:
+        component = _make_ohme(base)
+        tick, sent = component.charger_control_tick, lambda: [{"max charge on": "start", "pause": "stop"}[command] for command in ohme_stubs._ohme_sent(component)]
+    assert run_async(component.run(0, True)) is True
+
+    def actions():
+        """What one tick at the present time sends."""
+        commands.clear()
+        if name in ("wallbox", "hypervolt"):
+            component.transport.calls = []
+        run_async(tick(component.now_utc_exact))
+        return sent()
+
+    return actions
+
+
+def _both_components(order):
+    """A real WallboxAPI and HypervoltAPI with stub transports on one base with a real Coordinator, first run in `order`."""
+    base = _charger_base()
+    components = {"wallbox": _make_wallbox(base), "hypervolt": _make_hypervolt(base)}
     for name in order:
         assert run_async(components[name].run(0, True)) is True
-    return base, wallbox, hypervolt
+    return base, components["wallbox"], components["hypervolt"]
 
 
 def test_docs_hand_wired_example():
@@ -689,43 +783,12 @@ def test_wallbox_and_hypervolt_end_to_end():
 
 def _zappi_and_givenergy(order):
     """A real MyEnergiAPI and GECloudDirect on one base with a real Coordinator, first run in `order`; returns (base, myenergi, gecloud, commands)."""
-    base = MockBase()
-    base.local_tz = wallbox_stubs.CONTROL_TZ
-    # No car plan has been published yet
-    base.car_plan_published = None
-    harness = CoordinatorHarness(base)
+    base = _charger_base()
     commands = []
-    zappi = normalise_direct_device(dict(myenergi_stubs.MOCK_DIRECT_ZAPPI, zmo=4), DEVICE_KIND_ZAPPI)
-    myenergi = MyEnergiAPI(base, hub_serial="99887766", api_key="secret-key", zappi_control=True)
-
-    async def fetch_devices():
-        """The one Zappi, Stopped."""
-        return [zappi]
-
-    async def set_mode(device, mode):
-        """Record a mode command."""
-        commands.append(("myenergi", mode))
-
-    myenergi.transport.fetch_devices = fetch_devices
-    myenergi.transport.set_mode = set_mode
-
-    gecloud = GECloudDirect(base, ge_cloud_direct=False, api_key="key", automatic=False, automatic_evc=True, evc_control=True, evc_direct=True)
-    _, evc_commands = ge_stubs._stub_run(gecloud, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
-
-    async def send(uuid, command, params):
-        """Record a charger command."""
-        commands.append(("gecloud", command))
-        return {"success": True}
-
-    gecloud.async_send_evc_command = send
-    components = {"myenergi": myenergi, "gecloud": gecloud}
-    for name, component in components.items():
-        component.component_name = name
-        component.local_tz = wallbox_stubs.CONTROL_TZ
-        harness.register(name, component)
+    components = {"myenergi": _make_myenergi(base, commands), "gecloud": _make_gecloud(base, commands)}
     for name in order:
         assert run_async(components[name].run(0, True)) is True
-    return base, myenergi, gecloud, commands
+    return base, components["myenergi"], components["gecloud"], commands
 
 
 def test_zappi_and_givenergy_end_to_end():
@@ -1032,6 +1095,111 @@ def test_hub_and_cloud_same_serial_is_one_car():
     return 0
 
 
+OHME_PLANNED = "binary_sensor.predbat_ohme_connected"
+
+# The other charger integrations, and what each writes to car_charging_planned
+BESIDE_OHME = {
+    "gateway": "binary_sensor.predbat_gateway_ev_cp0001_connected",
+    "gecloud": "binary_sensor.predbat_gecloud_evc100_evc_car_connected",
+    "hypervolt": "binary_sensor.predbat_hypervolt_{}_connected".format(hypervolt_stubs.V3_ID),
+    "myenergi": "sensor.predbat_myenergi_zappi_12345678_plug_status",
+    "wallbox": "binary_sensor.predbat_wallbox_101_connected",
+}
+
+
+def test_ohme_is_car_0_with_any_other():
+    """In either start order the Ohme is car 0 and the other charger car 1 in every list, and each is started only in its own car's window."""
+    for other, planned in BESIDE_OHME.items():
+        for order in (("ohme", other), (other, "ohme")):
+            base = _charger_base()
+            actions = {name: _start_charger(base, name) for name in order}
+            assert base.args["car_charging_planned"] == [OHME_PLANNED, planned], (order, base.args)
+            assert base.args["car_charging_now"][0] == base.args["car_charging_power"][0] == POWER_WATTS_ENTITY and base.args["car_charging_energy"][0] == ENERGY_TODAY_ENTITY, (order, base.args)
+            assert {len(base.args[setting]) for setting in HAND_WIRED} == {2} and base.args["num_cars"] == 2, (order, base.args)
+            assert base.args["car_charging_soc"] == ["sensor.predbat_ohme_battery_percent"], (order, base.args)
+
+            hub_stubs.publish_car_plan(base, inside=(0, 1), newer=False)
+            assert [actions[name]() for name in order] == [[], []], (order, "a plan from before the numbers were given")
+            hub_stubs.publish_car_plan(base, inside=(0,), outside=(1,))
+            assert actions["ohme"]() == ["start"] and "start" not in actions[other](), order
+            hub_stubs.publish_car_plan(base, inside=(1,), outside=(0,))
+            assert actions["ohme"]() == ["stop"] and actions[other]() == ["start"], order
+    print("PASS: Ohme is car 0 with any other")
+    return 0
+
+
+def test_ohme_joining_late_takes_car_0():
+    """An Ohme joining a home whose Wallbox is car 0 moves it to car 1, and neither acts on a plan made before that, whether the Wallbox was held charging or stopped."""
+    paused, charging = (wallbox_stubs._status(status_id=182, power=0), wallbox_stubs._status(status_id=193))
+    for held, before, after in (("start", paused, charging), ("stop", charging, paused)):
+        base = _charger_base()
+        wallbox = _start_charger(base, "wallbox")
+        component = base.components.get_component("wallbox")
+        component.chargers["101"] = normalise_charger(101, before)
+        hub_stubs.publish_car_plan(base, **{"inside" if held == "start" else "outside": (0,)})
+        assert wallbox() == [held]
+        component.chargers["101"] = normalise_charger(101, after)
+
+        ohme = _start_charger(base, "ohme")
+        coordinator = base.components.coordinator
+        assert coordinator.charger_car("ohme", "ohme:TEST-SERIAL-123")[0] == 0 and coordinator.charger_car("wallbox", "wallbox:900001")[0] == 1
+        # Car 0's plan is still the Wallbox's own, and car 1's is left over from an earlier run
+        for plans in ({"inside": (0, 1)}, {"outside": (0, 1)}):
+            hub_stubs.publish_car_plan(base, newer=False, **plans)
+            assert ohme() == [] and wallbox() == [], (held, plans)
+
+        # A new plan: each follows its own car, the Wallbox doing the opposite of what it was held to
+        ohme_does, plans = ("start", {"inside": (0,), "outside": (1,)}) if held == "start" else ("stop", {"inside": (1,), "outside": (0,)})
+        hub_stubs.publish_car_plan(base, **plans)
+        assert ohme() == [ohme_does] and wallbox() == ["stop" if held == "start" else "start"], held
+    print("PASS: Ohme joining late takes car 0")
+    return 0
+
+
+def test_hub_displaced_by_ohme():
+    """A real Ohme taking car 0 from the Hub gets that car's charge rate back as it was, before any plan is made with the Hub's."""
+    base = _charger_base()
+    hub = _start_charger(base, "gateway")
+    base.settings.update(car_charging_rate=3.6, car_charging_rate_1=5.0)
+    hub_stubs.publish_car_plan(base, inside=(0,))
+    assert hub() == ["start"] and base.settings["car_charging_rate"] == 7.36
+    ohme = _start_charger(base, "ohme")
+    assert hub() == [] and ohme() == []
+    assert base.settings == {"car_charging_rate": 3.6, "car_charging_rate_1": 5.0}, base.settings
+    hub_stubs.publish_car_plan(base, inside=(0,), outside=(1,))
+    assert "start" not in hub() and ohme() == ["start"]
+    assert base.settings == {"car_charging_rate": 3.6, "car_charging_rate_1": 7.36}, base.settings
+    print("PASS: hub displaced by Ohme")
+    return 0
+
+
+def test_ohme_keeps_user_energy_and_power():
+    """With only an Ohme, a car_charging_energy the user set is kept and the power goes with it: the user's, or none."""
+    for power in ("sensor.user_power", None):
+        args = {"car_charging_energy": "sensor.user_energy"}
+        if power:
+            args["car_charging_power"] = power
+        base = _charger_base(args)
+        _start_charger(base, "ohme")
+        base.components.coordinator.configure()
+        assert base.args["car_charging_energy"] == "sensor.user_energy" and base.args.get("car_charging_power") == power, base.args
+        assert base.args["car_charging_planned"] == [OHME_PLANNED] and base.args["car_charging_now"] == [POWER_WATTS_ENTITY], base.args
+    print("PASS: Ohme keeps user energy and power")
+    return 0
+
+
+def test_ohme_energy_beside_wallbox():
+    """Beside a Wallbox, which replaces a car_charging_energy the user set, both chargers' energy and power are listed whichever starts first."""
+    for order in (("ohme", "wallbox"), ("wallbox", "ohme")):
+        base = _charger_base({"car_charging_energy": "sensor.user_energy", "car_charging_power": "sensor.user_power"})
+        for name in order:
+            _start_charger(base, name)
+        assert base.args["car_charging_energy"] == [ENERGY_TODAY_ENTITY, "sensor.predbat_wallbox_101_session_energy"], (order, base.args)
+        assert base.args["car_charging_power"] == [POWER_WATTS_ENTITY, "sensor.predbat_wallbox_101_power"], (order, base.args)
+    print("PASS: Ohme energy beside a Wallbox")
+    return 0
+
+
 def test_num_cars_left_out(my_predbat):
     """num_cars left out of apps.yaml is no car until one is wired: a car setting naming a sensor counts one, whoever wrote it."""
     args, errors, num_cars = dict(my_predbat.args), dict(my_predbat.arg_errors), my_predbat.num_cars
@@ -1183,6 +1351,11 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_hub_number_change_starts_the_retries_afresh()
     failures += test_hub_charger_without_id()
     failures += test_hub_and_cloud_same_serial_is_one_car()
+    failures += test_ohme_is_car_0_with_any_other()
+    failures += test_ohme_joining_late_takes_car_0()
+    failures += test_hub_displaced_by_ohme()
+    failures += test_ohme_keeps_user_energy_and_power()
+    failures += test_ohme_energy_beside_wallbox()
     failures += test_num_cars_left_out(my_predbat)
     failures += test_wired_car_counted_before_settings_are_registered(my_predbat)
     failures += test_start_up_order_gives_no_false_advice()

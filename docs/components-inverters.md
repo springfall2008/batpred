@@ -234,7 +234,7 @@ Those entities are published whatever your settings say — they are new entitie
 change nothing that already exists.
 
 Setting `ge_cloud_automatic_evc` to `true` additionally wires the chargers into Predbat's
-car planning, alongside any GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers. They are numbered the GivEnergy Gateway's first, then GivEnergy Cloud, Hypervolt, myenergi and Wallbox, your GivEnergy chargers in serial number order, and the log says which car each charger is:
+car planning, alongside any Ohme, GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers. They are numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, your GivEnergy chargers in serial number order, and the log says which car each charger is:
 
 - **car_charging_energy** — each charger's `_evc_energy_active_import_register`, so
   `car_charging_hold` subtracts the car charging from house load precisely instead of

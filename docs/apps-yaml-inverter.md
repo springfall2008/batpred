@@ -76,7 +76,7 @@ Use this if you have a separate PV-only inverter alongside your battery inverter
 
 - **ge_cloud_automatic_evc** - Optional, defaults to false. When set to `true`, any GivEnergy EV charger on your account is wired into
 Predbat's car planning, so **car_charging_energy**, **car_charging_planned** and **num_cars** need no `apps.yaml` entries of your own.
-Your GivEnergy chargers are taken in serial number order, alongside any GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers (the GivEnergy Gateway's first, then GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and this happens whether or not you have a GivEnergy battery.
+Your GivEnergy chargers are taken in serial number order, alongside any Ohme, GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers (the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox), and this happens whether or not you have a GivEnergy battery.
 Everything else about your car - **car_charging_battery_size**, **car_charging_limit** and **car_charging_soc** - still comes from
 `apps.yaml` as usual.
 This is a separate setting from **ge_cloud_automatic** because it registers a car and changes **num_cars**, so turning on inverter

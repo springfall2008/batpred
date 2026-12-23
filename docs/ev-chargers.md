@@ -26,6 +26,8 @@ Home Assistant Ohme integration: Ohme's own sensor is used for those. Any other 
 remove the line to use it.
 The car's battery size and target charge level are left to your existing `car_charging_battery_size` and `car_charging_limit` settings, as Ohme cannot report them.
 
+The Ohme can be used alongside Predbat's other charger integrations. It is always car 0, and their chargers follow it, so one that was car 0 before the Ohme was added becomes car 1; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger). Ohme sets `car_charging_soc` for car 0 only, so with two or more cars Predbat reports a configuration error for that setting, though it still plans. If your other cars have a charge level sensor, list one for every car in `apps.yaml`, the first being `sensor.predbat_ohme_battery_percent` or car 0's own sensor, and the error goes.
+
 **ohme_automatic_octopus_intelligent** takes the planned Octopus Intelligent car charging slots, the ready time and the charge limit from Ohme rather than from Octopus Intelligent
 directly, by pointing `octopus_intelligent_planned_slot`, `octopus_ready_time` and `octopus_charge_limit` at the Ohme entities. Left unset it is auto-detected: if `ohme_automatic` is on, the Octopus component reports an Intelligent tariff and
 there is no Intelligent device on the account for Octopus to report dispatches for, Predbat uses the Ohme slots. Set it explicitly to override that either way - `true` forces it on (needed if you have no
@@ -143,8 +145,9 @@ Home Assistant Ohme integration recommends now that its own `energy` sensor has 
 minutes, so expect an error of up to a couple of hundred Wh per charging session - fine for filtering car charging out of your house load, but not a revenue-grade meter reading.
 
 When **ohme_automatic** is set to `true`, Predbat points [car_charging_energy](apps-yaml.md#car-charging-integration) at this sensor automatically so that
-[car charging hold](car-charging.md#filtering-car-charging-energy-from-house-load) can subtract your car charging precisely rather than falling back to the `car_charging_threshold` heuristic. If you already have
-another charger's energy sensor configured - a Zappi or Wallbox, say - Predbat leaves your setting alone and logs that it has done so.
+[car charging hold](car-charging.md#filtering-car-charging-energy-from-house-load) can subtract your car charging precisely rather than falling back to the `car_charging_threshold` heuristic. If you have already
+set it to a sensor of your own in `apps.yaml` and the Ohme is the only charger Predbat sets up, Predbat leaves your setting alone and logs that it has done so. With another of Predbat's charger integrations as well,
+it is replaced by a list of every charger's own energy sensor.
 
 ## Wallbox car charger direct integration
 
@@ -263,7 +266,7 @@ Here `sensor.ev_charger_power` stands for your power meter. Then add these four 
     - 'smart_control_scheduled'
 ```
 
-If you have more than one Intelligent device, the charger may not be car 0: see [how Predbat picks which car goes in which slot](car-charging.md#how-predbat-picks-which-car-goes-in-which-slot-octopus_automatic), and put these sensors at the charger's place in each list. If another charger's component sets up the car sensors for you (`ohme_automatic`), it replaces the whole **car_charging_planned** and **car_charging_plugged** lists, so your entries for the Octopus Charge are lost and it reads as unplugged. Using the Octopus Charge beside a charger set up by `gateway_evc_automatic`, `ge_cloud_automatic_evc`, `hypervolt_automatic`, `myenergi_automatic` or `wallbox_automatic` does not work properly yet: both that charger and the Octopus Charge's Intelligent slots take car 0, so the slots are matched to the wrong charger.
+If you have more than one Intelligent device, the charger may not be car 0: see [how Predbat picks which car goes in which slot](car-charging.md#how-predbat-picks-which-car-goes-in-which-slot-octopus_automatic), and put these sensors at the charger's place in each list. Using the Octopus Charge beside a charger set up by `gateway_evc_automatic`, `ge_cloud_automatic_evc`, `hypervolt_automatic`, `myenergi_automatic`, `ohme_automatic` or `wallbox_automatic` does not work properly yet: both that charger and the Octopus Charge's Intelligent slots take car 0, so the slots are matched to the wrong charger.
 
 If Octopus's cloud is unreachable for more than about 15 minutes, `sensor.octopus_charge_operational_state` becomes unavailable and Predbat treats the car as not plugged in. With **switch.predbat_octopus_intelligent_ignore_unplugged** on, that drops the car's dispatches from the plan until the sensor comes back, unless **car_charging_now** shows the car charging.
 
@@ -331,7 +334,7 @@ If the same charger is also on your GivEnergy Cloud account with **ge_cloud_auto
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the GivEnergy Gateway), numbered the GivEnergy Gateway's first, then GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. An Ohme charger is still set up by its own integration, so using one alongside another make can still lose a charger. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the Ohme and one from the GivEnergy Gateway), numbered the Ohme first, then the GivEnergy Gateway's, GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 

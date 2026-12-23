@@ -142,12 +142,13 @@ here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting]
 ### Chargers
 
 The **PredBat Hub** (`gateway_evc_automatic`), **GivEnergy Cloud** (`ge_cloud_automatic_evc`), **Hypervolt** (`hypervolt_automatic`),
-**myenergi** (`myenergi_automatic` and `myenergi_automatic_zappi`) and **Wallbox** (`wallbox_automatic`) integrations hand their
+**myenergi** (`myenergi_automatic` and `myenergi_automatic_zappi`), **Ohme** (`ohme_automatic`) and **Wallbox** (`wallbox_automatic`) integrations hand their
 chargers over too, the Hub one of those it reports. The coordinator
 writes `car_charging_planned`, `car_charging_plugged`, `car_charging_now`, `car_charging_energy`, `car_charging_power` and `num_cars` from
-every charger handed over: integrations in name order (the Hub is `gateway`), each one's chargers in its own order. A charger that both the Hub and
+every charger handed over: the Ohme first, then the other integrations in name order (the Hub is `gateway`), each one's chargers in its own order. A charger that both the Hub and
 GivEnergy Cloud report under one serial is one car, configured through the Hub. A `num_cars` in `apps.yaml` is a minimum, the
-entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept, except by the Hub. Each placed charger's catalogue
+entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept, except by the Hub.
+A `car_charging_energy` you wrote is kept while an Ohme is the only charger, and `car_charging_power` is then left as you have it too. Each placed charger's catalogue
 entry names its `car`. The other charger integrations still write these settings themselves, so running one of them alongside a charger
 handed over here is not supported: only one of them is planned, and Predbat logs a warning naming both.
 
