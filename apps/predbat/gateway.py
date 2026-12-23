@@ -601,6 +601,7 @@ class GatewayMQTT(ComponentBase):
         # tracked per entity so an identical re-send can wait for the hub's ack
         # instead of queueing another Modbus write every poll. See _send_control().
         self._pending_commands = {}  # entity_id -> {command_ids, outcomes, command, kwargs, state, sent_at, resent, cached (id that updated the cache)}
+        self._last_export_replan = None
         self._ack_subscribed = False  # broker granted the ack subscription on this connection
         self._acks_seen = False  # at least one ack matched a tracked command on this connection
         self._ack_subscribe_warned = False  # the denied-subscription warning is logged once
@@ -1319,7 +1320,7 @@ class GatewayMQTT(ComponentBase):
         duplicate suppression and consume the refusal once, even if the new plan needs no write.
         """
         with self._command_lock:
-            if not any("export_refusal" in entry for entry in getattr(self, "_pending_commands", {}).values()):
+            if not any("export_refusal" in entry for entry in self._pending_commands.values()):
                 return
         if not self._mqtt_connected or not self._gateway_online or not self._auto_configured or status.read_only:
             return
@@ -1359,7 +1360,7 @@ class GatewayMQTT(ComponentBase):
                 entity = stops.get(slots.get(inverter.id))
                 if entity and inverter.inverter_type == "GWMQTT":
                     inverter.allow_export_stop_retry(entity)
-        last = getattr(self, "_last_export_replan", None)
+        last = self._last_export_replan
         if last is None or now - last >= _EXPORT_REPLAN_INTERVAL:
             self._last_export_replan = now
             self.request_replan("fresh Hub telemetry after a refused export command")

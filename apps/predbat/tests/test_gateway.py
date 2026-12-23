@@ -4243,6 +4243,8 @@ class TestGatewayUnitControlBinding:
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._debug = False
+        gw._pending_commands = {}
+        gw._last_export_replan = None
         gw._last_status = None
         gw._auto_configured = False
         gw._configured_inverter_serials = frozenset()

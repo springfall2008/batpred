@@ -128,6 +128,8 @@ def make_inverter(base):
     inv.count_register_writes = inv.registers_moved = 0
     inv.inv_write_backoff = False
     inv.write_backoff = {}
+    inv._export_stop_retry = (None, None)
+    inv._used_export_stop_retry = None
     inv.inv_write_max_retry, inv.inv_write_and_poll_sleep = 3, 0.01
     inv.inv_has_charge_enable_time = inv.inv_has_discharge_enable_time = True
     inv.inv_has_ge_inverter_mode = False

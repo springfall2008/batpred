@@ -410,6 +410,8 @@ class Inverter(BatteryCurve):
         self.registers_moved = 0
         # Per-control write backoff state, keyed by entity_id - see _write_attempts().
         self.write_backoff = {}
+        self._export_stop_retry = (None, None)
+        self._used_export_stop_retry = None
         # The last eco toggle problem adjust_inverter_mode() warned about, so it is said once rather than every
         # cycle (#4909). Set here, not in refresh_config(), which runs every cycle and would reset it each time.
         self.eco_toggle_warned = None
@@ -2588,8 +2590,8 @@ class Inverter(BatteryCurve):
         # A new one arriving during this write must survive the failure recorded at its end.
         retry_stop = False
         if name == "scheduled_discharge_enable" and new_value is False:
-            retry_entity, token = getattr(self, "_export_stop_retry", (None, None))
-            if retry_entity == entity_id and token is not getattr(self, "_used_export_stop_retry", None):
+            retry_entity, token = self._export_stop_retry
+            if retry_entity == entity_id and token is not self._used_export_stop_retry:
                 self._used_export_stop_retry = token
                 retry_stop = True
         state = self.write_backoff.get(entity_id)

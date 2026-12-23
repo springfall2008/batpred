@@ -35,6 +35,7 @@ def make_gateway(subscribed=True, acks_seen=True):
     gw._mqtt_connected = True
     gw._command_id = 0
     gw._pending_commands = {}
+    gw._last_export_replan = None
     gw._ack_subscribed = subscribed
     gw._acks_seen = acks_seen
     gw._ack_subscribe_warned = False
