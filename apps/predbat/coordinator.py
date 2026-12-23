@@ -52,6 +52,9 @@ BASELINE_OVER_SNAPSHOT = SUMMED_SETTINGS + tuple(LIMITED_SETTINGS)
 # The args the first pass keeps a copy of: every binding and limited setting, and inverter_type (see Coordinator._configure())
 BASELINE_SETTINGS = BINDING_SETTINGS | set(LIMITED_SETTINGS) | {"inverter_type"}
 
+# The car pass's name in pass_failures and in the log
+CAR_PASS = "automatic car configuration"
+
 # Marks a setting that was absent from args before a pass wrote it, so a failed pass can delete it again
 _ABSENT = object()
 
@@ -628,6 +631,10 @@ class Coordinator:
                 return None
             return self.car_answers.get((component_name, device_id))
 
+    def car_pass_failed(self):
+        """Whether the last car pass failed and was undone, so the car settings may still name a charger that has gone; opting in again runs another."""
+        return CAR_PASS in self.pass_failures
+
     def automatic_skip_settings(self, component_name):
         """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""
         with self.lock:
@@ -669,7 +676,7 @@ class Coordinator:
                 if inverters:
                     self._run_pass(self._configure_pass, "automatic configuration")
                 if chargers:
-                    self._run_pass(self._car_pass, "automatic car configuration")
+                    self._run_pass(self._car_pass, CAR_PASS)
         self.apply_hybrid()
 
     def _run_pass(self, configure_pass, name):
@@ -913,8 +920,8 @@ class Coordinator:
     def _car_pass(self, before):
         """Write the car settings and num_cars from the opted-in chargers. `before` collects each written setting's prior value.
 
-        Only what differs is written, so a pass with nothing new writes and logs nothing. With no chargers left the last
-        values stay, except that what chargers with no car wrote is put back as apps.yaml had it.
+        Only what differs is written, so a pass with nothing new writes and logs nothing. A last charger with a car leaves its
+        values when it goes. With only chargers with no car, a setting none of them binds any more is put back as apps.yaml has it.
         """
         base = self.base
         args = base.args
@@ -935,13 +942,14 @@ class Coordinator:
         written = dict(self.car_written)
         restored = []
         previous = self.car_placement or {}
-        if not placement["cars"] and not placement["energy_only"] and previous.get("energy_only") and not previous.get("cars"):
-            restored = list(ENERGY_SETTINGS)
+        if not placement["cars"] and not previous.get("cars"):
+            bound = {setting for entry in previous.get("energy_only", []) for setting in entry["entities"]}
+            restored = [setting for setting in ENERGY_SETTINGS if setting in bound and setting not in desired]
         # A setting now left to the user goes back too, if a charger that has since gone had it written
         restored += [setting for setting in kept if setting not in restored]
         restored = [setting for setting in restored if setting in written and same_setting(args.get(setting), written[setting])]
         for setting in restored:
-            set_arg(setting, baseline.get(setting))
+            set_arg(setting, self._apps_yaml_setting(setting))
             del written[setting]
         for setting, value in desired.items():
             if setting not in kept and not same_setting(args.get(setting), value):
@@ -956,6 +964,8 @@ class Coordinator:
         # Every write has succeeded: commit, then say what was decided
         before.clear()
         self.car_written = written
+        if restored:
+            self.log("Coordinator: {} {} back to what apps.yaml gives".format(" and ".join(restored), "is" if len(restored) == 1 else "are"))
         hand_wired = [entry for entry in hand_wired_entries(placement, desired) if entry[0] not in kept] if self.car_notes_ready else []
         if self.car_notes_ready:
             self._note_car_overrides(raw, desired, kept, restored, {setting for setting, _, _ in hand_wired}, len(placement["cars"]))
@@ -966,6 +976,16 @@ class Coordinator:
         # Every pass, as for the inverters: a component not opted in never triggers one itself
         self._warn_unconverted_chargers(reports, options, placement)
         self._commit_car_answers(sources, placement)
+
+    def _apps_yaml_setting(self, setting):
+        """The value apps.yaml gives a setting, to put back: re: patterns resolved as auto_config() would now, templates as written, None when it gives none.
+
+        Not the baseline's, which has lost a pattern whose entity was not there yet at the first pass.
+        """
+        base = self.base
+        # The entity ids are listed first, as other threads publish new ones meanwhile
+        matched, value = base.resolve_arg_re(setting, copy.deepcopy(base.args_from_apps_yaml.get(setting)), list(base.get_state_wrapper()))
+        return value if matched else None
 
     def _note_car_overrides(self, raw, desired, kept, restored, hand_wired, chargers):
         """Record and log which apps.yaml car settings discovery replaced, once each.

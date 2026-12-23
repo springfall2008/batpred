@@ -540,6 +540,11 @@ class ComponentBase(ABC):
             return None
         return coordinator.charger_car(self.component_name, device_id)
 
+    def discovery_car_pass_failed(self):
+        """Whether the coordinator's last car pass was undone, so a component should opt its chargers in again (see Coordinator.car_pass_failed())."""
+        coordinator = self._coordinator()
+        return bool(coordinator) and coordinator.car_pass_failed()
+
     def held_skip_settings(self):
         """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).
 

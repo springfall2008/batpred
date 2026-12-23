@@ -28,6 +28,7 @@ from tests import test_ohme as ohme_stubs
 from tests import test_wallbox as wallbox_stubs
 from tests.test_discovery_automatic import _Base, _Components, _record
 from tests.test_infra import run_async
+from userinterface import UserInterface
 from wallbox import WallboxAPI, normalise_charger
 
 START = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
@@ -50,12 +51,21 @@ class _CarBase(_Base):
         self.now_utc = START
         self.apps_yaml_overridden = set()
         self.fail_arg = None
+        self.entities = {}
 
     def set_arg(self, arg, value, index=None):
         """As _Base.set_arg, raising for the one setting a test wants to fail."""
         if arg == self.fail_arg:
             raise RuntimeError("cannot write " + arg)
         super().set_arg(arg, value, index=index)
+
+    def get_state_wrapper(self):
+        """Every entity, as PredBat gives with no entity id."""
+        return self.entities
+
+    def resolve_arg_re(self, arg, arg_value, state_keys):
+        """PredBat's own."""
+        return UserInterface.resolve_arg_re(self, arg, arg_value, state_keys)
 
 
 class _Component(ComponentBase):
@@ -522,7 +532,81 @@ def test_energy_only_gone_restores_user_value():
     coordinator.report("alphaess", {"automatic": True})
     assert base.args == {"car_charging_energy": "sensor.mine"}, base.args
     assert "car_charging_energy" not in base.apps_yaml_overridden
+    assert base.log_messages.count("Coordinator: car_charging_energy and car_charging_power are back to what apps.yaml gives") == 1, base.log_messages
     print("PASS: energy-only chargers gone restores the user value")
+    return 0
+
+
+def test_alphaess_goes_sigenergy_stays():
+    """Of two chargers with no car the one that binds the power goes: the power is no longer its sensor, and the other's energy stays."""
+    for power in (None, "sensor.my_power"):
+        base, coordinator = _setup(args={"car_charging_power": power} if power else {})
+        _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+        sigenergy = {"automatic": True, "chargers": [charger_record("sigenergy:1", entities={"car_charging_energy": _entities("sigenergy")["car_charging_energy"]})]}
+        _join(coordinator, "sigenergy", report=sigenergy, keep_user_settings=("car_charging_energy",))
+        assert base.args == {"car_charging_energy": ["sensor.alphaess_energy", "sensor.sigenergy_energy"], "car_charging_power": ["sensor.alphaess_power"]}, base.args
+        coordinator.report("alphaess", {"automatic": True})
+        assert base.args == dict({"car_charging_energy": ["sensor.sigenergy_energy"]}, **({"car_charging_power": power} if power else {})), base.args
+        assert base.log_messages.count("Coordinator: car_charging_power is back to what apps.yaml gives") == 1, base.log_messages
+        calls, lines = list(base.set_calls), len(base.log_messages)
+        coordinator.configure()
+        assert base.set_calls == calls and base.log_messages[lines:] == [], base.log_messages[lines:]
+
+    # A last charger with a car leaves its power, whichever chargers with no car stay
+    base, coordinator = _setup()
+    _join(coordinator, "sigenergy", report=sigenergy)
+    _join(coordinator, "wallbox")
+    coordinator.report("wallbox", {"automatic": True})
+    assert base.args["car_charging_energy"] == ["sensor.sigenergy_energy"] and base.args["car_charging_power"] == ["sensor.wallbox_power"], base.args
+    print("PASS: AlphaESS goes, Sigenergy stays")
+    return 0
+
+
+def test_restored_value_is_what_apps_yaml_gives():
+    """A setting put back is apps.yaml's: a pattern as it resolves now, none when it matches nothing, and a template as written."""
+    for raw, expected in (
+        ("re:(sensor.late_[a-z]+)", "sensor.late_charger"),
+        ("re:(sensor.no_such_charger)", None),
+        (["re:(sensor.no_such_charger)", "sensor.mine"], [None, "sensor.mine"]),
+        ("sensor.{charger}_energy", "sensor.{charger}_energy"),
+    ):
+        # Predbat drops a pattern that matches nothing once it has started
+        base, coordinator = _setup(args={"car_charging_energy": raw})
+        _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+        # The entity is only published after the first pass
+        base.entities["sensor.late_charger"] = {}
+        coordinator.report("alphaess", {"automatic": True})
+        assert base.args == ({} if expected is None else {"car_charging_energy": expected}), (raw, base.args)
+
+    # The same when only chargers that keep the user's value remain
+    base, coordinator = _setup(args={"car_charging_energy": "re:(sensor.late_[a-z]+)"})
+    _join(coordinator, "sigenergy", report=_energy_report("sigenergy"), keep_user_settings=("car_charging_energy",))
+    assert base.args["car_charging_energy"] == "re:(sensor.late_[a-z]+)", base.args
+    _join(coordinator, "wallbox")
+    base.entities["sensor.late_charger"] = {}
+    coordinator.report("wallbox", {"automatic": True})
+    assert base.args["car_charging_energy"] == "sensor.late_charger", base.args
+    print("PASS: restored value is what apps.yaml gives")
+    return 0
+
+
+def test_failed_car_pass_is_known_until_one_works():
+    """A component can tell that the last car pass was undone, and opting in again runs another."""
+    base, coordinator = _setup()
+    component = _Component.__new__(_Component)
+    component.base, component.log, component.component_name = base, base.log, "alphaess"
+    _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+    assert component.discovery_car_pass_failed() is False
+    base.fail_arg = "car_charging_power"
+    coordinator.report("alphaess", {"automatic": True})
+    assert component.discovery_car_pass_failed() is True
+    assert base.args == {"car_charging_energy": ["sensor.alphaess_energy"], "car_charging_power": ["sensor.alphaess_power"]}, "undone"
+    base.fail_arg = None
+    component.allow_automatic_charger_config()
+    assert component.discovery_car_pass_failed() is False and base.args == {}, base.args
+    base.components = None
+    assert component.discovery_car_pass_failed() is False, "no coordinator"
+    print("PASS: failed car pass is known until one works")
     return 0
 
 
@@ -1354,6 +1438,9 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_replaced_energy_still_warns()
     failures += test_last_charger_gone_leaves_values()
     failures += test_energy_only_gone_restores_user_value()
+    failures += test_alphaess_goes_sigenergy_stays()
+    failures += test_restored_value_is_what_apps_yaml_gives()
+    failures += test_failed_car_pass_is_known_until_one_works()
     failures += test_energy_only_keeps_hand_wired_cars()
     failures += test_energy_only_gone_leaves_later_writes()
     failures += test_catalogue_carries_cars()
