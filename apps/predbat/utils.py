@@ -3270,6 +3270,16 @@ def find_charge_rate(
     if set_charge_low_power:
         minutes_left = window["end"] - minutes_now - margin
         abs_minutes_left = window["end"] - minutes_now
+        # Use the earlier deadline without adding the two margins. If the planned deadline
+        # has already passed, the actual window is still available at the normal maximum rate.
+        charge_complete_by = window.get("charge_complete_by")
+        if charge_complete_by is not None:
+            # The rate search rounds to hundredths of a kWh. At a full target leave a
+            # prediction step for the final modelled top-up before the planned deadline.
+            top_up_minutes = PREDICT_STEP if target_soc >= round(soc_max, 2) else 0
+            minutes_left = min(minutes_left, charge_complete_by - minutes_now - top_up_minutes)
+            if minutes_left <= 0:
+                return max_rate, max_rate_real
 
         # If the charge window's own average PV power over its remainder is above the threshold, charge
         # at max rate instead - a throttled rate would cap the PV going into the battery, exporting the
