@@ -232,6 +232,17 @@ export function formatCarStatus(status: string | null, charging: boolean): strin
   return status.replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
+/** Whether any car is plugged in, for showing the car on the house. A car whose state is unknown counts as plugged in, so a missing reading never hides it. */
+export function isCarPluggedIn(car: PowerFlowData['car']): boolean {
+  if (car.charging) return true
+  const cars: NonNullable<typeof car.cars> = car.cars?.length ? car.cars : [car]
+  return cars.some(({ status, charging, plugged }) => {
+    if (charging || typeof plugged === 'boolean') return charging || plugged
+    // Chargers following OCPP read "Available" with no car connected
+    return formatCarStatus(status, false) !== 'Unplugged' && status?.trim().toLowerCase() !== 'available'
+  })
+}
+
 const WEATHER_LABELS: Record<string, string> = {
   'clear-night': 'Clear night',
   cloudy: 'Cloudy',

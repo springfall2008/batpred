@@ -3329,7 +3329,10 @@ chart.render();
                     soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
                 # The fetch cycle's reading, so each row agrees with the rest of the card
                 charging = charging_states[index] if index < len(charging_states) else None
-                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
+                # True or False from a car_charging_plugged sensor, None without one or while it is unavailable
+                plug_arg = self.base.car_plug_arg(index)
+                plugged = self.base.car_plugged_in_now(index, plug_arg) if plug_arg else None
+                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging, "plugged": plugged})
             # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
             car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 

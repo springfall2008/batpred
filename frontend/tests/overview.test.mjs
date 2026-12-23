@@ -9,7 +9,7 @@ const planSource = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.u
 const planModule = runTs(planSource)
 const planTime = loadTs(new URL('../src/utils/planTime.ts', import.meta.url))
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = runTs(source, {
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, isCarPluggedIn, mapOverviewImagePoint } = runTs(source, {
   require(specifier) {
     if (specifier === './planTime') return planTime
     if (specifier === './plan') return planModule
@@ -22,6 +22,21 @@ test('car names fall back to each car position when empty or missing', () => {
   assert.equal(formatCarName('', 1), 'Car 2')
   assert.equal(formatCarName('  ', 2), 'Car 3')
   assert.equal(formatCarName(undefined, 3), 'Car 4')
+})
+
+test('the car counts as plugged in unless every car is known to be unplugged', () => {
+  const car = (overrides, ...cars) => ({ charging: false, status: null, cars: cars.map(entry => ({ status: null, charging: null, plugged: null, ...entry })), ...overrides })
+  for (const status of ['unplugged', 'EV Disconnected', 'not_connected', 'Available']) assert.equal(isCarPluggedIn(car({}, { status })), false, status)
+  for (const status of ['EV Connected', 'charging', 'Finished', 'Not planned', 'unavailable', null]) assert.equal(isCarPluggedIn(car({}, { status })), true, String(status))
+  // The plug sensor beats the status text, and charging beats both
+  assert.equal(isCarPluggedIn(car({}, { status: 'Connected', plugged: false })), false)
+  assert.equal(isCarPluggedIn(car({}, { status: 'Unplugged', plugged: true })), true)
+  assert.equal(isCarPluggedIn(car({}, { plugged: false, charging: true })), true)
+  assert.equal(isCarPluggedIn(car({ charging: true }, { plugged: false })), true)
+  // Any car will do, and before the first fetch there are no per-car readings
+  assert.equal(isCarPluggedIn(car({}, { plugged: false }, { plugged: true })), true)
+  assert.equal(isCarPluggedIn(car({}, { plugged: false }, { status: 'unplugged' })), false)
+  assert.equal(isCarPluggedIn(car({ status: 'unplugged' })), false)
 })
 
 test('scene selection covers day, night, car and heat pump combinations', () => {
