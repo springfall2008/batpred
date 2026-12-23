@@ -44,6 +44,7 @@ from utils import (
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
+from heating_load import normalise_setting
 from const import (
     MINUTE_WATT,
     PREDICT_STEP,
@@ -2284,6 +2285,10 @@ class Fetch:
 
         if save:
             self.log_replay_load_forecast()
+            try:
+                self.publish_heating_adjustment()
+            except Exception as e:
+                self.log("Warn: Heating load: failed to publish the adjustment: {}".format(e))
 
         # Load today vs actual
         if self.load_minutes:
@@ -5060,6 +5065,24 @@ class Fetch:
         min_buckets = LOAD_FORECAST_RECORDED_MIN_MINUTES // PREDICT_STEP
         return {state: totals[state] / counts[state] for state in totals if counts[state] >= min_buckets}
 
+    def load_history_day_weight(self, day_dow, history_dow, days_back):
+        """
+        Weight a past day's load has in the weighted-bucket forecast of a day, before any holiday matching.
+
+        Args:
+            day_dow, history_dow: weekday (0 Monday - 6 Sunday) of the day forecast and of the past day
+            days_back: how many days before the day forecast the past day is
+        """
+        if history_dow == day_dow:
+            weekday_factor = 1.0
+        elif (history_dow >= 5) == (day_dow >= 5):
+            # Both weekend or both weekday
+            weekday_factor = 0.7
+        else:
+            weekday_factor = 0.5
+        # Age: 0.9 for yesterday, reducing by 0.03 per day down to a floor of 0.1
+        return weekday_factor * max(0.1, 0.9 - (days_back - 1) * 0.03)
+
     def compute_load_forecast_history(self, now_utc):
         """
         Build a forward load estimate from all available history (up to LOAD_FORECAST_HISTORY_MAX_DAYS days)
@@ -5093,6 +5116,9 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
+        In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
+        included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
+
         Returns a cumulative-from-midnight kWh dict (same format as the ML load forecast), or {} if no data.
         """
         if not self.load_minutes:
@@ -5116,17 +5142,8 @@ class Fetch:
         day_age_weight = {}
         for d in range(1, num_days + 1):
             hist_dow = (now_utc - timedelta(days=d)).weekday()
-            if hist_dow == today_dow:
-                weekday_factor = 1.0
-            elif (hist_dow >= 5) == (today_dow >= 5):
-                # Both weekend or both weekday
-                weekday_factor = 0.7
-            else:
-                weekday_factor = 0.5
-            # Age: 0.9 for yesterday (d=1), reducing by 0.03 per day down to a floor of 0.1
-            age_factor = max(0.1, 0.9 - (d - 1) * 0.03)
-            day_age_weight[d] = age_factor
-            day_static_weight[d] = weekday_factor * age_factor
+            day_age_weight[d] = self.load_history_day_weight(today_dow, today_dow, d)
+            day_static_weight[d] = self.load_history_day_weight(today_dow, hist_dow, d)
 
         # Build the per-step (5-minute) weighted-average estimate, keyed by minute-from-midnight, across the
         # whole horizon from midnight today through the end of the plan so the resulting array is genuinely
@@ -5138,6 +5155,7 @@ class Fetch:
         average_slots = 0
         recorded_average = None  # built on first use - only slots no previous day covers need it
         base_step = self.base_load * PREDICT_STEP / 60.0
+        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts for outside holidays
         for minute_absolute in range(0, horizon_end, PREDICT_STEP):
             tod = minute_absolute % (24 * 60)  # time of day of this slot
             # Holiday state of the day this slot falls on, not of today. holiday_days_left counts whole days
@@ -5162,6 +5180,8 @@ class Fetch:
                     weight = day_age_weight[d] if slot_holiday else day_static_weight[d]
                     match_total += sample * weight
                     match_weight += weight
+                    if not slot_holiday:
+                        history_weights[d] += weight
             if all_weight == 0 and tod <= self.minutes_now:
                 # No previous day recorded this time of day, but today already has (new install, batpred#5548).
                 # A time of day still ahead of us today would be a future minute, so it is never read.
@@ -5206,6 +5226,9 @@ class Fetch:
             return {}
         if today_slots or average_slots:
             self.log("Load forecast: no previous-day history for some times of day, {} slots filled from today's load at the same time and {} from the average of all recorded load".format(today_slots, average_slots))
+
+        # Move each day with its outside temperature in homes heated by electricity
+        per_step = self.heating_correct_forecast(now_utc, per_step, history_weights, num_days, holiday_minutes, max_holiday_index)
 
         # Convert per-step kWh buckets into a cumulative-from-midnight dict, filling every minute by linear
         # interpolation across each 5-minute span so get_from_incrementing(..., backwards=False) reproduces
@@ -5456,6 +5479,7 @@ class Fetch:
         # Days previous
         self.holiday_days_left = self.get_arg("holiday_days_left")
         self.holiday_load_scaling = self.get_arg("holiday_load_scaling", 0.7)
+        self.heat_pump = normalise_setting(self.get_arg("heat_pump", "auto"))
         self.load_forecast_only = self.get_arg("load_forecast_only", False)
 
         self.days_previous = self.get_arg("days_previous", [7])

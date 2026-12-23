@@ -297,10 +297,12 @@ See the [Weather Alert](apps-yaml-advanced.md#weather-alert-system) for more det
 
 Fetches temperature forecasts from the Open-Meteo API to provide accurate temperature predictions for the next 48+ hours.
 This temperature data is used by the ML Load Prediction component to improve load forecasting accuracy, especially for homes with electric heating or air conditioning systems.
+Without ML Load Prediction it is used to move the load forecast with the temperature in homes heated by electricity, see [electric heating](customisation.md#electric-heating).
 
 ### When to enable (temperature)
 
 - You are using ML Load Prediction and want improved accuracy
+- Your home is heated by electricity, such as with a heat pump
 - Your energy consumption is significantly affected by temperature (heating/cooling)
 - You want temperature forecasts available for other automations
 

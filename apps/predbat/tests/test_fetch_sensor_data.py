@@ -175,6 +175,7 @@ def test_fetch_sensor_data(my_predbat):
     failed += _test_gas_and_carbon(my_predbat)
     failed += _test_load_bands(my_predbat)
     failed += _test_tail_bands(my_predbat)
+    failed += _test_heating_published(my_predbat)
     if failed:
         print("**** Some fetch_sensor_data behaviour tests FAILED ****")
     else:
@@ -840,4 +841,34 @@ def _test_tail_bands(my_predbat):
     failed = _check(failed, watched["load_inday_adjustment"] == 1.0, "with no load minutes the in-day adjustment should fall back to 1.0, got {!r}".format(watched["load_inday_adjustment"]))
     failed = _check(failed, watched["load_inday_carry"] == 0.0, "with no load minutes nothing should be carried from yesterday, got {!r}".format(watched["load_inday_carry"]))
 
+    return failed
+
+
+def _test_heating_published(my_predbat):
+    """A saving run on the weighted-bucket forecast publishes the heating adjustment, one that saves nothing does not."""
+    failed = 0
+    print("*** Test: the heating adjustment is published ***")
+    history = {"sensor.load_today_test": _cumulative_history(my_predbat, lambda count: count / 60.0)}
+    for save in (False, True):
+        published = {}
+        _run_fetch(
+            my_predbat,
+            args={"load_today": "sensor.load_today_test"},
+            save=save,
+            patches={"load_forecast_history": True, "load_forecast_only": False, "heat_pump": "yes", "dashboard_item": lambda entity, state, attributes, app=None: published.update({entity: attributes})},
+            history=history,
+        )
+        status = published.get("predbat.load_heating_adjustment", {}).get("status")
+        failed = _check(failed, status == ("no temperature data" if save else None), "save={}: the heating adjustment status should follow the run, got {!r}".format(save, status))
+
+    def broken():
+        """A publish that fails."""
+        raise ValueError("broken")
+
+    logs = []
+    try:
+        _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test"}, save=True, logs=logs, patches={"load_forecast_history": True, "load_forecast_only": False, "publish_heating_adjustment": broken}, history=history)
+        failed = _check(failed, len([line for line in logs if line.startswith("Warn: Heating load")]) == 1, "a failed publish should warn once")
+    except ValueError:
+        failed = _check(failed, False, "a failed publish should not stop the run")
     return failed
