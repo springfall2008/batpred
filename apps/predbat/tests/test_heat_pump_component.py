@@ -432,6 +432,25 @@ def _test_local_offset():
     return failed
 
 
+def _test_hourly_targets(my_predbat):
+    """The forecast targets carry today's 24 hourly temperatures from local midnight, or None when an hour is missing."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = _make_base(history_days=60, storage=make_test_storage(my_predbat, tmpdir))
+        for hour in range(24):
+            base.temperature_results[(MIDNIGHT + timedelta(hours=hour)).isoformat()] = float(hour)
+        del base.temperature_results[(MIDNIGHT + timedelta(days=1, hours=5)).isoformat()]
+        component = MockHeatPumpForecast(base)
+        _archive_for(component)
+        asyncio.run(component.run(0, True))
+        targets = {target[0]: target for target in component.forecast_targets(MIDNIGHT.date())}
+        today = targets.get(MIDNIGHT.date())
+        failed = _check(failed, today is not None and today[2] == [float(hour) for hour in range(24)], "today should carry its hourly temperatures, got {}".format(today))
+        tomorrow = targets.get(MIDNIGHT.date() + timedelta(days=1))
+        failed = _check(failed, tomorrow is not None and tomorrow[2] is None, "a day with a missing hour should have no hourly temperatures, got {}".format(tomorrow))
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -506,6 +525,7 @@ def run_heat_pump_component_tests(my_predbat):
         ("statistics_in_chunks", lambda: _test_statistics_in_chunks()),
         ("local_offset", lambda: _test_local_offset()),
         ("local_temperature_sensor", lambda: _test_local_temperature_sensor(my_predbat)),
+        ("hourly_targets", lambda: _test_hourly_targets(my_predbat)),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))

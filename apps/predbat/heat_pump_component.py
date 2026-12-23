@@ -453,16 +453,25 @@ class HeatPumpForecast(ComponentBase):
 
     def forecast_targets(self, today):
         """
-        (date, mean temperature) for today and the next two days, from sensor.<prefix>_temperature, plus the local
-        sensor's offset when the curve is fitted on a local sensor, so the forecast is in the local sensor's terms.
+        (date, mean temperature, 24 hourly temperatures or None) for today and the next two days, from
+        sensor.<prefix>_temperature, plus the local sensor's offset when the curve is fitted on a local sensor, so the
+        forecast is in the local sensor's terms. Hours count from local midnight, as in the daily table.
         """
-        means = daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc, min_hours=12)
+        temps = self.temperature_hourly()
+        means = daily_means_from_hourly(temps, self.midnight_utc, min_hours=12)
         shift = self.offset[0] if self.use_local() else 0.0
+        by_hour = {}
+        for stamp, value in temps.items():
+            if value is None:
+                continue
+            hours = int((stamp - self.midnight_utc).total_seconds() // 3600)
+            by_hour[hours] = float(value) + shift
         targets = []
         for days_ahead in range(3):
             day = today + timedelta(days=days_ahead)
             if day in means:
-                targets.append((day, means[day] + shift))
+                hourly = [by_hour.get(days_ahead * HOURS_PER_DAY + hour) for hour in range(HOURS_PER_DAY)]
+                targets.append((day, means[day] + shift, hourly if all(t is not None for t in hourly) else None))
         return targets
 
     def build_forecast(self, today):

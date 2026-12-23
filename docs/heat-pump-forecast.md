@@ -98,6 +98,11 @@ If on cold days it ran through the night despite the setback, the forecast for a
 Timed hot water and anything else that happens at the same time each day are kept in the same way.
 After you change your schedule, the shape follows within a few weeks as days with the new schedule build up.
 
+**Colder and milder hours.** Half of each forecast day's energy follows that learned shape, and the other half follows each hour's forecast temperature: the colder the hour, the more of the day's energy goes into it.
+This only applies to the hours your heat pump normally runs, so overnight setbacks are kept.
+On a mild afternoon followed by a cold evening, more of the day's energy goes into the evening, when the heat pump will actually need it, so Predbat is less likely to export energy you'll need before the next cheap period.
+It doesn't change how much energy is forecast for each day.
+
 **Recent changes.** If the last 7 days used more or less than the curve says, for example after you raised the flow temperature, the forecast is scaled by half the difference (between 0.7 and 1.4) until the curve catches up. This is published as `curve_bias`. It compares what the heat pump actually used on each of the last 7 days with the curve's value for that day's temperature, from the meter's history, so it works from the first run and needs at least 3 usable days among the 7.
 
 **Colder than you've seen.** The curve is followed down to 5 °C below the coldest day in its history, then held flat. A house that has only seen a mild autumn gets a sensible forecast for its first cold snap, and the limit moves down as colder days are recorded.

@@ -26,6 +26,7 @@ from heat_pump_forecast import (
     recent_profile,
     similar_day_shape,
     temperature_adjustment,
+    temperature_spread,
 )
 
 TODAY = date(2026, 12, 20)
@@ -286,6 +287,32 @@ def _test_forecast_follows_temperature():
     assert mild[3] < 1e-6, "no heating at 03:00 in the synthetic house"
 
 
+def _test_temperature_spread():
+    """Part of the day moves to the colder heating hours; hours the heat pump does not run, and the total, are kept."""
+    shape = np.zeros(HOURS_PER_DAY)
+    shape[HEATING_HOURS] = 1.0
+    shape /= shape.sum()
+    temps = [10.0] * 16 + [2.0] * 8  # mild until 16:00, cold in the evening
+    spread = temperature_spread(shape, 12.0, temps)
+    assert abs(spread.sum() - 1.0) < 1e-9
+    assert spread[18] > shape[18] and spread[10] < shape[10], "the cold evening should gain at the mild morning's expense"
+    assert spread[3] == 0.0, "no energy goes into an hour the heat pump does not run"
+    assert np.allclose(temperature_spread(shape, 12.0, None), shape), "no hourly temperatures leaves the shape as it is"
+    assert np.allclose(temperature_spread(shape, 12.0, temps[:-1] + [None]), shape), "a missing hour leaves the shape as it is"
+    assert np.allclose(temperature_spread(shape, 12.0, [15.0] * HOURS_PER_DAY), shape), "no heating need in any hour leaves the shape as it is"
+
+
+def _test_forecast_spreads_by_hourly_temperature():
+    """With hourly temperatures the day's total is unchanged but more of it falls in the cold evening."""
+    days = _synthetic_days()
+    temps = [9.0] * 16 + [1.0] * 8
+    plain, curve = forecast_days(days, TODAY, [(TODAY, 5.0)])
+    spread, _ = forecast_days(days, TODAY, [(TODAY, 5.0, temps)])
+    assert curve is not None
+    assert abs(plain[TODAY].sum() - spread[TODAY].sum()) < 1e-6
+    assert spread[TODAY][16:22].sum() > plain[TODAY][16:22].sum() + 0.5
+
+
 def _test_hourly_to_steps_skips_elapsed():
     """Steps start at the run time, so energy already used today is not forecast again."""
     hourly = {TODAY: np.arange(HOURS_PER_DAY, dtype=float), TODAY + timedelta(days=1): np.ones(HOURS_PER_DAY)}
@@ -335,6 +362,8 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_shape_flat_without_hourly,
         _test_fallback_before_ready,
         _test_forecast_follows_temperature,
+        _test_temperature_spread,
+        _test_forecast_spreads_by_hourly_temperature,
         _test_hourly_to_steps_skips_elapsed,
         _test_hourly_to_steps_missing_day_zero,
         _test_temperature_adjustment,

@@ -86,6 +86,12 @@ OUTLIER_SIGMAS = 4.0
 OUTLIER_MIN_KWH = 3.0
 OUTLIER_FRACTION = 0.5
 
+# Hourly spread: half the day's energy follows the learned hourly pattern, half follows each hour's heating need from
+# the forecast temperature (degrees below the balance point), only in hours the learned pattern says the heat pump runs.
+# On a mild afternoon followed by a cold evening this puts more of the day into the evening, where it is used.
+TEMP_SPREAD = 0.5
+TEMP_SPREAD_ON_FRACTION = 0.25  # an hour counts as a heating hour when its learned share is above this fraction of the average
+
 
 @dataclass
 class DayRecord:
@@ -258,6 +264,25 @@ def similar_day_shape(days, today, target_temp, shape_days=SHAPE_DAYS, sigma=SHA
     return shape / total_weight
 
 
+def temperature_spread(shape, base, hourly_temps, weight=TEMP_SPREAD, on_fraction=TEMP_SPREAD_ON_FRACTION):
+    """The hourly share (24 values summing to 1) with part of it moved by each hour's forecast temperature.
+
+    weight of the day follows max(0, base - temperature) in the hours where the learned shape is above on_fraction of its
+    average; the rest keeps the learned shape. Returns shape unchanged without 24 usable temperatures or any heating need.
+    """
+    shape = np.asarray(shape, dtype=float)
+    if hourly_temps is None or len(hourly_temps) != HOURS_PER_DAY or weight <= 0:
+        return shape
+    temps = np.array([np.nan if t is None else float(t) for t in hourly_temps], dtype=float)
+    if not np.all(np.isfinite(temps)):
+        return shape
+    heating_hours = shape > on_fraction * float(shape.mean())
+    need = np.maximum(0.0, base - temps) * heating_hours
+    if need.sum() <= 1e-9:
+        return shape
+    return (1.0 - weight) * shape + weight * need / need.sum()
+
+
 def recent_profile(days, today, fallback_days=FALLBACK_DAYS):
     """The average hourly energy (24 values, kWh) of the days with hourly data in the fallback_days before today, or None."""
     start = today - timedelta(days=fallback_days)
@@ -286,20 +311,24 @@ def recent_bias(curve, days, today, bias_days=BIAS_DAYS):
 
 
 def forecast_days(days, today, targets):
-    """Hourly energy (24 values, kWh) for each (date, mean temperature) in targets.
+    """Hourly energy (24 values, kWh) for each (date, mean temperature) or (date, mean temperature, 24 hourly temperatures) in targets.
 
     Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy, scaled
-    by the recent bias (kept on the curve as curve.bias), spread by the similar-temperature shape; before the curve is ready each day is the recent average profile, or zero with
-    no hourly history at all.
+    by the recent bias (kept on the curve as curve.bias), spread by the similar-temperature shape, and with hourly
+    temperatures partly by each hour's heating need (temperature_spread); before the curve is ready each day is the
+    recent average profile, or zero with no hourly history at all.
     """
     curve = fit_heating_curve(days, today)
     if curve:
         curve.bias = recent_bias(curve, days, today)
     out = {}
     fallback = None if curve else recent_profile(days, today)
-    for target_day, target_temp in targets:
+    for target in targets:
+        target_day, target_temp = target[0], target[1]
+        hourly_temps = target[2] if len(target) > 2 else None
         if curve:
-            out[target_day] = curve.predict_day(target_temp) * curve.bias * similar_day_shape(days, today, target_temp)
+            shape = temperature_spread(similar_day_shape(days, today, target_temp), curve.base, hourly_temps)
+            out[target_day] = curve.predict_day(target_temp) * curve.bias * shape
         elif fallback is not None:
             out[target_day] = fallback.copy()
         else:
