@@ -537,6 +537,8 @@ If you set this to a negative value then Predbat will assume unpublished export 
 **switch.predbat_calculate_inday_adjustment** Set to On by default. When turned on, will calculate the difference between today's actual load and today's predicated load and adjust the rest of the day's usage prediction accordingly.
 A scale factor can be set with **input_number.predbat_metric_inday_adjust_damping** (_expert mode_) (default 0.95) to either scale up or down the impact of the in-day adjustment (lower numbers scale down its impact).
 The in-day adjustment factor can be seen in **predbat.load_inday_adjustment** and charted with the [In-Day Adjustment chart](creating-charts.md).
+Part of the factor early in the day is yesterday's final adjustment, carried over until today's own load has been measured. That part fades out through the day,
+so load later today is adjusted less by it than load in the next few hours. The published percentage is the factor for now.
 The adjustment is carried across midnight into the plan for tomorrow rather than being reset, decaying from its full value
 at midnight to no adjustment by the following midnight - the same curve Predbat itself applies when it seeds tomorrow's
 adjustment from today's final value. This keeps the overnight charge sized against the load Predbat will actually predict
@@ -610,6 +612,16 @@ On most inverters Freeze Export works by disabling charging, so any solar beyond
 
 **switch.predbat_set_export_freeze_only** (_expert mode_) When turned On forced export is prevented, but export freeze can be used (if enabled) to export excess solar rather than charging the battery.
 This is useful with tariffs that pay you for solar exports but don't allow forced export (brown energy).  Off by default.
+
+**switch.predbat_set_export_block_cheap_import** (_expert mode_) When turned On Predbat won't plan an export (forced or freeze) in any slot where buying at that slot's import rate
+and selling at its export rate would make a profit after losses, for example a 7p Intelligent Octopus slot against a 15p export rate.
+Selling the battery in such a slot while the same slot sells you energy back cheaper is the kind of cycling some export tariffs don't intend.
+The check is made slot by slot against that slot's own prices, so an export in a dearer slot just before a cheap one is not blocked.
+The comparison uses the loss-adjusted rates shown in brackets in the plan's debug view: import / battery loss / inverter loss + **metric_battery_cycle**
+against export x battery discharge loss x inverter loss - **metric_battery_cycle**, so a slot where import is only a little cheaper than export is not blocked.
+Exporting energy charged overnight into a peak, where import costs more than export pays, is still allowed, and surplus solar is still exported once the battery is full.
+Manual export slots are not affected. The blocked periods are logged as "Export blocked where import is cheaper than export after losses". Off by default.
+The switch only has an effect in the 'Control charge & discharge' mode, the one where Predbat plans export windows itself; export windows set on the inverter by other means are not filtered.
 
 If you have **switch.predbat_inverter_hybrid** set to Off then if **switch.predbat_inverter_soc_reset** (_expert mode_) is set to On then the
 target SoC % will be reset to 100% outside of a charge window. This may be required for the AIO inverter to ensure it charges from solar. The default for

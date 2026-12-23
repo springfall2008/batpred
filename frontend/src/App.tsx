@@ -712,6 +712,8 @@ function App() {
                * fetchStatus() already handles its API error.
                */
             })
+            // The plan carries the overrides, so the slot is marked straight away, not at the next poll
+            fetchPlan().catch(() => {})
           }}
         />
       ) : currentPage === 'overview' ? (

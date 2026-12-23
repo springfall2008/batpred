@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
-const { getActionType, getActionLabel } = runTs(source)
+const { getActionType, getActionLabel, pickBatchSlot } = runTs(source)
 
 test('plan actions preserve state mappings and view-specific unknown labels', () => {
   const cases = {
@@ -23,4 +23,20 @@ test('plan actions preserve state mappings and view-specific unknown labels', ()
   assert.equal(getActionType('unrecognised'), 'unknown')
   assert.equal(getActionLabel('unknown'), 'Unknown')
   assert.equal(getActionLabel('unknown', 'Other'), 'Other')
+})
+
+test('batch select toggles slots, and a period or shift-click adds every slot between', () => {
+  const slots = ['a', 'b', 'c', 'd', 'e']
+  const pick = (batch, time, range = false, available = slots) => {
+    const next = pickBatchSlot(batch, available, time, range)
+    return { times: [...next.times], anchor: next.anchor, period: next.period }
+  }
+  const start = { times: ['b'], anchor: 'b', period: false }
+  assert.deepEqual(pick(start, 'd'), { times: ['b', 'd'], anchor: 'd', period: false })
+  assert.deepEqual(pick(start, 'b'), { times: [], anchor: 'b', period: false })
+  assert.deepEqual(pick(start, 'd', true).times, ['b', 'c', 'd'])
+  assert.deepEqual(pick({ ...start, period: true }, 'a'), { times: ['b', 'a'], anchor: 'a', period: false })
+  assert.deepEqual(pick({ ...start, period: true }, 'b'), { times: ['b'], anchor: 'b', period: false })
+  // The first slot of a period can pass before the last one is picked
+  assert.deepEqual(pick({ ...start, period: true }, 'd', false, ['c', 'd', 'e']), { times: ['b', 'd'], anchor: 'd', period: false })
 })

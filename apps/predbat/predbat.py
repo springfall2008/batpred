@@ -519,6 +519,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
         self.octopus_free_slots = []
@@ -769,6 +770,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.balance_counts = {}
         self.balance_restored = False
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
         self.holiday_load_scaling = 0.7
         self.set_read_only = True
         self.set_read_only_axle = False
@@ -831,6 +833,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.axle_sessions = []
         self.cost_today_sofar = 0
         self.carbon_today_sofar = 0
@@ -878,6 +881,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.low_rates_tariff = []
         self.high_export_rates = []
         self.high_export_rates_tariff = []
+        self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(8)]
         self.octopus_smart_control_off_logged = {}
         self.cost_today_sofar = 0

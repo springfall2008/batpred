@@ -1299,6 +1299,14 @@ CONFIG_ITEMS = [
         "reset_inverter": True,
     },
     {
+        "name": "set_export_block_cheap_import",
+        "friendly_name": "Set Export Block Cheap Import",
+        "description": "Prevents export windows where the import rate is cheaper than the export rate after losses, so the battery is not exported and refilled at the same cheap price.",
+        "type": "switch",
+        "enable": "expert_mode",
+        "default": False,
+    },
+    {
         "name": "set_discharge_during_charge",
         "friendly_name": "Set discharge During Charge",
         "description": "Controls whether Predbat prevents battery discharge during charge slots, mainly to avoid cross-charging in multi-inverter systems.",

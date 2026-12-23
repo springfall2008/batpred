@@ -417,6 +417,8 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - **0-3 hours**: Uses 100% of yesterday's adjustment factor
     - **3-24 hours**: Blend of yesterday's adjustment factor with today's
 
+  The percentage is the factor for now. For later slots today, the part that came from yesterday fades out on the same weights, so a slot this evening keeps less of yesterday's adjustment than a slot in the next hour.
+
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
     - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
