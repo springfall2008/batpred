@@ -123,7 +123,14 @@ If you see `Forward temperature/rate forecast ran out for N of 576 rollout steps
 
 **CPU use while training:**
 
-Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (that setting only controls the plan's threads). NumPy's matrix library uses its own threads for the network's matrix products. The optimiser step runs on up to 3 threads, never more than the CPUs Predbat may use, which in a container with a CPU limit is that limit rather than the host's core count. The threads exist only while a training runs.
+Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (that setting only controls the plan's threads). NumPy's matrix library uses its own threads for the network's matrix products: by default half the CPUs Predbat may use, at least 1 and at most 4, which leaves room for Home Assistant. The optimiser step runs on up to 3 threads, never more than the CPUs Predbat may use, which in a container with a CPU limit is that limit rather than the host's core count. The optimiser's threads exist only while a training runs.
+
+The matrix library reads its thread count once, when it loads, which is before Predbat has read `apps.yaml`, so there is no `apps.yaml` setting for it. If you run Predbat in your own Docker container you can choose the number with environment variables, which Predbat never overrides:
+
+- `OMP_NUM_THREADS` sets it for whichever matrix library NumPy was built with
+- `OPENBLAS_NUM_THREADS` (the usual one on Linux and Windows), `MKL_NUM_THREADS` or `VECLIB_MAXIMUM_THREADS` (macOS) set it for that library alone
+
+For example, `docker run -e OPENBLAS_NUM_THREADS=1 ...` keeps the matrix products on one thread, so training takes longer but uses less of the machine at once.
 
 **Regularisation:**
 

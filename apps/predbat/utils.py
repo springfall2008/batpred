@@ -69,6 +69,13 @@ PREDBAT_LOG_COUNT_DEFAULT = 10
 PREDBAT_LOG_COUNT_MIN = 2
 PREDBAT_LOG_COUNT_MAX = 100
 
+# The thread counts NumPy's BLAS libraries read when they load: OpenBLAS (Linux and Windows wheels), OpenMP builds,
+# MKL, and Accelerate's vecLib (macOS wheels)
+BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+
+# More BLAS threads than this gain little on LoadML's matrices, however many cores there are
+BLAS_THREADS_MAX = 4
+
 
 def normalise_currency_code(code):
     """Return code as an upper-case three-letter ISO 4217 currency code, or None when it isn't one."""
@@ -122,6 +129,18 @@ def available_cpu_count():
     # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
     # above what the host actually has.
     return max(1, min(host_count, int(quota)))
+
+
+def default_blas_threads(environ):
+    """Limit NumPy's BLAS threads in environ to half the usable CPUs, from 1 to BLAS_THREADS_MAX, keeping what is already set.
+
+    Left alone OpenBLAS starts a thread per core, so a LoadML training takes the whole machine from Home Assistant. An
+    OMP_NUM_THREADS already set is the default for the others too: OpenBLAS and MKL fall back to it, but only while
+    their own variable is unset, so a default there would override the number the user chose.
+    """
+    threads = environ.get("OMP_NUM_THREADS") or str(max(1, min(BLAS_THREADS_MAX, available_cpu_count() // 2)))
+    for name in BLAS_THREAD_VARIABLES:
+        environ.setdefault(name, threads)
 
 
 def predbat_log_name(number):

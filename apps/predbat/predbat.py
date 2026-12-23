@@ -27,6 +27,7 @@ import gc
 import random
 import time
 import threading
+from utils import default_blas_threads  # utils must not import NumPy: see OPENBLAS_THREAD_TIMEOUT below
 
 # Master version, must be updated for a release
 THIS_VERSION = "v10.0.6"
@@ -44,9 +45,11 @@ IS_COMPILED = getattr(sys, "frozen", False)
 # anything imports NumPy (only components that need it do, lazily); a value already in the environment is kept
 _OPENBLAS_TIMEOUT_PRESET = "OPENBLAS_THREAD_TIMEOUT" in os.environ
 os.environ.setdefault("OPENBLAS_THREAD_TIMEOUT", "4")
+# How many threads the BLAS may use is read at the same moment, before apps.yaml is, so its threads setting can't apply
+default_blas_threads(os.environ)
 if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
     # Something imported NumPy first (a new import above "import predbat" in an entry point, say), so this cannot apply
-    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning")
+    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning and it may use every core")
 
 import hass as hass
 import pytz
