@@ -59,6 +59,8 @@ class FakeBase:
         self.smart_control_off = {}
         # car_n -> when a charger's force hold on that car ends, as PredBat.reset() sets up
         self.car_force_hold_until = {}
+        # As PredBat.reset() leaves it: no car plan published yet
+        self.car_plan_published = None
 
     def octopus_smart_control_off(self, car_n, save=True):
         """Whether the car's Smart Control switch is off, as Fetch.octopus_smart_control_off."""
@@ -1834,8 +1836,6 @@ def test_no_command_before_a_newer_plan():
         component = _discovered({"a": 0})
         component.cars["a"] = (0, _at(1, 25))
         _plan(component, 0, windows)
-        del component.base.car_plan_published
-        run_async(component.charger_control_tick(_now()))
         for published in (None, _at(1, 20), _at(1, 25)):
             component.base.car_plan_published = published
             run_async(component.charger_control_tick(_now()))

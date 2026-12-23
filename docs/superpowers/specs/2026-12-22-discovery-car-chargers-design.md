@@ -39,7 +39,7 @@ Each integration keeps its automatic configuration rules, and a home with one ch
 | `octopus_intelligent_*`, `octopus_ready_time`, `octopus_charge_limit` | Not touched by the coordinator. Octopus, Kraken and Ohme go on writing them |
 
 **Sigenergy and AlphaESS** know a charger's energy (and power, for AlphaESS) but not whether a car is plugged in, so there is nothing to plan a car from.
-Their chargers are reported to discovery without a car, and their energy and power go after the entries of the cars. As today, they do not
+Their chargers are reported to discovery without a car, and their energy and power go after the entries of the cars, those wired up by hand included. As today, they do not
 raise `num_cars`. Sigenergy reports its AC and DC chargers separately, each once it has recorded energy.
 
 ## Charger control

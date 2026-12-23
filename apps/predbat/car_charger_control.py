@@ -293,7 +293,7 @@ class CarChargerControl:
         if not self.charger_control_discovery:
             return True
         told = self.charger_control_told(key, handle)
-        published = getattr(self.base, "car_plan_published", None)
+        published = self.base.car_plan_published
         return told is not None and told[0] == car_n and published is not None and published > told[1]
 
     async def charger_control_follow_numbers(self):

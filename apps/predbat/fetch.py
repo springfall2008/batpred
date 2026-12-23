@@ -5811,7 +5811,7 @@ class Fetch:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
             message = (
                 hand_wired_note("car_charging_energy", chargers)
-                if chargers
+                if chargers is not None
                 else "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
             )
         elif extra:

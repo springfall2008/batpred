@@ -104,12 +104,11 @@ def desired_car_settings(placement: dict, resolved: dict, user_num_cars: int) ->
         if not charging and not others:
             continue
         hand_wired = []
-        if cars:
-            for value in _as_list(resolved.get(setting))[len(cars) : max(user_cars, len(cars))]:
-                # Going past a blank or a charger's own entity would move the later cars to a lower number
-                if value in (None, "") or value in charging + others:
-                    break
-                hand_wired.append(value)
+        for value in _as_list(resolved.get(setting))[len(cars) : max(user_cars, len(cars))]:
+            # Going past a blank or a charger's own entity would move the later cars to a lower number
+            if value in (None, "") or value in charging + others:
+                break
+            hand_wired.append(value)
         desired[setting] = charging + hand_wired + others
     return desired
 
@@ -125,7 +124,12 @@ def hand_wired_entries(placement: dict, desired: dict) -> list[tuple[str, int, s
 
 
 def hand_wired_note(setting: str, chargers: int) -> str:
-    """The log line for an apps.yaml list whose first `chargers` entries discovery replaced and whose hand-wired ones it kept."""
+    """The log line for an apps.yaml list whose first `chargers` entries discovery replaced and whose hand-wired ones it kept.
+
+    With none replaced, discovery only added the chargers with no car to the end of the list.
+    """
+    if not chargers:
+        return "Note: your entries in the apps.yaml {} list for the cars you wired up by hand are kept, and discovery adds its own after them - leave the list as it is".format(setting)
     cars = "car 0" if chargers == 1 else "cars 0 to {}".format(chargers - 1)
     return "Note: discovery's own entries replace yours for {} in the apps.yaml {} list, and your entries after that for the cars you wired up by hand are kept - leave the list as it is".format(cars, setting)
 

@@ -4,7 +4,7 @@
 
 import itertools
 
-from car_bindings import CAR_SETTINGS, car_map, desired_car_settings, desired_num_cars, kept_settings, place_chargers
+from car_bindings import CAR_SETTINGS, car_map, desired_car_settings, desired_num_cars, hand_wired_entries, kept_settings, place_chargers
 
 # The domain of the entity a test charger binds for each setting it has; car_charging_now is only given where a test asks
 _ENTITIES = {
@@ -212,11 +212,15 @@ def test_hand_wired_before_energy_only():
 
 
 def test_no_chargers_no_settings():
-    """With nothing placed nothing is written, and with only energy-only chargers only their entries are."""
+    """With nothing placed nothing is written, and energy-only chargers alone follow the energy of the cars wired by hand."""
     resolved = {"car_charging_planned": ["binary_sensor.car_0"], "car_charging_energy": ["sensor.car_0", "sensor.car_1"]}
     assert desired_car_settings(NO_CARS, resolved, 2) == {}
     placement = place_chargers([_source("alphaess", _energy("alphaess:1"))])
-    assert desired_car_settings(placement, resolved, 2) == {"car_charging_energy": ["sensor.alphaess_energy"], "car_charging_power": ["sensor.alphaess_power"]}
+    desired = desired_car_settings(placement, resolved, 2)
+    assert desired == {"car_charging_energy": ["sensor.car_0", "sensor.car_1", "sensor.alphaess_energy"], "car_charging_power": ["sensor.alphaess_power"]}, desired
+    assert hand_wired_entries(placement, desired) == [("car_charging_energy", 0, "sensor.car_0"), ("car_charging_energy", 1, "sensor.car_1")]
+    # With no car in apps.yaml its energy entry is no car's, and is replaced
+    assert desired_car_settings(placement, resolved, None)["car_charging_energy"] == ["sensor.alphaess_energy"]
     assert car_map(NO_CARS) == {}
     print("PASS: no chargers, no settings")
 

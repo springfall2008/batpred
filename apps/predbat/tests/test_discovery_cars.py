@@ -499,6 +499,23 @@ def test_energy_only_gone_restores_user_value():
     return 0
 
 
+def test_energy_only_keeps_hand_wired_cars():
+    """A charger with no car goes after the cars wired by hand, which keep their entries, and nothing says to remove them."""
+    base, coordinator = _setup(args={"num_cars": 2, "car_charging_energy": ["sensor.car_0", "sensor.car_1"], "car_charging_power": ["sensor.power_0", "sensor.power_1"]})
+    _join(coordinator, "alphaess", report=_energy_report("alphaess"))
+    assert base.args["car_charging_energy"] == ["sensor.car_0", "sensor.car_1", "sensor.alphaess_energy"], base.args
+    assert base.args["car_charging_power"] == ["sensor.power_0", "sensor.power_1", "sensor.alphaess_power"], base.args
+    assert base.args["num_cars"] == 2, base.args
+    note = "Note: your entries in the apps.yaml {} list for the cars you wired up by hand are kept, and discovery adds its own after them - leave the list as it is"
+    assert base.log_messages.count(note.format("car_charging_power")) == 1, base.log_messages
+    assert _energy_check(base, 2) == [note.format("car_charging_energy")], base.log_messages
+    assert not [line for line in base.log_messages if "remove the apps.yaml entry" in line], base.log_messages
+    coordinator.report("alphaess", {"automatic": True})
+    assert base.args["car_charging_energy"] == ["sensor.car_0", "sensor.car_1"] and base.args["car_charging_power"] == ["sensor.power_0", "sensor.power_1"], base.args
+    print("PASS: energy-only chargers keep the hand-wired cars")
+    return 0
+
+
 def test_energy_only_gone_leaves_later_writes():
     """A setting something else has written since is not taken back."""
     base, coordinator = _setup()
@@ -798,6 +815,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_replaced_energy_still_warns()
     failures += test_last_charger_gone_leaves_values()
     failures += test_energy_only_gone_restores_user_value()
+    failures += test_energy_only_keeps_hand_wired_cars()
     failures += test_energy_only_gone_leaves_later_writes()
     failures += test_catalogue_carries_cars()
     failures += test_connection_validated()
