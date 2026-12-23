@@ -87,6 +87,14 @@ FOX_RETRIES = 10
 #
 # Beyond this window a read wins, so a schedule changed in the Fox app is still picked up.
 SCHEDULER_READ_STALE_SECONDS = 60
+# A settled read that does not show our last write means the device is not applying writes, and
+# the component stays unhealthy until a later write is read back. Seen for 38 hours in December
+# 2026, when a third-party VPP held the Fox scheduler of several inverters: every write returned
+# errno 0, and every read returned the schedule from before the lock. To catch it within minutes
+# rather than at the next hourly settings refresh, the scheduler is read back on the first cycle
+# after a write has settled - at most once an hour per device, as the Fox API allows about 1440
+# calls a day and Predbat can write several times an hour around a charge window.
+SCHEDULER_VERIFY_INTERVAL_SECONDS = 60 * 60
 
 FOX_SETTINGS = ["ExportLimit", "MaxSoc", "GridCode", "WorkMode", "MinSoc", "MinSocOnGrid"]
 OPTIONS_WORK_MODE = ["SelfUse", "ForceCharge", "ForceDischarge", "Feedin"]
@@ -177,6 +185,21 @@ def schedules_are_equal(time_now, schedule1, schedule2):
             if not same:
                 break
     return same
+
+
+def schedule_windows_equal(schedule1, schedule2):
+    """
+    Whether two schedules run the same work modes over the same windows
+
+    Used to judge whether a write was applied, so it ignores the per-group values Fox can report
+    back differently from what was written: a ForceCharge group written with minSocOnGrid 100 has
+    been read back as 10 with the window and mode intact.
+    """
+
+    def windows(schedule):
+        return [(group.get("startHour"), group.get("startMinute"), group.get("endHour"), group.get("endMinute"), group.get("workMode")) for group in sort_schedule_by_start_time(schedule)]
+
+    return windows(schedule1) == windows(schedule2)
 
 
 def print_schedule_diff(label1, schedule1, label2, schedule2):  # pragma: no cover
@@ -478,6 +501,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
         # consistent read can be told apart from a real change - see SCHEDULER_READ_STALE_SECONDS
         self.scheduler_written_groups = {}
         self.scheduler_write_time = {}
+        # {deviceSN: time.time() first seen} while a settled read does not show our last write, and
+        # when each device's scheduler was last read back for that check - see SCHEDULER_VERIFY_INTERVAL_SECONDS
+        self.scheduler_unapplied = {}
+        self.scheduler_verify_read_time = {}
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
@@ -515,12 +542,6 @@ class FoxAPI(ComponentBase, OAuthMixin):
         elapsed_seconds = max((datetime.now(timezone.utc) - self.start_time_today).total_seconds(), 1800)
         hourly_rate = (self.requests_today * 3600) / elapsed_seconds
         return hourly_rate <= 60
-
-    def is_alive(self):
-        """
-        Check if the API is alive
-        """
-        return self.api_started and self.device_list
 
     async def run(self, seconds, first):
         """
@@ -635,6 +656,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
                 await self._save_cache("device_settings_unavailable", self.device_settings_unavailable)
             if scheduler_updated:
                 await self._save_cache("scheduler_state", self._scheduler_state())
+        else:
+            # Between settings refreshes, read the scheduler back once a write has settled, so a
+            # device that is not applying writes is caught within minutes rather than an hour
+            await self.verify_scheduler_writes()
 
         # Recompute the local schedule (cheap, no API calls) on first start or after a refresh
         if first or settings_refresh:
@@ -690,6 +715,21 @@ class FoxAPI(ComponentBase, OAuthMixin):
         self.refresh_discovery()
 
         return True
+
+    async def verify_scheduler_writes(self):
+        """
+        Read back the scheduler of each device with a settled write not yet read back, at most once an hour per device
+
+        get_scheduler() -> apply_scheduler_read() then judges the write; see SCHEDULER_VERIFY_INTERVAL_SECONDS.
+        """
+        now = time.time()
+        for deviceSN in list(self.scheduler_written_groups):
+            if now - self.scheduler_write_time.get(deviceSN, now) < SCHEDULER_READ_STALE_SECONDS:
+                continue
+            if now - self.scheduler_verify_read_time.get(deviceSN, 0) < SCHEDULER_VERIFY_INTERVAL_SECONDS:
+                continue
+            self.scheduler_verify_read_time[deviceSN] = now
+            await self.get_scheduler(deviceSN)
 
     def _data_age_minutes(self, key):
         """
@@ -1477,10 +1517,43 @@ class FoxAPI(ComponentBase, OAuthMixin):
             groups = written
         else:
             # Either the read has caught up or it is a settled change, so stop second-guessing it
+            if written is not None:
+                self.judge_scheduler_write(deviceSN, groups, written)
             self.scheduler_written_groups.pop(deviceSN, None)
             self.scheduler_write_time.pop(deviceSN, None)
         self.device_scheduler[deviceSN] = dict(result, groups=groups)
         return groups
+
+    def judge_scheduler_write(self, deviceSN, read_groups, written_groups):
+        """
+        Record whether a settled scheduler read shows our last write, which is_alive() reports on
+
+        A read that disagrees is taken as the device not applying writes rather than as someone
+        changing the schedule in the Fox app: such an edit is overwritten by our next write, and that
+        write is judged in turn, so only a device that keeps ignoring writes stays flagged.
+        """
+        if schedule_windows_equal(read_groups, written_groups):
+            if self.scheduler_unapplied.pop(deviceSN, None) is not None:
+                self.log("Info: Fox: Scheduler for {} is applying writes again".format(deviceSN))
+        elif deviceSN not in self.scheduler_unapplied:
+            self.scheduler_unapplied[deviceSN] = time.time()
+            self.log("Warn: Fox: Scheduler for {} has not applied our write - read back {} instead of {}".format(deviceSN, read_groups, written_groups))
+
+    def is_alive(self):
+        """
+        Check the API is alive, and that every device is applying the scheduler writes Predbat sends
+        """
+        return self.api_started and self.device_list and not self.scheduler_unapplied
+
+    def health_message(self):
+        """Name the devices whose scheduler is not applying writes, so the run status says why Fox is unhealthy"""
+        unapplied = dict(self.scheduler_unapplied)
+        if not unapplied:
+            return None
+        return "; ".join(
+            "inverter {} has not applied Predbat's schedule since {} - check Work Mode in the Fox app, another VPP may be controlling it".format(deviceSN, datetime.fromtimestamp(since, timezone.utc).astimezone(self.local_tz).strftime("%d %b %H:%M"))
+            for deviceSN, since in sorted(unapplied.items())
+        )
 
     @writes
     async def set_scheduler(self, deviceSN, groups):

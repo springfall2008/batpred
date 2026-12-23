@@ -1,7 +1,7 @@
 .app-content > main:has(> .apps-editor-page) {
   display: flex;
   max-width: none;
-  min-height: 100dvh;
+  min-height: var(--page-height);
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
 }
@@ -12,7 +12,6 @@
   flex-direction: column;
   gap: 1rem;
   min-width: 0;
-  min-height: calc(100dvh - 3rem);
 }
 
 .apps-editor-header,
