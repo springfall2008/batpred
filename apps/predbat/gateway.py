@@ -18,7 +18,7 @@ import time
 import uuid
 import traceback
 from utils import calc_percent_limit, export_mode_of, export_target_of, export_power_of, parse_car_plan_windows, in_car_plan_window, strptime_aware, givenergy_model_is_hybrid
-from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR
+from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE
 import pytz as _pytz
 
 from component_base import ComponentBase, writes
@@ -65,6 +65,7 @@ _TELEMETRY_STALE_THRESHOLD = 120
 # GWMQTT write_and_poll loop (3 attempts of up to 10 s each, see INVERTER_DEF), so one
 # write sends the command once.
 _COMMAND_ACK_WINDOW = 30
+_EXPORT_REPLAN_INTERVAL = 300  # at most one extra plan per normal cycle, even with multiple inverters
 
 # Ids kept per tracked command, so an ack for an earlier send of the same value still
 # counts (matches the number of recent ids the hub remembers for replay protection)
@@ -1298,6 +1299,7 @@ class GatewayMQTT(ComponentBase):
                 self._inject_unreported_inverters(status)
                 self._inject_shared_site_metering(status)
         self._check_configured_inverters(status)
+        self._recheck_export_on_recovery(status)
 
         # Declare the API started only once auto-config has wired up the inverter args.
         # ComponentManager.start() polls api_started from the main thread while this
@@ -1308,6 +1310,59 @@ class GatewayMQTT(ComponentBase):
         if self._auto_configured and not self.api_started:
             self.api_started = True
             self.log("Info: GatewayMQTT: First telemetry received and auto-config complete, API started")
+
+    def _recheck_export_on_recovery(self, status):
+        """Reassess export on fresh telemetry after a transient refusal. Never replay a stored write.
+
+        The old slot may still be armed if the attempt to disable it also failed. Request the ordinary
+        planning pass so current overrides, limits and the remaining window decide what to do. Wait out
+        duplicate suppression and consume the refusal once, even if the new plan needs no write.
+        """
+        with self._command_lock:
+            if not any("export_refusal" in entry for entry in getattr(self, "_pending_commands", {}).values()):
+                return
+        if not self._mqtt_connected or not self._gateway_online or not self._auto_configured or status.read_only:
+            return
+        if status.device_id != self.gateway_device_id or abs(self.wall_time() - status.timestamp) >= _TELEMETRY_STALE_THRESHOLD:
+            return
+        if self.get_arg("set_read_only", False) or self.base.set_read_only or self.base.predbat_mode != PREDBAT_MODE_OPTIONS[PREDBAT_MODE_CONTROL_CHARGEDISCHARGE]:
+            return
+        driven = set(self._driven_serials())
+        ready = {inv.serial for inv in status.inverters if inv.serial in driven and inv.connected and inv.active and inv.managed and self._has_telemetry(inv)}
+
+        now = self.monotonic()
+        recovered = False
+        stops = {}
+        with self._command_lock:
+            for entity_id, entry in self._pending_commands.items():
+                if "export_refusal" not in entry:
+                    continue
+                command_id, refused_at, timestamp = entry["export_refusal"]
+                stop = entry["command"] == "set_discharge_enable" and entry["kwargs"].get("enable") is False
+                # A degraded stop can miss the next cycle while its backoff runs. Keep the
+                # signal through that gap, still requiring fresh telemetry and a current plan.
+                expires_after = 3 * _EXPORT_REPLAN_INTERVAL if stop else _EXPORT_REPLAN_INTERVAL
+                if command_id != entry["command_ids"][-1] or now - refused_at >= expires_after:
+                    del entry["export_refusal"]
+                elif entry["kwargs"]["serial"] in ready and status.timestamp > timestamp and now - entry["sent_at"] >= _COMMAND_ACK_WINDOW:
+                    del entry["export_refusal"]
+                    recovered = True
+                    if stop:
+                        stops[entry["kwargs"]["serial"]] = entity_id
+        if not recovered:
+            return
+        # A second unit or refusal can recover during the cooldown. The next normal plan
+        # still needs its one stop attempt, even if we cannot request an extra plan.
+        if stops:
+            slots = self._slot_serials()
+            for inverter in self.base.inverters:
+                entity = stops.get(slots.get(inverter.id))
+                if entity and inverter.inverter_type == "GWMQTT":
+                    inverter.allow_export_stop_retry(entity)
+        last = getattr(self, "_last_export_replan", None)
+        if last is None or now - last >= _EXPORT_REPLAN_INTERVAL:
+            self._last_export_replan = now
+            self.request_replan("fresh Hub telemetry after a refused export command")
 
     def _is_bound_target(self, inv):
         """Whether automatic_config bound PredBat's args to this inverter's suffix.
@@ -4222,6 +4277,13 @@ class GatewayMQTT(ComponentBase):
                 # A refusal after this attempt was already applied by another unit: a commit may
                 # have moved on and armed export onto the window, so the fail-safe must run here
                 late_refusal = not ok and any(entry["outcomes"].get(ref) == "ok" for ref in entry["attempt_ids"])
+                if command_id == entry["command_ids"][-1] and entry["command"] in ("set_discharge_slot", "set_discharge_enable"):
+                    if not ok and error in ("recovering", "link_down") and entry["kwargs"].get("serial") and entry["outcomes"].get(command_id) != "refused":
+                        # Compare successive Hub timestamps, even when its clock leads the host.
+                        stamp = self._last_status.timestamp if self._last_status is not None else self.wall_time()
+                        entry["export_refusal"] = (command_id, self.monotonic(), stamp)
+                    elif ok or error not in ("recovering", "link_down"):
+                        entry.pop("export_refusal", None)
                 entry["outcomes"][command_id] = "ok" if ok else "refused"
                 entry["state"] = "applied" if "ok" in entry["outcomes"].values() else "refused"
                 if ok:

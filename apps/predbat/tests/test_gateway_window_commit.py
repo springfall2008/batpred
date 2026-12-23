@@ -5,7 +5,7 @@ import contextlib
 import datetime
 import inspect
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import gateway_status_pb2 as pb
 import inverter as inverter_module
@@ -184,6 +184,67 @@ class TestHubWindowCommit:
         assert 'get_component("gateway")' not in source
         assert "write_and_poll_gateway" not in source
         assert "gateway_discharge_window_refused" not in source
+
+    def test_link_recovery_allows_one_degraded_export_stop(self):
+        """Two failed stops enter backoff. Fresh telemetry lets the planner retry once, with readback."""
+        from const import PREDBAT_MODE_CONTROL_CHARGEDISCHARGE, PREDBAT_MODE_OPTIONS
+        from tests.test_gateway_commit import SERIAL
+
+        with hub_cycle(ems=True, discharge=(900, 1030), discharge_enabled=True) as (inv, gw, hub, base, now), patch.object(inverter_module, "time", wraps=inverter_module.time) as clock:
+            clock.monotonic.side_effect = lambda: now["now"]
+            inv.inv_write_backoff = True
+            base.inverters = [inv]
+            base.predbat_mode = PREDBAT_MODE_OPTIONS[PREDBAT_MODE_CONTROL_CHARGEDISCHARGE]
+            gw._inverter_slot_serials = [SERIAL]
+            gw.gateway_device_id = gw._last_status.device_id
+            gw._auto_configured = gw._gateway_online = True
+            gw.wall_time = lambda: 1741788200 + now["now"]
+            gw.get_arg = base.get_arg
+
+            async def refuse(command, command_id, **kwargs):
+                """Return a transient error for each actual publish."""
+                gw._published.append((command, command_id, kwargs))
+                gw._process_ack(json.dumps({"command": command, "command_id": f"PBAT{command_id}", "ok": False, "error": "link_down"}).encode())
+
+            gw.publish_command = refuse
+            status = make_status(pb.INVERTER_TYPE_GIVENERGY_EMS, discharge=(900, 1030), discharge_enabled=True)
+            status.inverters[0].managed = True
+            for attempt in range(2):
+                base.update_pending = False
+                assert not inv.write_and_poll_switch("scheduled_discharge_enable", DISCHARGE_ENABLED, False)
+                now["now"] += 45
+                if attempt:
+                    assert inv._write_attempts("scheduled_discharge_enable", DISCHARGE_ENABLED, False) == 0
+                status.timestamp = int(gw.wall_time())
+                gw._recheck_export_on_recovery(status)
+                assert base.update_pending is (attempt == 0)
+            assert len(gw._published) == 2
+            # A slow planning pass still gets a retry inside the degraded interval.
+            now["now"] += 135
+            gw.publish_command = hub.publish
+            assert inv.write_and_poll_switch("scheduled_discharge_enable", DISCHARGE_ENABLED, False)
+            assert hub.sent() == [("set_discharge_enable", False)] * 3
+            assert not hub.enabled["discharge"]
+            assert not inv.write_backoff
+
+    def test_recovery_during_failed_write_survives_backoff_once(self):
+        """A refusal can clear while a second stop is still polling before it enters backoff."""
+        with hub_cycle(ems=True, discharge=(900, 1030), discharge_enabled=True) as (inv, gw, hub, base, now):
+            inv.inv_write_backoff = True
+            hub.refuse.add("set_discharge_enable")
+            stop = ("scheduled_discharge_enable", DISCHARGE_ENABLED, False)
+            assert not inv.write_and_poll_switch(*stop)
+            now["now"] += 45
+
+            def recover(seconds):
+                """Deliver the transport signal before the current write records failure."""
+                inv.allow_export_stop_retry(DISCHARGE_ENABLED)
+                inv.sleep = lambda seconds: None
+
+            inv.sleep = recover
+            assert not inv.write_and_poll_switch(*stop)
+            assert inv._write_attempts(*stop) == 1
+            assert inv._write_attempts(*stop) == 0
 
     def test_hub_charge_window_commits_via_write_switch(self):
         """Moving an enabled EMS charge window 00:00-02:30 to 02:30-03:05 never sends a start on its own."""
