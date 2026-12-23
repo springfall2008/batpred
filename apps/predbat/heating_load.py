@@ -62,6 +62,8 @@ HEATING_MIN_WINDOW_DAYS = 5  # Shortest history window to learn from
 HEATING_MIN_WINDOW_PERCENT = 70  # Share of the window's days that must be usable, and have a temperature
 HEATING_MISS_LIMIT = 0.5  # A day's miss counts for at most this fraction of its forecast
 HEATING_RECORDS_MAX = 120
+HEATING_WARN_AFTER = timedelta(minutes=15)  # Time for the temperatures to arrive before warning that there are none
+HEATING_WARN_EVERY = timedelta(days=1)
 HEATING_REPORT_DAYS = 14  # Records before auto says it has found no heating, and the days its published errors cover
 
 
@@ -165,6 +167,11 @@ def normalise_setting(value):
     return "auto"
 
 
+def temperature_feed_wanted(enable, heat_pump):
+    """Whether to fetch temperatures: as temperature_enable says or, when that is None, only if heat_pump is yes."""
+    return bool(enable) if enable is not None else normalise_setting(heat_pump) == "yes"
+
+
 def clean_records(stored):
     """The records in a store, less anything that is not {"YYYY-MM-DD": [miss, need change, base, share or None]}."""
     records = {}
@@ -196,6 +203,8 @@ class HeatingLoad:
         self.heating_factors = {}  # Day from today -> factor its forecast gets, or in auto would get
         self.heating_extra = {}  # Day from today -> the same in kWh
         self.heating_applied = False
+        self.heating_missing_since = None  # When the temperatures were first found missing
+        self.heating_warned = None  # When that was last warned about
         self.heating_learn_key = None  # What the last learning run saw, to learn once a day
         self.heating_store_loaded = False  # Read, or taken as empty
         self.heating_store_assumed = False  # Only taken as empty, and nothing saved to it yet
@@ -289,16 +298,32 @@ class HeatingLoad:
         if not self.heating_window_ok():
             return "history window too short"
         if now_utc.astimezone(self.local_tz).date() not in self.heating_need:
-            return "no temperature data"
+            return "no temperature data" if temperature_feed_wanted(self.get_arg("temperature_enable", None), self.heat_pump) else "no temperature data, needs temperature_enable: true"
         if self.heat_pump == "yes":
             return "on"
         if self.heating_detected:
             return "heating detected"
         return "learning" if len(self.heating_records) < HEATING_REPORT_DAYS else "no heating detected"
 
+    def heating_warn_no_temperatures(self, status):
+        """Warn once a day while the setting is yes but there are no temperatures, so nothing can be corrected."""
+        if self.heat_pump != "yes" or not status.startswith("no temperature data"):
+            self.heating_missing_since = self.heating_warned = None
+            return
+        self.heating_missing_since = self.heating_missing_since or self.now_utc
+        if self.now_utc - self.heating_missing_since < HEATING_WARN_AFTER or (self.heating_warned and self.now_utc - self.heating_warned < HEATING_WARN_EVERY):
+            return
+        self.heating_warned = self.now_utc
+        if status == "no temperature data":
+            reason = "check for TemperatureAPI warnings in this log, and that apps.yaml sets temperature_latitude and temperature_longitude if Home Assistant has no home location"
+        else:
+            reason = "temperature_enable is false in apps.yaml, remove it or set it to true"
+        self.log("Warn: Heating load: the heat pump setting is yes but there are no outside temperatures for today, so the load forecast is not corrected: {}".format(reason))
+
     def publish_heating_adjustment(self):
         """Publish what the latest load forecast's correction was, or would have been, and why."""
         status = self.heating_status(self.now_utc)
+        self.heating_warn_no_temperatures(status)
         if not self.heating_running:
             self.heating_factors, self.heating_extra, self.heating_applied = {}, {}, False
         recent = [record for _, record in sorted(self.heating_records.items()) if record[3] is not None][-HEATING_REPORT_DAYS:]

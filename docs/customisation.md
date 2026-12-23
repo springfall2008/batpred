@@ -360,7 +360,8 @@ Change it in Home Assistant. A value in `apps.yaml`, such as `heat_pump: "yes"` 
 
 It needs all of these:
 
-- The outside temperature, so set `temperature_enable: true` in `apps.yaml`, see the [Temperature API](components-energy.md#temperature-api-temperature).
+- The outside temperature, from the [Temperature API](components-energy.md#temperature-api-temperature). Choosing **yes** switches this on for you, unless `apps.yaml` has `temperature_enable: false`.
+  For **auto** to find anything you must set `temperature_enable: true` in `apps.yaml`. Your home location is sent to Open-Meteo to get the forecast.
 - The automatic load forecast (**days_previous_auto**, which is on by default). [LoadML](load-ml.md) and [Predheat](predheat.md) allow for the temperature themselves, so this is not used with them.
 - **days_previous** reaching back at least 5 days. The default is 7.
 
@@ -370,6 +371,7 @@ Days in holiday mode are not changed and not learnt from.
 If you already take your heat pump out of the load with **car_charging_energy** or **load_exclude_energy**, choose **no**, as the load that is left does not follow the temperature.
 
 You can see what it is doing in [predbat.load_heating_adjustment](output-data.md).
+If you choose **yes** and no temperatures arrive within 15 minutes, a warning with what to check is written to the Predbat log, and repeated once a day until they do.
 
 ## Car Charging
 

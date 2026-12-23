@@ -649,6 +649,48 @@ def _test_status():
     return failed
 
 
+def _test_no_temperatures():
+    """With no temperatures yes warns, after giving them time to arrive and then once a day, and auto says what it needs."""
+    failed = False
+    dark = MadeUpHome(0.8)
+    results, dark.results = dark.results, {}
+
+    def run(p, minutes):
+        """One forecast and publish, some minutes after midnight. Returns the status."""
+        p.now_utc = p.midnight_utc + timedelta(minutes=minutes)
+        p.heating_running = True
+        p.heating_need = heating_need_by_day(dark.results, UTC)
+        return adjustment(p)[1]["status"]
+
+    for setting, enable, status, reason in (
+        ("yes", None, "no temperature data", "temperature_latitude"),
+        ("yes", True, "no temperature data", "temperature_latitude"),
+        ("yes", False, "no temperature data, needs temperature_enable: true", "temperature_enable is false"),
+        ("auto", None, "no temperature data, needs temperature_enable: true", None),
+        ("auto", True, "no temperature data", None),
+    ):
+        p, logs = make_forecaster(dark, setting)
+        p.get_arg = lambda name, default=None, **kwargs: enable if name == "temperature_enable" and enable is not None else default
+        counts = []
+        for minutes in (0, 5, 15, 20, 1435, 1460):
+            got = run(p, minutes)
+            failed = check(failed, got == status, "{} with temperature_enable {} should have status {}, got {}".format(setting, enable, status, got))
+            counts.append(len([line for line in logs if line.startswith("Warn:")]))
+        want = [0, 0, 1, 1, 1, 2] if reason else [0] * 6
+        failed = check(failed, counts == want, "{} with temperature_enable {} should have warned {} times, got {}: {}".format(setting, enable, want, counts, logs))
+        failed = check(failed, not reason or all(reason in line for line in logs if line.startswith("Warn:")), "the warning should mention {}, got {}".format(reason, logs))
+
+    # Once they arrive it is over, and a later gap is given time again
+    p, logs = make_forecaster(dark, "yes")
+    run(p, 0)
+    dark.results = results
+    failed = check(failed, run(p, 10) == "on", "the temperatures should be used once they arrive")
+    dark.results = {}
+    run(p, 20)
+    failed = check(failed, not [line for line in logs if line.startswith("Warn:")], "a short gap should not warn, got {}".format(logs))
+    return failed
+
+
 def _test_setting(my_predbat):
     """The setting is a select, and a bare yes or no in apps.yaml becomes a boolean value of it."""
     failed = False
@@ -681,5 +723,6 @@ def test_heating_load(my_predbat):
     failed |= _test_correction()
     failed |= _test_correction_left_out()
     failed |= _test_status()
+    failed |= _test_no_temperatures()
     failed |= _test_setting(my_predbat)
     return failed
