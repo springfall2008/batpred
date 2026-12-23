@@ -149,9 +149,9 @@ The first training on a new or reset dataset uses **curriculum learning** rather
 **How it works:**
 
 1. The available history is divided into progressively larger windows starting from the oldest data.
-2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 24 h of *that slice*.
+2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 48 h (`ml_validation_holdout_hours`) of *that slice*.
 3. Each following window is larger by a fixed step of 5 days (`ml_curriculum_step_days`).
-4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the standard 48-hour holdout.
+4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the same 48-hour holdout.
    With less than 7 days of history there are no intermediate passes and the model is trained in a single pass.
 
 **Why curriculum training?**
