@@ -514,6 +514,7 @@ def test_ge_cloud(my_predbat=None):
         ("evc_tick_before_register_reads", _test_evc_tick_before_register_reads, "Charger control runs before the register reads"),
         ("evc_first_tick_waits", _test_evc_first_tick_waits_for_opt_in, "Charger control sends nothing before the chargers are opted in"),
         ("evc_read_only_release", _test_evc_read_only_release_when_settings_pass_raises, "A held charger is released in read only mode when the settings pass raises"),
+        ("evc_control_off_release_first_tick", _test_evc_control_off_release_on_first_tick, "With control off a held charger is released on the first tick"),
         ("evc_opt_in_after_429", _test_evc_opt_in_after_rate_limited_pass, "A charger opt-in missed by a 429 is made at the next settings pass"),
         ("evc_opt_in_after_raise", _test_evc_opt_in_after_raising_pass, "A charger opt-in missed by an exception is made at the next settings pass"),
         ("evc_new_inverter_registers", _test_evc_new_inverter_waits_for_its_registers, "A new inverter is configured only once its registers are read"),
@@ -10896,6 +10897,43 @@ def _test_evc_read_only_release_when_settings_pass_raises(my_predbat):
         except RuntimeError:
             pass
         assert commands == [("evc-1", "start-charge")], commands
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_control_off_release_on_first_tick(my_predbat):
+    """With control turned off, a charger an earlier session stopped is released on the first tick, whether or not the settings pass raises"""
+
+    async def test():
+        for raises in (False, True):
+            ge = _real_evc_component(ge_cloud_direct=True, evc_control=False)
+            _, commands = _stub_run(ge, _gec_devices(battery=["inv001"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+            saved = {("gecloud", "evc_control_state"): {"evc_control_enabled": True, "held": {"evc-1": False}}}
+
+            class _Storage:
+                """In-memory stand-in for the Storage component."""
+
+                async def save(self, module, key, value, **kwargs):
+                    """Record a save."""
+                    saved[(module, key)] = value
+
+                async def load(self, module, key):
+                    """Return what was saved."""
+                    return saved.get((module, key))
+
+            async def get_settings(device, first=False, previous=None):
+                """Fail the settings pass."""
+                raise RuntimeError("settings read failed")
+
+            ge.base.components.register("storage", _Storage())
+            if raises:
+                ge.async_get_inverter_settings = get_settings
+            try:
+                await ge.run(0, True)
+            except RuntimeError:
+                assert raises
+            assert commands == [("evc-1", "start-charge")], (raises, commands)
         return 0
 
     return run_async(test())

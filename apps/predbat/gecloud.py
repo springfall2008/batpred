@@ -3673,8 +3673,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             await self.charger_control_load_enabled()
             self.evc_control_enable()
             # Until a charger is opted in and reported the coordinator has no answer for it, so control leaves it alone
-            # rather than following its place in the list
-            self.charger_control_discovery = bool(self.automatic_evc and self._coordinator() is not None)
+            # rather than following its place in the list. With control off nothing is driven from a plan, so a charger
+            # an earlier run held is released at once rather than waiting for the opt-in
+            self.charger_control_discovery = bool(self.charger_control_active and self.automatic_evc and self._coordinator() is not None)
             if self.automatic and not self.inverter_monitor:
                 self.log("GECloud: Warn: ge_cloud_automatic is ignored because ge_cloud_direct is not set, Predbat will not read or write to the inverter")
             elif self.automatic and not self.inverter_control:
