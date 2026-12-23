@@ -745,9 +745,9 @@ def _make_myenergi(base, commands):
 
 
 def _make_gecloud(base, commands):
-    """A real GECloudDirect, controlling one GivEnergy charger; what it is sent is added to commands."""
-    gecloud = GECloudDirect(base, ge_cloud_direct=False, api_key="key", automatic=False, automatic_evc=True, evc_control=True, evc_direct=True)
-    ge_stubs._stub_run(gecloud, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+    """A real GECloudDirect, configuring one inverter and controlling one GivEnergy charger; what the charger is sent is added to commands."""
+    gecloud = GECloudDirect(base, ge_cloud_direct=True, api_key="key", automatic=True, automatic_evc=True, evc_control=True, evc_direct=True)
+    ge_stubs._stub_run(gecloud, ge_stubs._gec_devices(battery=["ce1111g111"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
 
     async def send(uuid, command, params):
         """Record a charger command."""
@@ -1411,7 +1411,7 @@ def _every_integration():
 
 
 def test_every_pair_adds_both():
-    """Every pair of the eight integrations, each a real one, in either start order: both are in every list they have an entity for, at the same places, and a repeated cycle changes nothing."""
+    """Every pair of the eight integrations, each a real one, in either start order: both are in every list they have an entity for, at the same places, none is said to set its charger up itself, and a repeated cycle changes nothing."""
     every = _every_integration()
     starts = {name: functools.partial(_start_charger, name=name) for name in every}
     starts.update(alphaess=_start_alphaess, sigenergy=_start_sigenergy)
@@ -1425,6 +1425,10 @@ def test_every_pair_adds_both():
             assert {setting: base.args[setting] for setting in HAND_WIRED if setting in base.args} == expected, (order, base.args)
             assert base.args.get("num_cars") == (len(cars) or None), (order, base.args.get("num_cars"))
             coordinator = base.components.coordinator
+            # The Hub and GivEnergy Cloud hand their inverter over first, and that runs a car pass before their charger is opted in
+            assert set(coordinator.automatic) == {"gateway", "gecloud", "alphaess", "sigenergy"}.intersection(pair), (order, coordinator.automatic)
+            assert not [line for line in base.components.log_lines if "not yet handled" in line], (order, base.components.log_lines)
+            assert [coordinator.reports[name]["automatic_chargers"] for name in cars] == [False] * len(cars), order
             numbers = [coordinator.charger_car(name, record["device_id"])[0] for name in pair for record in coordinator.charger_records(name)]
             assert [number for number in numbers if number is not None] == list(range(len(cars))), (order, numbers)
 

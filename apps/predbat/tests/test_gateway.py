@@ -2182,12 +2182,11 @@ class TestDiscovery:
         assert "car_charging_planned" not in captured
         report = gw.build_discovery()
         assert len(report["chargers"]) == 1
-        # Said apart from the inverters, which the hub does hand over
-        assert report["automatic"] is True and report["automatic_chargers"] is False
-        gw.gateway_evc_automatic = True
-        assert gw.build_discovery()["automatic_chargers"] is True
-        gw.gateway_display_only = True
-        assert gw.build_discovery()["automatic_chargers"] is False
+        # Never that the hub writes the car settings itself: discovery does, whatever the switch says
+        for switch in (False, True):
+            gw.gateway_evc_automatic = switch
+            report = gw.build_discovery()
+            assert report["automatic"] is True and report["automatic_chargers"] is False, (switch, report)
 
     def test_no_ev_charger_no_records(self):
         """No charger in the status, no charger or car records."""

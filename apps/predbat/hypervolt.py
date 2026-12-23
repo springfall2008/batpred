@@ -976,7 +976,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             cars.append(car)
         if not chargers:
             return None
-        return {"automatic": self.automatic, "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic, "automatic_chargers": False, "chargers": chargers, "cars": cars}
 
     def fresh_chargers(self, now):
         """The chargers that have sent something within STALE_SECONDS."""

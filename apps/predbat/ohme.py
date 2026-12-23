@@ -1050,7 +1050,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             entities=self.discovery_entities(CAR_DISCOVERY_ENTITY_SPEC),
         )
 
-        return {"automatic": self.ohme_automatic, "chargers": [charger], "cars": [car]}
+        return {"automatic": self.ohme_automatic, "automatic_chargers": False, "chargers": [charger], "cars": [car]}
 
     def restore_energy_today(self, now):
         """

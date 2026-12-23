@@ -1170,7 +1170,8 @@ class Coordinator:
     def _warn_unconverted_chargers(self, reports, opted_in, placement):
         """Warn about a component that sets up its own car charger alongside the opted-in ones that have a car, as both write the same settings.
 
-        A report's automatic_chargers says whether its component does, and automatic where it has no separate switch for them.
+        A report's automatic_chargers says whether its component writes them itself, and automatic where it does not say. One that
+        hands its chargers over always says False: its report can be here before its opt-in (allow_automatic_chargers()).
         """
         placed = ", ".join(sorted({entry["source"] for entry in placement["cars"]}))
         if not placed:
@@ -1810,8 +1811,8 @@ def validate_report(report, component_name, log):
     "automatic" is carried through only when the raw report actually provided one - a component
     with no such concept (Solcast) omits the key entirely rather than have it default to True, so
     the catalogue never claims an auto-config relationship for a component that has none. See
-    _component_status(). "automatic_chargers" is the same for a component whose car chargers have
-    a switch of their own - see _warn_unconverted_chargers().
+    _component_status(). "automatic_chargers" is carried through in the same way: whether the
+    component writes the car settings for its chargers itself - see _warn_unconverted_chargers().
 
     A section whose value is not a list is dropped whole rather than iterated. "Never raises" has
     to hold for a malformed section exactly as it already does for a malformed report: a scalar

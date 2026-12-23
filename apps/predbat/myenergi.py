@@ -903,7 +903,7 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
             chargers.append(charger)
             cars.append(car)
         # Both switches gate the Zappis in automatic_config(), so both decide whether they are configured
-        return {"automatic": bool(self.automatic and self.automatic_zappi), "chargers": chargers, "cars": cars}
+        return {"automatic": bool(self.automatic and self.automatic_zappi), "automatic_chargers": False, "chargers": chargers, "cars": cars}
 
     def automatic_config(self):
         """Configure the Zappis as car chargers and the Eddi as the iboost energy sensor.

@@ -3309,7 +3309,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         # Always empty - see _meter_cross_link for why a CT clamp does not become a
         # fabricated meters record.
-        return {"automatic": self.automatic and self.inverter_control, "automatic_chargers": self.automatic_evc, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic and self.inverter_control, "automatic_chargers": False, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
 
     def discovery_device_id(self, uuid):
         """An EV charger's device_id in the discovery report, by its hardware serial, or None while it has none."""
