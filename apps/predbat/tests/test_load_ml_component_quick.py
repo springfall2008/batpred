@@ -318,7 +318,8 @@ def _test_run_startup_and_delay():
 def _test_run_fine_tune_stale_refetch():
     """run() fine-tunes on a stale model, re-fetches after training and always clears the calculating flag."""
     base = _make_base(load_today=["sensor.load_today"])
-    component = _make_run_component(base, initial_training_done=True, last_train_time=datetime.now(timezone.utc) - timedelta(hours=3))
+    component = _make_run_component(base, initial_training_done=True)
+    component.last_train_time = component.now_utc - timedelta(seconds=component.ml_retrain_interval_seconds)
     component.last_data_fetch = datetime.now(timezone.utc) - timedelta(minutes=10)
     fetch_calls = []
 

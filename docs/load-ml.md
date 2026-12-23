@@ -30,7 +30,7 @@ The ML Load Prediction component uses a lightweight multi-layer perceptron (MLP)
 - Deep neural network with 3 hidden layers [512, 256, 64 neurons]
 - Optimised with He initialisation and AdamW weight decay for robust training
 - Automatically trains on historical data (requires at least 1 day, recommended 7+ days; fetches up to `load_ml_max_days_history` days from HA and accumulates up to `load_ml_database_days` days in the on-disk database)
-- Fine-tunes periodically (every 2 hours by default) using full dataset to adapt to changing patterns
+- Fine-tunes periodically (every 6 hours by default) using full dataset to adapt to changing patterns
 - Time-weighted training prioritizes recent data while learning from historical patterns
 - Model persists across restarts
 - Falls back gracefully if predictions are unreliable
@@ -157,7 +157,7 @@ Training directly on months of mixed data can make it hard for the network to sp
 
 ### Fine-tuning
 
-- Runs once the model age reaches the retrain interval (default 2 hours) rather than on a fixed clock tick, so restarts do not reset the interval unnecessarily
+- Runs once the model age reaches the retrain interval (default 6 hours) rather than on a fixed clock tick, so restarts do not reset the interval unnecessarily
 - Makes one training pass over the full dataset, without the curriculum: the model is already trained, and the curriculum's smaller windows would leave out the most recent days
 - Fetches from HA and merges with accumulated database history (up to `load_ml_database_days` total)
 - Uses 30 epochs with early stopping to quickly adapt to recent changes
@@ -215,7 +215,7 @@ predbat:
   # Optional: Number of days of history to accumulate in the on-disk database (default: 90)
   # load_ml_database_days: 90
 
-  # Optional: Retrain once a day instead of every 2 hours
+  # Optional: Retrain once a day instead of every 6 hours
   # load_ml_retrain_interval_hours: 24
 ```
 
@@ -224,9 +224,10 @@ predbat:
 - `load_ml_enable`: Enables the ML component (required), defaults to false.
 - `load_ml_source`: When `true`, Predbat uses ML predictions for battery planning. Set to `false` (the default) to test predictions without affecting battery control
 - `load_ml_retrain_interval_hours`: Hours between training cycles, measured from the model's last training time
-    - **Default**: 2 hours
+    - **Default**: 6 hours
     - **Range**: Whole hours from 1 to 48; out-of-range values are clamped to these limits because models become stale after 48 hours
-    - **Example**: Set to `24` for daily retraining to reduce how often training uses CPU
+    - **Example**: Set to `24` for daily retraining to reduce how often training uses CPU, such as on slow hardware. Avoid `48`: a model older than 48 hours is stale, so it leaves no margin
+    - **Trade-off**: A longer interval only slows how quickly a lasting change in your usage is learned. Every prediction still uses your last 24 hours of load and the latest PV, temperature and rate forecasts
     - **Unchanged behaviour**: Initial training still runs after startup once enough data is available; predictions still update every 30 minutes
     - **Apply changes**: Restart Predbat after editing `apps.yaml`; no additional Home Assistant entity is created
 - `load_ml_max_days_history`: Optional maximum days of historical data to fetch from Home Assistant on each poll (every 30 minutes)
@@ -406,7 +407,7 @@ Good predictions require:
 4. **Energy Rate Data**: Automatically included - helps model learn consumption patterns based on time-of-use tariffs
 5. **PV Generation Data**: If you have solar panels, include `pv_today` sensor for better correlation
 6. **Clean Data**: Avoid gaps or incorrect readings in historical data
-7. **Recent Training**: Model retrains every `load_ml_retrain_interval_hours` (default 2 hours) using full dataset with time-weighted sampling to adapt to changing patterns
+7. **Recent Training**: Model retrains every `load_ml_retrain_interval_hours` (default 6 hours) using full dataset with time-weighted sampling to adapt to changing patterns
 
 ### Understanding MAE (Mean Absolute Error)
 
@@ -464,7 +465,7 @@ The LoadMLPower chart is similar to the Load ML chart, but also plots actual PV 
 View training results in the Predbat logs:
 
 ```text
-ML Component: Starting fine-tune training (2h interval), model age is 2.01 hours
+ML Component: Starting fine-tune training (6h interval), model age is 6.01 hours
 ML Component: Training successful, val_mae=0.0051 kWh
 ```
 
