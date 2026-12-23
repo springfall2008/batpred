@@ -926,13 +926,24 @@ class WebInterface(ComponentBase):
         return fragment, None
 
     async def html_plugin_page(self, request, page):
-        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        """Render a plugin's HTML fragment inside Predbat's standard page shell.
+
+        A plugin page sits below Predbat's web root, so the header's "./" URLs (menu links, images and
+        the ones its scripts fetch) are pointed back up to the root. The page's own depth gives the
+        way up, which works under ingress or any proxy prefix without trusting a request header, and
+        without a <base> tag, which would also redirect the fragment's own "?query" and "#anchor" links.
+        """
         fragment, error = await self.plugin_page_fragment(request, page)
         if error is not None:
             return error
 
+        root = "../" * page["path"].strip("/").count("/")
+        header = re.sub(r"""(["'])\./""", lambda match: match.group(1) + root, self.get_header(page["title"]))
+        # The same helper the modern interface provides (frontend/src/utils/pluginPages.ts)
+        helper = '<script>window.predbat = (base => ({base, api: route => base + "api/" + String(route).replace(/^\\/+/, "")}))(new URL("' + root + '", location.href).pathname);</script>'
+
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + helper + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 

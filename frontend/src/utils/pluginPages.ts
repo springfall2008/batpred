@@ -17,6 +17,22 @@ export function pluginFragmentUrl(search: string): string {
   return '../api/plugin_page' + search
 }
 
+export type PredbatHelper = {
+  base: string
+  api: (route: string) => string
+}
+
+/**
+ * The window.predbat helper a fragment's scripts use to reach their endpoints, for the
+ * page at `href`. Like every modern page, /ui/plugin is one level below Predbat's web
+ * root, so the base keeps any ingress or proxy prefix. The classic page defines the same
+ * helper in WebInterface.html_plugin_page().
+ */
+export function predbatHelper(href: string): PredbatHelper {
+  const base = new URL('../', href).pathname
+  return { base, api: (route) => base + 'api/' + String(route).replace(/^\/+/, '') }
+}
+
 type ScriptLike = {
   attributes: ArrayLike<{ name: string; value: string }>
   textContent: string | null

@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { PluginPageSummary } from '../types/status'
-import { activatePluginScripts, pluginFragmentUrl } from '../utils/pluginPages'
+import { activatePluginScripts, pluginFragmentUrl, predbatHelper, type PredbatHelper } from '../utils/pluginPages'
 
 import './PluginPage.css'
+
+declare global {
+  interface Window {
+    predbat?: PredbatHelper
+  }
+}
 
 type FragmentState =
   | { status: 'loading' }
@@ -55,6 +61,7 @@ export default function PluginPage({ pages }: { pages: PluginPageSummary[] }) {
       container.innerHTML = ''
       return
     }
+    window.predbat = predbatHelper(window.location.href)
     container.innerHTML = state.html
     activatePluginScripts(container)
   }, [state])

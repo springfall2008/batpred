@@ -25,6 +25,20 @@ test('the fragment request keeps the page query so the plugin handler sees its o
   assert.equal(new URL(pluginPages.pluginFragmentUrl('?id=a'), 'https://example.test/base/ui/plugin?id=a').pathname, '/base/api/plugin_page')
 })
 
+test('the predbat helper builds API URLs under the web root, with or without an ingress prefix', () => {
+  const { predbatHelper } = load('../src/utils/pluginPages.ts', { URL })
+  for (const [href, base] of [
+    ['https://example.test/ui/plugin?id=a#details', '/'],
+    ['https://example.test/api/hassio_ingress/token/ui/plugin?id=a', '/api/hassio_ingress/token/'],
+    ['https://example.test/proxy/predbat/ui/plugin?id=a', '/proxy/predbat/'],
+  ]) {
+    const { base: actual, api } = predbatHelper(href)
+    assert.equal(actual, base)
+    assert.equal(api('example?period=week'), base + 'api/example?period=week')
+    assert.equal(api('/example'), base + 'api/example')
+  }
+})
+
 /** Minimal stand-in for the DOM nodes activatePluginScripts touches. */
 function fakeScript(attributes, text) {
   return {
