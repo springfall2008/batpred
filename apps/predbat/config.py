@@ -1100,14 +1100,6 @@ CONFIG_ITEMS = [
         "default": False,
     },
     {
-        "name": "calculate_export_on_pv",
-        "friendly_name": "Calculate export slots during solar production",
-        "description": "Allows forced battery export opportunities to be considered while solar generation is expected.",
-        "type": "switch",
-        "enable": "expert_mode",
-        "default": True,
-    },
-    {
         "name": "calculate_second_pass",
         "friendly_name": "Calculate full second pass (slower)",
         "description": "Runs a slower second optimisation pass over charge and export windows to refine the plan.",
@@ -1297,6 +1289,14 @@ CONFIG_ITEMS = [
         "enable": "expert_mode",
         "default": False,
         "reset_inverter": True,
+    },
+    {
+        "name": "set_export_block_cheap_import",
+        "friendly_name": "Set Export Block Cheap Import",
+        "description": "Prevents export windows where the import rate is cheaper than the export rate after losses, so the battery is not exported and refilled at the same cheap price.",
+        "type": "switch",
+        "enable": "expert_mode",
+        "default": False,
     },
     {
         "name": "set_discharge_during_charge",

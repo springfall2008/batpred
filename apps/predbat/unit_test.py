@@ -417,6 +417,7 @@ from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_sourc
 from tests.test_fetch_historical_paths import test_fetch_historical_paths
 from tests.test_fetch_sensor_data import test_fetch_sensor_data
 from tests.test_set_rate_thresholds import run_set_rate_thresholds_tests
+from tests.test_export_block_cheap_import import run_export_block_cheap_import_tests
 from tests.test_random_scenarios import (
     generate_scenarios,
     save_scenarios,
@@ -1007,6 +1008,7 @@ def main():
         ("fetch_no_load_source", test_fetch_no_load_source, "No load source raises LoadSourceMissing with the right status (#5092)", False),
         ("fetch_ge_cloud_load_source", test_fetch_ge_cloud_load_source, "Behind a GivEnergy EMS ge_cloud_data falls back to load_today", False),
         ("set_rate_thresholds", run_set_rate_thresholds_tests, "Rate threshold saving-session exclusion tests (GH#5050)", False),
+        ("export_block_cheap_import", run_export_block_cheap_import_tests, "No export where import is cheaper than export after losses (#3325)", False),
         ("find_charge_rate", test_find_charge_rate, "Find charge rate tests", False),
         ("find_charge_rate_pv", test_find_charge_rate_pv_overlap, "Find charge rate with PV overlap", False),
         ("find_charge_rate_string_temp", test_find_charge_rate_string_temperature, "Find charge rate string temperature", False),

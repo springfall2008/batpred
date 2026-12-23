@@ -2755,6 +2755,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=self.load_scaling,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2768,6 +2769,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling10,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2789,6 +2791,7 @@ class Plan:
             self.minutes_now,
             forward=False,
             scale_today=self.load_inday_adjustment,
+            scale_today_carry=self.load_inday_carry,
             scale_fixed=load_scaling90,
             type_load=True,
             load_forecast=self.load_forecast,
@@ -2992,6 +2995,9 @@ class Plan:
                 # clip and prune decisions, while its pre-clip snapshot can tie with the new plan's - so comparing
                 # would keep the old decisions in force. Always replace it.
                 self.log("Previous plan was made by Predbat {}, now running {} - using new plan".format(self.plan_made_by_version or "(unknown version)", self.running_version))
+            elif charge_window_best_prev is not None and not debug_mode and self.exports_in_blocked_slot(export_window_best_prev, export_limits_best_prev):
+                # The new plan was built without these slots, so keeping the old one would export where it is now blocked (#3325)
+                self.log("Previous plan exports where import is cheaper than export after losses - using new plan")
             elif charge_window_best_prev is not None and not debug_mode:
                 # Score the plans as optimised rather than as clipped - see plan_scoring_pair()
                 score_new, score_prev = self.plan_scoring_pair(
@@ -4079,12 +4085,6 @@ class Plan:
 
         return best_export, best_start, best_metric, best_cost, best_soc_min, best_soc_min_minute, best_keep, best_cycle, best_carbon, best_import, best_metric_plan
 
-    def window_sort_func(self, window):
-        """
-        Helper sort index function
-        """
-        return float(window["key"])
-
     def window_sort_func_start(self, window):
         """
         Helper sort index function
@@ -4170,7 +4170,7 @@ class Plan:
                 else:
                     average_export = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_c%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                sort_key = (False, -average, -dp2(average_export), -window_start, "c%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "c"
@@ -4185,7 +4185,7 @@ class Plan:
                         average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                     average += self.metric_self_sufficiency
                     average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                    sort_key = "%04.2f_%04.2f_%04d_cf%02d" % (5000 - average, 5000 - average_export, 9999 - window_start, id)
+                    sort_key = (False, -average, -dp2(average_export), -window_start, "cf%02d" % id)
                     window_sort.append(sort_key)
                     window_links[sort_key] = {}
                     window_links[sort_key]["type"] = "cf"
@@ -4214,10 +4214,7 @@ class Plan:
                 else:
                     average_import = 0
                 window_start = window["start"]
-                sort_key = "%04.2f_%04.2f_%04d_d%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                if not self.calculate_export_first:
-                    # Push export last if first is not set
-                    sort_key = "zz_" + sort_key
+                sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "d%02d" % id)
                 window_sort.append(sort_key)
                 window_links[sort_key] = {}
                 window_links[sort_key]["type"] = "d"
@@ -4236,10 +4233,7 @@ class Plan:
                             carbon_intensity = self.carbon_intensity.get(window["start"] - self.minutes_now, 0)
                             average += dp1(carbon_intensity * self.carbon_metric / 1000.0)
                         average = dp2(average)  # Round to nearest 0.01 penny to avoid too many bands
-                        sort_key = "%04.2f_%04.2f_%04d_df%02d" % (5000 - average, 5000 - average_import, 9999 - window_start, id)
-                        if not self.calculate_export_first:
-                            # Push export last if first is not set
-                            sort_key = "zz_" + sort_key
+                        sort_key = (not self.calculate_export_first, -average, -dp2(average_import), -window_start, "df%02d" % id)
                         window_sort.append(sort_key)
                         window_links[sort_key] = {}
                         window_links[sort_key]["type"] = "df"
@@ -4297,20 +4291,7 @@ class Plan:
         """
         Sort the charge windows by highest price first, return a list of window IDs
         """
-        window_with_id = clone_windows(windows)
-        wid = 0
-        for window in window_with_id:
-            window["id"] = wid
-            if reverse_time:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], 999 - window["id"])
-            else:
-                window["key"] = "%04.2f%02d" % (5000 - window["average"], window["id"])
-            wid += 1
-        window_with_id.sort(key=self.window_sort_func)
-        id_list = []
-        for window in window_with_id:
-            id_list.append(window["id"])
-        return id_list
+        return sorted(range(len(windows)), key=lambda index: (-dp2(windows[index]["average"]), -index if reverse_time else index))
 
     def discard_unused_charge_slots(self, charge_limit_best, charge_window_best, reserve):
         """
@@ -7549,6 +7530,24 @@ class Plan:
         if total_kwh > 0.0001:
             return dp2(total_cost / total_kwh)
         return None
+
+    def exports_in_blocked_slot(self, export_windows, export_limits):
+        """
+        Whether a previous plan must be replaced because an export it plans, from now on, falls in a minute
+        set_export_block_cheap_import blocked (export_blocked_minutes, from export_rates_without_cheap_import()).
+        An idle window plans nothing. Only when Predbat plans the export windows itself: otherwise the plan
+        starts from the inverter's own export windows, which the switch does not filter, so a new plan would
+        hold the same export and replacing the old one on every cycle would only defeat metric_min_improvement_plan.
+        """
+        if not self.export_blocked_minutes or not (self.calculate_best_export and self.set_export_window):
+            return False
+        for window, limit in zip(export_windows, export_limits):
+            if export_mode_of(limit) == EXPORT_MODE_IDLE:
+                continue
+            for minute in range(max(window["start"], self.minutes_now), window["end"]):
+                if minute in self.export_blocked_minutes:
+                    return True
+        return False
 
     def export_freeze_over_car(self, window_start, window_end):
         """
