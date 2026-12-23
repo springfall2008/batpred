@@ -1475,15 +1475,17 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         Teslemetry writes no inverter binding itself: it opts in keeping the user's apps.yaml value for the settings the
         previous configuration bound with overwrite=False (TESLEMETRY_KEEP_USER_SETTINGS, GH#5275), and the coordinator
         binds what the record names. Inverter slots configured by hand in apps.yaml keep their place - including a TESLA
-        slot left over from a template, which check_automatic_config() warns about. No match_account_ids: the energy
-        site id is an account id, but the entities are predbat_teslemetry_* and do not carry it.
+        slot left over from a template, which check_automatic_config() warns about - except one that binds any of the
+        record's own predbat_teslemetry_* entities (match_own_entities): that is the old automatic configuration saved into
+        apps.yaml, and is taken over rather than counted twice. No match_account_ids: the energy site id is an account id,
+        but the entities are predbat_teslemetry_* and do not carry it.
 
         run() calls this once site_info is read and soc_max is published. Returns True once opted in, so run() stops
         asking; False with automatic off, or when there is no coordinator (logged once). Never raises.
         """
         if not self.automatic:
             return False
-        if self.allow_automatic_config(keep_user_settings=TESLEMETRY_KEEP_USER_SETTINGS):
+        if self.allow_automatic_config(keep_user_settings=TESLEMETRY_KEEP_USER_SETTINGS, match_own_entities=True):
             self.log("Info: Teslemetry: discovery configures the Powerwall from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
@@ -1574,12 +1576,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
     def _check_manual_tesla_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as TESLA beside the Powerwall discovery configures.
 
-        Discovery takes over a hand-written slot only when its entities name a serial or account id of the record
-        (bindings._matches()), and no Tesla entity does: the HA Tesla templates (templates/tesla_powerwall.yaml,
-        templates/teslemetry_local.yaml) name the integration's entities, and Teslemetry's own are predbat_teslemetry_*.
-        Teslemetry drives one site, so such a slot is almost certainly the same Powerwall, counted twice and driven
-        twice until it is removed from apps.yaml; the previous automatic configuration overwrote it. Never taken over
-        (maintainer, 8 Dec 2026). Keep this warning when the rest of the checker is retired.
+        No Tesla entity names a serial or account id of the record, so discovery takes over a hand-written slot only when
+        it binds one of Teslemetry's own predbat_teslemetry_* entities (match_own_entities, bindings._matches()); such a
+        slot is not warned about here. A slot still here names the HA Tesla integration's entities instead (the templates
+        templates/tesla_powerwall.yaml, templates/teslemetry_local.yaml). Teslemetry drives one site, so it is almost
+        certainly the same Powerwall, counted twice and driven twice until it is removed from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):

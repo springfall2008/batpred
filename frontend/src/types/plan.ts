@@ -64,6 +64,43 @@ export type PlanRow = {
   carbon_color?: string
 
   description: string
+
+  // Supplier billing, on History views only once Octopus/Kraken has published the half-hourly bill (major currency unit)
+  billed?: number | null
+  billed_buckets?: Record<string, { kwh: number; cost: number }> | null
+  billing_diff?: number | null
+  billing_pending_export?: boolean
+  billing_event?: string | null
+  billing_credit?: 'credited' | 'pending' | null
+  billing_axle?: number | null
+  billing_saving?: number | null
+  billing_saving_value?: number | null
+}
+
+export type BillingSummary = {
+  predbat_cost: number
+  billed_cost: number
+  diff: number
+  credits: number
+  credits_pending: number
+  axle: number
+  axle_slots: number
+  saving_slots: number
+  saving_points: number
+  saving_value: number
+  saving_awarded: number | null
+  saving_awarded_value: number | null
+  saving_points_valued: boolean
+  saving_awarded_pending: number
+  standing_predbat: number
+  standing_billed: number
+  import_kwh: [number | null, number | null]
+  export_kwh: [number | null, number | null]
+  billed_until: string | null
+  missing_slots: number
+  export_pending_slots: number
+  import_only: boolean
+  supplier?: string | null
 }
 
 export type Plan = {
@@ -88,6 +125,7 @@ export type Plan = {
   car_energy_reported_load: boolean
   description?: string[]
   history_events?: string[]
+  billing_summary?: BillingSummary
   totals?: {
     total_cost: number
     pv_forecast: number

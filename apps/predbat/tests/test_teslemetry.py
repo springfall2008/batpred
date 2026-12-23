@@ -4371,7 +4371,7 @@ def test_teslemetry_automatic_config_opts_in():
     api = _teslemetry_read()
     opt_ins, refreshes, writes = _tesla_recording_opt_in(api)
     assert run_async(api.automatic_config()) is True
-    assert opt_ins == [{"keep_user_settings": TESLEMETRY_KEEP_USER_SETTINGS}], opt_ins
+    assert opt_ins == [{"keep_user_settings": TESLEMETRY_KEEP_USER_SETTINGS, "match_own_entities": True}], opt_ins
     assert refreshes == [1], refreshes
     assert writes == [], writes
     print("  ✓ opts in and writes nothing itself")
@@ -4453,14 +4453,17 @@ def test_accept_teslemetry_site():
 
 
 def test_accept_teslemetry_apps_yaml_holds_old_config():
-    """An apps.yaml holding the previous configuration is a hand-written TESLA slot naming no serial: kept beside the discovered Powerwall, with the hand-slot Warn (spec decision A)."""
+    """An apps.yaml holding the previous configuration names no serial, but binds Teslemetry's own predbat_teslemetry_* entities: taken over (match_own_entities), so the Powerwall is one slot, not two."""
     old = _teslemetry_read()._legacy_bindings()
     base, api, harness = _teslemetry_site(apps_yaml=old)
     lines = _tesla_site_lines(api, harness)
-    assert base.args["inverter_type"] == ["TESLA", "TESLA"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["inverter_type"] == ["TESLA"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    takeover = [line for line in lines if "Inverter slot 0: teslemetry inverter with entity number.predbat_teslemetry_schedule_charge_soc is also configured manually" in line and "discovery is taking over this slot" in line]
+    assert takeover, lines
     hand = [line for line in lines if line.startswith("Warn: Teslemetry: inverter slot 0 is configured by hand as TESLA")]
-    assert len(hand) == 1 and "almost certainly the same Powerwall" in hand[0] and "remove that slot from apps.yaml" in hand[0], lines
-    print("  ✓ accept an apps.yaml holding the old configuration: kept, one Warn")
+    assert not hand, hand
+    _assert_tesla_matches_legacy(base, api)
+    print("  ✓ accept an apps.yaml holding the old configuration: taken over, one slot")
 
 
 def test_accept_teslemetry_user_values_win():
