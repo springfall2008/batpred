@@ -1298,11 +1298,11 @@ def test_sigenergy_keeps_user_energy(my_predbat):
     return False
 
 
-def test_sigenergy_ignores_unmatched_energy_pattern(my_predbat):
-    """A pattern that matches nothing, as in templates/sigenergy_cloud.yaml, is no value: the chargers are mapped, and stay mapped once Predbat has dropped the pattern."""
+def test_sigenergy_ignores_unset_energy(my_predbat):
+    """A pattern that matches nothing, as in templates/sigenergy_cloud.yaml, or an empty setting is no value: the chargers are mapped, and stay mapped once Predbat has dropped the pattern."""
     totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
     charger = "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"
-    for value in ("re:(sensor.no_such_charger)", ["re:(sensor.no_such_charger)"]):
+    for value in ("re:(sensor.no_such_charger)", ["re:(sensor.no_such_charger)"], "", []):
         base, api, harness = _sig_cars(totals, apps_yaml={"car_charging_energy": value})
         harness.coordinator.configure()
         _sig_discovery_cycle(api)
@@ -8587,7 +8587,7 @@ def run_sigenergy_tests(my_predbat):
         ("automatic_config_no_ac_charger", test_sigenergy_automatic_config_no_ac_charger),
         ("ac_and_dc_records", test_sigenergy_ac_and_dc_records),
         ("keeps_user_energy", test_sigenergy_keeps_user_energy),
-        ("ignores_unmatched_energy_pattern", test_sigenergy_ignores_unmatched_energy_pattern),
+        ("ignores_unset_energy", test_sigenergy_ignores_unset_energy),
         ("keeps_user_energy_matched_pattern_and_template", test_sigenergy_keeps_user_energy_matched_pattern_and_template),
         ("restart_keeps_its_chargers", test_sigenergy_restart_keeps_its_chargers),
         ("failed_car_pass_is_retried", test_sigenergy_failed_car_pass_is_retried),
