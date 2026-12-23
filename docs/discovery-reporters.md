@@ -121,7 +121,7 @@ Two rules remain yours to follow:
    this particular install with this particular firmware version. Pass your descriptors through
    `self.discovery_entities(descriptors)`, which keeps only those Home Assistant has actually seen -
    claiming an entity exists that Home Assistant has never seen is worse than omitting it.
-   The exception is the car settings of a charger handed to the coordinator (Wallbox and Hypervolt): their
+   The exception is the car settings of a charger handed to the coordinator (GivEnergy Cloud, Hypervolt, myenergi and Wallbox): their
    names are fixed by the charger id, and a charger missing one is not given a car, so they are all reported.
 
 2. **Never invent a record to resolve a cross-link - a dangling one is fine.** A device can point at
