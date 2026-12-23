@@ -712,19 +712,19 @@ def test_find_battery_size_small_pack_fast_charge(my_predbat):
     print("*** Running test: find_battery_size_small_pack_fast_charge ***")
     failed = False
 
-    def run_case(nominal_kwh, scaling, rate_w, soc_axis_kwh, charge_power_w):
+    def run_case(nominal_kwh, scaling, rate_w, soc_axis_kwh, charge_power_w, pass_nominal=True):
         """Run find_battery_size on one fast-charge history and return (estimate, unable-to-find warnings)."""
         inv = Inverter(my_predbat, 0)
         inv.battery_rate_max_charge = rate_w / 60000
         inv.battery_rate_max_discharge = rate_w / 60000
         inv.soc_max = nominal_kwh * scaling
-        inv.nominal_capacity = nominal_kwh
+        inv.nominal_capacity = nominal_kwh if pass_nominal else 0
         inv.battery_scaling = scaling
         setup_predbat(my_predbat)
         create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=soc_axis_kwh, charge_power_w=charge_power_w)
         logs = []
         inv.log = logs.append
-        estimate = inv.find_battery_size(nominal_kwh)
+        estimate = inv.find_battery_size(nominal_kwh if pass_nominal else 0)
         return estimate, [line for line in logs if "Unable to find any suitable charge periods" in line]
 
     try:
@@ -747,6 +747,12 @@ def test_find_battery_size_small_pack_fast_charge(my_predbat):
         estimate, warnings = run_case(10.0, 1.0, 2600, 2.0, 2444)
         if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0]:
             print("ERROR: a 2 points/minute climb on a 10 kWh pack should be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # soc_max set but no nominal: no plausibility band backs the sample up, so the gate keeps its 1 point/minute floor
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178, 2700, pass_nominal=False)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0]:
+            print("ERROR: with no nominal the small-pack charge should still be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
             failed = True
 
         if not failed:
