@@ -2365,7 +2365,9 @@ def ev_charger(charge_point_id="CP0001", connected=True, session_active=False, s
 
 
 def make_hub(base=None, args=None, **options):
-    """A real GatewayMQTT on a base with a real Coordinator, its rate writes in base.expose_config; returns (hub, the EV commands it sends).
+    """A real GatewayMQTT on a base with a real Coordinator; returns (hub, the EV commands it sends).
+
+    base.expose_config records what it writes to the saved settings, which base.settings holds and get_arg reads first.
 
     base is one that already has a CoordinatorHarness, for a home with other chargers; left out, a new one with args is made.
     """
@@ -2376,7 +2378,10 @@ def make_hub(base=None, args=None, **options):
         base = MockBase(**(args or {}))
         base.local_tz = pytz.timezone("Europe/London")
         CoordinatorHarness(base)
-    base.expose_config = MagicMock()
+    base.settings = {}
+    base.expose_config = MagicMock(side_effect=base.settings.__setitem__)
+    get_arg = base.get_arg
+    base.get_arg = lambda arg, default=None, **kwargs: base.settings.get(arg, get_arg(arg, default, **kwargs))
     hub = GatewayMQTT(base, **dict({"gateway_device_id": "pbgw_test", "mqtt_host": "mqtt.test.local", "gateway_evc_automatic": True}, **options))
     hub.component_name = "gateway"
     if base.components:
@@ -7170,6 +7175,7 @@ class TestEvTelemetry:
         gw.base.components.coordinator.allow_automatic_chargers("ohme", first=True)
         gw.base.components.coordinator.report("ohme", {"automatic": True, "chargers": [charger], "cars": [car]})
         sizes = [100.0, 50.0]
+        gw.base.args["car_charging_battery_size"] = sizes
         gw.get_arg = lambda key, default=None, index=None, **kwargs: sizes[index] if key == "car_charging_battery_size" else default
         for _ in range(2):  # the first registers the charger
             hub_telemetry(gw, ev_charger("CP0001", session_energy_wh=10000), ev_charger("CP0002", session_energy_wh=10000))
@@ -7545,11 +7551,12 @@ class TestEvAutoConfig:
         gw = self._make_gateway()
         hub_telemetry(gw, ev_charger("CP1"))
         publish_car_plan(gw.base, outside=(0,))
+        works = gw.base.expose_config.side_effect
         gw.base.expose_config.side_effect = RuntimeError("cannot write")
         gw._check_read_only_state = AsyncMock()
         hub_cycle(gw)
         gw._check_read_only_state.assert_awaited_once()
-        gw.base.expose_config.side_effect = None
+        gw.base.expose_config.side_effect = works
         hub_cycle(gw)
         hub_cycle(gw)
         assert len(self._rate_writes(gw)) == 2, "the failure, then the one that worked"
@@ -8030,6 +8037,19 @@ class TestEvControl:
         warnings = [c for c in gw.log.call_args_list if "cannot see charger" in str(c)]
         assert len(warnings) == 2
 
+    def test_apply_prefers_the_connected_entry_of_a_charger_listed_twice(self):
+        """Listed twice across a reconnect, the stale entry first: the live one is the charger's state."""
+        gw = self._make_gateway()
+        gw._last_ev_status = pb.GatewayStatus(
+            ev_chargers=[
+                pb.EvCharger(charge_point_id="CP10000001", connected=False, status="Offline"),
+                pb.EvCharger(charge_point_id="CP10000001", connected=True, session_active=True, status="Charging"),
+            ]
+        )
+        gw._last_ev_status_time = gw.monotonic()
+        self._apply(gw)
+        assert self._actions(gw) == ["RemoteStopTransaction"]
+
     def test_ev_freshness_from_status_without_inverters(self):
         """A /status carrying EV chargers but no inverters still refreshes what EVC control sees."""
         gw = self._make_gateway()
@@ -8481,6 +8501,75 @@ def test_ev_soc_battery_size_through_get_arg(my_predbat):
             my_predbat.ha_interface.dummy_items.pop(entity_id, None)
         my_predbat.had_errors = original_had_errors
         my_predbat.current_status = original_status
+
+
+def test_ev_soc_battery_size_missing_entry_is_quiet(my_predbat):
+    """A battery size list with no entry for the hub's car, or one size for every car, is read on every status without a warning each time."""
+    helper = TestEvTelemetry()
+    gw = helper._make_gateway()
+    del gw.get_arg  # use ComponentBase.get_arg -> PredBat.get_arg
+    gw.base = my_predbat
+    status = helper._status_with_ev(soc_percent=0, session_energy_wh=5250)
+    gw._ev_device_id = gw._ev_discovery_id(status.ev_chargers[0])
+    gw.discovery_charger_car = lambda device_id: (1, None)
+    missing = object()
+    original, log = my_predbat.args.get("car_charging_battery_size", missing), my_predbat.log
+    lines = []
+    my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+    try:
+        for value, expected in (([10.5], 5.2), (10.5, 50.0), ([60.0, 10.5], 50.0), (missing, 5.2)):
+            my_predbat.args.pop("car_charging_battery_size", None)
+            if value is not missing:
+                my_predbat.args["car_charging_battery_size"] = value
+            for _ in range(2):
+                gw._inject_ev_entities(status)
+            soc = gw._dashboard_calls["sensor.predbat_gateway_ev_3xb749_soc"][0]
+            assert approx_equal(soc, expected, abs_tol=0.06), (value, soc)
+            assert lines == [], (value, lines)
+    finally:
+        my_predbat.log = log
+        my_predbat.args.pop("car_charging_battery_size", None)
+        if original is not missing:
+            my_predbat.args["car_charging_battery_size"] = original
+
+
+def test_ev_charge_rate_put_back_in_the_real_settings(my_predbat):
+    """Through PredBat's own expose_config and get_arg: the rate the hub replaced is put back when its number changes, but not over the user's later choice."""
+    import datetime as dt_mod
+
+    gw = TestEvTelemetry()._make_gateway()
+    del gw.get_arg
+    gw.base = my_predbat
+    gw._ev_device_id, gw._ev_rate_kw = "gateway:evc:CP1", 7.36
+    names = ("car_charging_rate", "car_charging_rate_1")
+    saved = [my_predbat.config_index[name].get("value") for name in names]
+    num_cars, published = my_predbat.args.get("num_cars"), my_predbat.car_plan_published
+    try:
+        my_predbat.args["num_cars"] = 2
+        my_predbat.car_plan_published = my_predbat.now_utc
+        given = my_predbat.now_utc - dt_mod.timedelta(minutes=5)
+        for changed, expected in ((None, 3.6), (11.0, 11.0)):
+            my_predbat.expose_config("car_charging_rate", 3.6)
+            my_predbat.expose_config("car_charging_rate_1", 5.0)
+            gw.discovery_charger_car = lambda device_id: (0, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate") == 7.36
+            if changed:
+                my_predbat.expose_config("car_charging_rate", changed)
+            gw.discovery_charger_car = lambda device_id: (1, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate") == expected, (changed, my_predbat.get_arg("car_charging_rate"))
+            assert my_predbat.get_arg("car_charging_rate_1") == 7.36
+            gw.discovery_charger_car = lambda device_id: (None, given)
+            gw._write_ev_charge_rate()
+            assert my_predbat.get_arg("car_charging_rate_1") == 5.0, "with no car either"
+    finally:
+        for name, value in zip(names, saved):
+            my_predbat.expose_config(name, value)
+        my_predbat.args["num_cars"] = num_cars
+        if num_cars is None:
+            del my_predbat.args["num_cars"]
+        my_predbat.car_plan_published = published
 
 
 class TestCommandAck:
@@ -10654,6 +10743,10 @@ def run_gateway_tests(my_predbat=None):
             traceback.print_exc()
             return True
         print("  OK: test_ev_soc_battery_size_through_get_arg")
+        test_ev_soc_battery_size_missing_entry_is_quiet(my_predbat)
+        print("  OK: test_ev_soc_battery_size_missing_entry_is_quiet")
+        test_ev_charge_rate_put_back_in_the_real_settings(my_predbat)
+        print("  OK: test_ev_charge_rate_put_back_in_the_real_settings")
         test_ev_two_windows_through_planner(my_predbat)
         print("  OK: test_ev_two_windows_through_planner")
     return False

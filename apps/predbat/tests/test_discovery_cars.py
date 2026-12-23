@@ -871,17 +871,80 @@ def test_hub_without_a_car_sends_nothing():
     hub_stubs.publish_car_plan(base)
     assert _hub_actions(hub, sent) == [], "no slot sensor for its car is not an empty plan"
 
-    # Its charger gone from the report, as after a Hub reboot: not told, so nothing is sent, and it has its car again when it is back
-    hub_stubs.publish_car_plan(base, outside=(0,))
-    hub_stubs.hub_telemetry(hub)
-    hub.refresh_discovery()
-    assert _hub_actions(hub, sent) == []
-    hub_stubs.hub_telemetry(hub, charging)
-    hub.refresh_discovery()
-    assert _hub_actions(hub, sent) == [], "its number is new, so it waits for a plan"
-    hub_stubs.publish_car_plan(base, outside=(0,))
-    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
     print("PASS: hub without a car sends nothing")
+    return 0
+
+
+def test_hub_charger_missing_from_a_status_keeps_its_car():
+    """A status that leaves the Hub's charger out, or has no charger at all, changes no car number; nothing is sent to it while it is away, and it needs no new plan when it is back."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    other = hub_stubs.ev_charger("CP0002", connected=False)
+    for away in ((), (other,)):
+        base, coordinator, hub, sent = _hub_home(other, charging)
+        assert hub._ev_control_cp_id == "CP0001"
+        _join(coordinator, "wallbox")
+        answers = [("gateway", "gateway:evc:CP0001"), ("wallbox", "wallbox:1")]
+        before = [coordinator.charger_car(*answer) for answer in answers]
+        assert [car for car, _ in before] == [0, 1], before
+        hub_stubs.publish_car_plan(base, outside=(0, 1))
+        report = hub.build_discovery()
+        hub_stubs.hub_telemetry(hub, *away)
+        assert _hub_actions(hub, sent) == [], "it cannot be seen"
+        ids = [record["device_id"] for record in hub.build_discovery()["chargers"]]
+        assert ids == (["gateway:evc:CP0002", "gateway:evc:CP0001"] if away else ["gateway:evc:CP0001"]), ids
+        assert hub.build_discovery()["chargers"][-1] == report["chargers"][-1] and hub.build_discovery()["cars"][-1] == report["cars"][-1]
+        assert [coordinator.charger_car(*answer) for answer in answers] == before, "neither the numbers nor when they were given"
+        hub_stubs.hub_telemetry(hub, other, charging)
+        assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+        assert hub.build_discovery() == report and [coordinator.charger_car(*answer) for answer in answers] == before
+
+    # Its place in the order is kept too, and once registration chooses another charger it is no longer reported
+    base, coordinator, hub, sent = _hub_home(charging, other)
+    hub_stubs.hub_telemetry(hub, other)
+    assert [record["device_id"] for record in hub.build_discovery()["chargers"]] == ["gateway:evc:CP0001", "gateway:evc:CP0002"]
+    hub_stubs.hub_telemetry(hub, other, hub_stubs.ev_charger("CP0003"))
+    hub.refresh_discovery()
+    assert [record["device_id"] for record in hub.build_discovery()["chargers"]] == ["gateway:evc:CP0002", "gateway:evc:CP0003"]
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0001") is None and coordinator.charger_car("gateway", "gateway:evc:CP0003")[0] == 0
+    print("PASS: hub charger missing from a status keeps its car")
+    return 0
+
+
+def test_hub_rate_put_back_when_its_number_changes():
+    """An Ohme that joins after a plan takes car 0: its rate setting gets back what the Hub replaced, before any plan is made with the Hub's, unless the user has set it since."""
+    for changed in (None, 11.0):
+        base, coordinator, hub, sent = _hub_home()
+        base.settings.update(car_charging_rate=3.6, car_charging_rate_1=5.0)
+        hub_stubs.publish_car_plan(base, outside=(0,))
+        _hub_actions(hub, sent)
+        assert base.settings == {"car_charging_rate": 7.36, "car_charging_rate_1": 5.0}
+        if changed:
+            base.settings["car_charging_rate"] = changed
+        _join(coordinator, "ohme", first=True)
+        _hub_actions(hub, sent)
+        assert base.settings == {"car_charging_rate": changed or 3.6, "car_charging_rate_1": 5.0}, base.settings
+        hub_stubs.publish_car_plan(base, outside=(0, 1))
+        _hub_actions(hub, sent)
+        assert base.settings == {"car_charging_rate": changed or 3.6, "car_charging_rate_1": 7.36}, base.settings
+
+    # A new rate for the same car does not make the Hub's own first one the value to go back to
+    base, coordinator, hub, sent = _hub_home()
+    base.settings["car_charging_rate"] = 3.6
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    _hub_actions(hub, sent)
+    hub._ev_rate_kw = 7.68
+    _hub_actions(hub, sent)
+    assert base.settings["car_charging_rate"] == 7.68
+    _join(coordinator, "ohme", first=True)
+    # A failure is logged and tried again, with the rest of the cycle run (hub_cycle() checks)
+    works = base.expose_config.side_effect
+    base.expose_config.side_effect = RuntimeError("cannot write")
+    _hub_actions(hub, sent)
+    assert base.settings["car_charging_rate"] == 7.68
+    base.expose_config.side_effect = works
+    _hub_actions(hub, sent)
+    assert base.settings["car_charging_rate"] == 3.6
+    print("PASS: hub rate put back when its number changes")
     return 0
 
 
@@ -954,6 +1017,17 @@ def test_hub_and_cloud_same_serial_is_one_car():
     for plans in ({"outside": (0,)}, {"inside": (0,)}):
         hub_stubs.publish_car_plan(base, **plans)
         assert tick() == [] and _hub_actions(hub, sent) == [], plans
+
+    # A status that leaves the charger out does not hand it to GivEnergy Cloud, whose stop would be undone by a start when it is back
+    for _ in range(2):
+        hub_stubs.hub_telemetry(hub)
+        assert _hub_actions(hub, sent) == []
+        gecloud.evc_device["evc-1"]["status"] = "Charging"
+        hub_stubs.publish_car_plan(base, outside=(0,))
+        assert tick() == [], "away"
+        hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("evc100"))
+        assert _hub_actions(hub, sent) == []
+        assert tick() == [], "back"
     print("PASS: hub and cloud same serial is one car")
     return 0
 
@@ -1104,6 +1178,8 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_hub_waits_for_a_newer_plan()
     failures += test_hub_plan_checked_around_the_windows_being_read()
     failures += test_hub_without_a_car_sends_nothing()
+    failures += test_hub_charger_missing_from_a_status_keeps_its_car()
+    failures += test_hub_rate_put_back_when_its_number_changes()
     failures += test_hub_number_change_starts_the_retries_afresh()
     failures += test_hub_charger_without_id()
     failures += test_hub_and_cloud_same_serial_is_one_car()

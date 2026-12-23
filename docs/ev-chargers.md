@@ -296,11 +296,11 @@ To have Predbat plan for the gateway charger as a car, enable it in `apps.yaml`:
 ```
 
 When enabled, Predbat registers the charger as a car and maps the EV entities above onto the standard `car_charging_*` settings, so the normal [Predbat-led car charging](car-charging.md#predbat-led-charging) planning applies.
-These replace any `car_charging_*` sensors of your own for that car. **num_cars** is raised to count the charger: a value in `apps.yaml` is a minimum. With several chargers on the gateway, one is registered: the first that is online.
+These replace any `car_charging_*` sensors of your own for that car. **num_cars** is raised to count the charger: a value in `apps.yaml` is a minimum. With several chargers on the gateway, one is registered: the first that is online. It keeps its car while the gateway cannot see it.
 The charger is added alongside any other chargers Predbat adds, and the log says which car it is: beside another make it may not be car 0.
 
 Once the charger's car has a plan, Predbat sets that car's charge rate, **input_number.predbat_car_charging_rate** for car 0 or **input_number.predbat_car_charging_rate_1** for car 1 and so on, to the charger's charge-rate capability.
-It is set again after a restart, or if the car number or the registered charger changes. The car's battery size and target charge level are taken from your existing `car_charging_battery_size` and `car_charging_limit` settings (the charger cannot report them).
+It is set again after a restart, or if the car number or the registered charger changes. If the car number changes while Predbat is running, the old car's charge rate goes back to what it was before Predbat set it, unless you have changed it since. The car's battery size and target charge level are taken from your existing `car_charging_battery_size` and `car_charging_limit` settings (the charger cannot report them).
 `car_charging_soc` is not mapped: a charger rarely knows the car's SoC, and when it does only during a session. Instead the car's SoC is tracked in **input_number.predbat_car_charging_manual_soc_kwh** from the session energy and the plugged-in sensor (`car_charging_plugged`)
 (see [manual car SoC](car-charging.md#predbat-led-charging)), so you can set it to the car's real level when you plug in. If you map `car_charging_soc` to `sensor.predbat_gateway_ev_<id>_soc` yourself, it holds the last SoC the charger reported between sessions;
 until the charger has reported one it is an estimate from the session energy. `sensor.predbat_gateway_ev_<id>_session_energy` reads unavailable while the charger is offline.
