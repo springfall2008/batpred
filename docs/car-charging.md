@@ -388,7 +388,7 @@ For multiple cars, set it to a list with one sensor per car.
 
 ### Multiple Electric Cars
 
-Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan (GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi Zappi and Wallbox chargers are [counted for you](#configure-appsyaml-for-your-car-charging)).
+Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan (Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi Zappi and Wallbox chargers are [counted for you](#configure-appsyaml-for-your-car-charging)).
 
 - **car_charging_limit**, **car_charging_planned** and **car_charging_battery_size** must then be a list of values (i.e. 2 entries for 2 cars), and so should **car_charging_now** if you set it
 

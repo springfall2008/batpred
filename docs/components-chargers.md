@@ -62,7 +62,7 @@ Predbat supports both of myenergi's APIs:
 
 ### Important notes (myenergi)
 
-- With `myenergi_automatic` on (the default), Predbat sets these `apps.yaml` values for you. Your Zappis are added alongside any GivEnergy Gateway, GivEnergy Cloud, Hypervolt and Wallbox chargers:
+- With `myenergi_automatic` on (the default), Predbat sets these `apps.yaml` values for you. Your Zappis are added alongside any Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt and Wallbox chargers:
     - `num_cars` — raised to the number of chargers, even where your template sets it to 0. A value in `apps.yaml` is a minimum
     - `car_charging_energy` — every Zappi's session energy, so charging is subtracted from your house load rather than being learnt as base load. Ensure `switch.predbat_car_charging_hold` is on (it is by default) for that subtraction to take effect
     - `car_charging_planned` — every Zappi's plug status sensor, one entry per car, so Predbat knows when the car is plugged in and due to charge. The regex the `apps.yaml` templates ship for this key matches the third-party `ha-myenergi` integration's entity names, not the ones Predbat publishes, so without this Predbat would fall back to the `car_charging_threshold` heuristic
