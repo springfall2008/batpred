@@ -972,7 +972,7 @@ def _test_cold_start():
 
 
 def _test_fine_tune():
-    """Test fine-tuning on recent data only"""
+    """Test a fine-tune over the full dataset leaves a trained model usable"""
     predictor = LoadPredictor(learning_rate=0.01)
     now_utc = datetime.now(timezone.utc)
 
@@ -981,9 +981,7 @@ def _test_fine_tune():
     load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=True, epochs=5, time_decay_days=7)
 
-    # Fine-tune with same data but as fine-tune mode
-    # Note: Fine-tune uses is_finetune=True which only looks at last 24h
-    # For the test to work, we need enough data for the full training
+    # Fine-tune on the same data: like the initial training, it uses all of it, weighted by time decay
     predictor.train(load_data, now_utc, pv_minutes=None, is_initial=False, epochs=3, time_decay_days=7)
 
     # Even if fine-tune has insufficient data, initial training should have worked

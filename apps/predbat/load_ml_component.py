@@ -15,7 +15,7 @@
 
 ComponentBase wrapper that manages the LoadPredictor lifecycle including
 data fetching, periodic training/fine-tuning, prediction generation, and
-status sensor publishing. Retrains every 2 hours by default and updates predictions
+status sensor publishing. Retrains every 6 hours by default and updates predictions
 every 30 minutes.
 """
 
