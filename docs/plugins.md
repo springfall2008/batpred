@@ -122,9 +122,11 @@ serves both interfaces and the same fragment rules apply.
   the prefix when Predbat is behind Home Assistant ingress or a reverse proxy,
   which a hard-coded `/api/example_page` does not. `predbat.base` is Predbat's
   web root, for an endpoint registered outside `/api/`.
-- **Relative URLs** in the fragment resolve against the page's own address, so
-  `?page=2` and `#details` stay on the page. `../api/example_page` also reaches the
-  endpoint, but only from a single-segment page path.
+- **Links within the page:** `#details` works as it is. A link with a query must
+  carry the page's `id`, such as `?id=example_page&page=2`, because the modern
+  interface needs it to find the page.
+- **Relative API URLs:** `../api/example_page` also reaches the endpoint, but only
+  from a single-segment page path.
 - **Styling:** the modern interface does not load the classic stylesheet or the
   Material Design Icons font. The menu shows a generic plugin icon, and a
   fragment that relies on classic CSS classes or `mdi` icons should bring its
