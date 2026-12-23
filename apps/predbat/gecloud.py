@@ -1247,6 +1247,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # Whether async_automatic_config() has warned that there is no discovery coordinator to configure the inverters
         self.automatic_unavailable_warned = False
         self.no_coordinator_warned = False
+        # Whether the discovery coordinator has accepted the EV chargers
+        self.evc_opted_in = False
 
         # Customer account details, including the timezone the inverter register times are expressed in
         self.account = {}
@@ -3503,7 +3505,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         is a normal setup, and folding this in there would leave it unconfigured.
 
         The account's chargers are opted in whether or not they have answered with a serial yet, so one
-        whose serial arrives later is configured by the next report. A car_charging_now the user set in
+        whose serial arrives later is configured by the next settings pass's report. A car_charging_now the user set in
         apps.yaml is kept. Charge control then follows the car numbers the coordinator gives.
         """
         if not self.evc_device_list:
@@ -3515,8 +3517,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 self.log("GECloud: Warn: EV charger {} has no serial number yet, skipping it in automatic configuration".format(uuid))
         # The report is filed first, so the coordinator has the chargers when it opts them in
         self.refresh_discovery()
-        self.charger_control_discovery = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
-        if not self.charger_control_discovery and not self.no_coordinator_warned:
+        self.evc_opted_in = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+        self.charger_control_discovery = self.evc_opted_in
+        if not self.evc_opted_in and not self.no_coordinator_warned:
             self.no_coordinator_warned = True
             self.log("Warn: GECloud: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
 
@@ -3669,6 +3672,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             # for a cycle and then hand it over again
             await self.charger_control_load_enabled()
             self.evc_control_enable()
+            # Until a charger is opted in and reported the coordinator has no answer for it, so control leaves it alone
+            # rather than following its place in the list
+            self.charger_control_discovery = bool(self.automatic_evc and self._coordinator() is not None)
             if self.automatic and not self.inverter_monitor:
                 self.log("GECloud: Warn: ge_cloud_automatic is ignored because ge_cloud_direct is not set, Predbat will not read or write to the inverter")
             elif self.automatic and not self.inverter_control:
@@ -3789,6 +3795,34 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             # does not read the age of a 15 or 30 minute poll as skew
             self.publish_status_time_carried()
 
+        # Charger control works on the car plan's slot edges, so it runs every CHARGER_TICK_MINUTES by the
+        # clock rather than with the status poll, which can be up to 30 minutes apart (#6471)
+        if first or devices_changed or self.charger_tick_due():
+            self.last_charger_tick = self.now_utc_exact
+            if self.charger_control_active:
+                # Published only when control could actually act on it - a switch reading
+                # "on" for a feature that cannot run would be a lie
+                self.dashboard_item(
+                    "switch.{}_gecloud_evc_control".format(self.prefix),
+                    state="on" if self.charger_control_enabled else "off",
+                    attributes={"friendly_name": "EV Charger Control", "icon": "mdi:ev-station"},
+                    app="gecloud",
+                )
+                self.charger_control_publish_guest("gecloud")
+            try:
+                # Every cycle, whether or not control is on: with ge_cloud_evc_control since turned off,
+                # a charger an earlier session stopped is still released (#5788)
+                await self.charger_control_tick(self.now_utc_exact)
+            except EVCCommandFailed as exc:
+                # Already logged as an error by async_send_evc_command; nothing is recorded as
+                # done, so the next cycle tries again - for a release, that is what stops a
+                # stopped car being stranded
+                self.log("GECloud: Warn: EV charger control failed, will retry: {}".format(exc))
+            except GECloudRateLimited:
+                # GivEnergy is refusing calls (logged and reported when the hold started); nothing is
+                # recorded as done, so the command is sent once the hold is over
+                pass
+
         if not first and not self.rate_limit_active():
             # A control register whose read failed last cycle may not hold the cached value, so write it back.
             # Not while GivEnergy refuses calls (HTTP 429): the writes would be refused, and are made after the hold
@@ -3828,8 +3862,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             if first or devices_changed:
                 if self.automatic and self.inverter_control:
                     await self.async_automatic_config(self.devices_dict)
-                if self.automatic_evc:
-                    await self.async_automatic_config_evc()
+            # Also until the chargers are opted in, as a pass GivEnergy refused or that raised may have missed it
+            if self.automatic_evc and (first or devices_changed or not self.evc_opted_in):
+                await self.async_automatic_config_evc()
 
             # After automatic config, which is what names the control registers in apps.yaml on a first run
             for device, reason in control_devices:
@@ -3896,38 +3931,6 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             for device in self.device_list:
                 if self.force_charge_on(device):
                     await self.ensure_ac_charge_gate(device)
-
-        # Charger control works on the car plan's slot edges, so it runs every CHARGER_TICK_MINUTES by the
-        # clock rather than with the status poll, which can be up to 30 minutes apart (#6471)
-        if first or devices_changed or self.charger_tick_due():
-            self.last_charger_tick = self.now_utc_exact
-            # Before control, which drives each charger by the car the coordinator gave it: a serial read, or a
-            # charger added, since the last settings pass must reach it first
-            if self.automatic_evc and self.evc_device_list:
-                self.refresh_discovery()
-            if self.charger_control_active:
-                # Published only when control could actually act on it - a switch reading
-                # "on" for a feature that cannot run would be a lie
-                self.dashboard_item(
-                    "switch.{}_gecloud_evc_control".format(self.prefix),
-                    state="on" if self.charger_control_enabled else "off",
-                    attributes={"friendly_name": "EV Charger Control", "icon": "mdi:ev-station"},
-                    app="gecloud",
-                )
-                self.charger_control_publish_guest("gecloud")
-            try:
-                # Every cycle, whether or not control is on: with ge_cloud_evc_control since turned off,
-                # a charger an earlier session stopped is still released (#5788)
-                await self.charger_control_tick(self.now_utc_exact)
-            except EVCCommandFailed as exc:
-                # Already logged as an error by async_send_evc_command; nothing is recorded as
-                # done, so the next cycle tries again - for a release, that is what stops a
-                # stopped car being stranded
-                self.log("GECloud: Warn: EV charger control failed, will retry: {}".format(exc))
-            except GECloudRateLimited:
-                # GivEnergy is refusing calls (logged and reported when the hold started); nothing is
-                # recorded as done, so the command is sent once the hold is over
-                pass
 
         # Clear pending writes
         for device in self.device_list:
