@@ -436,6 +436,7 @@ from tests.test_network_guard import test_network_guard
 from tests.test_debug_yaml_cache import test_debug_yaml_cache
 from tests.test_debug_yaml_safe_load import run_debug_yaml_safe_load_tests
 from tests.test_gecloud_budget import run_gecloud_budget_harness_tests, run_gecloud_api_budget
+from tests.test_gecloud_restart import run_gecloud_restart_tests
 from tests.test_carbon import test_carbon
 from tests.test_storage import test_storage
 from tests.test_plan_persistence import test_plan_persistence
@@ -1123,6 +1124,7 @@ def main():
         ("utils_nested_yaml", run_update_nested_yaml_tests, "update_nested_yaml_value dot-path writer tests (#4768)", False),
         # GE Cloud unit tests
         ("ge_cloud", test_ge_cloud, "GE Cloud comprehensive tests (API, devices, EVC, inverter ops, events, publishing, config, downloads, cache)", False),
+        ("gecloud_restart", run_gecloud_restart_tests, "GE Cloud restarts from its saved device list, status and HTTP 429 hold (#6924)", False),
         ("teslemetry", test_teslemetry, "Teslemetry Tesla Powerwall component tests (data path, control, tariff)", False),
         ("teslemetry_sim", run_teslemetry_sim_tests, "Teslemetry simulated Powerwall: execute to device over a freeze charge (GH#6046)", False),
         ("teslemetry_soc_estimate", run_teslemetry_soc_estimate_tests, "Teslemetry SoC estimated between Tesla's ~5 minute percentage_charged updates", False),
