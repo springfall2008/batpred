@@ -615,7 +615,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        # or the supplier withdraws one the plan charges in (io_dispatch_withdrawn_update)
         self.plan_replace_forced = False
+        # Last cycle's dispatch minutes and the midnight they count from (io_dispatch_withdrawn_update)
+        self.io_dispatch_minutes_prev = None
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)

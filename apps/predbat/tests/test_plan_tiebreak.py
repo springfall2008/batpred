@@ -15,6 +15,8 @@ schedule even though the fresh plan is a cleaner single block. The tie-break let
 plan win a near-tie provided it is no worse on cost.
 """
 
+from datetime import timedelta
+
 
 def _check(cond, message, failures):
     """Record a failure message if the condition is not met."""
@@ -119,6 +121,83 @@ def _forced_replace_tests(my_predbat, failures):
         my_predbat.plan_replace_forced = saved_forced
 
 
+def _withdrawn_dispatch_tests(my_predbat, failures):
+    """io_dispatch_withdrawn_update: a dispatch the supplier withdraws from under a charge the plan holds forces the next replan."""
+    saved = {name: getattr(my_predbat, name) for name in ("io_adjusted", "io_dispatch_minutes_prev", "plan_replace_forced", "plan_valid", "minutes_now", "midnight_utc", "charge_window_best", "charge_limit_best")}
+
+    def cycle(minutes_now, dispatch, save=True):
+        """One fetch at minutes_now with the dispatch minutes given as (start, end) runs."""
+        my_predbat.minutes_now = minutes_now
+        my_predbat.io_adjusted = {minute: True for start, end in dispatch for minute in range(start, end)}
+        return my_predbat.io_dispatch_withdrawn_update(save=save)
+
+    def restart(charge_window, charge_limit):
+        """A plan in force with nothing remembered from an earlier cycle."""
+        my_predbat.io_dispatch_minutes_prev = None
+        my_predbat.plan_replace_forced = False
+        my_predbat.plan_valid = True
+        my_predbat.charge_window_best = charge_window
+        my_predbat.charge_limit_best = charge_limit
+
+    try:
+        # The case from the log: a dispatch 14:43-15:30 has the battery charging 14:30-15:30, then at 14:58 Octopus ends it at 15:00
+        restart([{"start": 870, "end": 930}, {"start": 1410, "end": 1770}], [10.0, 10.0])
+        _check(cycle(895, [(870, 930)]) is False and not my_predbat.plan_replace_forced, "the first cycle has nothing to compare with", failures)
+        _check(cycle(895, [(870, 930)]) is False and not my_predbat.plan_replace_forced, "an unchanged dispatch does not force a replan", failures)
+        _check(cycle(898, [(870, 900)]) is True and my_predbat.plan_replace_forced, "a dispatch shortened under the charge in force forces the next replan", failures)
+        my_predbat.plan_replace_forced = False
+        _check(cycle(900, [(870, 900)]) is False and not my_predbat.plan_replace_forced, "the withdrawal is acted on once, not every cycle", failures)
+
+        # A dispatch that simply runs its course gives up no minutes from now onwards
+        restart([{"start": 870, "end": 930}], [10.0])
+        cycle(925, [(870, 930)])
+        _check(cycle(930, []) is False and not my_predbat.plan_replace_forced, "a dispatch that ends on time does not force a replan", failures)
+
+        # Dropped altogether while still ahead, with a charge planned in it
+        restart([{"start": 1200, "end": 1260}], [10.0])
+        cycle(900, [(1200, 1260)])
+        _check(cycle(905, []) is True and my_predbat.plan_replace_forced, "a future dispatch dropped under a planned charge forces the next replan", failures)
+
+        # The plan does not charge in the withdrawn minutes: no window there, or one that is off
+        restart([{"start": 1410, "end": 1770}], [10.0])
+        cycle(895, [(870, 930)])
+        _check(cycle(898, [(870, 900)]) is False and not my_predbat.plan_replace_forced, "a withdrawal the plan does not charge in keeps the hysteresis", failures)
+        restart([{"start": 870, "end": 930}], [0.0])
+        cycle(895, [(870, 930)])
+        _check(cycle(898, [(870, 900)]) is False and not my_predbat.plan_replace_forced, "a withdrawal under a charge window that is off keeps the hysteresis", failures)
+
+        # Inside the fixed off-peak window a dispatch never changes the rate
+        restart([{"start": 1410, "end": 1770}], [10.0])
+        cycle(900, [(1500, 1560)])
+        _check(cycle(905, []) is False and not my_predbat.plan_replace_forced, "a dispatch withdrawn inside the fixed off-peak window does not force a replan", failures)
+
+        # No plan in force to protect, and a tariff comparison (save False) neither compares nor advances the state
+        restart([{"start": 870, "end": 930}], [10.0])
+        cycle(895, [(870, 930)])
+        my_predbat.plan_valid = False
+        _check(cycle(898, [(870, 900)]) is False and not my_predbat.plan_replace_forced, "without a valid plan there is nothing to replace", failures)
+        restart([{"start": 870, "end": 930}], [10.0])
+        cycle(895, [(870, 930)])
+        remembered = my_predbat.io_dispatch_minutes_prev
+        _check(cycle(898, [(870, 900)], save=False) is False and not my_predbat.plan_replace_forced and my_predbat.io_dispatch_minutes_prev is remembered, "a comparison run leaves the state alone", failures)
+        _check(cycle(898, [(870, 900)]) is True and my_predbat.plan_replace_forced, "and the live cycle after it still sees the withdrawal", failures)
+
+        # Over midnight the minutes are counted from a new midnight: 06:00-06:30 was 1800-1830 and is now 360-390
+        midnight = my_predbat.midnight_utc
+        restart([{"start": 360, "end": 390}], [10.0])
+        my_predbat.midnight_utc = midnight - timedelta(days=1)
+        cycle(1435, [(1800, 1830)])
+        my_predbat.midnight_utc = midnight
+        _check(cycle(0, [(360, 390)]) is False and not my_predbat.plan_replace_forced, "a dispatch carried over midnight is not read as withdrawn", failures)
+        my_predbat.midnight_utc = midnight - timedelta(days=1)
+        cycle(1435, [(1800, 1830)])
+        my_predbat.midnight_utc = midnight
+        _check(cycle(0, []) is True and my_predbat.plan_replace_forced, "a dispatch withdrawn over midnight is still seen", failures)
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
 def _scoring_pair_tests(my_predbat, failures):
     """plan_scoring_pair: selection scores the pre-clip plans, and never mixes a clipped side with a pre-clip one.
 
@@ -152,5 +231,6 @@ def run_plan_tiebreak_tests(my_predbat):
     _tiebreak_decision_tests(my_predbat, failures)
     _boost_tiebreak_tests(my_predbat, failures)
     _forced_replace_tests(my_predbat, failures)
+    _withdrawn_dispatch_tests(my_predbat, failures)
     _scoring_pair_tests(my_predbat, failures)
     return len(failures) > 0
