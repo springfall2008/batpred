@@ -274,7 +274,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.charger_slots = False
         # The reason charger_slots_wanted() last stood down, so it is only logged when it changes
         self.charger_slots_blocked = None
-        # Whether automatic_config() has handed the charger to the discovery coordinator, and has warned that there is none
+        # Whether automatic_config() has registered the charger as car 0, and has warned that there is no discovery coordinator
         self.automatic_config_done = False
         self.no_coordinator_warned = False
         # The charger's own target percent as it was before Predbat took control, restored on release
@@ -342,24 +342,26 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             await self.client.async_get_charge_session()
             await self.publish_data()
 
-        # Until it has been done once, as the serial may not be known on the first cycle. Ahead of the slot wiring
-        # below, so the slots never go to car 0 while another charger still has that number
-        if self.client.serial and self.ohme_automatic and not self.automatic_config_done:
-            await self.automatic_config()
-        # After the publish, so the slots already read the new way when the args move. Compared
-        # against what was last wired rather than done on the change alone: if the session fetch or
-        # the publish above fails, this is skipped, and has to still be owed on the next poll
-        if poll and self.client.serial and (self.slot_mode != self.slot_mode_applied or self.slot_source != self.slot_source_applied):
-            await self.apply_slot_mode()
-            self.slot_mode_applied = self.slot_mode
-            self.slot_source_applied = self.slot_source
-
-        # Unconditional and outside the one-off automatic_config() above, so a transient failure to
+        # Unconditional and outside the one-off automatic_config() below, so a transient failure to
         # file the report is retried rather than lost - see
         # ComponentBase.refresh_discovery(). Placed after publish_data() has already run this cycle
         # (the "seconds % 120" block above, guaranteed on the first cycle since that condition is
-        # "first or ..."), so the entities this reports against already exist by the time it runs.
+        # "first or ..."), so the entities this reports against already exist by the time it runs,
+        # and ahead of automatic_config(), so the coordinator has the charger when it is opted in.
         self.refresh_discovery()
+
+        # Until it has been done once: the serial may not be known on the first cycle, or the coordinator's pass may fail
+        if self.client.serial and self.ohme_automatic and not self.automatic_config_done:
+            await self.automatic_config()
+        # The slots are car 0's, which is another charger's until discovery has given the Ohme that number
+        is_car_0 = self.automatic_config_done or not self.charger_control_discovery
+        # After the publish, so the slots already read the new way when the args move. Compared
+        # against what was last wired rather than done on the change alone: if the session fetch or
+        # the publish above fails, this is skipped, and has to still be owed on the next poll
+        if poll and self.client.serial and is_car_0 and (self.slot_mode != self.slot_mode_applied or self.slot_source != self.slot_source_applied):
+            await self.apply_slot_mode()
+            self.slot_mode_applied = self.slot_mode
+            self.slot_source_applied = self.slot_source
 
         # With ohme_control off - Octopus driving the charger - only a hold for a slot cancelled for an export runs
         if (seconds % CONTROL_INTERVAL_SECONDS) == 0 and (self.charger_control_active or self.charger_control_force_tick_wanted()):
@@ -801,15 +803,18 @@ class OhmeAPI(ComponentBase, CarChargerControl):
 
         It goes ahead of the other integrations' chargers, so it is always car 0, the car whose slots, ready time and
         charge limit Ohme supplies - that Octopus Intelligent wiring is separate, see automatic_config_octopus_intelligent().
-        A car_charging_now or car_charging_energy the user set is kept where the Ohme is the only charger setting it.
-        Only the car's SoC is written here, as the coordinator does not write one.
+        A car_charging_energy the user set is kept only while the Ohme is the only charger, and a car_charging_now unless
+        the PredBat Hub's charger is there too. Only the car's SoC is written here, as the coordinator does not write one.
+        run() calls this each cycle, once the report is filed, until automatic_config_done is set.
         """
-        # The report is filed first, so the coordinator has the charger when it is opted in
-        self.refresh_discovery()
         if not self.allow_automatic_charger_config(first=True, keep_user_settings=("car_charging_now",), keep_resolved_user_settings=("car_charging_energy",)):
             if not self.no_coordinator_warned:
                 self.no_coordinator_warned = True
                 self.log("Warn: Ohme API: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
+            return
+        told = self.discovery_charger_car(self.discovery_device_id())
+        if not told or told[0] != 0:
+            # The report was not filed or the coordinator's pass failed, which each say so themselves: car 0 may be another charger's
             return
         self.log("Info: Ohme API: Registered the Ohme charger as a car")
         # Ohme only knows the SoC of a car it has an API link to, and reads 0 otherwise, so a car
@@ -821,13 +826,6 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             existing = self.get_arg("car_charging_soc", default=None, indirect=False)
             others = existing[1:] if isinstance(existing, list) else []
             self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY] + others)
-
-        # Read only now the coordinator has decided: before, it could be another charger's sensor the coordinator had
-        # written, which is not the user's choice and is replaced by a list of both
-        energy = self.get_arg("car_charging_energy", default=None, indirect=False)
-        entries = energy if isinstance(energy, list) else [energy]
-        if energy and ENERGY_TODAY_ENTITY not in entries:
-            self.log("Info: Ohme API: Leaving car_charging_energy set to {} rather than using {}".format(", ".join(str(entry) for entry in entries), ENERGY_TODAY_ENTITY))
         self.automatic_config_done = True
 
     async def automatic_config_octopus_intelligent(self):

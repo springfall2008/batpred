@@ -529,6 +529,9 @@ class Coordinator:
         self.car_notes_ready = False
         self.car_answers = {}
         self.warned = set()
+        # The error each configuration pass last failed with, by pass name, until it next works: an integration that has
+        # not been told its charger's car opts in again every cycle, and each one runs a pass
+        self.pass_failures = {}
         # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
         self.noted = set()
         # The inverter_hybrid value apply_hybrid() last scheduled a write of, until the setting holds it (None: nothing pending)
@@ -670,12 +673,15 @@ class Coordinator:
         self.apply_hybrid()
 
     def _run_pass(self, configure_pass, name):
-        """Run one configuration pass, undoing its writes if it raises. Never raises."""
+        """Run one configuration pass, undoing its writes if it raises. Never raises. The same failure over and over is logged once."""
         before = {}
         try:
             configure_pass(before)
+            self.pass_failures.pop(name, None)
         except Exception as e:
-            self.log("Warn: Coordinator: {} failed: {}".format(name, e))
+            if self.pass_failures.get(name) != str(e):
+                self.pass_failures[name] = str(e)
+                self.log("Warn: Coordinator: {} failed: {}".format(name, e))
             self._undo(before)
 
     def inverter_records(self, source):

@@ -23,7 +23,7 @@ Integrates with Ohme EV chargers to monitor charging sessions and coordinate cha
 - Publishes `sensor.predbat_ohme_energy_today`, the energy delivered to the car today, and wires it to `car_charging_energy` when `ohme_automatic` is set.
   See [Ohme charge energy](ev-chargers.md#ohme-charge-energy)
 - With `ohme_automatic` set, the Ohme is always car 0, and chargers from the GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox are numbered after it. Predbat manages **num_cars** for you: a value in `apps.yaml` is a minimum.
-  A **car_charging_now** you have set yourself is kept, and so is a **car_charging_energy** while the Ohme is the only charger Predbat sets up. A charger given a new number is not started or stopped until Predbat has made a new plan
+  A **car_charging_now** you have set yourself is kept, unless the GivEnergy Gateway sets up a charger too, and a **car_charging_energy** is kept while the Ohme is the only charger Predbat sets up. A charger given a new number is not started or stopped until Predbat has made a new plan
 
 ### Holding a charger off for an export (ohme)
 

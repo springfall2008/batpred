@@ -19,14 +19,14 @@ There are two separate automatic settings, so you can have Predbat plan for the 
 **ohme_automatic** registers the Ohme charger with Predbat as a car. Predbat wires `num_cars`, `car_charging_planned` (from `binary_sensor.predbat_ohme_connected`, on whenever a car is
 plugged in and still wants charge), `car_charging_plugged` (from `binary_sensor.predbat_ohme_plugged`, on whenever a car is plugged in, including after its charge has finished), `car_charging_now` (from `sensor.predbat_ohme_power_watts`, so the car counts as charging from 500W), `car_charging_soc` (from
 `sensor.predbat_ohme_battery_percent`) and `car_charging_energy` (see [Ohme charge energy](#ohme-charge-energy) below).
-If you have already set `car_charging_now` in `apps.yaml` - to your car's own charging sensor, say - Predbat keeps yours.
+If you have already set `car_charging_now` in `apps.yaml` - to your car's own charging sensor, say - Predbat keeps yours, unless the [GivEnergy Gateway](#givenergy-gateway-ocpp-ev-charger) sets up a charger too, as that replaces it.
 The same goes for `car_charging_soc`: Ohme only knows the state of charge of a car it has an API link to, and reports 0 otherwise, so if your car's own integration has a SoC sensor,
 set `car_charging_soc` to it in `apps.yaml` and Predbat keeps it (the log says *keeping your apps.yaml setting*). A template's example regex that matches nothing does not count, and nor does a sensor from the
 Home Assistant Ohme integration: Ohme's own sensor is used for those. Any other `car_charging_soc` you have in `apps.yaml` now takes priority over Ohme's reading, so if Ohme can read your car's SoC,
 remove the line to use it.
 The car's battery size and target charge level are left to your existing `car_charging_battery_size` and `car_charging_limit` settings, as Ohme cannot report them.
 
-The Ohme can be used alongside Predbat's other charger integrations. It is always car 0, and their chargers follow it, so one that was car 0 before the Ohme was added becomes car 1; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger). Ohme sets `car_charging_soc` for car 0 only, so with two or more cars Predbat reports a configuration error for that setting, though it still plans. If your other cars have a charge level sensor, list one for every car in `apps.yaml`, the first being `sensor.predbat_ohme_battery_percent` or car 0's own sensor, and the error goes.
+The Ohme can be used alongside Predbat's other charger integrations. It is always car 0, and their chargers follow it, so one that was car 0 before the Ohme was added becomes car 1; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger). Ohme sets `car_charging_soc` for car 0 only. If car 1 has a charge level sensor of its own, set `car_charging_soc` in `apps.yaml` to a list of two: `sensor.predbat_ohme_battery_percent` or car 0's own sensor, then car 1's.
 
 **ohme_automatic_octopus_intelligent** takes the planned Octopus Intelligent car charging slots, the ready time and the charge limit from Ohme rather than from Octopus Intelligent
 directly, by pointing `octopus_intelligent_planned_slot`, `octopus_ready_time` and `octopus_charge_limit` at the Ohme entities. Left unset it is auto-detected: if `ohme_automatic` is on, the Octopus component reports an Intelligent tariff and

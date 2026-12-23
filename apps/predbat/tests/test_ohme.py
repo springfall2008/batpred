@@ -314,7 +314,8 @@ def test_ohme(my_predbat=None):
         ("not_told_is_handed_back", _test_ohme_not_told_is_handed_back, "Each hand-back works before the Ohme is told its car"),
         ("no_coordinator", _test_ohme_no_coordinator, "No discovery coordinator: one warning, and control by position"),
         ("automatic_off_is_not_opted_in", _test_ohme_automatic_off_is_not_opted_in, "ohme_automatic off: reported, given no car, and a held charger released"),
-        ("energy_left_line", _test_ohme_energy_left_line, "The log says car_charging_energy was left only when it was"),
+        ("energy_kept_line", _test_ohme_energy_kept_line, "The log says car_charging_energy is kept only when it is"),
+        ("waits_until_car_0", _test_ohme_waits_until_it_is_car_0, "Nothing is wired to car 0 until the Ohme has it"),
         ("slots_wired_after_its_car", _test_ohme_slots_wired_after_its_car, "The Ohme slots are wired once the Ohme has car 0"),
         ("control_off_releases_held", _test_ohme_control_off_releases_held, "OhmeAPI releases a charger an earlier session held once ohme_control is off"),
         ("connected_sensor", _test_ohme_connected_sensor, "connected binary sensor tracks plug state"),
@@ -3268,6 +3269,7 @@ def _ohme_automatic_config(api):
     api.ohme_automatic = True
     api.client.serial = "TEST-SERIAL-123"
     api.base.components.coordinator.configure()
+    api.refresh_discovery()
     run_async(api.automatic_config())
 
 
@@ -3390,10 +3392,11 @@ def _test_ohme_auto_config_keeps_existing_car_charging_energy(my_predbat=None):
     # that over with an Ohme-only figure would lose the car charging it is already reporting
     api = MockOhmeAPI()
     api.args["car_charging_energy"] = "sensor.myenergi_zappi_1234_charge_added_session"
+    api.base.args_from_apps_yaml["car_charging_energy"] = "sensor.myenergi_zappi_1234_charge_added_session"
     _ohme_automatic_config(api)
 
     assert api.args.get("car_charging_energy") == "sensor.myenergi_zappi_1234_charge_added_session", f"Expected the Zappi sensor to be kept, got {api.args.get('car_charging_energy')}"
-    assert any("Leaving car_charging_energy" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_energy" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
 
     print("PASS: auto config kept the existing car_charging_energy sensor")
     return 0
@@ -4502,30 +4505,62 @@ def _test_ohme_automatic_off_is_not_opted_in(my_predbat=None):
     return 0
 
 
-def _test_ohme_energy_left_line(my_predbat=None):
-    """The log says the user's car_charging_energy was left only when it was, not for what discovery wrote beside other chargers"""
-    print("**** Running test_ohme_energy_left_line ****")
+def _ohme_beside_wallbox(coordinator):
+    """Hand over a Wallbox charger, as its own integration does"""
+    coordinator.allow_automatic_chargers("wallbox")
+    entities = {name: {"entity_id": spec["entity_id"].replace("ohme", "wallbox"), "access": "r"} for name, spec in CHARGER_DISCOVERY_ENTITY_SPEC.items()}
+    coordinator.report("wallbox", {"automatic": True, "chargers": [charger_record("wallbox:1", serves_cars=["wallbox:1:car"], entities=entities)]})
 
-    def lines(api):
-        """What is said about leaving the setting"""
-        return [line for line in api.log_messages if "Leaving car_charging_energy" in line]
 
-    api = MockOhmeAPI()
-    api.args["car_charging_energy"] = ["sensor.user_energy"]
-    _ohme_automatic_config(api)
-    assert lines(api) == ["Info: Ohme API: Leaving car_charging_energy set to sensor.user_energy rather than using {}".format(ENERGY_TODAY_ENTITY)], api.log_messages
+def _test_ohme_energy_kept_line(my_predbat=None):
+    """Start-up says the user's car_charging_energy is kept only where it is: with the Ohme alone, not beside a Wallbox in either start order"""
+    print("**** Running test_ohme_energy_kept_line ****")
+    kept = "Info: apps.yaml sets 'car_charging_energy: sensor.user_energy' - keeping your apps.yaml setting rather than auto-discovering '['{}']'".format(ENERGY_TODAY_ENTITY)
+    both = [ENERGY_TODAY_ENTITY, "sensor.predbat_wallbox_energy_today"]
+    for order, energy, lines in ((["ohme"], "sensor.user_energy", [kept]), (["ohme", "wallbox"], both, []), (["wallbox", "ohme"], both, [])):
+        api = _ohme_discovery_api(control=False, held=None)
+        api.args["car_charging_energy"] = "sensor.user_energy"
+        api.base.args_from_apps_yaml["car_charging_energy"] = "sensor.user_energy"
+        for name in order:
+            if name == "ohme":
+                run_async(api.run(0, True))
+            else:
+                _ohme_beside_wallbox(api.base.components.coordinator)
+        # As Predbat's start up does once every integration has started
+        api.base.components.coordinator.configure()
+        assert api.args["car_charging_energy"] == energy, (order, api.args)
+        assert [line for line in api.log_messages if "car_charging_energy" in line] == lines, (order, api.log_messages)
+    return 0
 
-    for args in ({}, {"car_charging_energy": "sensor.user_energy"}):
-        api = MockOhmeAPI()
-        api.args.update(args)
+
+def _test_ohme_waits_until_it_is_car_0(my_predbat=None):
+    """While the coordinator cannot make the Ohme car 0 nothing is wired to car 0, which is still another charger's, and it is not repeated in the log"""
+    print("**** Running test_ohme_waits_until_it_is_car_0 ****")
+
+    def fail(*args, **kwargs):
+        """Stand-in for a step that fails"""
+        raise RuntimeError("not today")
+
+    # A setting that cannot be written, which undoes the pass, and a report that is not filed
+    for broken in ("set_arg", "report"):
+        api = _ohme_discovery_api(control=False, held=None)
         coordinator = api.base.components.coordinator
-        coordinator.allow_automatic_chargers("wallbox")
-        entities = {name: {"entity_id": spec["entity_id"].replace("ohme", "wallbox"), "access": "r"} for name, spec in CHARGER_DISCOVERY_ENTITY_SPEC.items()}
-        coordinator.report("wallbox", {"automatic": True, "chargers": [charger_record("wallbox:1", serves_cars=["wallbox:1:car"], entities=entities)]})
-        assert api.args["car_charging_energy"] == ["sensor.predbat_wallbox_energy_today"], api.args
-        _ohme_automatic_config(api)
-        assert api.args["car_charging_energy"] == [ENERGY_TODAY_ENTITY, "sensor.predbat_wallbox_energy_today"], api.args
-        assert lines(api) == [], "neither the Wallbox's sensor nor the list is the user's"
+        _ohme_beside_wallbox(coordinator)
+        before = dict(api.args)
+        with patch.object(api.base if broken == "set_arg" else coordinator, broken, side_effect=fail):
+            for seconds in (0, 60, 120, 180):
+                run_async(api.run(seconds, seconds == 0))
+        assert api.args == before, (broken, api.args)
+        assert not [line for line in api.log_messages if "Registered the Ohme" in line], (broken, api.log_messages)
+        assert len([line for line in api.log_messages if "automatic car configuration failed" in line]) == (1 if broken == "set_arg" else 0), (broken, api.log_messages)
+
+        # The next cycle registers it, and the wiring still owed follows on the next poll
+        run_async(api.run(240, False))
+        assert coordinator.charger_car("ohme", "ohme:TEST-SERIAL-123")[0] == 0 and coordinator.charger_car("wallbox", "wallbox:1")[0] == 1
+        assert api.args["car_charging_soc"] == ["sensor.predbat_ohme_battery_percent"], (broken, api.args)
+        assert api.args["octopus_intelligent_slot"] == "binary_sensor.predbat_ohme_slot_active", (broken, api.args)
+        run_async(api.run(300, False))
+        assert len([line for line in api.log_messages if "Registered the Ohme" in line]) == 1, (broken, api.log_messages)
     return 0
 
 
@@ -4534,9 +4569,7 @@ def _test_ohme_slots_wired_after_its_car(my_predbat=None):
     print("**** Running test_ohme_slots_wired_after_its_car ****")
     api = _ohme_discovery_api(control=False, held=None)
     coordinator = api.base.components.coordinator
-    coordinator.allow_automatic_chargers("wallbox")
-    entities = {name: {"entity_id": spec["entity_id"].replace("ohme", "wallbox"), "access": "r"} for name, spec in CHARGER_DISCOVERY_ENTITY_SPEC.items()}
-    coordinator.report("wallbox", {"automatic": True, "chargers": [charger_record("wallbox:1", serves_cars=["wallbox:1:car"], entities=entities)]})
+    _ohme_beside_wallbox(coordinator)
     assert coordinator.charger_car("wallbox", "wallbox:1")[0] == 0
     cars = []
     set_arg = api.set_arg

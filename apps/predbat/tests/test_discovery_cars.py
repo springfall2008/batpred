@@ -427,6 +427,26 @@ def test_car_failure_keeps_inverters():
     return 0
 
 
+def test_lasting_failure_logged_once():
+    """A pass that keeps failing the same way is logged once, as a charger waiting to be told its car asks each cycle; a pass that works starts afresh."""
+    base, coordinator = _setup(args={"num_cars": 0})
+    line = "Warn: Coordinator: automatic car configuration failed: cannot write num_cars"
+    base.fail_arg = "num_cars"
+    _join(coordinator, "wallbox")
+    coordinator.configure()
+    coordinator.configure()
+    assert base.log_messages.count(line) == 1, base.log_messages
+    base.fail_arg = None
+    coordinator.configure()
+    assert coordinator.charger_car("wallbox", "wallbox:1")[0] == 0
+    base.fail_arg = "num_cars"
+    base.args["num_cars"] = 0
+    coordinator.configure()
+    assert base.log_messages.count(line) == 2, base.log_messages
+    print("PASS: lasting failure logged once")
+    return 0
+
+
 def test_inverter_failure_keeps_cars():
     """An inverter pass that fails is undone on its own; the car pass still runs."""
     base, coordinator = _setup()
@@ -1327,6 +1347,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_unconverted_charger_quiet()
     failures += test_resulting_config_default_num_cars()
     failures += test_car_failure_keeps_inverters()
+    failures += test_lasting_failure_logged_once()
     failures += test_inverter_failure_keeps_cars()
     failures += test_user_now_kept()
     failures += test_kept_setting_restored_when_keepers_remain()

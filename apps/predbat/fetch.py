@@ -2438,6 +2438,17 @@ class Fetch:
             return is_entity_id(value) if entity else True
         return value is not None and not entity
 
+    def car_soc_percent(self, car_n):
+        """
+        The level car car_n's car_charging_soc gives, in percent, or 0 when it has none.
+
+        As in car_arg_configured(), a single value is car 0's, not every car's. An API override applies to its own car, with or without an entry.
+        """
+        overridden = any((override.get("index") or 0) == car_n for override in self.get_manual_api("car_charging_soc"))
+        if not overridden and not self.car_arg_configured("car_charging_soc", car_n):
+            return 0.0
+        return self.get_arg("car_charging_soc", 0.0, index=car_n)
+
     def car_manual_soc_config(self):
         """
         Work out which cars have their SoC tracked manually, and which of those from a charger energy sensor.
@@ -2803,7 +2814,7 @@ class Fetch:
             if car_n < len(self.car_charging_manual_soc) and self.car_charging_manual_soc[car_n]:
                 self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
             else:
-                self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
 
         # Get octopus intelligent slot configuration - could be single value or list for multiple cars
         entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2938,7 +2949,7 @@ class Fetch:
                     self.car_charging_battery_size[car_n] = size
                     # Recalculate car SoC now that battery size has been updated from Octopus data
                     if car_n < len(self.car_charging_manual_soc) and not self.car_charging_manual_soc[car_n]:
-                        self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                        self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
                     elif car_n < len(self.car_charging_manual_soc):
                         # Clamped again to Octopus's battery size, which can be larger than the configured one
                         self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
