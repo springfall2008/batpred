@@ -4971,7 +4971,6 @@ class Output:
         opts = ""
         opts += "mode({}), ".format(self.predbat_mode)
         opts += "calculate_export_oncharge({}), ".format(self.calculate_export_oncharge)
-        opts += "calculate_export_on_pv({}), ".format(self.calculate_export_on_pv)
         opts += "set_export_freeze_only({}), ".format(self.set_export_freeze_only)
         opts += "set_export_block_cheap_import({}), ".format(self.set_export_block_cheap_import)
         opts += "set_charge_freeze_only({}), ".format(self.set_charge_freeze_only)
