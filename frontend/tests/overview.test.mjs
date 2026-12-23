@@ -258,13 +258,13 @@ test('rain speed follows this hour\'s forecast rainfall', () => {
   const now = new Date('2026-12-20T21:20:00Z')
   const forecast = (precipitation, precipitation_unit = 'mm') => ({ hourly: [{ datetime: '2026-12-20T20:00:00Z', condition: 'rainy', temperature: 6, precipitation: 9 }, { datetime: '2026-12-20T21:00:00Z', condition: 'rainy', temperature: 6, precipitation }], daily: [], temperature_unit: '°C', precipitation_unit })
   assert.equal(getOverviewRainSpeed(false, null, now), SLOW)
-  assert.equal(getOverviewRainSpeed(true, null, now), FAST)
-  assert.equal(getOverviewRainSpeed(true, forecast(0.4), now), SLOW)
+  assert.equal(getOverviewRainSpeed(true, null, now), 1.25 * FAST)
+  assert.equal(getOverviewRainSpeed(true, forecast(0.4), now), 1.25 * SLOW)
   assert.ok(Math.abs(getOverviewRainSpeed(false, forecast(2.5), now) - (SLOW + FAST) / 2) < 1e-9)
   assert.equal(getOverviewRainSpeed(false, forecast(12), now), FAST)
   assert.equal(getOverviewRainSpeed(false, forecast(0.2, 'in'), now), FAST)
   // No amount for this hour falls back to the condition
-  assert.equal(getOverviewRainSpeed(true, forecast(null), now), FAST)
+  assert.equal(getOverviewRainSpeed(true, forecast(null), now), 1.25 * FAST)
 })
 
 test('wind strength grows from 15 to 60 km/h and keeps its direction across the view', () => {

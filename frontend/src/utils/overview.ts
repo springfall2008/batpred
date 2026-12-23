@@ -374,11 +374,12 @@ export function getOverviewRainAngle(weather: OverviewWindWeather, latitude: num
 
 const RAIN_SPEED_SLOW = 0.55
 const RAIN_SPEED_FAST = 0.6875
+const DOWNPOUR_BOOST = 1.25
 
 /**
  * How fast the Overview rain falls, as a fraction of the referenced CodePen's speed. It follows this hour's
  * forecast rainfall: 55% at 1 mm/h or less rising to 68.75% at 4 mm/h or more. Without a forecast amount a
- * downpour (pouring or a storm) gets the fast end and other rain the slow end.
+ * downpour (pouring or a storm) gets the fast end and other rain the slow end. A downpour then falls 25% faster still.
  */
 export function getOverviewRainSpeed(heavy: boolean, forecast: WeatherForecast | null, now: Date = new Date()): number {
   const hour = forecast?.hourly.find((item) => {
@@ -386,7 +387,8 @@ export function getOverviewRainSpeed(heavy: boolean, forecast: WeatherForecast |
     return start <= now.getTime() && now.getTime() < start + 3600000
   })
   const amount = hour?.precipitation
-  if (typeof amount !== 'number') return heavy ? RAIN_SPEED_FAST : RAIN_SPEED_SLOW
+  const boost = heavy ? DOWNPOUR_BOOST : 1
+  if (typeof amount !== 'number') return boost * (heavy ? RAIN_SPEED_FAST : RAIN_SPEED_SLOW)
   const mmPerHour = forecast?.precipitation_unit === 'in' ? amount * 25.4 : amount
-  return RAIN_SPEED_SLOW + Math.min(1, Math.max(0, (mmPerHour - 1) / 3)) * (RAIN_SPEED_FAST - RAIN_SPEED_SLOW)
+  return boost * (RAIN_SPEED_SLOW + Math.min(1, Math.max(0, (mmPerHour - 1) / 3)) * (RAIN_SPEED_FAST - RAIN_SPEED_SLOW))
 }
