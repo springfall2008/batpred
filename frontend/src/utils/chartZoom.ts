@@ -1,6 +1,8 @@
 import { Chart, type ChartEvent, type Plugin } from 'chart.js'
 import zoomPlugin from 'chartjs-plugin-zoom'
 
+import { resolvePlanTimeZone } from './planTime'
+
 const chartZoomHint = 'Scroll or pinch to zoom. Drag to pan. Double-click to reset. Keyboard: + and - zoom, left and right arrows pan, Home resets.'
 type ScaleRange = { min?: number; max?: number }
 
@@ -8,11 +10,11 @@ const savedZoomRanges = new WeakMap<HTMLCanvasElement, Record<string, ScaleRange
 const resettingCharts = new WeakSet<Chart>()
 const keyboardHandlers = new WeakMap<Chart, (event: KeyboardEvent) => void>()
 
-/** Zoom may produce intermediate ticks outside the original timestamp range. */
-export function formatChartTimestamp(value: unknown, options: Intl.DateTimeFormatOptions): string {
+/** Format a chart time in the plan's time zone; zoom may produce intermediate ticks outside the original timestamp range. */
+export function formatChartTimestamp(value: unknown, options: Intl.DateTimeFormatOptions, timezone?: string): string {
   const timestamp = Number(value)
   const isValidDate = Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15
-  return isValidDate ? new Intl.DateTimeFormat(undefined, options).format(timestamp) : ''
+  return isValidDate ? new Intl.DateTimeFormat(undefined, { timeZone: resolvePlanTimeZone(timezone), ...options }).format(timestamp) : ''
 }
 
 const resetZoomOnDoubleClick: Plugin = {

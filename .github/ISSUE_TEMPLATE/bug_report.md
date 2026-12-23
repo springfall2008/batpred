@@ -49,12 +49,12 @@ If applicable, add screenshots to help explain your problem. The most useful one
 **Log file**
 Can you capture a log file from the time of the issue, debug mode is not normally required.
 
-You can download the logfile from the WebUI on the Dash tab select **predbat.log**
+In the new web interface, open **Log** and select **Download log**. In the classic interface, select **predbat.log** on the **Dash** tab.
 
 **Predbat debug yaml file**
 This is important for any plan related issues.
 
-Once you have captured the issue go to the Web UI, in the Dash tab click on **predbat_debug.yaml** and wait 30 seconds for it to download. Select 'keep' if your Web Browser thinks the file is dangerous.
+Once you have captured the issue, open **Log** and select **Download debug YAML**. Debug mode can stay off. In the classic interface, select **predbat_debug.yaml** on the **Dash** tab. Allow up to 30 seconds for the download.
 
 The file arrives already named predbat_debug.yaml.txt, so upload it to GitHub as-is - no renaming needed. This will allow your plan to be reproduced and also stores all your settings for review.
 
