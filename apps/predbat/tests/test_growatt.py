@@ -22,6 +22,7 @@ import pytz
 from components import COMPONENT_LIST
 from config import APPS_SCHEMA, INVERTER_DEF
 from growatt import (
+    GROWATT_ENERGY_COUNTERS,
     GrowattAPI,
     _build_cli_client,
     _cli_print_device,
@@ -3159,6 +3160,80 @@ def test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it():
     assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
 
 
+def _growatt_restart(first_poll):
+    """Configure two devices, then restart: a new client on the same Coordinator whose first poll brings back first_poll ({serial: counters}; empty for a failed poll).
+
+    No energy counter may change in that cycle, and after a complete poll all are bound for both devices with the checker quiet.
+    """
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, old, lines = _growatt_site()
+    before = {counter: list(base.args.get(counter) or []) for counter in GROWATT_ENERGY_COUNTERS}
+    assert all(len(value) == 2 for value in before.values()), before
+    expires = (datetime.now(pytz.utc) + timedelta(days=1)).isoformat()
+    client = GrowattAPI(base, key="access-token", auth_method="oauth", token_expires_at=expires, token_hash="token-hash", automatic=True, api_delay=0, min_write_interval=5, control_enable=False)
+    client.component_name = "growatt"
+    base.components.register("growatt", client)
+    polled = dict(first_poll)
+
+    async def fake_static():
+        """Find the same devices."""
+        client.device_list = list(old.device_list)
+        client.device_detail = dict(old.device_detail)
+
+    async def fake_live():
+        """The telemetry polled holds, or a failed poll."""
+        for sn, counters in polled.items():
+            client.device_values[sn] = dict(old.device_values[sn])
+            client.device_energy[sn] = {counter: 1.0 for counter in counters}
+        return bool(polled)
+
+    def poll(first):
+        """One run() cycle with a live poll."""
+        client._tier_refreshed.pop("live", None)
+        network = {name: AsyncMock(return_value=None) for name in ("restore_state", "refresh_readback", "refresh_export_limit", "release_control", "publish_data", "publish_schedule_settings_ha", "get_schedule_settings_ha")}
+        with patch.multiple(client, refresh_static=fake_static, refresh_live=fake_live, **network):
+            return run_async_local(client.run(0 if first else 60, first))
+
+    writes = []
+    with patch.object(base, "set_arg", side_effect=lambda key, value, index=None, real=base.set_arg: (writes.append((key, value)), real(key, value, index=index))):
+        assert poll(True) is bool(first_poll)
+        after = {counter: base.args.get(counter) for counter in GROWATT_ENERGY_COUNTERS}
+        assert after == before, (after, before)
+        polled.update({sn: GROWATT_ENERGY_COUNTERS for sn in old.device_list})
+        assert poll(not client.automatic_config_done) is True
+    for counter in GROWATT_ENERGY_COUNTERS:
+        assert base.args.get(counter) == before[counter], (counter, base.args.get(counter))
+    assert client.automatic_options_sent["skip_settings"] == (), client.automatic_options_sent
+    assert not [write for write in writes if write[0] in GROWATT_ENERGY_COUNTERS and write[1] is None], writes
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_restart_with_a_failed_first_poll():
+    """[Growatt] The first poll after a component restart fails: no energy counter is lost (#6899)."""
+    _growatt_restart({})
+
+
+def test_accept_growatt_restart_missing_a_total():
+    """[Growatt] One device leaves load_today out of the first poll after a component restart: it stays bound (#6899)."""
+    _growatt_restart({"SPH123": GROWATT_ENERGY_COUNTERS, "SPH456": tuple(counter for counter in GROWATT_ENERGY_COUNTERS if counter != "load_today")})
+
+
+def test_accept_growatt_total_kept_when_the_report_fails():
+    """[Growatt] SPH456's load_today arrives in a cycle whose report fails to build: the user's total stays until a report that binds it is filed (#6899)."""
+    base, client, lines = _growatt_site(apps_yaml={"load_today": ["sensor.house_load_today"]}, missing={"SPH456": ["load_today"]})
+    client.device_energy["SPH456"]["load_today"] = 3.0
+    with patch.object(client, "build_discovery", side_effect=RuntimeError("build failed")):
+        client._refresh_automatic_options(before_report=True)
+        client.refresh_discovery()
+        client._refresh_automatic_options()
+    assert base.args.get("load_today") == ["sensor.house_load_today"], base.args.get("load_today")
+    client._refresh_automatic_options(before_report=True)
+    client.refresh_discovery()
+    client._refresh_automatic_options()
+    assert base.args.get("load_today") == ["sensor.predbat_growatt_sph123_load_today", "sensor.predbat_growatt_sph456_load_today"], base.args.get("load_today")
+
+
 def test_accept_growatt_single_export_limit_two_devices_checker_quiet():
     """[Growatt] A single export_limit value in apps.yaml is the user's for every inverter: kept whole, and no Warn for the second slot."""
     from tests.test_discovery_automatic import _checker_warnings
@@ -3315,6 +3390,9 @@ def run_growatt_tests(my_predbat):
         ("accept_partial_counters", test_accept_growatt_partial_counters_not_summed),
         ("accept_user_total_kept", test_accept_growatt_user_total_kept_when_a_device_lacks_it),
         ("accept_bound_total_kept_through_poll", test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it),
+        ("accept_restart_failed_first_poll", test_accept_growatt_restart_with_a_failed_first_poll),
+        ("accept_restart_missing_a_total", test_accept_growatt_restart_missing_a_total),
+        ("accept_total_kept_when_report_fails", test_accept_growatt_total_kept_when_the_report_fails),
         ("accept_single_export_limit_quiet", test_accept_growatt_single_export_limit_two_devices_checker_quiet),
         ("accept_hand_written_slot_warns", test_accept_growatt_hand_written_cloud_slot_warns),
         ("accept_hand_slot_serial_taken_over", test_accept_growatt_hand_written_slot_naming_the_serial_taken_over),

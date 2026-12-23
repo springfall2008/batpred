@@ -537,7 +537,6 @@ def _scenario_values(num_cars, soc_kw):
         "set_export_low_power": False,
         "set_charge_low_power": False,
         "set_read_only": False,
-        "calculate_export_on_pv": False,
         "battery_charge_power_curve": {},
         "battery_discharge_power_curve": {},
         "battery_temperature": 20,

@@ -1,3 +1,4 @@
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -21,6 +22,7 @@ import {
   actionAtTime,
   formatPlanAction,
   hasSeriesData,
+  latestValueAt as latestCostValue,
   pointsInWindow,
   toChartPoints,
   type ChartPoint
@@ -28,7 +30,6 @@ import {
 import {
   formatMinorCurrency,
   getCostChartWindow,
-  latestCostValue,
   plannedSaving
 } from '../utils/costChart'
 
@@ -175,7 +176,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-cost-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const actualPoints = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const window = useMemo(
@@ -202,11 +203,6 @@ export default function CostChart({ data, plan }: CostChartProps) {
     optimized10: hasSeriesData(data.series.optimized10, window)
   }), [data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -229,7 +225,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: actualColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       },
       {
         label: 'Optimised forecast',
@@ -238,7 +234,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         backgroundColor: optimizedColour,
         borderWidth: 3,
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       }
     ]
 
@@ -255,7 +251,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
         borderWidth: 1.5,
         borderDash: [5, 5],
         pointRadius: 0,
-        tension: 0.15
+        cubicInterpolationMode: 'monotone'
       })
     })
 
@@ -284,7 +280,7 @@ export default function CostChart({ data, plan }: CostChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -303,13 +299,13 @@ export default function CostChart({ data, plan }: CostChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, plan.timezone)
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMinorCurrency(Number(item.parsed.y), data.currency_symbol, data.currency_code)}`

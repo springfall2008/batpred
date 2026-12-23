@@ -1,0 +1,49 @@
+.plan-billing-summary {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.plan-billing-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0 0 0.75rem;
+}
+
+.plan-billing-tile {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-size: 0.75rem;
+}
+
+.plan-billing-tile dt {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.plan-billing-tile dd {
+  margin: 0.15rem 0 0;
+  color: var(--color-text);
+  font-size: 0.95rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-billing-tile dd.is-more {
+  color: var(--color-danger);
+}
+
+.plan-billing-tile dd.is-less {
+  color: var(--color-success-text);
+}
+
+.plan-billing-notes {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
