@@ -1834,6 +1834,17 @@ def test_additional_load_api_start_day(my_predbat):
     failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 13 * 60, 0.0, "today at the same time")
     my_predbat.api_select("load_forecast_delta_api", "off")
 
+    # A flexible request uses the weekday as its absolute earliest start and anchors the matching done-by time.
+    my_predbat.api_select("load_forecast_delta_api", "washer?mode=flexible&start_time={} 13:00&end_time=16:00&duration=2&energy=1.2".format(tomorrow_name))
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts.get("washer", {})
+    expected_start = my_predbat.additional_load_minutes_to_iso(24 * 60 + 13 * 60)
+    expected_end = my_predbat.additional_load_minutes_to_iso(24 * 60 + 16 * 60)
+    if forecast.get("requested_start") != expected_start or forecast.get("requested_end") != expected_end or forecast.get("selection_reason") != "pending_prediction_metric" or not my_predbat.has_additional_load_api_command("washer"):
+        print("ERROR: Flexible {} 13:00-16:00 should keep its weekday window, got {}".format(tomorrow_name, forecast))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+
     # Today's name, later today: today
     my_predbat.api_select("load_forecast_delta_api", "dryer?start_time={} 20:00&duration=1&energy=1".format(today_name))
     my_predbat.rebuild_additional_load_forecasts()

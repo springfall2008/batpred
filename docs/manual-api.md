@@ -189,8 +189,8 @@ A **start_time** of just a time, such as `13:00`, means the next 13:00 window th
 
 Predbat only plans as far ahead as [forecast_hours](apps-yaml.md#forecast_hours), which defaults to 48 hours. A load that starts further ahead is kept, and is planned once it comes within range. A day can only be given in the **start_time** of an API command. Give **end_time** as a time only, or use **duration**. A daily `house_load_additional_forecast` entry in `apps.yaml` with a day in its **start_time** is rejected.
 
-Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
-These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. Common attributes include **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at**; flexible forecasts also publish **suggested_start**, **suggested_end**, **selection_reason**, **candidate_count**, **selected_metric**, **baseline_metric**, and **selection_locked**.
+Fixed forecasts describe future demand at a supplied time; flexible forecasts additionally choose a suggested start time. Predbat never starts the appliance itself - use **suggested_start** in your automation.
 
 While a one-shot forecast is active, Predbat preserves hidden request and selected-window metadata in the stored selector option so the schedule survives Home Assistant or Predbat restarts. Sending the same command again while it is still active does not reset the frozen request time or move a locked/running forecast. To force a fresh schedule, press the forecast delete button first and then send the request again.
 
@@ -215,8 +215,6 @@ data:
 ```
 
 For one-shot forecasts created through **select.predbat_load_forecast_delta_api**, an omitted `start_time` is frozen to the current Predbat plan slot when the command is received. This prevents the published `requested_start` moving forward on later replans. If the forecast is still active, sending the same command again preserves that frozen request time and any selected or locked window. Delete the active forecast first if you need a fresh request time. An omitted `end_time` uses the forecast horizon at receipt, without dropping an explicit earliest `start_time` or extending the deadline on later updates. An unselected static YAML load with no `start_time` instead uses the current plan slot; once selected, its window is retained across updates until it finishes or its profile changes.
-
-Predbat publishes the result as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. For flexible loads, the most useful attributes are **requested_start**, **requested_end**, **suggested_start**, **suggested_end**, **target_times**, and **expires_at**.
 
 A typical dishwasher automation can therefore send a one-shot flexible request when the dishwasher is ready:
 

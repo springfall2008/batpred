@@ -523,8 +523,20 @@ class AdditionalLoad:
             if self.additional_load_stamp_to_minutes(args.get("_requested_start")) is not None:
                 return args
             duration = self.get_additional_load_float(load_item, "duration", 0.0)
-            # Resolve the requested daily window only on receipt; subsequent replans use this absolute anchor.
-            start_minutes, end_minutes = self.get_additional_load_window(dict(load_item, _source="yaml"), mode, duration, self.get_arg("plan_interval_minutes", 30), self.additional_load_now_slot())
+            start_day, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=True) if load_item.get("_api_start_time") else (None, None)
+            if start_day is not None:
+                minutes_now_slot = self.additional_load_now_slot()
+                end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
+                span = self.additional_load_window_span(start_time_minutes, end_time_minutes, self.forecast_minutes)
+                midnight_utc, _ = self.additional_load_time_origin()
+                weekly_start = start_time_minutes + ((start_day - midnight_utc.weekday()) % 7) * 24 * 60
+                start_minutes, occurrence_end = self.additional_load_occurrence(weekly_start, weekly_start + span, minutes_now_slot, period=7 * 24 * 60)
+                end_minutes = occurrence_end if end_time_minutes is not None else minutes_now_slot + self.forecast_minutes
+                if self.forecast_minutes and start_minutes - minutes_now_slot >= self.forecast_minutes:
+                    self.log("Additional flexible load forecast {} starts at {}, beyond the {} hour plan; it cannot be selected before its frozen deadline".format(name, self.additional_load_minutes_to_iso(start_minutes), dp2(self.forecast_minutes / 60.0)))
+            else:
+                # Resolve the requested daily window only on receipt; subsequent replans use this absolute anchor.
+                start_minutes, end_minutes = self.get_additional_load_window(dict(load_item, _source="yaml"), mode, duration, self.get_arg("plan_interval_minutes", 30), self.additional_load_now_slot())
             if start_minutes is not None:
                 args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
             if end_minutes is not None:
