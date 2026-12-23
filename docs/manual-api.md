@@ -180,9 +180,9 @@ data:
 
 The **energy** value is the total kWh across the full duration. Predbat divides it across the generated plan slots.
 
-Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes the forecast after its finish time. If you want the same forecast again, send the select command again.
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**. A fixed request is removed at the end of its fixed window; a flexible request is removed at the end of its first selected run. If you want the same forecast again, send the select command again.
 
-When a one-shot forecast is received, Predbat fixes its start time and stores it in the selector option, so the window survives Home Assistant or Predbat restarts and does not move at midnight. The forecast expires at the end of that window.
+When a one-shot forecast is received, Predbat stores its requested window in the selector option, so it survives Home Assistant or Predbat restarts and does not move at midnight. For a fixed request that is also its run window. For a flexible request it is the window in which Predbat chooses the first suggested run.
 An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
 
 A **start_time** of just a time, such as `13:00`, means the next 13:00 window that has not finished, which is today if it is still to come. To schedule a load on a later day, put the day in front of the time in the same format as the manual override selectors, for example `dishwasher?start_time=Mon 13:00&duration=2&energy=1.2`. Use the three-letter day names Mon, Tue, Wed, Thu, Fri, Sat and Sun. Predbat uses that day's window if it has not finished yet, which includes one running now. If the window has already finished, it uses the same day next week.
@@ -215,6 +215,8 @@ data:
 ```
 
 For one-shot forecasts created through **select.predbat_load_forecast_delta_api**, an omitted `start_time` is frozen to the current Predbat plan slot when the command is received. This prevents the published `requested_start` moving forward on later replans. If the forecast is still active, sending the same command again preserves that frozen request time and any selected or locked window. Delete the active forecast first if you need a fresh request time. An omitted `end_time` uses the forecast horizon at receipt, without dropping an explicit earliest `start_time` or extending the deadline on later updates. An unselected static YAML load with no `start_time` instead uses the current plan slot; once selected, its window is retained across updates until it finishes or its profile changes.
+
+For a one-shot flexible API request, the deadline bounds the **first** suggested run; it is not an automatic retry period. When `suggested_start` is reached, Predbat locks and consumes the request, assumes the automation started the appliance, and removes the request at that selected run's end. If the appliance fails to start, press its delete button and send the request again. Automatic retries would need an explicit appliance-start confirmation so a successful run is not modelled or triggered twice.
 
 A typical dishwasher automation can therefore send a one-shot flexible request when the dishwasher is ready:
 

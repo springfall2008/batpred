@@ -434,7 +434,7 @@ With a 30-minute plan interval this redistributes 1.2kWh as 0.4kWh, 0.4kWh, 0.2k
 
 Fixed YAML entries need a **start_time** and repeat every day, so a load is added on each day the plan covers. A fixed API request may omit it to use the plan slot at which the request is received.
 
-Set **mode** to `flexible` when the load can run at any time before a deadline. For flexible loads, **start_time** is the earliest allowed start and **end_time** means the load must be done by that time. If **start_time** is omitted in `apps.yaml`, Predbat uses the current plan slot each time the forecast is refreshed; if **end_time** is omitted, Predbat uses the remaining forecast horizon.
+Set **mode** to `flexible` when the load can run at any time before a deadline. For flexible loads, **start_time** is the earliest allowed start and **end_time** bounds the first suggested run, which must finish by that time. If **start_time** is omitted in `apps.yaml`, Predbat uses the current plan slot each time the forecast is refreshed; if **end_time** is omitted, Predbat uses the remaining forecast horizon.
 
 Predbat scores flexible candidates with the same prediction metric as the optimiser, not just the import rate. The suggested time therefore considers the nominal, PV10 and PV90 solar scenarios, battery state, import/export rates and losses, car-slot cancellation, and other predicted load.
 
@@ -461,7 +461,7 @@ While Predbat is running, a selected YAML window is retained across forecast ref
 
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. Its **target_times** attribute shows the generated slots and **total_energy** their sum; fixed repeating loads include every day covered by the plan. Other attributes are **enabled**, **mode**, **energy**, **slot_energy**, **duration**, **weighting**, **load_mode**, **plan_interval_minutes**, **slots**, **source**, **auto_expire**, **expires_at**, **requested_start**, **requested_end**, **suggested_start**, **suggested_end**, **selection_reason**, **candidate_count**, **selected_metric**, **baseline_metric**, and **selection_locked**.
 
-Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes them after their finish time. YAML entries are static and do not get delete buttons; remove or edit them in `apps.yaml` instead.
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**. A fixed request is removed at the end of its fixed window. For a flexible request, reaching **suggested_start** locks and consumes the request: Predbat assumes the automation started the appliance and removes the request at that selected run's end, even when the original deadline is later. If the appliance fails to start, delete and resend the request. Automatic retry requires explicit appliance-start confirmation so a successful run is not modelled or triggered twice. YAML entries are static and do not get delete buttons; remove or edit them in `apps.yaml` instead.
 
 To update a named load from a Home Assistant automation, call **select.select_option** on **select.predbat_load_forecast_delta_api**:
 
