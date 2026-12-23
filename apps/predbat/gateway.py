@@ -432,6 +432,7 @@ class GatewayMQTT(ComponentBase):
     _coordinator_seen = False
     _automatic_unavailable_warned = False
     _ev_unavailable_warned = False
+    _ev_register_failed = False  # _register_ev_car() raised, so the next status runs auto-config again
     _last_ev_status = None
     _ev_device_id = None  # discovery device_id of the charger _register_ev_car() chose, whether or not it has a charge point id
     _configured_ev_chargers = frozenset()  # replaced, never changed in place
@@ -853,7 +854,7 @@ class GatewayMQTT(ComponentBase):
                 replaced = self._ev_rate_replaced
             # car_charging_rate is a UI config item (input_number), so update it via expose_config. get_arg() consults
             # HA/UI config before args, so set_arg() would be ignored
-            self.base.expose_config(setting, self._ev_rate_kw)
+            self.expose_config(setting, self._ev_rate_kw)
             self._ev_rate_written = wanted
             self._ev_rate_replaced = replaced
         except Exception as e:
@@ -870,7 +871,7 @@ class GatewayMQTT(ComponentBase):
         car, _, rate = self._ev_rate_written
         setting = self._ev_rate_setting(car)
         if self._ev_rate_replaced is not None and self.get_arg(setting, None) == rate:
-            self.base.expose_config(setting, self._ev_rate_replaced)
+            self.expose_config(setting, self._ev_rate_replaced)
         self._ev_rate_written = None
 
     def _refresh_ev_windows(self):
@@ -2092,7 +2093,7 @@ class GatewayMQTT(ComponentBase):
         rewrites the inverter args; whether PredBat core re-reads ``num_inverters`` at
         runtime vs. needing a component restart is tracked separately.)
         """
-        if not self._auto_configured:
+        if not self._auto_configured or self._ev_register_failed:
             return True
         sized = sorted(inv.serial for inv in status.inverters if inv.serial in self._slots_without_capacity and inv.battery.capacity_wh > 0)
         if sized:
@@ -2700,18 +2701,22 @@ class GatewayMQTT(ComponentBase):
             self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
 
         # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
-        # inverter config, and a failure is only logged, so it never blocks battery control.
+        # inverter config, and a failure is only logged and tried again on the next status, so it
+        # never blocks battery control.
         try:
             self._register_ev_car(status)
+            self._ev_register_failed = False
         except Exception as e:
+            self._ev_register_failed = True
             self.log(f"Warn: GatewayMQTT: failed to register the EV charger: {e}")
 
         self._auto_configured = True
         self._configured_inverter_serials = self._usable_serials(status) | frozenset(self._inverter_slot_serials)
-        self._configured_ev_chargers |= frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
-        if self._ev_rate_kw is None:
-            # Taken back but not seen yet: registered when it is, which gives its charge rate
-            self._configured_ev_chargers -= {self._ev_control_cp_id}
+        if not self._ev_register_failed:
+            self._configured_ev_chargers |= frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
+            if self._ev_rate_kw is None:
+                # Taken back but not seen yet: registered when it is, which gives its charge rate
+                self._configured_ev_chargers -= {self._ev_control_cp_id}
         self.log(f"Info: GatewayMQTT: auto-config complete: {num_inverters} inverter(s) registered")
         return num_inverters
 

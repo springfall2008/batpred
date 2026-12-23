@@ -8069,6 +8069,23 @@ class TestEvControl:
         self._apply(gw)
         assert self._actions(gw) == ["RemoteStopTransaction"]
 
+    def test_ev_status_without_chargers_is_not_commanded_from_the_one_before(self):
+        """A /status with no chargers says the charger has gone: control does not act on the session the status before it showed, and does once the charger is back."""
+        gw = self._make_gateway()
+        gw._debug = False
+        gw.gateway_inverter_serial = None
+        gw._discovery = {}
+        charging = pb.GatewayStatus(ev_chargers=[pb.EvCharger(charge_point_id="CP10000001", connected=True, session_active=True, status="Charging")])
+        gw._process_telemetry(charging.SerializeToString())
+        gw._process_telemetry(pb.GatewayStatus().SerializeToString())
+        self._apply(gw)
+        assert gw.published == [], gw.published
+        assert len([c for c in gw.log.call_args_list if "cannot see charger" in str(c)]) == 1, gw.log.call_args_list
+
+        gw._process_telemetry(charging.SerializeToString())
+        self._apply(gw)
+        assert self._actions(gw) == ["RemoteStopTransaction"]
+
     def test_restart_mid_window_then_window_ends_sends_stop(self):
         """A restart forgets everything; when the window it started in ends, the active session is still stopped."""
         gw = self._make_gateway()  # fresh process: no memory of the start

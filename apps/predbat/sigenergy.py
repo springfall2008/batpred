@@ -3006,7 +3006,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 )
             )
         chargers = [charger_record(device_id, connection="cloud", entities={"car_charging_energy": {"entity_id": entity_id, "access": "r", "domain": "sensor", "unit": "kWh"}}) for device_id, entity_id in self._ev_chargers()]
-        return {"automatic": self.automatic, "inverters": inverters, "chargers": chargers}
+        return {"automatic": self.automatic, "automatic_chargers": False, "inverters": inverters, "chargers": chargers}
 
     async def automatic_config(self):
         """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
@@ -3018,7 +3018,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         (match_account_ids: the record's account id is that slug), which is the old automatic configuration saved into apps.yaml
         and is taken over rather than counted twice.
 
-        Once opted in it opts in the EV chargers too (_opt_in_ev_chargers()) and logs any system still undecided between
+        Once opted in it opts in the EV chargers too and logs any system still undecided between
         hybrid and AC coupled.
 
         Returns True once opted in, so run() stops asking; False with automatic off or no system yet (run() has already
@@ -3035,7 +3035,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.log("SigenergyAPI: discovery configures {} system(s) from this component's report".format(len(self.systems)))
         # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
         self.refresh_discovery()
-        self._opt_in_ev_chargers()
+        # The user's own car_charging_energy is kept while no other integration's charger replaces it. Kept by the value it
+        # resolved to, as templates/sigenergy_cloud.yaml sets a pattern for other makes of charger: one that matches nothing
+        # would otherwise leave the Sigen charger's energy, which load_today includes, in the load history
+        self.allow_automatic_charger_config(keep_resolved_user_settings=("car_charging_energy",))
         await self.log_undecided_hybrid()
         return True
 
@@ -3232,29 +3235,13 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     chargers.append((device_id, "sensor.{}_sigenergy_{}_{}".format(self.prefix, slug, leaf)))
         return chargers
 
-    def _opt_in_ev_chargers(self):
-        """Hand the EV chargers to the discovery coordinator. The user's own car_charging_energy is kept while no other integration's charger replaces it.
-
-        Kept by the value it resolved to, as templates/sigenergy_cloud.yaml sets a pattern for other makes of charger: one that
-        matches nothing would otherwise leave the Sigen charger's energy, which load_today includes, in the load history.
-        """
-        self.allow_automatic_charger_config(keep_resolved_user_settings=("car_charging_energy",))
-
-    def _update_ev_chargers(self):
-        """Once opted in, have a failed car pass tried again and say what became of the chargers. run() calls this each cycle, after the report is filed."""
-        if not self.automatic_config_done:
-            return
-        if self.discovery_car_pass_failed():
-            self._opt_in_ev_chargers()
-        self._log_ev_chargers()
-
     def _log_ev_chargers(self):
-        """Log whether car_charging_energy lists the EV chargers, when that changes.
+        """Log whether car_charging_energy lists the EV chargers, when that changes. run() calls this each cycle, after the report is filed.
 
         Not before the first car plan is out: during start up the next charger integration to join can still replace a
         value the user wrote. Nor while the coordinator's car pass is failing, which it says itself: the list is not yet what it will be.
         """
-        if self.base.car_plan_published is None or self.discovery_car_pass_failed():
+        if not self.automatic_config_done or self.base.car_plan_published is None or self.discovery_car_pass_failed():
             return
         entities = [entity_id for _, entity_id in self._ev_chargers()]
         live = self.get_arg("car_charging_energy", None, indirect=False)
@@ -4319,7 +4306,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         # failed to file is retried. refresh_discovery() owns the compare/retry/guard loop and never raises.
         # An EV charger whose first charge has just reached the history totals is added here
         self.refresh_discovery()
-        self._update_ev_chargers()
+        self._log_ev_chargers()
 
         # Apply controls
         # Treat an active Axle event as read-only: Axle is driving the battery, so Predbat
