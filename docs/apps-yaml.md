@@ -1094,9 +1094,12 @@ whether you are within an Octopus Energy "smart charge" slot
 ## myenergi Integration
 
 If you have a myenergi Zappi EV charger or Eddi hot water diverter, Predbat can monitor them and, with `myenergi_automatic` on (the default),
-automatically set **car_charging_energy** and **car_charging_planned** from your Zappis and **iboost_energy_today** from your first Eddi,
-so those three keys need no `apps.yaml` entries of your own. Everything else about your car setup — **car_charging_battery_size**,
-**car_charging_limit**, **car_charging_soc** and **car_charging_planned_response** — still comes from `apps.yaml` as usual.
+automatically set **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now**
+from your Zappis and **iboost_energy_today** from your first Eddi, so those keys need no `apps.yaml` entries of your own (a **car_charging_now** you set yourself is kept).
+Everything else about your car setup — **car_charging_battery_size**, **car_charging_limit**, **car_charging_soc** and **car_charging_planned_response** — still comes from `apps.yaml` as usual.
+
+Predbat also raises **num_cars** to the number of chargers, so a Zappi gets a car and car planning starts, even where `apps.yaml` sets **num_cars** to 0.
+If you do not want Predbat to plan a car for your Zappi, set `myenergi_automatic_zappi` to `false`.
 
 The direct transport (the default) needs your hub serial number and an API key you generate yourself:
 
@@ -1118,8 +1121,8 @@ no hub, use the serial of the device acting as one, which is the Zappi or Eddi t
 - **myenergi_key** - OAuth access token, cloud transport
 - **myenergi_token_hash** - OAuth refresh token hash, used to refresh `myenergi_key` automatically - at least one of `myenergi_key` or `myenergi_token_hash` is required when `myenergi_auth_method` is `oauth`
 - **myenergi_token_expires_at** - OAuth access token expiry, used to trigger a refresh
-- **myenergi_automatic** - Set to `false` to stop Predbat wiring the device sensors into **car_charging_energy**, **car_charging_planned** and **iboost_energy_today** automatically (default: `true`)
-- **myenergi_automatic_zappi** - Set to `false` to wire only the Eddi half of the automatic configuration, leaving your Zappis out of **car_charging_energy**, **car_charging_planned**, **car_charging_power** and **car_charging_now** (default: `true`). This is what to use if you have an Eddi but charge your car with a different make of charger - turning **myenergi_automatic** off instead would drop the **iboost_energy_today** wiring too
+- **myenergi_automatic** - Set to `false` to stop Predbat adding your Zappis as cars (which sets the car settings above and raises **num_cars**) and wiring your Eddi into **iboost_energy_today** automatically (default: `true`)
+- **myenergi_automatic_zappi** - Set to `false` to wire only the Eddi half of the automatic configuration, leaving your Zappis out of the car settings above and **num_cars** (default: `true`). This is what to use if you have an Eddi but charge your car with a different make of charger - turning **myenergi_automatic** off instead would drop the **iboost_energy_today** wiring too
 - **myenergi_automatic_eddi** - Set to `false` to wire only the Zappi half of the automatic configuration, leaving your Eddi out of **iboost_energy_today** (default: `true`). This is what to use if your hot water diversion is handled elsewhere but you still want your Zappis wired as cars
 - **myenergi_enable_controls** - Set to `false` for monitor-only operation (default: `true`)
 - **myenergi_poll_seconds** - Poll interval in seconds, rounded to the nearest whole multiple of 60, minimum 60 and maximum 1800 (default: `60`)
