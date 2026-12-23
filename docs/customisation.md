@@ -387,9 +387,12 @@ The plan never runs past the end of the forecast ([forecast_hours](apps-yaml.md#
 
 **switch.predbat_calculate_export_oncharge** (_expert mode_) When turned On, calculated export slots will disable or move charge slots, allowing them to intermix in the plan. When Off (the default) export slots will never be placed into charge slots.
 
-**switch.predbat_calculate_export_on_pv** (_expert mode_) When turned On (the default), Predbat will consider forced battery export slots even during periods of predicted solar production.
-When turned Off, any forced export that occurs while solar power is being generated will be scored against `metric_keep` (as if that solar energy had to be re-imported), making those export slots far less attractive to the optimiser.
-This prevents Predbat from planning unnecessary forced exports during sunny periods, since the PV output would be exported anyway without requiring the battery to discharge.
+**switch.predbat_calculate_export_on_pv** has been removed. Predbat always considers forced battery export slots during periods of predicted solar production, and scores them like any other export.
+It only plans one when it is worth more than letting the solar export on its own, for example a better export price, a paid export event, or making room in the battery ahead of clipping or a negative export price.
+Turning the switch Off used to add a penalty of five times the export rate on all the solar generated during a forced export. That stopped the battery exporting through paid export events and ahead of clipping, so the switch and its penalty have been removed.
+If you want a more cautious plan around solar, use [input_number.predbat_pv_metric10_weight](#solar-pv-adjustment-options) to give more weight to the pessimistic solar forecast,
+[input_number.predbat_metric_min_improvement_export](#battery-margins-and-metrics-options) to require a larger gain before a forced export, or [input_number.predbat_metric_battery_cycle](#battery-loss-options) to put a cost on battery cycling.
+If the old `switch.predbat_calculate_export_on_pv` entity is still shown in Home Assistant, Predbat no longer reads or updates it, so whatever state it shows has no effect. It disappears the next time Home Assistant restarts.
 
 **switch.predbat_set_discharge_during_charge** - When turned On the battery may discharge to cover the house during a charge slot while it is above the slot's target. When turned Off, discharge is disabled during charge slots, which is useful for multi-inverter setups to avoid cross-charging when batteries are out of balance. Default is On.
 
@@ -537,6 +540,8 @@ If you set this to a negative value then Predbat will assume unpublished export 
 **switch.predbat_calculate_inday_adjustment** Set to On by default. When turned on, will calculate the difference between today's actual load and today's predicated load and adjust the rest of the day's usage prediction accordingly.
 A scale factor can be set with **input_number.predbat_metric_inday_adjust_damping** (_expert mode_) (default 0.95) to either scale up or down the impact of the in-day adjustment (lower numbers scale down its impact).
 The in-day adjustment factor can be seen in **predbat.load_inday_adjustment** and charted with the [In-Day Adjustment chart](creating-charts.md).
+Part of the factor early in the day is yesterday's final adjustment, carried over until today's own load has been measured. That part fades out through the day,
+so load later today is adjusted less by it than load in the next few hours. The published percentage is the factor for now.
 The adjustment is carried across midnight into the plan for tomorrow rather than being reset, decaying from its full value
 at midnight to no adjustment by the following midnight - the same curve Predbat itself applies when it seeds tomorrow's
 adjustment from today's final value. This keeps the overnight charge sized against the load Predbat will actually predict

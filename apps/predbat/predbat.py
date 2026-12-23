@@ -770,6 +770,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.balance_counts = {}
         self.balance_restored = False
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
         self.holiday_load_scaling = 0.7
         self.set_read_only = True
         self.set_read_only_axle = False
