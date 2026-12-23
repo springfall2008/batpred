@@ -23,6 +23,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
   let cleanups = []
   let effects = []
   let index = 0
+  const page = { openTip: false, focused: null }
   const react = {
     ...require('react'),
     useState(initial) {
@@ -32,13 +33,16 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
     },
     useEffect: (effect) => effects.push(effect),
     useLayoutEffect() {},
-    useRef: (current) => ({ current }),
+    // The table's ref is the only one the tests need: focusing a row's action records which row
+    useRef: (current) => ({ current: current ?? { querySelectorAll: () => rows.map((row, slot) => ({ querySelector: () => ({ focus() { page.focused = slot } }) })) } }),
     useId: () => 'id'
   }
   const { default: PlanTable } = load('components/PlanTable.tsx', {
     FormData,
     window: {},
     document: {
+      activeElement: { closest: () => ({}) },
+      querySelector: () => page.openTip ? {} : null,
       addEventListener: (type, listener) => type === 'keydown' && keyListeners.add(listener),
       removeEventListener: (type, listener) => keyListeners.delete(listener)
     },
@@ -68,6 +72,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
   const text = (node) => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''
   const table = {
     posts,
+    page,
     find(predicate) {
       index = 0
       cleanups.forEach((cleanup) => cleanup?.())
@@ -85,7 +90,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply }) {
     menuItem: (label) => table.find((node) => node.props?.role === 'menuitem' && text(node) === label)[0],
     start(row, label = 'Batch select') {
       table.openMenu(row)
-      table.menuItem(label).props.onClick({ currentTarget: { closest: () => null } })
+      table.menuItem(label).props.onClick()
     },
     async apply(label) {
       table.find((node) => node.type === 'button' && text(node) === label).at(-1).props.onClick()
@@ -125,6 +130,20 @@ test('a batch action sends every selected slot in one request, then ends the bat
   await table.apply('Export')
   assert.deepEqual(table.posts, [['../plan_override', 'Manual Export', 'Thu 00:30,Thu 02:00,Thu 03:00']])
   assert.equal(table.bar(), undefined)
+  assert.equal(table.page.focused, 6)
+})
+
+test('a batch cannot start while a save is running, as that save would end it', async () => {
+  const table = planTable({ rows, reply: { success: true } })
+  table.openMenu(1)
+  table.menuItem('Charge').props.onClick()
+  table.openMenu(2)
+  assert.equal(table.menuItem('Charge').props.disabled, false)
+  assert.equal(table.menuItem('Batch select').props.disabled, true)
+  assert.equal(table.menuItem('Select period').props.disabled, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  table.openMenu(2)
+  assert.equal(table.menuItem('Batch select').props.disabled, false)
 })
 
 test('a refused batch keeps its slots and error, and a press on the bar does not reach the handler that clears it', async () => {
@@ -166,7 +185,14 @@ test('batch select is usable by keyboard and stays off the history views', () =>
   assert.deepEqual(order, ['plan-batch-bar', 'plan-table-scroll'])
   assert.ok(table.find((node) => node.props?.onToggle).every((cell) => cell.props.batching === true))
   assert.equal(table.byClass('plan-action')[1].props['aria-pressed'], true)
+  table.pick(3)
+  table.page.openTip = true
+  table.escape()
+  assert.match(table.status(), /^2 slots selected/)
+  table.page.openTip = false
+  table.page.focused = null
   table.escape()
   assert.equal(table.bar(), undefined)
+  assert.equal(table.page.focused, 3)
   assert.ok(planTable({ rows, readOnly: true }).byClass('plan-row').every((row) => row.props.onClickCapture === undefined))
 })

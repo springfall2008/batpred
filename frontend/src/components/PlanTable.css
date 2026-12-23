@@ -677,8 +677,10 @@
 }
 
 .plan-batch-bar {
+  /* The side menu's width, from App.css, so the bar centres in the page beside it */
+  --plan-batch-menu-width: 0px;
   position: fixed;
-  left: 50%;
+  left: calc(50% + var(--plan-batch-menu-width) / 2);
   bottom: 1rem;
   z-index: 100;
   display: flex;
@@ -687,7 +689,7 @@
   gap: 0.6rem 1rem;
   box-sizing: border-box;
   width: max-content;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 2rem - var(--plan-batch-menu-width));
   padding: 0.7rem 0.9rem;
   transform: translateX(-50%);
   border: 1px solid var(--color-border);
@@ -695,6 +697,16 @@
   background: var(--color-surface);
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 22%, transparent);
   font-size: 0.8rem;
+}
+
+@media (min-width: 1080px) {
+  .app-shell:not(.navigation-horizontal) .plan-batch-bar {
+    --plan-batch-menu-width: 240px;
+  }
+
+  .app-shell.navigation-collapsed:not(.navigation-horizontal) .plan-batch-bar {
+    --plan-batch-menu-width: 72px;
+  }
 }
 
 /* Room to scroll the last slots clear of the bar */
