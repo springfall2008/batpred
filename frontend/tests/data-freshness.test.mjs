@@ -88,9 +88,10 @@ test('metrics startup defaults are hidden and retained snapshots keep ageing aft
 })
 
 test('dashboard cost and savings cards are coloured by sign and labelled as yesterday', () => {
-  const html = renderMetrics(now / 1000, now, false, { cost_today: -50, savings_today_pvbat: 125, savings_today_predbat: -125, savings_today_actual: 50 })
+  const html = renderMetrics(now / 1000, now, false, { cost_today: -50, savings_today_pvbat: 125, savings_today_predbat: 300, savings_today_predbat_adjusted: -125, savings_today_actual: 50 })
   assert.match(html, /<span>Cost today<\/span><strong class="is-good">/)
   assert.match(html, /<span>Solar and battery saving yesterday<\/span><strong class="is-good">/)
-  assert.match(html, /<span>Predbat saving yesterday<\/span><strong class="">/)
+  // The saving adjusted for the change in battery charge, as the classic Metrics page and the sensor show (#6916)
+  assert.match(html, /<span>Predbat saving yesterday<\/span><strong class="">-1\.25</)
   assert.match(html, /<span>Actual cost yesterday<\/span><strong class="">/)
 })
