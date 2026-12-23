@@ -3233,8 +3233,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         return chargers
 
     def _opt_in_ev_chargers(self):
-        """Hand the EV chargers to the discovery coordinator. The user's own car_charging_energy is kept while no other integration's charger replaces it."""
-        self.allow_automatic_charger_config(keep_user_settings=("car_charging_energy",))
+        """Hand the EV chargers to the discovery coordinator. The user's own car_charging_energy is kept while no other integration's charger replaces it.
+
+        Kept by the value it resolved to, as templates/sigenergy_cloud.yaml sets a pattern for other makes of charger: one that
+        matches nothing would otherwise leave the Sigen charger's energy, which load_today includes, in the load history.
+        """
+        self.allow_automatic_charger_config(keep_resolved_user_settings=("car_charging_energy",))
 
     def _update_ev_chargers(self):
         """Once opted in, have a failed car pass tried again and say what became of the chargers. run() calls this each cycle, after the report is filed."""
@@ -3263,8 +3267,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         elif not missing:
             line = "SigenergyAPI: {} EV charger(s) found, car_charging_energy mapped to their lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(entities))
         elif self.apps_yaml_value("car_charging_energy") is not None:
-            line = "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept{}. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
-                len(entities), "" if any(listed) else ", though it matches no sensor", ", ".join(missing)
+            line = "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
+                len(entities), ", ".join(missing)
             )
         # Otherwise something else has written over the list since
         if line and line != self.ev_chargers_logged:

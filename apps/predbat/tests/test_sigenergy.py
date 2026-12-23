@@ -1298,23 +1298,40 @@ def test_sigenergy_keeps_user_energy(my_predbat):
     return False
 
 
-def test_sigenergy_keeps_user_energy_pattern_and_template(my_predbat):
-    """A pattern that matches nothing is the user's own value too, and the log says what to do about it; a template naming the charger's sensor lists it."""
+def test_sigenergy_ignores_unmatched_energy_pattern(my_predbat):
+    """A pattern that matches nothing, as in templates/sigenergy_cloud.yaml, is no value: the chargers are mapped, and stay mapped once Predbat has dropped the pattern."""
+    totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+    charger = "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"
+    for value in ("re:(sensor.no_such_charger)", ["re:(sensor.no_such_charger)"]):
+        base, api, harness = _sig_cars(totals, apps_yaml={"car_charging_energy": value})
+        harness.coordinator.configure()
+        _sig_discovery_cycle(api)
+        assert base.args["car_charging_energy"] == [charger], base.args["car_charging_energy"]
+        lines = _sig_ev_lines(api)
+        assert len(lines) == 1 and "mapped to their lifetime energy" in lines[0], lines
+
+    # Without a charger there is nothing to map, and the pattern is left for Predbat to drop
+    base, _, _ = _sig_cars({"SIG001": {"TO_LOAD": 3899.57}}, apps_yaml={"car_charging_energy": "re:(sensor.no_such_charger)"})
+    assert base.args["car_charging_energy"] == "re:(sensor.no_such_charger)", base.args["car_charging_energy"]
+    return False
+
+
+def test_sigenergy_keeps_user_energy_matched_pattern_and_template(my_predbat):
+    """A pattern that found a sensor is the user's own value and is kept; a template naming the charger's sensor lists it."""
     import types
 
     from userinterface import UserInterface
 
     totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
-    base, api, _ = _sig_cars(totals, apps_yaml={"car_charging_energy": "re:(sensor.no_such_charger)"}, plan=False)
-    assert base.args["car_charging_energy"] == "re:(sensor.no_such_charger)", base.args["car_charging_energy"]
-    # As Predbat drops it at the end of its start up
-    del base.args["car_charging_energy"]
+    # As auto_config() leaves it: apps.yaml still has the pattern, the live setting the sensor it found
+    base, api, harness = _sig_cars(totals, apps_yaml={"car_charging_energy": "sensor.myenergi_zappi_1_charge_added_session"}, plan=False)
+    base.args_from_apps_yaml["car_charging_energy"] = "re:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session)"
+    harness.coordinator.configure()
     base.car_plan_published = base.now_utc
-    for _ in range(2):
-        _sig_discovery_cycle(api)
-    assert "car_charging_energy" not in base.args, base.args["car_charging_energy"]
+    _sig_discovery_cycle(api)
+    assert base.args["car_charging_energy"] == "sensor.myenergi_zappi_1_charge_added_session", base.args["car_charging_energy"]
     lines = _sig_ev_lines(api)
-    assert len(lines) == 1 and "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime" in lines[0] and "matches no sensor" in lines[0], lines
+    assert len(lines) == 1 and "is set in apps.yaml so it is kept" in lines[0], lines
 
     template = {"system": "sig001", "car_charging_energy": ["sensor.predbat_sigenergy_{system}_ac_ev_charge_lifetime"]}
     base, api, _ = _sig_cars(totals, apps_yaml=template, plan=False)
@@ -6626,7 +6643,7 @@ def test_sigenergy_automatic_config_opts_in(my_predbat):
     api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
     opt_ins, refreshes = _sig_opt_in_only(api)
     assert run_async(api.automatic_config()) is True
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_user_settings": ("car_charging_energy",), "chargers": True}], opt_ins
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_resolved_user_settings": ("car_charging_energy",), "chargers": True}], opt_ins
     assert refreshes == [1], refreshes
     assert api.set_args == {}, api.set_args
     return False
@@ -8487,7 +8504,7 @@ def test_sigenergy_run_first_automatic_config(my_predbat):
     api.fetch_system_list = AsyncMock(return_value=True)
     opt_ins, _ = _sig_opt_in_only(api)
     run_async(api.run(seconds=0, first=True))
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_user_settings": ("car_charging_energy",), "chargers": True}], "opted in, got {}".format(opt_ins)
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}, {"keep_resolved_user_settings": ("car_charging_energy",), "chargers": True}], "opted in, got {}".format(opt_ins)
     assert api.automatic_config_done is True
     assert "num_inverters" not in api.set_args and "inverter_type" not in api.set_args, "the coordinator writes these, got {}".format(api.set_args)
     return failed
@@ -8570,7 +8587,8 @@ def run_sigenergy_tests(my_predbat):
         ("automatic_config_no_ac_charger", test_sigenergy_automatic_config_no_ac_charger),
         ("ac_and_dc_records", test_sigenergy_ac_and_dc_records),
         ("keeps_user_energy", test_sigenergy_keeps_user_energy),
-        ("keeps_user_energy_pattern_and_template", test_sigenergy_keeps_user_energy_pattern_and_template),
+        ("ignores_unmatched_energy_pattern", test_sigenergy_ignores_unmatched_energy_pattern),
+        ("keeps_user_energy_matched_pattern_and_template", test_sigenergy_keeps_user_energy_matched_pattern_and_template),
         ("restart_keeps_its_chargers", test_sigenergy_restart_keeps_its_chargers),
         ("failed_car_pass_is_retried", test_sigenergy_failed_car_pass_is_retried),
         ("quiet_while_the_car_pass_fails", test_sigenergy_quiet_while_the_car_pass_fails),
