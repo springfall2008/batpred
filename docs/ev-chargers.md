@@ -263,7 +263,7 @@ Here `sensor.ev_charger_power` stands for your power meter. Then add these four 
     - 'smart_control_scheduled'
 ```
 
-If you have more than one Intelligent device, the charger may not be car 0: see [how Predbat picks which car goes in which slot](car-charging.md#how-predbat-picks-which-car-goes-in-which-slot-octopus_automatic), and put these sensors at the charger's place in each list. If another charger's component sets up the car sensors for you (`ohme_automatic` or the GivEnergy Gateway), it replaces the whole **car_charging_planned** and **car_charging_plugged** lists, so your entries for the Octopus Charge are lost and it reads as unplugged. Using the Octopus Charge beside a charger set up by `ge_cloud_automatic_evc`, `hypervolt_automatic`, `myenergi_automatic` or `wallbox_automatic` does not work properly yet: both that charger and the Octopus Charge's Intelligent slots take car 0, so the slots are matched to the wrong charger.
+If you have more than one Intelligent device, the charger may not be car 0: see [how Predbat picks which car goes in which slot](car-charging.md#how-predbat-picks-which-car-goes-in-which-slot-octopus_automatic), and put these sensors at the charger's place in each list. If another charger's component sets up the car sensors for you (`ohme_automatic`), it replaces the whole **car_charging_planned** and **car_charging_plugged** lists, so your entries for the Octopus Charge are lost and it reads as unplugged. Using the Octopus Charge beside a charger set up by `gateway_evc_automatic`, `ge_cloud_automatic_evc`, `hypervolt_automatic`, `myenergi_automatic` or `wallbox_automatic` does not work properly yet: both that charger and the Octopus Charge's Intelligent slots take car 0, so the slots are matched to the wrong charger.
 
 If Octopus's cloud is unreachable for more than about 15 minutes, `sensor.octopus_charge_operational_state` becomes unavailable and Predbat treats the car as not plugged in. With **switch.predbat_octopus_intelligent_ignore_unplugged** on, that drops the car's dispatches from the plan until the sensor comes back, unless **car_charging_now** shows the car charging.
 
@@ -296,7 +296,11 @@ To have Predbat plan for the gateway charger as a car, enable it in `apps.yaml`:
 ```
 
 When enabled, Predbat registers the charger as a car and maps the EV entities above onto the standard `car_charging_*` settings, so the normal [Predbat-led car charging](car-charging.md#predbat-led-charging) planning applies.
-The charge rate tracks the `sensor.predbat_gateway_ev_<id>_charge_rate` capability sensor. The car's battery size and target charge level are taken from your existing `car_charging_battery_size` and `car_charging_limit` settings (the charger cannot report them).
+These replace any `car_charging_*` sensors of your own for that car. **num_cars** is raised to count the charger: a value in `apps.yaml` is a minimum. With several chargers on the gateway, one is registered: the first that is online.
+The charger is added alongside any other chargers Predbat adds, and the log says which car it is: beside another make it may not be car 0.
+
+Once the charger's car has a plan, Predbat sets that car's charge rate, **input_number.predbat_car_charging_rate** for car 0 or **input_number.predbat_car_charging_rate_1** for car 1 and so on, to the charger's charge-rate capability.
+It is set again after a restart, or if the car number or the registered charger changes. The car's battery size and target charge level are taken from your existing `car_charging_battery_size` and `car_charging_limit` settings (the charger cannot report them).
 `car_charging_soc` is not mapped: a charger rarely knows the car's SoC, and when it does only during a session. Instead the car's SoC is tracked in **input_number.predbat_car_charging_manual_soc_kwh** from the session energy and the plugged-in sensor (`car_charging_plugged`)
 (see [manual car SoC](car-charging.md#predbat-led-charging)), so you can set it to the car's real level when you plug in. If you map `car_charging_soc` to `sensor.predbat_gateway_ev_<id>_soc` yourself, it holds the last SoC the charger reported between sessions;
 until the charger has reported one it is an estimate from the session energy. `sensor.predbat_gateway_ev_<id>_session_energy` reads unavailable while the charger is offline.
@@ -308,7 +312,9 @@ To also have Predbat send the plan to the charger (so the EVC charges according 
   gateway_evc_control: true
 ```
 
-When `gateway_evc_control` is enabled, Predbat compares the charger's reported state with the planned car-charging windows (from `binary_sensor.predbat_car_charging_slot`) once per minute and sends OCPP commands through the hub to bring the two into line:
+When `gateway_evc_control` is enabled, Predbat compares the charger's reported state with the planned car-charging windows of the charger's car (from `binary_sensor.predbat_car_charging_slot`, or `binary_sensor.predbat_car_charging_slot_1` for car 1 and so on) once per minute and sends OCPP commands through the hub to bring the two into line:
+
+After a restart, or when the charger is given another car number, nothing is started or stopped until Predbat has made a new plan.
 
 Read-only mode blocks all of these automatic EV commands, including a live override from another component. Charging already in progress is left alone until read-only mode ends.
 
@@ -319,11 +325,13 @@ For a car left plugged in across several windows, use Hub firmware containing [p
 
 Because Predbat works from what the charger reports rather than from what it last sent, a restart, a lost connection or a command the charger ignored is corrected on a later minute. Each start or stop is tried at most three times, at least two minutes apart. After the third attempt Predbat logs a warning and gives up until a planned window next starts or ends, even if the charger's state changes in the meantime. A start that does not take is normal when no car is plugged in. A session that will not stop is flagged as an error in `predbat.status` and needs stopping by hand. If the charger is offline or the hub has sent no charger data for two minutes, Predbat cannot see its state, so it sends nothing and logs a warning. Only one charger is controlled: the one `gateway_evc_automatic` registered as the car, whose plan is the one being enforced.
 
+If the same charger is also on your GivEnergy Cloud account with **ge_cloud_automatic_evc** on, and its OCPP charge point id is its serial number, Predbat adds it once, through the gateway. `gateway_evc_control` is then the setting that lets Predbat start and stop it, and `ge_cloud_evc_control` has no effect on it. If GivEnergy Cloud control had stopped the charger, Predbat starts it again once as it hands it over.
+
 `car_charging_now` is wired to the charger's charging sensor, which is on while the car is drawing power (OCPP status `Charging`), so Predbat holds the house battery for the car while it charges. A car that stays connected once it is full or paused (`SuspendedEV`) does not hold the battery. It never adds a charging slot, so it cannot hold a session open against the window boundaries `gateway_evc_control` enforces.
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have, numbered GivEnergy Cloud first, then Hypervolt, myenergi and Wallbox, and the log says which car each charger is. An Ohme charger and a GivEnergy Gateway charger are still set up by their own integrations, so using one of them alongside another make can still lose a charger. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car. GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi and Wallbox chargers are all added together, however many of each you have (one from the GivEnergy Gateway), numbered the GivEnergy Gateway's first, then GivEnergy Cloud, Hypervolt, myenergi and Wallbox, and the log says which car each charger is. An Ohme charger is still set up by its own integration, so using one alongside another make can still lose a charger. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 

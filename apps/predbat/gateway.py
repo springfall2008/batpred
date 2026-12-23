@@ -431,6 +431,12 @@ class GatewayMQTT(ComponentBase):
     _pv_only_counters = ()
     _coordinator_seen = False
     _automatic_unavailable_warned = False
+    _ev_unavailable_warned = False
+    _ev_device_id = None  # discovery device_id of the charger _register_ev_car() chose, whether or not it has a charge point id
+    _ev_rate_kw = None  # its charge rate when it was registered
+    _ev_rate_written = None  # (car number, device_id, rate) of the last charge rate setting written
+    _ev_windows_car = None  # the car whose plan _ev_windows holds, None when there is no plan to act on
+    _ev_driven = None  # (charge point id, car number) the start and stop attempts were counted for
     _automatic_check_logged = frozenset()  # replaced, never changed in place
     _inverter_slot_serials = ()
     _slots_without_capacity = frozenset()
@@ -580,7 +586,7 @@ class GatewayMQTT(ComponentBase):
         self._discovery_save_retry_at = 0
         self._unavailable_inverters = ((), ())
         self._configured_ev_chargers = frozenset()  # EV charge point ids registered at the last auto-config
-        self._ev_control_cp_id = None  # charge point id _register_ev_car() registered as car 1, the one gateway_evc_control drives
+        self._ev_control_cp_id = None  # charge point id of the charger _register_ev_car() chose, the one gateway_evc_control drives
         self._ev_last_soc = {}  # EV charge point id -> the last SoC the charger reported for the car
         self._last_published_plan = None
         self._pending_plan = None
@@ -779,22 +785,72 @@ class GatewayMQTT(ComponentBase):
         if self._plan_changed(plan_entries):
             self._pending_plan = (plan_entries, timezone)
 
+    @staticmethod
+    def _ev_discovery_id(ev):
+        """The device_id a charger is reported to discovery under, for the report and the control alike."""
+        return "gateway:evc:{}".format(ev.charge_point_id or "unknown")
+
+    def _ev_planned_car(self):
+        """The car number discovery gave the registered charger, once a car plan from a cycle that began after it did is published; None until then.
+
+        An older plan was made for whichever charger had the number before, or by an earlier run. None too when no charger is
+        registered, it has no car, or there is no coordinator.
+        """
+        told = self.discovery_charger_car(self._ev_device_id) if self._ev_device_id else None
+        if told is None:
+            return None
+        car, given = told
+        published = self.base.car_plan_published
+        return car if published is not None and published > given else None
+
+    def _write_ev_charge_rate(self):
+        """Write the registered charger's rate to its car's charge rate setting, once per car number, charger and registered rate.
+
+        Left until the number has stood for a published plan: the setting is saved, and at start up the charger can be car 0
+        for a moment before another takes that number, whose own rate must not be overwritten. A failure is logged and tried
+        again next cycle, as the rest of the cycle controls the battery.
+        """
+        car = self._ev_planned_car()
+        wanted = (car, self._ev_device_id, self._ev_rate_kw)
+        if car is None or wanted == self._ev_rate_written:
+            return
+        try:
+            # car_charging_rate is a UI config item (input_number), so update it via expose_config. get_arg() consults
+            # HA/UI config before args, so set_arg() would be ignored
+            self.base.expose_config("car_charging_rate" if car == 0 else f"car_charging_rate_{car}", self._ev_rate_kw)
+        except Exception as e:
+            self.log(f"Warn: GatewayMQTT: failed to set the charge rate of car {car}: {e}")
+            return
+        self._ev_rate_written = wanted
+
     def _refresh_ev_windows(self):
-        """Re-read the PredBat car-charging-slot planned windows from HA and cache them.
+        """Re-read the planned windows of the registered charger's car from HA and cache them.
 
         Called once per run() cycle so the minute-level check always has up-to-date window
         boundaries without polling HA every second.  The ``planned`` attribute of
-        ``binary_sensor.<prefix>_car_charging_slot`` is a list of ``{start, end, ...}`` dicts
-        with datetime strings in ``"%m-%d %H:%M:%S"`` format (produced by output.py).
+        ``binary_sensor.<prefix>_car_charging_slot`` (``_car_charging_slot_1`` for car 1 and so on) is a
+        list of ``{start, end, ...}`` dicts with datetime strings in ``"%m-%d %H:%M:%S"`` format (produced by output.py).
+
+        With no car, or no plan for it newer than its number, there are no windows and ``_ev_windows_car``
+        is None: that is not an empty plan, which stops a session.
 
         Datetimes are localized using ``self.local_tz`` so comparisons respect the component
         timezone and DST transitions.  The plan carries no year; ``utils.parse_car_plan_windows()``
         (shared with the other charger components) rebuilds it around now, so a window that straddles
         New Year is anchored correctly whichever side of midnight it is read (#269).
         """
-        planned = self.get_state_wrapper(f"binary_sensor.{self.prefix}_car_charging_slot", attribute="planned") or []
+        self._ev_windows = []
+        self._ev_windows_car = None
+        # Asked before the windows are read, as a plan published in between would not be the one just read
+        car = self._ev_planned_car()
+        if car is None:
+            return
+        planned = self.get_state_wrapper(f"binary_sensor.{self.prefix}_car_charging_slot" + (f"_{car}" if car else ""), attribute="planned")
+        if planned is None:
+            return
         now = datetime.datetime.now(self.local_tz)
         self._ev_windows = parse_car_plan_windows(planned, now, self.local_tz)
+        self._ev_windows_car = car
 
     def _should_ev_charge_now(self):
         """Return True if the current local time falls inside any planned charge window."""
@@ -841,7 +897,8 @@ class GatewayMQTT(ComponentBase):
         also recorded in the Predbat status as an error (a refused start is normal with no car plugged in). An attempt only counts once it was actually published. When the charger's
         state is unknown (no fresh EV telemetry, or the charger offline) nothing is sent and, once the
         hub has reported EV chargers at least once, a warning is logged once per window state. Only the charger
-        _register_ev_car() registered as car 1 is controlled, so the plan being enforced is that charger's own.
+        _register_ev_car() chose is controlled, from the plan of the car discovery gave it; without one, or until a plan
+        newer than its number is published, nothing is sent (see _refresh_ev_windows()).
         """
         if self._ev_control_read_only():
             # Resume with a fresh retry budget when read only ends.
@@ -850,6 +907,14 @@ class GatewayMQTT(ComponentBase):
         cp_id = self._ev_control_cp_id
         if not cp_id:
             return
+        car = self._ev_windows_car
+        if car is None or self._ev_planned_car() != car:
+            # Asked again, as the coordinator can change the number on another thread since the windows were read
+            return
+        if (cp_id, car) != self._ev_driven:
+            # Attempts made for another car's plan, or on another charger, do not count
+            self._ev_driven = (cp_id, car)
+            self._ev_desired = None
         should_charge = self._should_ev_charge_now()
         if should_charge != self._ev_desired:
             self._ev_desired = should_charge
@@ -1031,6 +1096,8 @@ class GatewayMQTT(ComponentBase):
                 plan_entries, tz = self._pending_plan
                 self._pending_plan = None
                 await self.publish_plan(plan_entries, tz)
+
+            self._write_ev_charge_rate()
 
             # EVC minute-level control: refresh windows from HA plan, then start/stop if needed
             if self.gateway_evc_control and self._auto_configured:
@@ -1930,10 +1997,11 @@ class GatewayMQTT(ComponentBase):
             else:
                 # SoC not reported by this charger — estimate from session energy and configured battery size
                 # so the sensor always exists and the optimizer sees progress rather than a stuck 0%.
-                # car_charging_battery_size is a per-car list (entries: num_cars) and auto-config
-                # puts the gateway charger in car slot 0, so read that slot. A float default keeps
+                # car_charging_battery_size is a per-car list (entries: num_cars), so read the entry of the
+                # car discovery gave this charger, or car 0's when it has none. A float default keeps
                 # a fractional size such as 10.5 kWh; an int default would truncate it to 10.
-                battery_size_kwh = self.get_arg("car_charging_battery_size", 100.0, index=0)
+                told = self.discovery_charger_car(self._ev_device_id) if self._ev_device_id == self._ev_discovery_id(ev) else None
+                battery_size_kwh = self.get_arg("car_charging_battery_size", 100.0, index=(told[0] or 0) if told else 0)
                 try:
                     battery_size_kwh = float(battery_size_kwh)
                 except (ValueError, TypeError):
@@ -2409,8 +2477,8 @@ class GatewayMQTT(ComponentBase):
         coordinator sets inverter_hybrid from it.
 
         Every OCPP EV charger the hub reports is a chargers record with a stub car (the charger knows
-        nothing about the vehicle), keyed "gateway:evc:{charge point id}", whether or not
-        gateway_evc_automatic wires it (_discovery_ev_records()).
+        nothing about the vehicle), keyed "gateway:evc:{charge point id}", or "gateway:evc:unknown" before it
+        has one, whether or not gateway_evc_automatic makes it a car (_discovery_ev_records()).
 
         Never reported: the hub's MQTT username (gateway_device_id) and token, IP addresses, the Wi-Fi
         network, and the dongle serial.
@@ -2483,12 +2551,22 @@ class GatewayMQTT(ComponentBase):
         return {"automatic": not self.gateway_display_only, "automatic_chargers": self.gateway_evc_automatic and not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
 
     def _discovery_ev_records(self, status):
-        """(chargers, cars) records for every OCPP EV charger in *status* that has reported its charge point id.
+        """(chargers, cars) records for every OCPP EV charger in *status*.
 
-        The entities are the five _register_ev_car() binds, under the same {prefix}_gateway_{_ev_suffix()}
-        stem, filtered to those Home Assistant has seen (the charger convention). car_charging_now is the
-        charger's own "charging" sensor here, not a re-binding of the power sensor, so it is kept.
+        The entities are the five the coordinator writes the car settings from, under the
+        {prefix}_gateway_{_ev_suffix()} stem. Their names are fixed by the charger, so none is left out for not
+        having been published yet. _connected is whether there is a car to plan for, and _plugged the cable alone, for the
+        manual SoC's reset on unplug - unavailable while the charger is offline, not "no". car_charging_now is the
+        charger's own "charging" sensor rather than the power: it holds the battery for the car while it draws power, and
+        never adds a charging slot, so it cannot keep a session going through gateway_evc_control's window start/stop.
         car_charging_rate is set through expose_config() rather than bound, so it is not an entity.
+
+        No car_charging_soc: a charger rarely knows the car's SoC, and when it does only during a session, so the
+        _soc sensor is mostly an estimate from the session energy that starts from 0% every session. With the
+        energy and plugged-in sensors the car is tracked as a manual SoC car instead, which the user can set to its real level.
+
+        A charger with no charge point id yet is reported as unknown, with no serial. Only the first with an id, or with
+        none, is reported: a second has the same entities, and the hub can list a charger twice across a reconnect.
 
         The charge point id is declared as the charger's serial: most chargers use their serial as their
         OCPP id, and the catalogue keeps a declared serial readable wherever it appears (the device_id and
@@ -2497,10 +2575,11 @@ class GatewayMQTT(ComponentBase):
         chargers = []
         cars = []
         for ev in status.ev_chargers:
-            if not ev.charge_point_id:
+            device_id = self._ev_discovery_id(ev)
+            if any(charger["device_id"] == device_id for charger in chargers):
                 continue
             stem = f"{self.prefix}_gateway_{self._ev_suffix(ev, multi=False)}"
-            descriptors = {
+            entities = {
                 "car_charging_planned": {"entity_id": f"binary_sensor.{stem}_connected", "domain": "binary_sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": f"binary_sensor.{stem}_plugged", "domain": "binary_sensor", "access": "r"},
                 "car_charging_now": {"entity_id": f"binary_sensor.{stem}_charging", "domain": "binary_sensor", "access": "r"},
@@ -2508,9 +2587,10 @@ class GatewayMQTT(ComponentBase):
                 "car_charging_power": {"entity_id": f"sensor.{stem}_power", "domain": "sensor", "access": "r"},
             }
             charger, car = charger_with_stub_car(
-                "gateway:evc:{}".format(ev.charge_point_id),
-                hardware_ids={"serial": ev.charge_point_id},
-                entities=self.discovery_entities(descriptors),
+                device_id,
+                hardware_ids={"serial": ev.charge_point_id} if ev.charge_point_id else None,
+                entities=entities,
+                connection="local",
             )
             chargers.append(charger)
             cars.append(car)
@@ -2522,7 +2602,7 @@ class GatewayMQTT(ComponentBase):
         Called on first telemetry and re-run when a new inverter serial appears (see ``_needs_reconfigure``). Chooses
         the units it drives (``_choose_units``), writes the settings that are not bindings, opts in to the coordinator
         with every binding and site setting kept where apps.yaml gives it a value (GATEWAY_KEEP_USER_SETTINGS), files the
-        report, and registers the EV charger as a car. The hub never writes an inverter binding itself:
+        report, and hands it the EV charger as a car. The hub never writes an inverter binding itself:
         check_automatic_config() compares the coordinator's result with ``_legacy_bindings``. With no coordinator (a
         bare base) it logs one warning and configures no inverter.
         """
@@ -2552,8 +2632,11 @@ class GatewayMQTT(ComponentBase):
             self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
 
         # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
-        # inverter config so a failure here never blocks battery control.
-        self._register_ev_car(status)
+        # inverter config, and a failure is only logged, so it never blocks battery control.
+        try:
+            self._register_ev_car(status)
+        except Exception as e:
+            self.log(f"Warn: GatewayMQTT: failed to register the EV charger: {e}")
 
         self._auto_configured = True
         self._configured_inverter_serials = self._usable_serials(status) | frozenset(self._inverter_slot_serials)
@@ -2896,13 +2979,15 @@ class GatewayMQTT(ComponentBase):
         return warnings
 
     def _register_ev_car(self, status):
-        """Register a connected OCPP EV charger as a PredBat car.
+        """Choose the OCPP EV charger PredBat plans for and hand it to the discovery coordinator as a car.
 
-        Maps the gateway's EV telemetry entities onto the ``car_charging_*`` args so the
-        optimizer plans for the charger.  Gated behind ``gateway_evc_automatic``; does
-        nothing when no EV charger is present in telemetry.  Battery size, target SoC and
-        ready-time have no source from the charger and are left to the existing
-        ``car_charging_battery_size`` / ``car_charging_limit`` settings.
+        The coordinator writes the ``car_charging_*`` settings and num_cars from the report
+        ``automatic_config()`` has just filed (``_discovery_ev_records()``), alongside every other
+        integration's chargers and over any value of the user's, except that num_cars is only raised.
+        Gated behind ``gateway_evc_automatic``; does nothing when no EV charger is present in telemetry.
+        Battery size, target SoC and ready-time have no source from the charger and are left to the
+        existing ``car_charging_battery_size`` / ``car_charging_limit`` settings. The charge rate is
+        written later (``_write_ev_charge_rate()``).
 
         Args:
             status: A decoded GatewayStatus protobuf message.
@@ -2919,37 +3004,17 @@ class GatewayMQTT(ComponentBase):
         if not chargers:
             return
 
-        # For now we overwrite the first charger only; multi-charger support needs work
+        # Every charger is reported, but only one is a car; multi-charger support needs work
         ev = next((c for c in chargers if c.connected), chargers[0])
         # gateway_evc_control drives this charger and no other, so it enforces the plan made for it
         self._ev_control_cp_id = ev.charge_point_id or None
-        pfx = f"{self.prefix}_gateway_{self._ev_suffix(ev, multi=False)}"
-        self.set_arg("num_cars", 1)
-        # Entity-reference args (resolved by get_arg indirect lookup at fetch time).
-        # Battery size and target limit are deliberately left to the existing
-        # car_charging_battery_size / car_charging_limit settings — the charger cannot
-        # report them, so overwriting them here would only swap one default for another.
-        # "Planned" derives from the connected binary sensor and "now" from the charging sensor (the car
-        # drawing power); many OCPP cars do not report SoC, so the manual-SoC path tracks it from the session energy.
-        self.set_arg("car_charging_planned", [f"binary_sensor.{pfx}_connected"])
-        # The cable alone, for the manual SoC's reset on unplug - unavailable while the charger is offline, not "no"
-        self.set_arg("car_charging_plugged", [f"binary_sensor.{pfx}_plugged"])
-        # Holds the battery for the car while it draws power; it never adds a charging slot, so it cannot
-        # keep a session going through gateway_evc_control's window start/stop
-        self.set_arg("car_charging_now", [f"binary_sensor.{pfx}_charging"])
-        # No car_charging_soc: a charger rarely knows the car's SoC, and when it does only during a session, so
-        # sensor.{pfx}_soc is mostly an estimate from the session energy that starts from 0% every session. With the
-        # energy and plugged-in sensors the car is tracked as a manual SoC car instead, which the user can set to its real level
-        # set_arg_auto() so a user's own list that also held other loads is warned about rather than dropped silently (#6769)
-        self.set_arg_auto("car_charging_energy", f"sensor.{pfx}_session_energy")
-        # Live charge power - display only, for the web power flow diagram
-        self.set_arg("car_charging_power", f"sensor.{pfx}_power")
-        # car_charging_rate is a UI config item (input_number), so update it via
-        # expose_config. get_arg() consults HA/UI config before args, so set_arg() would
-        # be ignored (and indirect entity resolution would never run).
-        self.base.expose_config("car_charging_rate", self._ev_charge_rate_kw(ev))
-
-        self.log(f"Info: GatewayMQTT: registered EV charger '{ev.charge_point_id or 'unknown'}' as car 1")
+        self._ev_device_id = self._ev_discovery_id(ev)
+        self._ev_rate_kw = self._ev_charge_rate_kw(ev)
+        if self.allow_automatic_charger_config(device_ids=(self._ev_device_id,)):
+            self.log(f"Info: GatewayMQTT: registered EV charger '{ev.charge_point_id or 'unknown'}' as a car")
+        elif not self._ev_unavailable_warned:
+            self._ev_unavailable_warned = True
+            self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
 
     async def _publish_predbat_data(self):
         """Publish price/timeline data to the gateway device for display.

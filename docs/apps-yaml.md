@@ -1008,7 +1008,7 @@ List each sensor in only one place. A sensor also in **car_charging_energy** or 
 
 - **You listed other loads in car_charging_energy**, as earlier versions of these docs suggested: move them to **load_exclude_energy** and leave only your EV chargers in **car_charging_energy**.
     - If one of Predbat's charger integrations sets **car_charging_energy** for you (myenergi, Wallbox, Hypervolt, GivEnergy EV chargers, AlphaESS or a GivEnergy Gateway OCPP charger), it replaces your whole list
-      with its own chargers (GivEnergy EV chargers, Hypervolt, myenergi and Wallbox keep the entries of a [car you wire up by hand](car-charging.md#configure-appsyaml-for-your-car-charging)), so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
+      with its own chargers (GivEnergy EV chargers, the GivEnergy Gateway, Hypervolt, myenergi and Wallbox keep the entries of a [car you wire up by hand](car-charging.md#configure-appsyaml-for-your-car-charging)), so **those other loads are not being removed at the moment**. Predbat logs a warning naming them.
       (Ohme leaves a list you set alone.)
     - Otherwise they are still removed for now, but only while **switch.predbat_car_charging_hold** is On, and Predbat logs a message when the list is longer than **num_cars**.
       With more than one car, an entry in a car's place in the list is also read as that car's charger when Predbat [tracks the car's charge itself](car-charging.md#predbat-led-charging),
@@ -1051,7 +1051,7 @@ set **switch.predbat_car_energy_reported_load** to Off in Home Assistant. Predba
 
 Details of configuring `apps.yaml` for EV charging are described in [Configure apps.yaml for your car charging](car-charging.md#configure-appsyaml-for-your-car-charging), and a list of these configuration items is included below for completeness:
 
-- **num_cars** number of cars you want Predbat to plan for. GivEnergy Cloud, Hypervolt, myenergi Zappi and Wallbox chargers are counted for you (discovery manages **num_cars**), so a value you set here is a minimum: it is raised when there are more chargers, and never lowered. Left out, it is 0 until a car or charger is found, and 1 when a car setting such as **car_charging_planned** or **octopus_intelligent_slot** is set to a sensor. Set it for a car you wire up by hand (see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging))
+- **num_cars** number of cars you want Predbat to plan for. GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi Zappi and Wallbox chargers are counted for you (discovery manages **num_cars**), so a value you set here is a minimum: it is raised when there are more chargers, and never lowered. Left out, it is 0 until a car or charger is found, and 1 when a car setting such as **car_charging_planned** or **octopus_intelligent_slot** is set to a sensor. Set it for a car you wire up by hand (see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging))
 - **car_names** - Optional display names for cars in the modern Overview EV card, in the same order as other car settings. Empty or missing names use numbered labels counting from `Car 1`; Predbat's car entities count from 0, so `Car 2` is car 1.
 - **car_charging_exclusive** for multiple EV's to indicate if they can be charged independently or not
 - **car_charging_plan_enable** - Set to False to stop Predbat planning car charging (see [car charging documentation](car-charging.md#turning-off-predbats-car-planning))

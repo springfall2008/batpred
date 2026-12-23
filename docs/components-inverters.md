@@ -234,7 +234,7 @@ Those entities are published whatever your settings say — they are new entitie
 change nothing that already exists.
 
 Setting `ge_cloud_automatic_evc` to `true` additionally wires the chargers into Predbat's
-car planning, alongside any Hypervolt, myenergi and Wallbox chargers. They are numbered GivEnergy Cloud first, then Hypervolt, myenergi and Wallbox, your GivEnergy chargers in serial number order, and the log says which car each charger is:
+car planning, alongside any GivEnergy Gateway, Hypervolt, myenergi and Wallbox chargers. They are numbered the GivEnergy Gateway's first, then GivEnergy Cloud, Hypervolt, myenergi and Wallbox, your GivEnergy chargers in serial number order, and the log says which car each charger is:
 
 - **car_charging_energy** — each charger's `_evc_energy_active_import_register`, so
   `car_charging_hold` subtracts the car charging from house load precisely instead of
@@ -1073,7 +1073,7 @@ When it configures the inverters, it also clears `givtcp_rest` and turns off `ge
 | `gateway_live_display` | Boolean | No | false | `gateway_live_display` | Live power display; only takes effect with `gateway_display_only` and `gateway_display_enabled` on, `gateway_inverter_serial` set to the inverters shown (not left at its default, all), and a display binding issued by Predbat.com. The readings come from Predbat's GivEnergy Cloud component (`gecloud`), so it must be the only other inverter component, `gateway_inverter_serial` must list exactly the battery serials it reports for the site, and a site with a GivEnergy EMS, Gateway or PV device in GivEnergy Cloud is not supported |
 | `gateway_display_visibility` | - | No | - | `gateway_display_visibility` | Set by Predbat.com; leave unset |
 | `gateway_live_display_binding` | - | No | - | `gateway_live_display_binding` | Set by Predbat.com; leave unset |
-| `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car; see [the Gateway's OCPP EV charger, titled "GivEnergy Gateway OCPP EV charger"](ev-chargers.md#givenergy-gateway-ocpp-ev-charger) |
+| `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car, alongside any other chargers Predbat adds; see [the Gateway's OCPP EV charger, titled "GivEnergy Gateway OCPP EV charger"](ev-chargers.md#givenergy-gateway-ocpp-ev-charger) |
 | `gateway_evc_control` | Boolean | No | false | `gateway_evc_control` | Let Predbat start and stop that charger (needs `gateway_evc_automatic`) |
 
 ---

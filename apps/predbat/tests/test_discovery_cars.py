@@ -19,6 +19,7 @@ from gecloud import GECloudDirect
 from hypervolt import HypervoltAPI
 from mock_base import CoordinatorHarness, MockBase
 from myenergi import DEVICE_KIND_ZAPPI, MyEnergiAPI, normalise_direct_device
+from tests import test_gateway as hub_stubs
 from tests import test_ge_cloud as ge_stubs
 from tests import test_hypervolt as hypervolt_stubs
 from tests import test_myenergi as myenergi_stubs
@@ -762,6 +763,201 @@ def test_zappi_and_givenergy_end_to_end():
     return 0
 
 
+def _hub_home(*chargers, args=None, first=(), **options):
+    """A real Hub driving its first charger, beside a one-charger report from each name in first, numbered ahead of it; returns (base, coordinator, hub, sent)."""
+    base = MockBase(**(args or {}))
+    base.local_tz = wallbox_stubs.CONTROL_TZ
+    harness = CoordinatorHarness(base)
+    for name in first:
+        _join(harness.coordinator, name, first=True)
+    hub, sent = hub_stubs.make_hub(base, gateway_evc_control=True, **options)
+    hub_stubs.hub_telemetry(hub, *(chargers or (hub_stubs.ev_charger(),)))
+    return base, harness.coordinator, hub, sent
+
+
+def _hub_actions(hub, sent):
+    """The actions one run() of the Hub sends."""
+    sent.clear()
+    hub_stubs.hub_cycle(hub)
+    return [command["action"] for command in sent]
+
+
+HUB_START = ["SetChargingProfile", "RemoteStartTransaction"]
+
+
+def test_hub_beside_ohme_is_car_1():
+    """Beside an Ohme, which leads, the Hub's charger is car 1: its windows, rate setting and start all come from car 1."""
+    base, coordinator, hub, sent = _hub_home(first=("ohme",))
+    assert base.args["num_cars"] == 2 and base.args["car_charging_planned"] == ["binary_sensor.ohme_connected", "binary_sensor.predbat_gateway_ev_cp0001_connected"], base.args
+    assert base.args["car_charging_now"] == ["sensor.ohme_power", "binary_sensor.predbat_gateway_ev_cp0001_charging"], base.args
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0001")[0] == 1
+    # Car 0's window is the Ohme's: the Hub's charger is not started in it
+    hub_stubs.publish_car_plan(base, inside=(0,), outside=(1,))
+    assert _hub_actions(hub, sent) == []
+    hub_stubs.publish_car_plan(base, inside=(1,), outside=(0,))
+    assert _hub_actions(hub, sent) == HUB_START
+    assert [call.args for call in base.expose_config.call_args_list] == [("car_charging_rate_1", 7.36)], "never the Ohme's"
+    print("PASS: hub beside Ohme is car 1")
+    return 0
+
+
+def test_hub_waits_for_a_newer_plan():
+    """With no plan, or one from before the Hub's number, a session is not stopped and none is started; when an Ohme takes car 0 the Hub waits again."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    base, coordinator, hub, sent = _hub_home(charging)
+    assert _hub_actions(hub, sent) == [], "no plan has been published, which is not an empty one"
+    hub_stubs.publish_car_plan(base, outside=(0,), newer=False)
+    assert _hub_actions(hub, sent) == [], "from the cycle the number was given in"
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+
+    # The Ohme joins: car 0's plan was the Hub's own, and car 1 has none yet
+    _join(coordinator, "ohme", first=True)
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger())
+    hub_stubs.publish_car_plan(base, inside=(0, 1), newer=False)
+    assert _hub_actions(hub, sent) == [], "a plan from before the Hub was car 1"
+    hub_stubs.hub_telemetry(hub, charging)
+    hub_stubs.publish_car_plan(base, outside=(0, 1), newer=False)
+    assert _hub_actions(hub, sent) == [], "nor a stop from it"
+    hub_stubs.publish_car_plan(base, inside=(0,), outside=(1,))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"], "car 1's plan is empty"
+    print("PASS: hub waits for a newer plan")
+    return 0
+
+
+def test_hub_plan_checked_around_the_windows_being_read():
+    """Nothing is sent from windows read just before a plan became new enough, nor from ones whose car is no longer the Hub's."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    base, _, hub, sent = _hub_home(charging)
+    hub_stubs.publish_car_plan(base, outside=(0,), newer=False)
+    read = hub.get_state_wrapper
+
+    def publish_while_reading(entity_id=None, *args, **kwargs):
+        """The old plan, with a new one published straight after it is read."""
+        value = read(entity_id, *args, **kwargs)
+        if entity_id == "binary_sensor.predbat_car_charging_slot":
+            hub_stubs.publish_car_plan(base, inside=(0,))
+        return value
+
+    hub.get_state_wrapper = publish_while_reading
+    hub._refresh_ev_windows()
+    run_async(hub._apply_ev_charging_state())
+    assert sent == [], "the old plan's windows"
+
+    base, coordinator, hub, sent = _hub_home(charging)
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    hub._refresh_ev_windows()
+    # From another thread, before the windows are acted on
+    _join(coordinator, "ohme", first=True)
+    run_async(hub._apply_ev_charging_state())
+    assert sent == [], "car 0 is the Ohme now"
+    print("PASS: hub plan checked around the windows being read")
+    return 0
+
+
+def test_hub_without_a_car_sends_nothing():
+    """A Hub charger with no car number, or whose car has no plan sensor, is neither started nor stopped, and its rate goes nowhere."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    base, coordinator, hub, sent = _hub_home(charging, first=["other{}".format(number) for number in range(8)])
+    assert coordinator.charger_car("gateway", "gateway:evc:CP0001")[0] is None, "eight cars are ahead of it"
+    for charger in (charging, hub_stubs.ev_charger()):
+        hub_stubs.hub_telemetry(hub, charger)
+        for plans in ({"inside": range(8)}, {"outside": range(8)}):
+            hub_stubs.publish_car_plan(base, **plans)
+            assert _hub_actions(hub, sent) == [], (charger.status, plans)
+    base.expose_config.assert_not_called()
+
+    base, _, hub, sent = _hub_home(charging)
+    hub_stubs.publish_car_plan(base)
+    assert _hub_actions(hub, sent) == [], "no slot sensor for its car is not an empty plan"
+
+    # Its charger gone from the report, as after a Hub reboot: not told, so nothing is sent, and it has its car again when it is back
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    hub_stubs.hub_telemetry(hub)
+    hub.refresh_discovery()
+    assert _hub_actions(hub, sent) == []
+    hub_stubs.hub_telemetry(hub, charging)
+    hub.refresh_discovery()
+    assert _hub_actions(hub, sent) == [], "its number is new, so it waits for a plan"
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+    print("PASS: hub without a car sends nothing")
+    return 0
+
+
+def test_hub_number_change_starts_the_retries_afresh():
+    """A stop given up on as car 0 is tried again when the Hub becomes car 1, and not merely because a new plan is published."""
+    charging = hub_stubs.ev_charger(session_active=True, status="Charging")
+    base, coordinator, hub, sent = _hub_home(charging)
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+    hub._ev_attempts["stop"] = 4
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == [], "given up"
+    _join(coordinator, "ohme", first=True)
+    assert _hub_actions(hub, sent) == []
+    hub_stubs.publish_car_plan(base, outside=(0, 1))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+    assert hub._ev_attempts == {"start": 0, "stop": 1}
+    print("PASS: hub number change starts the retries afresh")
+    return 0
+
+
+def test_hub_charger_without_id():
+    """A chosen charger with no charge point id yet is configured, never controlled, and becomes its own record once it has one."""
+    base, coordinator, hub, sent = _hub_home(hub_stubs.ev_charger("", session_active=True, status="Charging"))
+    assert base.args["num_cars"] == 1 and base.args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_connected"], base.args
+    assert coordinator.charger_car("gateway", "gateway:evc:unknown")[0] == 0
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == []
+    assert [call.args for call in base.expose_config.call_args_list] == [("car_charging_rate", 7.36)]
+
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("CP0001", session_active=True, status="Charging"))
+    assert base.args["num_cars"] == 1 and base.args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_cp0001_connected"], base.args
+    assert coordinator.charger_car("gateway", "gateway:evc:unknown") is None
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert _hub_actions(hub, sent) == ["RemoteStopTransaction"]
+    print("PASS: hub charger without id")
+    return 0
+
+
+def test_hub_and_cloud_same_serial_is_one_car():
+    """GivEnergy Cloud holds a charger stopped, then the Hub reports the same one: it is one car, the Hub's, and GivEnergy Cloud lets go of it once."""
+    base = MockBase()
+    base.local_tz = wallbox_stubs.CONTROL_TZ
+    harness = CoordinatorHarness(base)
+    gecloud = GECloudDirect(base, ge_cloud_direct=False, api_key="key", automatic=False, automatic_evc=True, evc_control=True, evc_direct=True)
+    _, commands = ge_stubs._stub_run(gecloud, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "Charging"}})
+    gecloud.component_name = "gecloud"
+    harness.register("gecloud", gecloud)
+
+    def tick():
+        """The commands one control tick of GivEnergy Cloud sends."""
+        commands.clear()
+        run_async(gecloud.charger_control_tick(gecloud.now_utc_exact))
+        return list(commands)
+
+    assert run_async(gecloud.run(0, True)) is True
+    hub_stubs.publish_car_plan(base, outside=(0,))
+    assert tick() == [("evc-1", "stop-charge")]
+    gecloud.evc_device["evc-1"]["status"] = "SuspendedEVSE"
+    assert tick() == [] and gecloud.charger_control_state == {"evc-1": False}
+
+    hub, sent = hub_stubs.make_hub(base, gateway_evc_control=False)
+    # An OCPP id need not be written in the same case
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger("evc100"))
+    assert harness.coordinator.charger_car("gateway", "gateway:evc:evc100")[0] == 0
+    assert harness.coordinator.charger_car("gecloud", "gecloud:EVC100")[0] is None
+    assert base.args["num_cars"] == 1 and base.args["car_charging_planned"] == ["binary_sensor.predbat_gateway_ev_evc100_connected"], base.args
+    # Left stopped it would be stranded, as gateway_evc_control is off
+    assert tick() == [("evc-1", "start-charge")]
+    for plans in ({"outside": (0,)}, {"inside": (0,)}):
+        hub_stubs.publish_car_plan(base, **plans)
+        assert tick() == [] and _hub_actions(hub, sent) == [], plans
+    print("PASS: hub and cloud same serial is one car")
+    return 0
+
+
 def test_num_cars_left_out(my_predbat):
     """num_cars left out of apps.yaml is no car until one is wired: a car setting naming a sensor counts one, whoever wrote it."""
     args, errors, num_cars = dict(my_predbat.args), dict(my_predbat.arg_errors), my_predbat.num_cars
@@ -904,6 +1100,13 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_docs_hand_wired_example()
     failures += test_wallbox_and_hypervolt_end_to_end()
     failures += test_zappi_and_givenergy_end_to_end()
+    failures += test_hub_beside_ohme_is_car_1()
+    failures += test_hub_waits_for_a_newer_plan()
+    failures += test_hub_plan_checked_around_the_windows_being_read()
+    failures += test_hub_without_a_car_sends_nothing()
+    failures += test_hub_number_change_starts_the_retries_afresh()
+    failures += test_hub_charger_without_id()
+    failures += test_hub_and_cloud_same_serial_is_one_car()
     failures += test_num_cars_left_out(my_predbat)
     failures += test_wired_car_counted_before_settings_are_registered(my_predbat)
     failures += test_start_up_order_gives_no_false_advice()
