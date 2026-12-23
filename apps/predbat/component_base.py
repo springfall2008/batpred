@@ -507,6 +507,16 @@ class ComponentBase(ABC):
             self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids, match_own_entities=match_own_entities
         )
 
+    def held_skip_settings(self):
+        """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).
+
+        The coordinator outlives the component, so after a restart a new instance finds the previous one's here.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return None
+        return coordinator.automatic_skip_settings(self.component_name)
+
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.
 
