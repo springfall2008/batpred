@@ -25,6 +25,9 @@ export default function RainCanvas({ angle, speed }: { angle: number; speed: num
 
     function draw(now: number) {
       if (!canvas || !context) return
+      const [pixelWidth, pixelHeight] = [Math.round(width * scale), Math.round(height * scale)]
+      // Resizing wipes the canvas, so do it just before drawing; in the observer it would blank the frame just drawn
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) Object.assign(canvas, { width: pixelWidth, height: pixelHeight })
       context.setTransform(1, 0, 0, 1, 0, 0)
       context.clearRect(0, 0, canvas.width, canvas.height)
       // Read on every frame, as the theme or nightfall can change it
@@ -58,8 +61,6 @@ export default function RainCanvas({ angle, speed }: { angle: number; speed: num
       ({ width, height } = entry.contentRect)
       vmin = Math.min(window.innerWidth, window.innerHeight) / 100
       scale = window.devicePixelRatio || 1
-      canvas.width = Math.round(width * scale)
-      canvas.height = Math.round(height * scale)
     })
     observer.observe(canvas)
     reducedMotion.addEventListener('change', start)

@@ -1218,9 +1218,7 @@
   .overview-battery-soc.is-charging .overview-battery-track span::after {
     animation: none;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
   .overview-rain { display: none; }
 }
 
