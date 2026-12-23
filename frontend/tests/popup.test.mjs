@@ -7,7 +7,7 @@ import ts from 'typescript'
 const source = readFileSync(new URL('../src/components/Popup.tsx', import.meta.url), 'utf8')
 const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
 
-function setup(placement, left, top, height = 60) {
+function setup(placement, left, top, height = 60, passive) {
   const window = Object.assign(new EventTarget(), { visualViewport: Object.assign(new EventTarget(), { offsetLeft: 20, offsetTop: 10, width: 400, height: 300 }) })
   const document = new EventTarget()
   // flush() runs the pending hover-leave wait.
@@ -15,6 +15,10 @@ function setup(placement, left, top, height = 60) {
   const context = { window, document, exports: {}, require: () => ({}), setTimeout: (callback) => { timer = callback }, clearTimeout: () => { timer = undefined } }
   const flush = () => { const run = timer; timer = undefined; run?.() }
   vm.runInNewContext(code, context)
+  return { ...bind(context, placement, left, top, height, passive), window, document, flush, context }
+}
+
+function bind(context, placement, left, top, height, passive) {
   const trigger = Object.assign(new EventTarget(), {
     matches: () => false,
     contains: (node) => node === trigger,
@@ -22,12 +26,31 @@ function setup(placement, left, top, height = 60) {
   })
   const popup = Object.assign(new EventTarget(), {
     matches: () => false,
-    parentElement: trigger, hidden: true, style: {}, dataset: { placement },
+    parentElement: trigger, hidden: true, style: {}, dataset: { placement, passive },
     getBoundingClientRect: () => ({ width: 200, height: popup.style.maxHeight ? Math.min(height, parseFloat(popup.style.maxHeight)) : height })
   })
   const cleanup = context.bindPopup(popup)
-  return { popup, trigger, window, document, cleanup, flush }
+  return { popup, trigger, cleanup }
 }
+
+test('passive tooltips leave immediately and only the current trigger has one', () => {
+  const { popup, trigger, cleanup, context, document } = setup('above', 100, 200, 60, 'true')
+  const { popup: next, trigger: other } = bind(context, 'above', 100, 240, 60, 'true')
+  const hover = target => target.dispatchEvent(Object.assign(new Event('pointerenter'), { pointerType: 'mouse' }))
+  hover(trigger)
+  assert.equal(popup.hidden, false)
+  trigger.dispatchEvent(new Event('mouseleave'))
+  assert.equal(popup.hidden, true, 'no wait for the mouse to cross onto a passive tooltip')
+  trigger.dispatchEvent(new Event('focusin'))
+  assert.equal(popup.hidden, false)
+  hover(other)
+  assert.equal(popup.hidden, true, 'hover replaces a keyboard tooltip even before focus moves')
+  assert.equal(next.hidden, false)
+  cleanup()
+  assert.equal(next.hidden, false, 'removing the old row leaves the new tooltip alone')
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+  assert.equal(next.hidden, true)
+})
 
 test('hover flips above the bottom edge and clamps to the zoomed viewport', () => {
   const { popup, trigger, window, flush } = setup('below', 330, 260)

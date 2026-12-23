@@ -44,10 +44,14 @@ function positionPopup(popup: HTMLElement, trigger: HTMLElement, show: (visible:
   return true
 }
 
+// Passive tips never take the pointer. Hovering a new trigger replaces even a keyboard-opened tip.
+let closePassivePopup: (() => void) | undefined
+
 // The parent is the existing hover/focus target. The browser's top layer escapes scrolling cards.
 function bindPopup(popup: HTMLSpanElement | null) {
   if (!popup?.parentElement) return
   const trigger = popup.parentElement
+  const passive = popup.dataset.passive === 'true'
   let active = false
   let pointerType = ''
   let wasOpen = false
@@ -81,11 +85,16 @@ function bindPopup(popup: HTMLSpanElement | null) {
     held = false
     if (!active) return
     active = false
+    if (closePassivePopup === close) closePassivePopup = undefined
     show(false)
     listeners.forEach(([target, type, listener, capture]) => target?.removeEventListener(type, listener, capture))
   }
   const open = () => {
     if (active) return
+    if (passive) {
+      closePassivePopup?.()
+      closePassivePopup = close
+    }
     active = true
     update()
     listeners.forEach(([target, type, listener, capture]) => target?.addEventListener(type, listener, capture))
@@ -123,6 +132,7 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
   // Hovering the popup keeps it open (a top-layer popup does not count as hovering its trigger); the short wait lets the pointer cross the gap.
   const leave = () => {
+    if (passive) return close()
     clearTimeout(leaving)
     leaving = setTimeout(() => {
       if (held || trigger.matches(':hover, :focus-within') || popup.matches(':hover')) return
@@ -160,11 +170,12 @@ function bindPopup(popup: HTMLSpanElement | null) {
   }
 }
 
-export default function Popup({ children, placement = 'below', className = '', id }: {
+export default function Popup({ children, placement = 'below', className = '', id, passive }: {
+  passive?: boolean
   children: ReactNode
   id?: string
   placement?: 'above' | 'below'
   className?: string
 }) {
-  return <span ref={bindPopup} id={id} hidden popover="manual" role="tooltip" className={`popup ${className}`} data-placement={placement}>{children}</span>
+  return <span ref={bindPopup} id={id} hidden popover="manual" role="tooltip" className={`popup ${className}`} data-placement={placement} data-passive={passive}>{children}</span>
 }

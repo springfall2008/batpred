@@ -534,6 +534,13 @@ test('in the sheet layout a past slot opens a dialog, and the layout query match
   assert.ok(sheetBlock, 'PlanTable.css hides the tooltip under the same query')
 })
 
+test('action explanations let the pointer reach the row underneath', () => {
+  const html = renderPlanTable(false, plan)
+  assert.match(html, /class="popup plan-action-tooltip"[^>]*data-passive="true"/)
+  const css = fs.readFileSync(new URL('../src/components/Popup.css', import.meta.url), 'utf8')
+  assert.match(css, /\.popup\[data-passive="true"\]\s*\{[^}]*pointer-events: none;/)
+})
+
 test('a past slot click opens its explanation only where the tooltip cannot show it', () => {
   const opens = loadTypeScriptModule(planUtilityPath).pastSlotClickOpensExplanation
   assert.equal(opens(false, 'mouse', 1), false, 'a mouse click on a wide screen keeps the hover tooltip only')

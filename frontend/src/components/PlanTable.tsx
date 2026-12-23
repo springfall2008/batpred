@@ -1887,7 +1887,7 @@ export default function PlanTable({
 
                         {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. */}
                         {!menuOpen && (
-                          <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                          <Popup passive placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
                             {actionTooltip}
                           </Popup>
                         )}
