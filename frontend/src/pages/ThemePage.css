@@ -92,3 +92,5 @@
 .house-editor { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border); }
 .house-editor h3 { margin: 0 0 0.35rem; font-size: 1rem; }
 .house-editor > p { color: var(--color-text-secondary); }
+.theme-section label[for="default-page"] { display: block; margin-top: 0.75rem; font-weight: 600; }
+#default-page { max-width: 100%; padding: 0.5rem; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-field-border); border-radius: 0.4rem; }
