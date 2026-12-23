@@ -1268,11 +1268,19 @@ class Inverter(BatteryCurve):
             loss_factor = self.base.battery_loss * self.base.inverter_loss
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
-            plausible_min = capacity_reference * 0.65 if capacity_reference else 0
+            plausible_min_fraction = 0.65
+            plausible_min = capacity_reference * plausible_min_fraction if capacity_reference else 0
             # With no nominal there is nothing to check a sample against, so cap it: one sample read 1000x too large (#6454) became the planned size and the plan could not finish
             plausible_max = capacity_reference * 1.20 if capacity_reference else BATTERY_SIZE_ESTIMATE_MAX_KWH
             reference_for_energy = capacity_reference or size_hint
             min_power_added_kwh = max(0.5, min(1.0, reference_for_energy * 0.04)) if reference_for_energy else 0.5
+            # Fastest SoC climb (points/minute) a real charge can make: rated charge power, with 20% headroom for a charge running above it,
+            # into the smallest capacity the plausibility band accepts. Anything faster is a SoC telemetry jump. A fixed 1 point/minute
+            # rejected every real charge on a small pack (#6914), so the bound only ever widens from there
+            max_soc_rate = 1.0
+            smallest_capacity_kwh = reference_for_energy * plausible_min_fraction if reference_for_energy else 0
+            if smallest_capacity_kwh > 0 and max_charge_power_w > 0:
+                max_soc_rate = max(1.0, max_charge_power_w * 1.2 / (smallest_capacity_kwh * 1000.0) * 100.0 / 60.0)
 
             def reject_battery_sample(reason):
                 rejected_battery_sizes[reason] = rejected_battery_sizes.get(reason, 0) + 1
@@ -1384,7 +1392,7 @@ class Inverter(BatteryCurve):
                             reject_battery_sample("charge_period_too_short")
                             continue
 
-                        if percent_change >= clipped_start_minute - clipped_end_minute:
+                        if percent_change >= (clipped_start_minute - clipped_end_minute) * max_soc_rate:
                             reject_battery_sample("soc_jump_too_fast")
                             continue
 

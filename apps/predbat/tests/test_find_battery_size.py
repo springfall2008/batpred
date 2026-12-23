@@ -260,6 +260,41 @@ def create_test_history_data_soc_jitter(my_predbat, num_days=2):
     my_predbat.ha_interface.get_history = mock_get_history
 
 
+def create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=4.178, charge_power_w=2700):
+    """
+    One overnight charge a day at one-minute resolution: charge_power_w from 4% at 00:30 until the SoC reads 100%, the SoC
+    climbing as charge_power_w fills soc_axis_kwh. Reset to 4% at noon with no battery power.
+    """
+    ha = my_predbat.ha_interface
+    base_time = my_predbat.midnight_utc - timedelta(days=num_days)
+    history_dict = {"sensor.soc_percent": [], "sensor.battery_power": []}
+    ha.dummy_items["sensor.soc_percent"] = 4
+    ha.dummy_items["sensor.battery_power"] = 0
+    soc_step = (charge_power_w / 60.0) / (soc_axis_kwh * 1000.0) * 100.0
+    current_soc = 4.0
+
+    for minutes in range(0, num_days * 24 * 60):
+        timestamp = base_time + timedelta(minutes=minutes)
+        timestamp_str = timestamp.strftime("%Y-%m-%dT%H:%M:%S%z")
+        minute_of_day = timestamp.hour * 60 + timestamp.minute
+        if minute_of_day >= 30 and minute_of_day < 12 * 60 and current_soc < 100.0:
+            battery_power = -charge_power_w
+            current_soc = min(100.0, current_soc + soc_step)
+        else:
+            battery_power = 0
+            if minute_of_day == 12 * 60:
+                current_soc = 4.0
+        history_dict["sensor.soc_percent"].append({"state": str(int(current_soc)), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "%"}})
+        history_dict["sensor.battery_power"].append({"state": round(battery_power, 1), "last_updated": timestamp_str, "attributes": {"unit_of_measurement": "W"}})
+
+    def mock_get_history(entity_id, now=None, days=30):
+        if entity_id in history_dict:
+            return [history_dict[entity_id]]
+        return None
+
+    my_predbat.ha_interface.get_history = mock_get_history
+
+
 def remove_test_history_data(my_predbat):
     def mock_get_history(entity_id, now=None, days=30):
         return None
@@ -662,6 +697,69 @@ def test_find_battery_size_rejects_soc_glitches(my_predbat):
         traceback.print_exc()
         failed = True
 
+    return failed
+
+
+def test_find_battery_size_small_pack_fast_charge(my_predbat):
+    """
+    A real charge on a small pack climbs faster than one SoC point a minute and must still be measured (#6914).
+
+    A 5.222 kWh pack at battery_scaling 0.8 has a 4.178 kWh SoC axis, so a 2.7 kW charge (2610 W rated) climbs ~1.08
+    points/minute. The fixed 1 point/minute gate rejected every such charge as soc_jump_too_fast. The widened bound is
+    still a gate: a SoC climbing three times faster than the power can fill it is rejected as a jump, and a 10 kWh pack
+    keeps the 1 point/minute floor.
+    """
+    print("*** Running test: find_battery_size_small_pack_fast_charge ***")
+    failed = False
+
+    def run_case(nominal_kwh, scaling, rate_w, soc_axis_kwh, charge_power_w):
+        """Run find_battery_size on one fast-charge history and return (estimate, unable-to-find warnings)."""
+        inv = Inverter(my_predbat, 0)
+        inv.battery_rate_max_charge = rate_w / 60000
+        inv.battery_rate_max_discharge = rate_w / 60000
+        inv.soc_max = nominal_kwh * scaling
+        inv.nominal_capacity = nominal_kwh
+        inv.battery_scaling = scaling
+        setup_predbat(my_predbat)
+        create_test_history_data_fast_charge(my_predbat, num_days=2, soc_axis_kwh=soc_axis_kwh, charge_power_w=charge_power_w)
+        logs = []
+        inv.log = logs.append
+        estimate = inv.find_battery_size(nominal_kwh)
+        return estimate, [line for line in logs if "Unable to find any suitable charge periods" in line]
+
+    try:
+        # The reporter's system: measured, raw size close to the 4.178 kWh SoC axis
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178, 2700)
+        if not estimate or warnings:
+            print("ERROR: a 2.7 kW charge into a 4.178 kWh SoC axis should be measured, got {} {}".format(estimate, warnings))
+            failed = True
+        elif not (4.178 * 0.8 <= estimate <= 4.178 * 1.2):
+            print("ERROR: small-pack estimate {} kWh should be near the 4.178 kWh SoC axis".format(estimate))
+            failed = True
+
+        # The same pack with a SoC climbing three times faster than the power can fill it: still a jump
+        estimate, warnings = run_case(5.222, 0.8, 2610, 4.178 / 3.0, 2700)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0] or "capacity_too_low" in warnings[0]:
+            print("ERROR: a SoC climbing ~3.2 points/minute on a 2610 W, 5.222 kWh pack should be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        # A 10 kWh pack at 2600 W keeps the 1 point/minute floor: a 2 points/minute climb is a jump
+        estimate, warnings = run_case(10.0, 1.0, 2600, 2.0, 2444)
+        if estimate is not None or len(warnings) != 1 or "soc_jump_too_fast" not in warnings[0]:
+            print("ERROR: a 2 points/minute climb on a 10 kWh pack should be rejected as soc_jump_too_fast, got {} {}".format(estimate, warnings))
+            failed = True
+
+        if not failed:
+            print("SUCCESS: small-pack fast charge measured, SoC jumps still rejected")
+    except Exception as e:
+        print("ERROR: test_find_battery_size_small_pack_fast_charge raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+
+    setup_predbat(my_predbat)
+    remove_test_history_data(my_predbat)
     return failed
 
 
@@ -2468,6 +2566,10 @@ def run_find_battery_size_tests(my_predbat):
         return failed
 
     failed |= test_find_battery_size_rejects_soc_glitches(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_small_pack_fast_charge(my_predbat)
     if failed:
         return failed
 
