@@ -1520,9 +1520,14 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("battery_discharge_freeze2", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=99, battery_soc=10, set_export_freeze_only=True)
     failed |= simple_scenario("battery_discharge_freeze_only", my_predbat, 0, 0.5, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=10, with_battery=True, discharge=0, battery_soc=10, set_export_freeze_only=True)
 
-    # Force discharge with PV: penalty = discharge_hours * pv_kw * export_rate = 24 * 0.5 * export_rate (full 24h forecast window in these model tests)
+    # The scenarios below run at the default config, so they pass with or without the switch; this pins its removal.
+    if "calculate_export_on_pv" in {item.get("name") for item in my_predbat.CONFIG_ITEMS}:
+        print("ERROR: calculate_export_on_pv is still in CONFIG_ITEMS, it was removed (GH#6841)")
+        failed = True
+    # Force discharge with PV: scored like any other export, nothing is added to metric_keep. The removed
+    # calculate_export_on_pv switch used to add 24 * 0.5 * export_rate * 5 here when Off (GH#6841).
     failed |= simple_scenario(
-        "battery_discharge_pv_no_export_on_pv1",
+        "battery_discharge_pv_export_on_pv1",
         my_predbat,
         0,
         0.5,
@@ -1531,12 +1536,28 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         with_battery=True,
         discharge=0,
         battery_soc=100,
-        assert_keep=24 * 0.5 * export_rate * 5,
-        calculate_export_on_pv=False,
+        assert_keep=0,
     )
-    # No force discharge window: pv_ac is exported but battery_draw=0 so no penalty
+    # A paid export event (100p) with PV: the removed penalty grew with the reward (24 * 0.5 * 100 * 5 = 6000p)
+    # and froze the battery through the event; nothing is added to metric_keep (GH#6841)
+    event_export_rate = 100.0
+    reset_rates(my_predbat, import_rate, event_export_rate)
     failed |= simple_scenario(
-        "battery_discharge_pv_no_export_on_pv2",
+        "battery_discharge_pv_export_on_pv_event",
+        my_predbat,
+        0,
+        0.5,
+        assert_final_metric=-event_export_rate * 24 * 1.5,
+        assert_final_soc=100 - 24,
+        with_battery=True,
+        discharge=0,
+        battery_soc=100,
+        assert_keep=0,
+    )
+    reset_rates(my_predbat, import_rate, export_rate)
+    # No force discharge window: PV charges the battery, nothing is added to metric_keep
+    failed |= simple_scenario(
+        "battery_discharge_pv_export_on_pv2",
         my_predbat,
         0,
         0.5,
@@ -1545,7 +1566,6 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         with_battery=True,
         battery_soc=10,
         assert_keep=0,
-        calculate_export_on_pv=False,
     )
     if failed:
         return failed

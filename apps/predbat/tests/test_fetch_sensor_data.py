@@ -764,9 +764,14 @@ def _test_gas_and_carbon(my_predbat):
 
     # Carbon intensity: with carbon enabled and the entity configured, the forecast is read
     ha.dummy_items["sensor.carbon_forecast"] = {"state": "on", "forecast": [{"intensity": 150.0, "from": _iso(my_predbat, hours=12), "to": _iso(my_predbat, hours=13)}, {"intensity": 250.0, "from": _iso(my_predbat, hours=13), "to": _iso(my_predbat, hours=14)}]}
-    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True}, watch=("carbon_intensity",))
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True, "carbon_forecast_ready": False}, watch=("carbon_intensity", "carbon_forecast_ready"))
     failed = _check(failed, watched["carbon_intensity"] and watched["carbon_intensity"].get(0) == 150.0, "the carbon forecast should reach minute 0, got {!r}".format(watched["carbon_intensity"].get(0) if watched["carbon_intensity"] else None))
+    failed = _check(failed, watched["carbon_forecast_ready"] is True, "a completed fetch with a carbon forecast should mark it ready, got {!r}".format(watched["carbon_forecast_ready"]))
     ha.dummy_items.pop("sensor.carbon_forecast", None)
+
+    # With no forecast (e.g. the Carbon Intensity API is down) the completed fetch clears the ready flag, so the Overview warns
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True, "carbon_forecast_ready": True}, watch=("carbon_forecast_ready",))
+    failed = _check(failed, watched["carbon_forecast_ready"] is False, "a completed fetch without a carbon forecast should clear the ready flag, got {!r}".format(watched["carbon_forecast_ready"]))
 
     return failed
 
@@ -825,13 +830,14 @@ def _test_tail_bands(my_predbat):
 
     # Pre-set the watched attributes to values no band would produce, so the assertions below can only
     # pass if the band itself ran
-    patches = {"octopus_surplus_minutes": lambda: {750, 780}, "octopus_held_update": lambda: True, "update_pending": False, "load_inday_adjustment": -1.0}
+    patches = {"octopus_surplus_minutes": lambda: {750, 780}, "octopus_held_update": lambda: True, "update_pending": False, "load_inday_adjustment": -1.0, "load_inday_carry": 0.5}
     logs = []
-    replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "rates_import": [{"start": "00:00", "end": "23:59", "rate": 15.0}]}, save=True, logs=logs, patches=patches, runs=2, watch=("update_pending", "load_inday_adjustment", "octopus_surplus"))
+    replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "rates_import": [{"start": "00:00", "end": "23:59", "rate": 15.0}]}, save=True, logs=logs, patches=patches, runs=2, watch=("update_pending", "load_inday_adjustment", "load_inday_carry", "octopus_surplus"))
 
     failed = _check(failed, replans[0] is True and replans[1] is False, "a changed Octopus surplus should force a replan once, not twice, got {!r}".format(replans))
     failed = _check(failed, sum("dispatch minutes no car needs changed to" in line for line in logs) == 1, "the surplus change should be logged exactly once: {!r}".format(logs))
     failed = _check(failed, watched["update_pending"] is True, "the held dispatch update should set update_pending, got {!r}".format(watched["update_pending"]))
     failed = _check(failed, watched["load_inday_adjustment"] == 1.0, "with no load minutes the in-day adjustment should fall back to 1.0, got {!r}".format(watched["load_inday_adjustment"]))
+    failed = _check(failed, watched["load_inday_carry"] == 0.0, "with no load minutes nothing should be carried from yesterday, got {!r}".format(watched["load_inday_carry"]))
 
     return failed
