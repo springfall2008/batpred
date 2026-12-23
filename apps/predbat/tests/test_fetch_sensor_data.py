@@ -170,6 +170,7 @@ def test_fetch_sensor_data(my_predbat):
     failed += _test_import_rates_lost_cycles(my_predbat)
     failed += _test_import_rates_lost_recovery(my_predbat)
     failed += _test_import_free_slot_plans(my_predbat)
+    failed += _test_dispatch_withdrawn_replans(my_predbat)
     failed += _test_export_rate_sources(my_predbat)
     failed += _test_export_rates_lost(my_predbat)
     failed += _test_gas_and_carbon(my_predbat)
@@ -573,6 +574,81 @@ def _test_import_rates_lost_cycles(my_predbat):
     failed = _check(failed, back and back["outcome"] is not None and back["outcome"].get("executed") is True, "cycle 3 (rates back): planning and execution should resume without a restart, got {!r}".format(back["outcome"]))
     failed = _check(failed, back["executes"] >= 1, "cycle 3 (rates back): execute_plan should run again, got {}".format(back["executes"]))
     failed = _check(failed, back["plans"] and back["plans"][-1]["rate_max"] == 25.81 and back["plans"][-1]["import_minutes"] > 0, "cycle 3 (rates back): the plan should see the 25.81p tariff again, got {!r}".format(back["plans"]))
+
+    return failed
+
+
+def _test_dispatch_withdrawn_replans(my_predbat):
+    """
+    A dispatch the supplier shortens under a charge the plan in force holds, over three update_pred() cycles around the
+    real fetch_sensor_data(): (1) the rate feed marks 12:00-13:00 as a dispatch and the plan charges through it; (2)
+    nothing changes, so nothing asks for a replan; (3) the dispatch now ends at 12:30. On that cycle fetch_sensor_data()
+    must return True and the optimiser must be entered with recompute and plan_replace_forced both set, so the stale
+    charge is replaced in the cycle the rate was withdrawn rather than whenever the plan next ages out.
+    """
+    failed = 0
+    print("*** Test: a dispatch withdrawn under a planned charge is replanned, forced, in the same cycle ***")
+    ha = my_predbat.ha_interface
+    sensor = "sensor.metric_octopus_import_withdrawn"
+    args = {"load_today": "sensor.load_today_test", "metric_octopus_import": sensor, "rates_export": [{"rate": 13.0}]}
+    period = my_predbat.minutes_now - my_predbat.minutes_now % 30
+
+    def feed(dispatch_end):
+        """The import feed with the minutes from period to dispatch_end discounted and marked as a dispatch."""
+        return {
+            "state": "on",
+            "rates": [
+                {"value_inc_vat": 39.05, "valid_from": _iso(my_predbat, hours=-1), "valid_to": _iso(my_predbat, minutes=period)},
+                {"value_inc_vat": 7.9, "valid_from": _iso(my_predbat, minutes=period), "valid_to": _iso(my_predbat, minutes=dispatch_end), "is_intelligent_adjusted": True},
+                {"value_inc_vat": 39.05, "valid_from": _iso(my_predbat, minutes=dispatch_end), "valid_to": _iso(my_predbat, hours=48)},
+            ],
+        }
+
+    plans = []
+    executes = []
+    fetches = []
+    forced = []
+    stubs = _cycle_stubs(my_predbat, plans, executes)
+    fake_plan = stubs["calculate_plan"]
+    real_fetch = my_predbat.fetch_sensor_data
+
+    def recording_fetch(save=True):
+        """Run the real fetch and record whether it asked for a replan."""
+        fetches.append(real_fetch(save=save))
+        return fetches[-1]
+
+    def recording_plan(recompute=True, debug_mode=False, publish=True):
+        """Record whether the optimiser is entered with the forced replacement armed, then run the stand-in."""
+        forced.append(my_predbat.plan_replace_forced)
+        return fake_plan(recompute=recompute, debug_mode=debug_mode, publish=publish)
+
+    stubs.update({"fetch_sensor_data": recording_fetch, "calculate_plan": recording_plan, "io_dispatch_minutes_prev": None, "plan_replace_forced": False})
+
+    def three_cycles(predbat):
+        """One update_pred() cycle per feed state, with the plan in force charging through the dispatch as first listed."""
+        results = []
+        for dispatch_end in (period + 60, period + 60, period + 30):
+            ha.dummy_items[sensor] = feed(dispatch_end)
+            first = len(plans)
+            predbat.update_pred(scheduled=True)
+            results.append({"fetch": fetches[-1], "plans": [plan["recompute"] for plan in plans[first:]], "forced": forced[first:], "io_adjusted": {minute for minute, marked in predbat.io_adjusted.items() if marked and minute >= period}})
+            # The stand-in optimiser leaves no windows, so plant the plan the real one would have made at the dispatch rate
+            predbat.charge_window_best = [{"start": period, "end": period + 60, "average": 7.9}]
+            predbat.charge_limit_best = [10.0]
+        return results
+
+    try:
+        runs, _watched = _run_fetch(my_predbat, args=args, patches=stubs, call=three_cycles)
+    finally:
+        ha.dummy_items.pop(sensor, None)
+    listed, stable, shortened = runs[0]
+
+    failed = _check(failed, listed["io_adjusted"] == set(range(period, period + 60)), "cycle 1: the fetch should mark the dispatch minutes, got {!r}".format(sorted(listed["io_adjusted"])[:3]))
+    failed = _check(failed, stable["fetch"] is False and stable["plans"] == [False], "cycle 2 (no change): nothing should ask for a replan, got fetch {!r} plans {!r}".format(stable["fetch"], stable["plans"]))
+    failed = _check(failed, shortened["io_adjusted"] == set(range(period, period + 30)), "cycle 3: the fetch should mark only the dispatch that is left, got {} minutes".format(len(shortened["io_adjusted"])))
+    failed = _check(failed, shortened["fetch"] is True, "cycle 3 (dispatch shortened under the planned charge): fetch_sensor_data should ask for a replan, got {!r}".format(shortened["fetch"]))
+    failed = _check(failed, shortened["plans"] == [True], "cycle 3: the plan should be recomputed in the same cycle, got {!r}".format(shortened["plans"]))
+    failed = _check(failed, shortened["forced"] == [True], "cycle 3: the optimiser should be entered with plan_replace_forced armed, got {!r}".format(shortened["forced"]))
 
     return failed
 
