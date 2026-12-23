@@ -12,6 +12,7 @@ const statusExpression = app.match(/const navigationPlanStatus = (.+)/)[1]
 const freshnessModule = runTs(fs.readFileSync(new URL('../src/utils/dataFreshness.ts', import.meta.url), 'utf8'))
 const navigationModule = runTs(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { URLSearchParams })
 const source = fs.readFileSync(new URL('../src/components/AppNavigation.tsx', import.meta.url), 'utf8')
+const defaultPage = runTs(fs.readFileSync(new URL('../src/utils/defaultPage.ts', import.meta.url), 'utf8'), { URLSearchParams })
 const loaded = runTs(source, {
   URLSearchParams,
   window: { location: { pathname: '/ui/config', search: '' }, matchMedia: () => ({ matches: false }) },
@@ -19,6 +20,7 @@ const loaded = runTs(source, {
   require(specifier) {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
+    if (specifier === '../utils/defaultPage') return defaultPage
     if (specifier === './RestartDialog') return { default: () => null }
     if (specifier === '../utils/uiNavigation') return navigationModule
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
@@ -87,4 +89,13 @@ test('old plans and failed plan refreshes are explicitly cached', () => {
     assert.equal(node.props.className, 'navigation-plan-status is-stale')
     assert.equal(node.props.children.props.icon.iconName, 'circle-question')
   }
+})
+
+test('default page options come from the internal navigation links', () => {
+  const options = loaded.defaultPageOptions
+  const values = options.map(option => option.value)
+  for (const page of ['dash', 'plan', 'overview', 'charts', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
+  assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
+  assert.ok(!values.includes('chat'), 'chat may be hidden from the menu, so it is never a start page')
+  assert.equal(new Set(values).size, values.length)
 })

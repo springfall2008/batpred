@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 
-import AppNavigation from './components/AppNavigation'
+import AppNavigation, { defaultPageOptions } from './components/AppNavigation'
 import { useThemePreference } from './hooks/useThemePreference'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
@@ -13,6 +13,7 @@ import PlanPage from './pages/PlanPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
+import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, readPageSetting, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
 import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
@@ -55,6 +56,9 @@ function reloadHomeAssistant() {
 }
 
 type ApiSource = 'plan' | 'status' | 'powerFlow'
+const defaultPages = defaultPageOptions.map(option => option.value)
+const startPageOptions = [{ value: LAST_PAGE, label: 'Last opened page' }, ...defaultPageOptions]
+const startPages = startPageOptions.map(option => option.value)
 
 type PageLoadBoundaryState = { failed: boolean; page: string }
 
@@ -84,7 +88,20 @@ function App() {
     window.addEventListener('popstate', update)
     return () => window.removeEventListener('popstate', update)
   }, [])
-  const currentPage = resolvePage(window.location.pathname, window.location.search)
+  const pathname = window.location.pathname
+  const [defaultPage, setDefaultPage] = useState(() => readPageSetting(defaultPageStorageKey(pathname), startPages, 'dash'))
+  const [initialDefaultPage] = useState(() => resolveStartPage(defaultPage, readPageSetting(lastPageStorageKey(pathname), defaultPages, 'dash'), defaultPages))
+  const currentPage = resolvePage(window.location.pathname, window.location.search, initialDefaultPage)
+  useEffect(() => {
+    if (shouldRememberPage(currentPage, defaultPages)) writePageSetting(lastPageStorageKey(pathname), currentPage)
+  }, [currentPage, pathname])
+  // A bare /ui/ URL may show the default page, so fast navigation is told the page actually shown.
+  const navigate = (event: MouseEvent<HTMLElement>) => navigatePlanPage(event, currentPage)
+
+  const changeDefaultPage = (page: string) => {
+    setDefaultPage(page)
+    writePageSetting(defaultPageStorageKey(pathname), page)
+  }
 
   const API_FAILURE_THRESHOLD = 2
   const REQUEST_TIMEOUT_MS = 30_000
@@ -601,6 +618,7 @@ function App() {
           aria-busy={updating}
         >
           <AppNavigation
+            currentPage={currentPage}
             collapsed={navigationCollapsed}
             onCollapsedChange={setNavigationCollapsed}
             layout={navigationLayout}
@@ -625,6 +643,9 @@ function App() {
     theme: (
       <ThemePage
         {...themeSettings}
+        defaultPage={defaultPage}
+        onDefaultPageChange={changeDefaultPage}
+        defaultPageOptions={startPageOptions}
         appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }}
         hasCar={planData ? planData.plan.num_cars > 0 : undefined}
         hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}
@@ -650,7 +671,7 @@ function App() {
 
   if (Object.hasOwn(standalonePages, currentPage)) {
     return renderShell(
-      <main id="main-content" tabIndex={-1} onClick={navigatePlanPage}>
+      <main id="main-content" tabIndex={-1} onClick={navigate}>
         <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>{standalonePages[currentPage]}</Suspense>
       </main>
     )
@@ -691,7 +712,7 @@ function App() {
   }
 
   return renderShell(
-    <main id="main-content" tabIndex={-1} onClick={navigatePlanPage} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
+    <main id="main-content" tabIndex={-1} onClick={navigate} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
       {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
 
       {currentPage === 'plan' ? (

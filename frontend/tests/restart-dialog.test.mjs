@@ -17,6 +17,7 @@ function load(path, stubs = {}) {
     require(specifier) {
       if (specifier in stubs) return stubs[specifier]
       if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
+      if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       if (/\.(css|png)$/.test(specifier)) return {}
       return require(specifier)
     }

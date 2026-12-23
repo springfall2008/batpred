@@ -18,6 +18,7 @@ function load(path) {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
+      if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       if (specifier === '../utils/planTime') return load('../src/utils/planTime.ts')
       if (specifier === './RestartDialog') return { default: () => null }
       if (specifier === '../utils/uiNavigation') return load('../src/utils/uiNavigation.ts')
