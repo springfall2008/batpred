@@ -531,6 +531,25 @@ def _test_correction_left_out():
     changes = [day_load(forecasts[0], day, 30) - day_load(forecasts[1], day, 30) for day in range(3)]
     failed = check(failed, near(changes[0], 0, 1e-3) and near(changes[1], 0, 1e-3) and changes[2] > 0.02, "only the day after the holiday should change, got {}".format(changes))
 
+    # Home again after the whole history was on holiday: the forecast comes from those days, so their temperatures count
+    p, _ = make_forecaster(home, "yes")
+    p.compute_load_forecast_history(p.now_utc)
+    normal = p.heating_extra[0]
+    loads = []
+    for setting in ("yes", "no"):
+        p, _ = make_forecaster(home, setting)
+        p.get_holiday_minutes = lambda now_utc, num_days: {minute: 1 for minute in range((num_days + 1) * 1440)}
+        loads.append(day_load(p.compute_load_forecast_history(p.now_utc), 0))
+    failed = check(failed, normal > 3 and near(loads[0] - loads[1], normal, 0.1), "the first day home should rise by {}, got {}".format(normal, loads[0] - loads[1]))
+
+    # Holiday days the forecast was not averaged from do not count: here they were the only cold ones
+    late = MadeUpHome(0.8, temperatures=cold_from(27))
+    p, _ = make_forecaster(late, "yes")
+    p.get_holiday_minutes = lambda now_utc, num_days: {minute: 1 for minute in range(3 * 1440 + 1)}
+    p.compute_load_forecast_history(p.now_utc)
+    want = 0.8 * (late.need[date(2026, 1, 31)] - late.need[date(2026, 1, 20)])
+    failed = check(failed, near(p.heating_extra[0], want, 0.1), "only the days before the holiday should count, so today should rise by {}, got {}".format(want, p.heating_extra[0]))
+
     # The temperature forecast stops at the end of today
     short = MadeUpHome(0.8, temperatures=cold_from(30))
     short.results = {stamp: value for stamp, value in short.results.items() if stamp < "2026-02-01"}
@@ -544,6 +563,7 @@ def _test_correction_left_out():
     p, _ = make_forecaster(brief, "yes")
     p.compute_load_forecast_history(p.now_utc)
     failed = check(failed, set(p.heating_factors.values()) == {1.0}, "a few days of temperatures should not be enough, got {}".format(p.heating_factors))
+    failed = check(failed, adjustment(p)[1]["applied"] is False, "with nothing to compare today with it should show as not applied")
 
     # Any failure leaves the raw forecast
     raw = make_forecaster(home, "no")[0]

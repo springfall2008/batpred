@@ -277,7 +277,7 @@ class HeatingLoad:
         need_history = self.heating_need_history(today, history_weights)
         self.heating_factors = {day: 1.0 if self.holiday_days_left > day else day_factor(share, self.heating_need.get(today + timedelta(days=day)), need_history, raw_total) for day, raw_total in raw_totals.items()}
         self.heating_extra = {day: raw_totals[day] * (factor - 1.0) for day, factor in self.heating_factors.items()}
-        self.heating_applied = in_use and today in self.heating_need and (self.heat_pump == "yes" or HEATING_AUTO_APPLIES)
+        self.heating_applied = in_use and today in self.heating_need and need_history is not None and (self.heat_pump == "yes" or HEATING_AUTO_APPLIES)
         return self.heating_factors if self.heating_applied else {day: 1.0 for day in raw_totals}
 
     def heating_status(self, now_utc):

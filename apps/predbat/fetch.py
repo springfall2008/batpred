@@ -5155,7 +5155,7 @@ class Fetch:
         average_slots = 0
         recorded_average = None  # built on first use - only slots no previous day covers need it
         base_step = self.base_load * PREDICT_STEP / 60.0
-        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts for outside holidays
+        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts in the slots outside holidays
         for minute_absolute in range(0, horizon_end, PREDICT_STEP):
             tod = minute_absolute % (24 * 60)  # time of day of this slot
             # Holiday state of the day this slot falls on, not of today. holiday_days_left counts whole days
@@ -5166,6 +5166,8 @@ class Fetch:
             match_weight = 0.0
             all_total = 0.0
             all_weight = 0.0
+            match_days = []
+            all_days = []
             for d in range(1, num_days + 1):
                 # Sample d whole days ago at this slot's time of day. Counting in whole days from today keeps
                 # each day distinct and handles midnight crossings (the slot may be tomorrow or later).
@@ -5176,12 +5178,16 @@ class Fetch:
                 sample, holiday_active = bucket
                 all_total += sample * day_static_weight[d]
                 all_weight += day_static_weight[d]
+                all_days.append(d)
                 if holiday_active == slot_holiday:
                     weight = day_age_weight[d] if slot_holiday else day_static_weight[d]
                     match_total += sample * weight
                     match_weight += weight
-                    if not slot_holiday:
-                        history_weights[d] += weight
+                    match_days.append(d)
+            if not slot_holiday:
+                # As the forecast below does, fall back to every day when none was outside a holiday
+                for d in match_days or all_days:
+                    history_weights[d] += day_static_weight[d]
             if all_weight == 0 and tod <= self.minutes_now:
                 # No previous day recorded this time of day, but today already has (new install, batpred#5548).
                 # A time of day still ahead of us today would be a future minute, so it is never read.
