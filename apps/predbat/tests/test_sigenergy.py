@@ -1173,7 +1173,7 @@ def _sig_discovery_cycle(api):
     if not api.automatic_config_done:
         api.automatic_config_done = run_async(api.automatic_config())
     api.refresh_discovery()
-    api._update_ev_chargers()
+    api._log_ev_chargers()
 
 
 def _sig_cars(history_totals, apps_yaml=None, automatic=True, plan=True):

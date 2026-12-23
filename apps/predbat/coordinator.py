@@ -632,8 +632,18 @@ class Coordinator:
             return self.car_answers.get((component_name, device_id))
 
     def car_pass_failed(self):
-        """Whether the last car pass failed and was undone, so the car settings may still name a charger that has gone; opting in again runs another."""
+        """Whether the last car pass failed and was undone, so the car settings may still name a charger that has gone (see retry_car_pass())."""
         return CAR_PASS in self.pass_failures
+
+    def retry_car_pass(self, component_name):
+        """Run another pass if the last car pass failed and this component has opted its chargers in.
+
+        ComponentBase.refresh_discovery() calls this each cycle its report has not changed, as nothing else would then run one.
+        """
+        with self.lock:
+            opted_in = component_name in self.chargers
+        if opted_in and self.car_pass_failed():
+            self._configure()
 
     def automatic_skip_settings(self, component_name):
         """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""

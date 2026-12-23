@@ -953,8 +953,6 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
             self._log_automatic_once("Warn: AlphaESS: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
         if not self.automatic_config_done:
             return
-        if self.discovery_car_pass_failed():
-            self.allow_automatic_charger_config()
         if self._car_chargers:
             self._log_automatic_once("Info: AlphaESS reports the EV charger of {} system(s) to discovery: {}".format(len(self._car_chargers), self._car_chargers))
         elif all(self._ev_present.get(sn) is False for sn in self.device_list):
@@ -1119,7 +1117,7 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
             )
             for sn in self._reported_chargers()
         ]
-        return {"automatic": self.automatic, "inverters": inverters, "chargers": chargers}
+        return {"automatic": self.automatic, "automatic_chargers": False, "inverters": inverters, "chargers": chargers}
 
     @staticmethod
     def _empty_schedule():

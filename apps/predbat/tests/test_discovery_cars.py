@@ -10,6 +10,7 @@ import functools
 import itertools
 import os
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import yaml
 
@@ -974,6 +975,39 @@ def test_hub_beside_ohme_is_car_1():
     return 0
 
 
+def test_hub_registration_is_retried():
+    """A Hub whose charger could not be registered, or whose car pass failed, sets it up on a later status or cycle with no restart; its inverters do not wait for it."""
+    for cp_id in ("CP0001", ""):
+        base = MockBase(num_cars=0)
+        base.local_tz = wallbox_stubs.CONTROL_TZ
+        CoordinatorHarness(base)
+        hub, _ = hub_stubs.make_hub(base, gateway_evc_control=True)
+        opt_in, hub.allow_automatic_charger_config = hub.allow_automatic_charger_config, mock.Mock(side_effect=RuntimeError("cannot opt in"))
+        charger = hub_stubs.ev_charger(cp_id)
+        hub_stubs.hub_telemetry(hub, charger)
+        assert hub._auto_configured and base.args["num_inverters"] == 1 and base.args["num_cars"] == 0, base.args
+        assert [line for line in base.components.log_lines if "failed to register the EV charger" in line], base.components.log_lines
+        hub.allow_automatic_charger_config = opt_in
+        hub_stubs.hub_telemetry(hub, charger)
+        assert base.args["num_cars"] == 1 and len(base.args["car_charging_planned"]) == 1, (cp_id, base.args)
+        assert not hub._needs_reconfigure(hub._last_status), "once is enough"
+
+    base = MockBase(num_cars=0)
+    base.local_tz = wallbox_stubs.CONTROL_TZ
+    coordinator = CoordinatorHarness(base).coordinator
+    hub, sent = hub_stubs.make_hub(base, gateway_evc_control=True)
+    run_pass, coordinator._car_pass = coordinator._car_pass, mock.Mock(side_effect=ValueError("boom"))
+    hub_stubs.hub_telemetry(hub, hub_stubs.ev_charger())
+    assert _hub_actions(hub, sent) == [] and base.args["num_cars"] == 0 and coordinator.charger_car("gateway", "gateway:evc:CP0001") is None, base.args
+    coordinator._car_pass = run_pass
+    assert _hub_actions(hub, sent) == [], "no plan for its car yet"
+    assert base.args["num_cars"] == 1 and coordinator.charger_car("gateway", "gateway:evc:CP0001")[0] == 0, base.args
+    hub_stubs.publish_car_plan(base, inside=(0,))
+    assert _hub_actions(hub, sent) == HUB_START
+    print("PASS: hub registration is retried")
+    return 0
+
+
 def test_hub_waits_for_a_newer_plan():
     """With no plan, or one from before the Hub's number, a session is not stopped and none is started; when an Ohme takes car 0 the Hub waits again."""
     charging = hub_stubs.ev_charger(session_active=True, status="Charging")
@@ -1550,9 +1584,18 @@ def test_every_pair_adds_both():
             # The Hub and GivEnergy Cloud hand their inverter over first, and that runs a car pass before their charger is opted in
             assert set(coordinator.automatic) == {"gateway", "gecloud", "alphaess", "sigenergy"}.intersection(pair), (order, coordinator.automatic)
             assert not [line for line in base.components.log_lines if "not yet handled" in line], (order, base.components.log_lines)
-            assert [coordinator.reports[name]["automatic_chargers"] for name in cars] == [False] * len(cars), order
+            assert [coordinator.reports[name]["automatic_chargers"] for name in pair] == [False, False], order
             numbers = [coordinator.charger_car(name, record["device_id"])[0] for name in pair for record in coordinator.charger_records(name)]
             assert [number for number in numbers if number is not None] == list(range(len(cars))), (order, numbers)
+
+            # A car pass that failed is run again by either one's next cycle, which files its report, though neither has changed
+            for name in pair:
+                run_pass, coordinator._car_pass = coordinator._car_pass, mock.Mock(side_effect=ValueError("boom"))
+                coordinator.configure()
+                coordinator._car_pass = run_pass
+                assert coordinator.car_pass_failed(), (order, name)
+                base.components.get_component(name).refresh_discovery()
+                assert not coordinator.car_pass_failed(), (order, name)
 
             coordinator.configure()
             before = copy.deepcopy(base.args)
@@ -1714,6 +1757,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_wallbox_and_hypervolt_end_to_end()
     failures += test_zappi_and_givenergy_end_to_end()
     failures += test_hub_beside_ohme_is_car_1()
+    failures += test_hub_registration_is_retried()
     failures += test_hub_waits_for_a_newer_plan()
     failures += test_hub_plan_checked_around_the_windows_being_read()
     failures += test_hub_without_a_car_sends_nothing()
