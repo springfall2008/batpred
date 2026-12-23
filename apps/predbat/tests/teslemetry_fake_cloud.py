@@ -100,9 +100,30 @@ class FakeResponse:
 class FakeTeslemetry:
     """A Teslemetry account with one Powerwall site, driven minute by minute on a simulated clock."""
 
-    def __init__(self, clock, capacity_kwh=13.5, soc_percent=50.0, reserve=20, mode="self_consumption", rate_w=DEFAULT_RATE_W, reserve_fill_w=DEFAULT_RESERVE_FILL_W, load_w=None, pv_w=None, snap_band_to=RESERVE_HONOURED_MAX):
-        """clock returns the simulated time; load_w/pv_w are functions of it (constant 400 W load and no solar by default)."""
+    def __init__(
+        self,
+        clock,
+        capacity_kwh=13.5,
+        soc_percent=50.0,
+        reserve=20,
+        mode="self_consumption",
+        rate_w=DEFAULT_RATE_W,
+        reserve_fill_w=DEFAULT_RESERVE_FILL_W,
+        load_w=None,
+        pv_w=None,
+        snap_band_to=RESERVE_HONOURED_MAX,
+        percent_refresh_minutes=1,
+        percent_refresh_offset=0,
+    ):
+        """clock returns the simulated time; load_w/pv_w are functions of it (constant 400 W load and no solar by default).
+
+        percent_refresh_minutes is how often percentage_charged moves on: every minute by default, about 5 on the real
+        cloud. percent_refresh_offset is how many minutes past each multiple of that it does so.
+        """
         self.clock = clock
+        self.percent_refresh_minutes = percent_refresh_minutes
+        self.percent_refresh_offset = percent_refresh_offset
+        self.reported_percent = soc_percent
         self.capacity_kwh = capacity_kwh
         self.soc_kwh = capacity_kwh * soc_percent / 100.0
         self.reserve = reserve
@@ -214,7 +235,7 @@ class FakeTeslemetry:
     def live_status(self):
         """Live flows in Tesla's convention: battery positive discharging, grid positive importing."""
         return {
-            "percentage_charged": round(self.soc_percent, 2),
+            "percentage_charged": round(self.reported_percent, 2),
             "total_pack_energy": int(self.capacity_kwh * 1000),
             "energy_left": int(self.soc_kwh * 1000),
             "battery_power": int(self.battery_w),
@@ -293,6 +314,8 @@ class FakeTeslemetry:
                 delta_kwh = min(delta_kwh, self.capacity_kwh - self.soc_kwh)
             battery_w = -delta_kwh * 60.0 * 1000.0
             self.soc_kwh += delta_kwh
+            if (now.hour * 60 + now.minute) % self.percent_refresh_minutes == self.percent_refresh_offset:
+                self.reported_percent = self.soc_percent
             grid_w = net_w - battery_w
             self.battery_w, self.grid_w, self.last_load_w, self.last_pv_w = battery_w, grid_w, load_w, pv_w
             self.import_kwh += max(grid_w, 0) / 60.0 / 1000.0
