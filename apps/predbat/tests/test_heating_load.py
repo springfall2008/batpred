@@ -261,6 +261,18 @@ def _test_records():
     home.update(p, 30, holiday_minutes={minute: 1 for minute in range(600, 700)})
     failed = check(failed, yesterday not in p.heating_records and len(p.heating_records) == 4, "a holiday day should get no record, got {}".format(sorted(p.heating_records)))
 
+    # Holiday days before it are not compared with either: they are left out of its forecast, and too many leave no record
+    for holiday_days, present in ((4, True), (5, False), (13, False)):
+        away = MadeUpHome(0.8)
+        first_away = 29 - holiday_days
+        away.per_minute[first_away * 1440 : 29 * 1440] = [0.7 * load for load in away.per_minute[first_away * 1440 : 29 * 1440]]
+        p = make_predbat(away)
+        away.update(p, 30, holiday_minutes={minute: 1 for minute in range(1440 + 1, (holiday_days + 1) * 1440 + 1)})
+        failed = check(failed, (yesterday in p.heating_records) == present, "a day after {} days of holiday should {}get a record".format(holiday_days, "" if present else "not "))
+        if present:
+            record = p.heating_records[yesterday]
+            failed = check(failed, near(record[0], 0.8 * record[1], 0.15) and record[2] > 28, "a low holiday load should not look like a miss, got {}".format(record))
+
     # The clocks go back on 25 October 2026
     autumn = MadeUpHome(0.8, first=date(2026, 9, 28))
     p = make_predbat(autumn)
