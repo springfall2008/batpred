@@ -3045,7 +3045,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         Pure: it writes nothing. {} with no system. pv_today is every system's native PV lifetime followed by every
         system's third-party one, as before. SIGENERGY_KEEP_USER_SETTINGS, inverter_limit_charge and
         inverter_limit_discharge were bound with overwrite=False, the rest with set_arg. car_charging_energy is not here:
-        the integration still binds it.
+        it comes from the charger records (_ev_chargers()).
         """
         system_ids = list(self.systems.keys())
         if not system_ids:
@@ -3248,9 +3248,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         """Log whether car_charging_energy lists the EV chargers, when that changes.
 
         Not before the first car plan is out: during start up the next charger integration to join can still replace a
-        value the user wrote.
+        value the user wrote. Nor while the coordinator's car pass is failing, which it says itself: the list is not yet what it will be.
         """
-        if self.base.car_plan_published is None:
+        if self.base.car_plan_published is None or self.discovery_car_pass_failed():
             return
         entities = [entity_id for _, entity_id in self._ev_chargers()]
         live = self.get_arg("car_charging_energy", None, indirect=False)
@@ -3266,7 +3266,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             line = "SigenergyAPI: {} EV charger(s) found, but car_charging_energy is set in apps.yaml so it is kept{}. load_today includes these chargers, so add {} to your car_charging_energy list or their charging stays in the load history.".format(
                 len(entities), "" if any(listed) else ", though it matches no sensor", ", ".join(missing)
             )
-        # Otherwise the coordinator's pass failed, which it says itself, or something else has written over the list since
+        # Otherwise something else has written over the list since
         if line and line != self.ev_chargers_logged:
             self.ev_chargers_logged = line
             self.log(line)

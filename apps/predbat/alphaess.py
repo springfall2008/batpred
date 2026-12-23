@@ -934,6 +934,7 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
         """
         # A charger counts only once pevDetail has reported one: on a system with none, eChargingPile reads a
         # permanent 0.0 and pointing Predbat at it would look identical to a charger that is never used
+        self._reported_chargers()  # Loads those a previous instance reported, which a first report that could not be built did not
         self._car_chargers_seen |= {sn for sn, values in self.device_energy.items() if self._ev_present.get(sn) and "ev_energy_today" in values}
         load_today = self.get_arg("load_today", indirect=False) or []
         load_today = load_today if isinstance(load_today, list) else [load_today]
@@ -2287,16 +2288,26 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
 
         await self.publish_data()
 
-        # Filed right after this cycle's publish and BEFORE `if first and not live_ok:` below:
-        # that branch returns False to defer startup when the first telemetry poll fails, and the
-        # automatic configuration opt-in follows it, so a report filed any later would never be
+        # Filed right after this cycle's publish and BEFORE startup is deferred below: that
+        # returns False when the first telemetry poll fails, and the automatic configuration
+        # opt-in is not made either, so a report filed any later would never be
         # filed on exactly the installs whose dump most needs to say what hardware was found.
         # file_discovery_report() keeps the coordinator's options in step and never raises.
         self.file_discovery_report()
         # Save a hybrid verdict this cycle's telemetry decided or changed, so it survives an unclean restart
         await self.save_hybrid_verdicts()
 
-        if first and not live_ok:
+        deferred = first and not live_ok
+        if not deferred:
+            await self.configure_until_done()
+        # On a deferred start too when a previous instance opted in: the report just filed can have taken a system that has left
+        # the account out of load_today, and its charger has to go from car_charging_energy with it
+        if not deferred or self.held_skip_settings() is not None:
+            try:
+                self._update_chargers()
+            except Exception as error:
+                self.log("Warn: AlphaESS could not update the EV chargers: {}".format(error))
+        if deferred:
             # Startup has not really succeeded without telemetry: opting in now would have the
             # coordinator configure from a report holding only what the cached ratings back.
             # Returning False leaves ComponentBase's `first` flag set, so the entire startup
@@ -2304,11 +2315,6 @@ class AlphaESSAPI(DiscoveryConfigMixin, ComponentBase):
             self.log("Warn: AlphaESS first telemetry poll returned nothing, deferring startup; it will be retried after a backoff")
             return False
 
-        await self.configure_until_done()
-        try:
-            self._update_chargers()
-        except Exception as error:
-            self.log("Warn: AlphaESS could not update the EV chargers: {}".format(error))
         self.update_success_timestamp()
         return True
 

@@ -1076,6 +1076,57 @@ def test_alphaess_car_settings_kept_over_a_restart():
     return False
 
 
+def _restarted(base):
+    """A new instance of the component on base's Coordinator, which has not seen a charger itself."""
+    client = MockAlphaESS(automatic=True)
+    client.base = base
+    client.component_name = "alphaess"
+    base.components.register("alphaess", client)
+    return client
+
+
+def test_alphaess_restart_drops_a_departed_system_before_the_first_poll():
+    """A system that has left the account is out of car_charging_energy in the same cycle as out of load_today, though the first poll after a restart fails."""
+    for remaining in ((SN_B,), ()):
+        base, _ = _car_site((SN_A,) + remaining)
+        client = _restarted(base)
+        assert _poll(client, live=False, serials=(SN_B,), energy=_energy((SN_B,))) is False and not client.automatic_config_done
+        assert base.args["load_today"] == [client._sensor_name(SN_B, "load_today")], base.args["load_today"]
+        assert _car_args(base) == (_car(client, *remaining) if remaining else {}), (remaining, _car_args(base))
+        assert not [line for line in client.log_messages if "EV charger" in line], client.log_messages
+
+    # With no opt-in held there is nothing to bring up to date: a first start that fails still opts nothing in
+    client = MockAlphaESS(automatic=True)
+    base, harness = attach_coordinator(client, "alphaess")
+    client._ev_present = {SN_A: True}
+    client._update_chargers = MagicMock()
+    assert _poll(client, live=False, energy=_energy(chargers=(SN_A,))) is False
+    client._update_chargers.assert_not_called()
+    assert harness.coordinator.chargers == {} and _car_args(base) == {}, _car_args(base)
+    return False
+
+
+def test_alphaess_restart_whose_first_report_fails_keeps_the_chargers():
+    """A restarted component whose first report could not be built still knows the chargers the previous instance reported."""
+    base, previous = _car_site((SN_A,))
+    writes = _record_car_writes(base)
+    client = _restarted(base)
+    build, builds = client.build_discovery, []
+
+    def build_discovery():
+        """Fail the first time, before anything is read."""
+        builds.append(None)
+        if len(builds) == 1:
+            raise ValueError("boom")
+        return build()
+
+    client.build_discovery = build_discovery
+    assert _poll(client, live=False, energy={}) is False
+    assert _poll(client, energy={}) is True
+    assert len(builds) > 1 and writes == [] and _car_args(base) == _car(previous, SN_A), (writes, _car_args(base))
+    return False
+
+
 def test_alphaess_no_charger_line_logged_once():
     """The "found no EV charger" line waits for every system to answer and is then logged once."""
     client = MockAlphaESS(automatic=True)
@@ -1264,6 +1315,8 @@ def run_alphaess_publish_tests(my_predbat):
         ("car_settings_add_a_system_found_later", test_alphaess_car_settings_add_a_system_found_later),
         ("car_settings_unchanged_by_a_partial_poll", test_alphaess_car_settings_unchanged_by_a_partial_poll),
         ("car_settings_kept_over_a_restart", test_alphaess_car_settings_kept_over_a_restart),
+        ("restart_drops_a_departed_system", test_alphaess_restart_drops_a_departed_system_before_the_first_poll),
+        ("restart_whose_first_report_fails", test_alphaess_restart_whose_first_report_fails_keeps_the_chargers),
         ("no_charger_line_logged_once", test_alphaess_no_charger_line_logged_once),
         ("car_settings_failure_does_not_stop_the_cycle", test_alphaess_car_settings_failure_does_not_stop_the_cycle),
         ("car_settings_written_over_by_something_else", test_alphaess_car_settings_written_over_by_something_else),

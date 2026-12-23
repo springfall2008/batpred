@@ -1364,6 +1364,33 @@ def test_sigenergy_failed_car_pass_is_retried(my_predbat):
     return False
 
 
+def test_sigenergy_quiet_while_the_car_pass_fails(my_predbat):
+    """While the coordinator's car pass keeps failing nothing is said about car_charging_energy, as what it holds is not what it will."""
+    for totals, apps_yaml, expected in (
+        ({"TO_EVAC": 5.0}, {"car_charging_energy": "sensor.my_charger_energy"}, "so it is kept"),
+        ({"TO_EVAC": 0.0}, None, "is left unset"),
+    ):
+        base, api, harness = _sig_cars({"SIG001": totals}, apps_yaml=apps_yaml, plan=False)
+
+        def lines(api=api):
+            """Everything said about car_charging_energy."""
+            return [line for line in api.log_messages if "car_charging_energy" in line]
+
+        run_pass = harness.coordinator._car_pass
+        harness.coordinator._car_pass = MagicMock(side_effect=ValueError("boom"))
+        base.car_plan_published = base.now_utc
+        # Another integration's change runs the pass that fails, and Sigenergy's own retries of it do too
+        harness.coordinator.configure()
+        for _ in range(2):
+            _sig_discovery_cycle(api)
+        assert api.discovery_car_pass_failed() and lines() == [], lines()
+        harness.coordinator._car_pass = run_pass
+        for _ in range(2):
+            _sig_discovery_cycle(api)
+        assert len(lines()) == 1 and expected in lines()[0], lines()
+    return False
+
+
 def test_sigenergy_automatic_config_no_ac_charger(my_predbat):
     """With no TO_EVAC in any system's history, car_charging_energy is left unset so the threshold heuristic still applies."""
     base, _, _ = _sig_cars({"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0}})
@@ -8546,6 +8573,7 @@ def run_sigenergy_tests(my_predbat):
         ("keeps_user_energy_pattern_and_template", test_sigenergy_keeps_user_energy_pattern_and_template),
         ("restart_keeps_its_chargers", test_sigenergy_restart_keeps_its_chargers),
         ("failed_car_pass_is_retried", test_sigenergy_failed_car_pass_is_retried),
+        ("quiet_while_the_car_pass_fails", test_sigenergy_quiet_while_the_car_pass_fails),
         ("automatic_config_zero_ac_charger", test_sigenergy_automatic_config_zero_ac_charger),
         ("run_binds_ac_charger_after_history_refresh", test_sigenergy_run_binds_ac_charger_after_history_refresh),
         ("battery_reserve_min_live_change_message", test_sigenergy_battery_reserve_min_live_change_message),
