@@ -6999,14 +6999,14 @@ location.replace(modern ? './ui/' : DESTINATION);
                     return web.json_response({"success": False, "message": f"Override time must be within {max_hours} hours from now."}, status=400)
                 override_times.append(override_time)
 
-            for override_time in override_times:
-                selection_option = "{}".format(override_time.strftime("%a %H:%M"))
-                clear_option = "[{}]".format(override_time.strftime("%a %H:%M"))
-                if action == "Clear":
-                    await self.base.async_manual_select("manual_demand", selection_option)
-                    await self.base.async_manual_select("manual_demand", clear_option)
-                else:
-                    await self.base.async_manual_select(action_selects[action], selection_option)
+            # All the slots in one call, so Predbat can't re-plan with only part of a batch
+            slots = ",".join(override_time.strftime("%a %H:%M") for override_time in override_times)
+            if action == "Clear":
+                # Selecting demand removes the slots from every other dropdown first
+                await self.base.async_manual_select("manual_demand", slots)
+                await self.base.async_manual_select("manual_demand", "[" + slots + "]")
+            else:
+                await self.base.async_manual_select(action_selects[action], slots)
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)

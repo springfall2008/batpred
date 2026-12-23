@@ -243,6 +243,13 @@ export function isCarPluggedIn(car: PowerFlowData['car']): boolean {
   })
 }
 
+/** The scene to show: the one without the car while "Only display car when plugged in" is on and no car is plugged in. */
+export function pickCarScene(carScene: string, noCarScene: string, onlyWhenPluggedIn: boolean, car: PowerFlowData['car'], customImages: string[]): string {
+  if (!onlyWhenPluggedIn || isCarPluggedIn(car)) return carScene
+  // Someone who has only uploaded the scene with the car keeps it, rather than seeing the original house while it is away
+  return customImages.includes(carScene) && !customImages.includes(noCarScene) ? carScene : noCarScene
+}
+
 const WEATHER_LABELS: Record<string, string> = {
   'clear-night': 'Clear night',
   cloudy: 'Cloudy',

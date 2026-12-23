@@ -28,7 +28,7 @@ import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, isCarPluggedIn, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, pickCarScene, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -482,9 +482,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const forecastSlots = forecast ? getOverviewForecast(forecast, undefined, plan.timezone) : FORECAST_PLACEHOLDER
   const forecastToday = forecastSlots.today
   const [carScene, noCarScene] = [hasCar, false].map((car) => getOverviewSceneKey(powerFlow.sun_state, car, hasHeatPump, weatherEffect === 'snow'))
-  // Someone who has only uploaded the scene with the car keeps it, rather than seeing the original house while it is away
-  const hideCar = hasCar && options.carWhenPluggedIn.enabled && !isCarPluggedIn(powerFlow.car) && (houseSettings.images.includes(noCarScene) || !houseSettings.images.includes(carScene))
-  const sceneKey = hideCar ? noCarScene : carScene
+  const sceneKey = pickCarScene(carScene, noCarScene, options.carWhenPluggedIn.enabled, powerFlow.car, houseSettings.images)
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
   const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)

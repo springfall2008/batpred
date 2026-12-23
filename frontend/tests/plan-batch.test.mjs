@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 
-function load(path, globals = {}) {
-  const source = fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, ...globals })
-  return module.exports
-}
+const load = (path, globals) => runTs(fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'), globals)
 
 /** PlanTable with working state but no DOM: `find` renders it afresh and searches the element tree. */
 function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {

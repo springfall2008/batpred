@@ -9,7 +9,7 @@ const planSource = fs.readFileSync(new URL('../src/utils/plan.ts', import.meta.u
 const planModule = runTs(planSource)
 const planTime = loadTs(new URL('../src/utils/planTime.ts', import.meta.url))
 
-const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, isCarPluggedIn, mapOverviewImagePoint } = runTs(source, {
+const { applyOverviewPreview, getOverviewCloudCover, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewForecast, getOverviewSceneKey, getOverviewWeatherEffect, isCarPluggedIn, mapOverviewImagePoint, pickCarScene } = runTs(source, {
   require(specifier) {
     if (specifier === './planTime') return planTime
     if (specifier === './plan') return planModule
@@ -37,6 +37,15 @@ test('the car counts as plugged in unless every car is known to be unplugged', (
   assert.equal(isCarPluggedIn(car({}, { plugged: false }, { plugged: true })), true)
   assert.equal(isCarPluggedIn(car({}, { plugged: false }, { status: 'unplugged' })), false)
   assert.equal(isCarPluggedIn(car({ status: 'unplugged' })), false)
+})
+
+test('the car leaves the house only when the option is on, it is unplugged, and that does not lose a custom image', () => {
+  const pick = (enabled, plugged, images = []) => pickCarScene('day-car', 'day-house', enabled, { charging: false, status: null, cars: [{ status: null, plugged }] }, images)
+  assert.equal(pick(false, false), 'day-car')
+  assert.equal(pick(true, true), 'day-car')
+  assert.equal(pick(true, false), 'day-house')
+  assert.equal(pick(true, false, ['day-car']), 'day-car')
+  assert.equal(pick(true, false, ['day-car', 'day-house']), 'day-house')
 })
 
 test('scene selection covers day, night, car and heat pump combinations', () => {

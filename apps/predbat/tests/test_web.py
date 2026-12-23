@@ -1481,6 +1481,25 @@ def test_web_override_handlers(my_predbat):
             if not my_predbat.update_pending or my_predbat.plan_valid:
                 print(f"  ERROR: plan override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
+        # A batch is stored in one manual_select() per dropdown, so a re-plan can't start with only some of its slots
+        slots = [(web_iface.now_utc + timedelta(minutes=30 * step)).strftime("%a %H:%M") for step in range(1, 5)]
+        selected = lambda name: sorted(my_predbat.manual_times(name, update=False))
+        my_predbat.manual_select("manual_demand", "off")
+        with patch.object(my_predbat, "manual_select", wraps=my_predbat.manual_select) as select:
+            for action, times, expected_calls in (("Manual Charge", slots, 1), ("Manual Export", slots[1:3], 1), ("Clear", slots[2:], 2)):
+                select.reset_mock()
+                response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": ",".join(times), "action": action})))
+                if response.status != 200 or select.call_count != expected_calls:
+                    print(f"  ERROR: batch {action!r} should succeed with {expected_calls} selections, got {response.status} and {select.call_count}")
+                    failed = True
+                if action == "Manual Charge":
+                    minutes = selected("manual_charge")
+                elif action == "Manual Export" and (selected("manual_charge"), selected("manual_export")) != ([minutes[0], minutes[3]], minutes[1:3]):
+                    print(f"  ERROR: a batch export should move only its own slots out of charge, got charge={selected('manual_charge')} export={selected('manual_export')}")
+                    failed = True
+        if len(minutes) != 4 or (selected("manual_charge"), selected("manual_export"), selected("manual_demand")) != (minutes[:1], minutes[1:2], []):
+            print(f"  ERROR: a batch clear should clear only its own slots, got charge={selected('manual_charge')} export={selected('manual_export')} demand={selected('manual_demand')}")
+            failed = True
         # Rejected requests store nothing, so they must not request a re-plan
         my_predbat.update_pending = False
         my_predbat.plan_valid = True
