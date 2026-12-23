@@ -781,6 +781,8 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+  /* Its own layer, or each step of the dashes repaints the house and its shadow too */
+  will-change: transform;
 }
 
 .overview-flow {
@@ -795,7 +797,8 @@
 
 .overview-flow.is-active {
   opacity: 0.96;
-  animation: overview-flow 1.2s linear infinite;
+  /* 20 steps a second, each under a pixel or so, so it looks smooth at a third of the repaints */
+  animation: overview-flow 1.2s steps(24) infinite;
 }
 
 .overview-flow-solar {
