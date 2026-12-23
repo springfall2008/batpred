@@ -471,6 +471,7 @@ test('override forms submit the selected slot in Predbat local time across midni
     assert.equal(form.get('action'), action)
   }
   assert.equal(buildOverrideForm(time, 'Europe/Madrid', 'Manual Charge').get('time'), 'Tue 00:30')
+  assert.equal(buildOverrideForm([time, '2026-12-08T00:00:00+0000'], 'Europe/London', 'Manual Charge').get('time'), 'Mon 23:30,Tue 00:00')
   for (const zone of [undefined, 'Invalid/Zone']) {
     for (const offset of ['+0000', '+0530', '-04:00']) {
       assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')

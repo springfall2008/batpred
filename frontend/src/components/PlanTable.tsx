@@ -8,6 +8,7 @@ import {
   faArrowDown,
   faArrowUpFromBracket,
   faArrowUp,
+  faArrowsUpDown,
   faBatteryThreeQuarters,
   faBolt,
   faCar,
@@ -18,6 +19,7 @@ import {
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
+  faListCheck,
   faPlay,
   faSolarPanel,
   faSnowflake,
@@ -43,7 +45,9 @@ import {
   getSocColour,
   pastSlotClickOpensExplanation,
   fitTableToWidth,
+  pickBatchSlot,
   type ActionType,
+  type SlotBatch,
   type SocBoundaries
 } from '../utils/plan'
 import { getActionIcon } from './planActionIcon'
@@ -214,9 +218,9 @@ function formatOverrideTime(value: string, timezone?: string) {
   return `${formatPlanTime(value, timezone, { weekday: 'short' })} ${formatTime(value, timezone)}`
 }
 
-export function buildOverrideForm(time: string, timezone: string | undefined, action: string) {
+export function buildOverrideForm(time: string | string[], timezone: string | undefined, action: string) {
   const formData = new FormData()
-  formData.append('time', formatOverrideTime(time, timezone))
+  formData.append('time', [time].flat().map((item) => formatOverrideTime(item, timezone)).join(','))
   formData.append('action', action)
   return formData
 }
@@ -1246,6 +1250,14 @@ export default function PlanTable({
 
   const [openCellEditor, setOpenCellEditor] = useState<string | null>(null)
 
+  const [slotBatch, setSlotBatch] = useState<SlotBatch | null>(null)
+  // The history views share this component, so a batch started on the plan waits until the plan is shown again
+  const batch = readOnly ? null : slotBatch
+  const batching = batch !== null
+  const availableRows = rows.slice(Math.max(0, currentRowIndex))
+  // Slots that have passed since they were picked drop out
+  const batchRows = batch ? availableRows.filter((row) => batch.times.includes(row.time)) : []
+
   useEffect(() => {
     const visualViewport = window.visualViewport
 
@@ -1389,8 +1401,8 @@ export default function PlanTable({
       active = false
       observer.disconnect()
     }
-    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count
-  }, [fitToWidth, columnCount, plan.rows, overrides])
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
+  }, [fitToWidth, columnCount, plan.rows, overrides, batching])
 
   useEffect(() => {
     function closeMenu() {
@@ -1424,12 +1436,20 @@ export default function PlanTable({
     )
   }
 
-  async function setPlanOverride(row: PlanRow, action: OverrideAction | 'Clear') {
-    setSavingOverrideTime(row.time)
+  function startBatch(row: PlanRow, period: boolean, menuItem: HTMLElement) {
+    // The menu closes, so hand keyboard focus back to the slot
+    menuItem.closest('.plan-action-control')?.querySelector<HTMLElement>('.plan-action')?.focus({ preventScroll: true })
+    setOpenOverrideTime(null)
+    setOverrideError(null)
+    setSlotBatch({ times: [row.time], anchor: row.time, period })
+  }
+
+  async function setPlanOverride(targets: PlanRow[], action: OverrideAction | 'Clear') {
+    setSavingOverrideTime(targets[0].time)
 
     setOverrideError(null)
 
-    const formData = buildOverrideForm(row.time, plan.timezone, action)
+    const formData = buildOverrideForm(targets.map((row) => row.time), plan.timezone, action)
 
     try {
       const response = await fetch('../plan_override', {
@@ -1447,6 +1467,7 @@ export default function PlanTable({
       }
 
       setOpenOverrideTime(null)
+      setSlotBatch(null)
 
       /*
        * The override handler has now marked Predbat's plan as
@@ -1457,7 +1478,7 @@ export default function PlanTable({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
 
-      setOverrideError(`Unable to update this slot: ${message}`)
+      setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
     } finally {
       setSavingOverrideTime(null)
     }
@@ -1687,6 +1708,10 @@ export default function PlanTable({
 
               const saving = savingOverrideTime === row.time
 
+              const pickable = batch !== null && !isPast
+
+              const batchSelected = pickable && batch.times.includes(row.time)
+
               const isSavingSession =
                 row.import_rate_adjust_type === 'saving' ||
                 row.export_rate_adjust_type === 'saving'
@@ -1710,9 +1735,16 @@ export default function PlanTable({
                   )}
 
                   <tr
-                    className={['plan-row', isPast ? 'is-past' : '', isCurrent ? 'is-current' : '']
+                    className={['plan-row', isPast ? 'is-past' : '', isCurrent ? 'is-current' : '', pickable ? 'is-pickable' : '', batchSelected ? 'is-batch-selected' : '']
                       .filter(Boolean)
                       .join(' ')}
+                    // While batch selecting, a click anywhere in the row picks the slot instead of opening its menu or an editor
+                    onClickCapture={pickable ? (event) => {
+                      event.stopPropagation()
+                      if (savingOverrideTime !== null) return
+                      setOverrideError(null)
+                      setSlotBatch(pickBatchSlot(batch, availableRows.map((item) => item.time), row.time, event.shiftKey))
+                    } : undefined}
                   >
                     <td className="plan-time">
                       {formatTime(row.time, plan.timezone)}
@@ -1744,8 +1776,9 @@ export default function PlanTable({
                            * reaches screen readers as the button's description
                            * at any width.
                            */
-                          aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
-                          aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-pressed={pickable ? batchSelected : undefined}
+                          aria-expanded={pickable || (isPast && !actionSheetLayout && !menuOpen) ? undefined : menuOpen}
+                          aria-haspopup={pickable ? undefined : isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
                           aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
@@ -1807,7 +1840,11 @@ export default function PlanTable({
                             />
                           )}
 
-                          {!isPast && (
+                          {pickable ? (
+                            <span className="plan-batch-check" aria-hidden="true">
+                              {batchSelected && <FontAwesomeIcon icon={faCheck} />}
+                            </span>
+                          ) : !isPast && (
                             <FontAwesomeIcon
                               icon={faChevronDown}
                               className="plan-action-chevron"
@@ -1816,8 +1853,8 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. */}
-                        {!menuOpen && (
+                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. While batch selecting it would cover the slots above. */}
+                        {!menuOpen && !pickable && (
                           <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
                             {actionTooltip}
                           </Popup>
@@ -1851,7 +1888,7 @@ export default function PlanTable({
                                       className={selected ? 'is-selected' : ''}
                                       disabled={saving}
                                       onClick={() => {
-                                        void setPlanOverride(row, option.action)
+                                        void setPlanOverride([row], option.action)
                                       }}
                                     >
                                       <FontAwesomeIcon
@@ -1881,7 +1918,7 @@ export default function PlanTable({
                                       className="plan-action-menu-clear"
                                       disabled={saving}
                                       onClick={() => {
-                                        void setPlanOverride(row, 'Clear')
+                                        void setPlanOverride([row], 'Clear')
                                       }}
                                     >
                                       <FontAwesomeIcon icon={faRotateLeft} />
@@ -1890,6 +1927,18 @@ export default function PlanTable({
                                     </button>
                                   </>
                                 )}
+
+                                <div className="plan-action-menu-divider" />
+
+                                <button type="button" role="menuitem" disabled={saving} onClick={(event) => startBatch(row, false, event.currentTarget)}>
+                                  <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
+                                  <span>Batch select</span>
+                                </button>
+
+                                <button type="button" role="menuitem" disabled={saving} onClick={(event) => startBatch(row, true, event.currentTarget)}>
+                                  <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
+                                  <span>Select period</span>
+                                </button>
 
                                 {saving && (
                                   <div className="plan-action-menu-status">Updating plan…</div>
@@ -2177,6 +2226,58 @@ export default function PlanTable({
           )}
         </table>
       </div>
+
+      {batch && (
+        // The document's pointerdown handler clears the error, which would move the buttons out from under a retry
+        <div className="plan-batch-bar" role="group" aria-label="Batch select" onPointerDown={(event) => event.stopPropagation()}>
+          <div className="plan-batch-status" role="status">
+            <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
+            <span>
+              {savingOverrideTime !== null
+                ? 'Updating plan…'
+                : batch.period ? 'Now pick the last slot of the period.' : 'Pick slots to add or remove them, then choose an action.'}
+            </span>
+          </div>
+
+          <div className="plan-batch-actions">
+            {OVERRIDE_OPTIONS.map((option) => (
+              <button
+                key={option.action}
+                type="button"
+                disabled={batchRows.length === 0 || savingOverrideTime !== null}
+                onClick={() => void setPlanOverride(batchRows, option.action)}
+              >
+                <FontAwesomeIcon
+                  icon={option.icon}
+                  className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                />
+                {option.label}
+              </button>
+            ))}
+
+            {batchRows.some((row) => getManualOverride(row.slot_minute, overrides)) && (
+              <button type="button" disabled={savingOverrideTime !== null} onClick={() => void setPlanOverride(batchRows, 'Clear')}>
+                <FontAwesomeIcon icon={faRotateLeft} />
+                Automatic
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="plan-batch-cancel"
+              disabled={savingOverrideTime !== null}
+              onClick={() => {
+                setSlotBatch(null)
+                setOverrideError(null)
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
+        </div>
+      )}
     </section>
   )
 }

@@ -640,6 +640,112 @@
   line-height: 1.35;
 }
 
+/*
+ * Batch select: a click anywhere in a row picks the slot, and the bar applies one action to them all.
+ */
+.plan-row.is-pickable {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.plan-row.is-pickable :is(button, .plan-tooltip-trigger) {
+  cursor: inherit;
+}
+
+.plan-table .plan-row.is-batch-selected td {
+  background: color-mix(in srgb, var(--color-primary) 16%, var(--color-surface));
+}
+
+.plan-batch-check {
+  display: inline-grid;
+  place-items: center;
+  width: 0.95rem;
+  height: 0.95rem;
+  margin-left: 0.1rem;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  font-size: 0.65rem;
+}
+
+.plan-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 100;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 0.7rem 0.9rem;
+  transform: translateX(-50%);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 22%, transparent);
+  font-size: 0.8rem;
+}
+
+/* Room to scroll the last slots clear of the bar */
+.plan-table-card:has(.plan-batch-bar) {
+  margin-bottom: 12rem;
+}
+
+.plan-batch-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.plan-batch-status strong {
+  color: var(--color-text);
+  font-size: 0.85rem;
+}
+
+.plan-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.plan-batch-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-batch-actions button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+}
+
+.plan-batch-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.plan-batch-actions .plan-batch-cancel {
+  border-color: transparent;
+  color: var(--color-text-muted);
+}
+
+.plan-batch-bar .plan-action-menu-error {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
 .plan-target {
   font-weight: 700;
 }
@@ -889,6 +995,35 @@
     min-height: 2.75rem;
     padding: 0.65rem 0.6rem;
     font-size: 0.84rem;
+  }
+
+  .plan-batch-bar {
+    inset: auto 0 0;
+    width: auto;
+    max-width: none;
+    padding-bottom: max(0.7rem, env(safe-area-inset-bottom));
+    transform: none;
+    border-radius: 1rem 1rem 0 0;
+  }
+
+  .plan-batch-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    width: 100%;
+  }
+
+  .plan-batch-actions button {
+    min-height: 2.75rem;
+    gap: 0.3rem;
+    padding-inline: 0.15rem;
+    font-size: 0.75rem;
+  }
+
+  .plan-batch-actions .plan-batch-cancel {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.5rem;
+    padding-inline: 0.7rem;
   }
 
   .plan-cell-popover {

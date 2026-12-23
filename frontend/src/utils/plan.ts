@@ -108,6 +108,26 @@ export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType:
   return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
 }
 
+/** Slots being batch selected, by row time. While `period` is set, the next slot picked ends a period that starts at `anchor`. */
+export type SlotBatch = { times: string[]; anchor: string; period: boolean }
+
+/**
+ * The batch after a slot is picked: `range` (shift-click) or a pending period adds every slot from the last one picked, otherwise the slot toggles.
+ * `available` holds the times that can be changed, in plan order; an anchor that has since passed can't start a range.
+ */
+export function pickBatchSlot(batch: SlotBatch, available: string[], time: string, range: boolean): SlotBatch {
+  const from = available.indexOf(batch.anchor)
+  const to = available.indexOf(time)
+  if ((range || batch.period) && from >= 0 && to >= 0) {
+    const span = available.slice(Math.min(from, to), Math.max(from, to) + 1)
+    return { times: [...new Set([...batch.times, ...span])], anchor: time, period: false }
+  }
+  if (batch.times.includes(time)) {
+    return { ...batch, times: batch.times.filter((item) => item !== time), period: false }
+  }
+  return { times: [...batch.times, time], anchor: time, period: false }
+}
+
 /**
  * Zooms the Detailed Plan table so it fits its scroll box (Fit to width), and returns the zoom used.
  */
