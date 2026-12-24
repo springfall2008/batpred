@@ -3186,6 +3186,50 @@ def test_flextras_locked_event_screen():
     assert api.flextras_event_sessions == {}
 
 
+def test_flextras_explicit_non_confirmation_with_stale_selection():
+    """A stale selected ID cannot override an explicit non-confirmed status."""
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    api = _flextras_api()
+    api.log = MagicMock()
+    selected_id = "SLOT-christmas-2026-12-26-08-16"
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": selected_id}}
+    body = {"active": True, "components": [banner]}
+    for status in ("CANCELLED", "NOT_BOOKED"):
+        banner["props"]["bookingStatus"] = "LOCKED"
+        api._merge_flextras_events(body, now)
+        held = api.flextras_event_sessions.copy()
+        assert "christmas" in held
+        banner["props"]["bookingStatus"] = {"malformed": True}
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        banner["props"]["bookingStatus"] = status
+        banner["status"] = "ERROR"
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        banner["status"] = "SUCCESS"
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == {}
+        api.flextras_event_sessions = held.copy()
+        api._merge_flextras_events(body, datetime(2026, 12, 26, 10, tzinfo=timezone.utc))
+        assert api.flextras_event_sessions == held
+    assert any("retaining" in str(call).lower() for call in api.log.call_args_list)
+    assert any("removed" in str(call).lower() for call in api.log.call_args_list)
+    assert selected_id not in str(api.log.call_args_list)
+
+
+def test_flextras_midnight_after_uk_clock_changes():
+    """Both screens use next-day local midnight rather than UTC plus 24 hours."""
+    api = _flextras_api()
+    cases = (("2027-03-28", "2027-03-28T15:00:00+0000", "2027-03-28T23:00:00+0000"), ("2027-10-31", "2027-10-31T16:00:00+0000", "2027-11-01T00:00:00+0000"))
+    for day, start, end in cases:
+        expected = {"start": start, "end": end}
+        banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-test-{day}-16-00"}}
+        api._merge_flextras_events({"active": True, "components": [banner]}, datetime.fromisoformat(day).replace(tzinfo=timezone.utc))
+        assert api.flextras_event_sessions["test"] == expected
+        hours = _flextras_screen([{"rawTimeSlots": [_flextras_slot(day, "16:00", "00:00")]}])
+        assert api.parse_flextras_booked_hours(hours) == [expected]
+
+
 def test_flextras_locked_event_publishes_on_cold_start():
     """A failed ordinary-hours fetch does not prevent a confirmed event reaching 0p rates."""
     api = _flextras_api()
@@ -3942,6 +3986,8 @@ def test_kraken_flextras_merge_drops_malformed_sessions():
 
 def test_kraken_flextras_screen_failure_paths():
     """The Flextras screen reports (None, None) when no property is known, when auth fails, and on a network error."""
+    from kraken import KRAKEN_FLEXTRAS_EVENTS_URL
+
     api = make_kraken_api(provider="edf")
     api.async_find_property_id = AsyncMock(return_value=None)
     assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
@@ -3955,10 +4001,13 @@ def test_kraken_flextras_screen_failure_paths():
     assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
 
     api.access_token = "jwt-token"
-    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("down")):
+    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("private-account-path")):
         assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+        assert asyncio.run(api._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)) == (None, None)
     logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
     assert "Flextras hours request failed" in logged, logged
+    assert "Flextras events request failed" in logged, logged
+    assert "private-account-path" not in logged, logged
 
 
 def test_kraken_flextras_fetch_status_paths():

@@ -1633,7 +1633,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _flextras_slot_utc(date_str, time_str):
+    def _flextras_slot_utc(date_str, time_str, day_offset=0):
         """Convert a Flextras slot's date + UK wall-clock time ("2026-10-10", "09:00") to an aware UTC datetime, or None."""
         if not isinstance(date_str, str) or not isinstance(time_str, str):
             return None
@@ -1641,7 +1641,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             naive = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
         except ValueError:
             return None
-        return naive.replace(tzinfo=KRAKEN_FLEXTRAS_TZ).astimezone(timezone.utc)
+        return (naive + timedelta(days=day_offset)).replace(tzinfo=KRAKEN_FLEXTRAS_TZ).astimezone(timezone.utc)
 
     @staticmethod
     def parse_flextras_booked_hours(body, log=None):
@@ -1694,8 +1694,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 if start is None or end is None:
                     continue
                 if end <= start:
-                    # An hour that runs over midnight is dated by the day it starts
-                    end += timedelta(days=1)
+                    # The end belongs to the next UK calendar day, which may have a different UTC offset.
+                    end = KrakenAPI._flextras_slot_utc(slot.get("date"), slot.get("endTime"), day_offset=1)
                 windows.append((start, end))
 
         return KrakenAPI._join_flextras_windows(windows)
@@ -1766,7 +1766,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                     status = response.status
                     body = await response.json(content_type=None) if status == 200 else await response.text()
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
-            self.log(f"Warn: Kraken: Flextras hours request failed: {e}")
+            screen = "events" if url_template == KRAKEN_FLEXTRAS_EVENTS_URL else "hours"
+            self.log(f"Warn: Kraken: Flextras {screen} request failed: {type(e).__name__}")
             return None, None
         return status, body
 
@@ -1809,8 +1810,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 pass
             del self.flextras_event_sessions[event_id]
 
+        pending = set(self.flextras_event_sessions)
+        removed = 0
+        # Inactive, malformed, or missing screens do not establish that a booking was cancelled.
         if not isinstance(body, dict) or body.get("active") is not True or not isinstance(body.get("components"), list):
-            return
+            body = {"components": []}
         meta = body.get("meta")
         listed = meta.get("energyEvents") if isinstance(meta, dict) else None
         by_id = {event["id"]: event.get("availableSlots") for event in listed if isinstance(event, dict) and isinstance(event.get("id"), str)} if isinstance(listed, list) else {}
@@ -1822,10 +1826,14 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 continue
             status, selected = props.get("bookingStatus"), props.get("selectedId")
             slots = by_id.get(event_id)
-            if status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots):
+            explicit_unconfirmed = isinstance(status, str) and bool(status.strip()) and status not in ("LOCKED", "BOOKED")
+            listed_unselected = status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
+            if explicit_unconfirmed or listed_unselected:
                 previous = self.flextras_event_sessions.get(event_id)
                 if previous and str2time(previous["start"]) > now:
                     del self.flextras_event_sessions[event_id]
+                    removed += 1
+                pending.discard(event_id)
                 continue
             if status not in ("LOCKED", "BOOKED") or not isinstance(selected, str):
                 continue
@@ -1840,13 +1848,17 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             if start_hour == end_hour:
                 continue
             start = self._flextras_slot_utc(day, start_hour + ":00")
-            end = self._flextras_slot_utc(day, end_hour + ":00")
+            end = self._flextras_slot_utc(day, end_hour + ":00", day_offset=int(end_hour == "00"))
             if start is None or end is None:
                 continue
-            if end_hour == "00":
-                end = (end.astimezone(KRAKEN_FLEXTRAS_TZ) + timedelta(days=1)).astimezone(timezone.utc)
             if end > start and end >= keep_after:
                 self.flextras_event_sessions[event_id] = {"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT)}
+                pending.discard(event_id)
+
+        if removed:
+            self.log(f"Kraken: Flextras events removed {removed} future booking(s) after EDF no longer confirmed them")
+        if pending:
+            self.log(f"Kraken: Flextras events retaining {len(pending)} known booking(s) because the response was incomplete")
 
     async def async_fetch_flextras_events(self):
         """Read one-off EDF energy events independently of ordinary booked hours."""
