@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { FileManager, type FileManagerFile } from '@cubone/react-file-manager'
 import '@cubone/react-file-manager/dist/style.css'
 
-import { previewBlockedByContent, previewBlockedBySize } from '../utils/browsePreview'
+import { mergeListing, previewBlockedByContent, previewBlockedBySize } from '../utils/browsePreview'
 
 import './BrowsePage.css'
 
@@ -72,11 +72,7 @@ export default function BrowsePage() {
       const response = await fetch(`../api/browse?path=${encodeURIComponent(path.replace(/^\//, ''))}`, { cache: 'no-store' })
       const data = await response.json() as BrowseResponse
       if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`)
-      setFiles((current) => {
-        const next = new Map(current.map((file) => [file.path, file]))
-        data.files.forEach((file) => next.set(file.path, file))
-        return [...next.values()]
-      })
+      setFiles((current) => mergeListing(current, path, data.files))
       setError('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to browse files')
@@ -119,7 +115,7 @@ export default function BrowsePage() {
         files={files}
         isLoading={loading}
         layout="list"
-        height="calc(100dvh - 8rem)"
+        height="auto"
         primaryColor="#3b82f6"
         fontFamily="inherit"
         className="browse-file-manager"

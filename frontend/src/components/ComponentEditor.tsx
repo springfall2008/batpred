@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faPlus, faStar, faXmark } from '@fortawesome/free-solid-svg-icons'
 
+import ConfirmDialog from './ConfirmDialog'
 import Modal from './Modal'
 import {
   buildConfigSave,
@@ -37,6 +38,7 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [confirming, setConfirming] = useState<'close' | 'save' | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -64,8 +66,8 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   }
 
   const close = useCallback(() => {
-    if (dirty && !saving && !window.confirm('You have unsaved changes. Are you sure you want to close?')) return
-    onClose()
+    if (dirty && !saving) setConfirming('close')
+    else onClose()
   }, [dirty, saving, onClose])
 
   const fieldErrors = Object.fromEntries((args ?? []).map((arg) => {
@@ -76,18 +78,17 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   }))
   const invalid = Object.values(fieldErrors).some(Boolean)
 
-  async function save() {
-    if (!args || invalid) return
-    const { changes, deletions, missingRequired } = buildConfigSave(args, fields)
+  const { changes, deletions, missingRequired } = buildConfigSave(args ?? [], fields)
+
+  function askToSave() {
     if (!Object.keys(changes).length && !deletions.length) {
       setNotice('No changes to save.')
       return
     }
-    const question = missingRequired.length
-      ? `Warning: deleting required field(s) (${missingRequired.join(', ')}) will disable this component.\n\nPredbat will restart automatically to apply changes. Continue?`
-      : 'Predbat will restart automatically to apply changes. Continue?'
-    if (!window.confirm(question)) return
+    setConfirming('save')
+  }
 
+  async function save() {
     setSaving(true)
     setError('')
     try {
@@ -177,11 +178,19 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
   const footer = (
     <>
       <button type="button" onClick={close} disabled={saving}>Cancel</button>
-      <button type="button" className="is-primary" onClick={save} disabled={!args || invalid || saving}>{saving ? 'Saving…' : 'Save'}</button>
+      <button type="button" className="is-primary" onClick={askToSave} disabled={!args || invalid || saving}>{saving ? 'Saving…' : 'Save'}</button>
     </>
   )
 
-  return (
+  return (<>
+    {/* Before the editor, so on closing both the question goes first and focus returns to the control that opened the editor */}
+    {confirming === 'close' && <ConfirmDialog title="Unsaved changes" confirmLabel="Close without saving" onConfirm={onClose} onClose={() => setConfirming(null)}><p>You have unsaved changes. Are you sure you want to close?</p></ConfirmDialog>}
+    {confirming === 'save' && (
+      <ConfirmDialog title="Save configuration" confirmLabel="Save" onConfirm={save} onClose={() => setConfirming(null)}>
+        {missingRequired.length > 0 && <p>Warning: deleting required field(s) ({missingRequired.join(', ')}) will disable this component.</p>}
+        <p>Predbat will restart automatically to apply changes. Continue?</p>
+      </ConfirmDialog>
+    )}
     <Modal title={`Edit ${componentName}`} onClose={close} footer={footer}>
       {error && <div className="config-message is-error" role="alert">{error}</div>}
       {notice && <div className="config-message" role="status">{notice}</div>}
@@ -216,5 +225,5 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
         </div>
       )}
     </Modal>
-  )
+  </>)
 }

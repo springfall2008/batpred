@@ -50,9 +50,11 @@ import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
 import RestartDialog from './RestartDialog'
-import { navigatePlanPage, resolvePage } from '../utils/uiNavigation'
+import { pageFromLink } from '../utils/defaultPage'
+import { navigatePlanPage } from '../utils/uiNavigation'
 
 type AppNavigationProps = {
+  currentPage: string
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
   layout: 'side' | 'horizontal'
@@ -215,6 +217,12 @@ const navigationGroups: NavigationGroup[] = [
   }
 ]
 
+// Chat is left out: the menu hides it when chat is not configured, and its page would then 404.
+export const defaultPageOptions = navigationGroups.flatMap(group => group.items.flatMap(item => {
+  const page = pageFromLink(item.href)
+  return page && page !== 'chat' ? [{ value: page, label: item.label }] : []
+}))
+
 const horizontalShortcuts = navigationGroups[0].items.slice(0, 3)
 
 /*
@@ -263,6 +271,7 @@ function getBatteryIcon(soc: number) {
 }
 
 export default function AppNavigation({
+  currentPage,
   collapsed,
   onCollapsedChange,
   layout,
@@ -323,7 +332,6 @@ export default function AppNavigation({
     }
   }, [mobileOpen])
 
-  const currentPage = resolvePage(window.location.pathname, window.location.search)
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
@@ -450,7 +458,7 @@ export default function AppNavigation({
           </button>
         </div>
 
-        <nav className="navigation-menu" onClick={navigatePlanPage}>
+        <nav className="navigation-menu" onClick={event => navigatePlanPage(event, currentPage)}>
           <div className="navigation-horizontal-shortcuts">
             {horizontalShortcuts.map((item) => {
               const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`)
