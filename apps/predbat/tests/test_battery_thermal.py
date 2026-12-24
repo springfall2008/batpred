@@ -821,6 +821,8 @@ def test_outdoor_config_warning(my_predbat):
     saved_status = my_predbat.record_status
     saved_args = {key: my_predbat.args.get(key, None) for key in ("battery_temperature_history", "temperature_enable")}
     saved_outdoor = my_predbat.battery_temperature_outdoor
+    heat_pump_item = my_predbat.config_index["heat_pump"]
+    saved_heat_pump = heat_pump_item.get("value")
 
     def fake_status(message, debug="", had_errors=False, notify=False, extra=""):
         """Keep the status messages."""
@@ -860,7 +862,16 @@ def test_outdoor_config_warning(my_predbat):
         set_args(TEMP_SENSOR, True)
         my_predbat.battery_thermal_check_config()
         failed = check(failed, not statuses, "a complete configuration should not warn, got {}".format(statuses))
+
+        # With temperature_enable unset the Temperature component fetches while the heat pump setting is yes, and temperature_enable: false always stops it
+        for enable, heat_pump, warns in ((None, "yes", False), (None, True, False), (None, "auto", True), (None, "no", True), (False, "yes", True)):
+            statuses.clear()
+            set_args(TEMP_SENSOR, enable)
+            heat_pump_item["value"] = heat_pump
+            my_predbat.battery_thermal_check_config()
+            failed = check(failed, len(statuses) == (1 if warns else 0), "temperature_enable {} with heat_pump {} should {}warn, got {}".format(enable, heat_pump, "" if warns else "not ", statuses))
     finally:
+        heat_pump_item["value"] = saved_heat_pump
         my_predbat.record_status = saved_status
         set_args(saved_args["battery_temperature_history"], saved_args["temperature_enable"])
         my_predbat.battery_temperature_outdoor = saved_outdoor

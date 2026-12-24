@@ -29,6 +29,7 @@ import math
 from datetime import timedelta
 
 from const import BATTERY_TEMPERATURE_HISTORY_DAYS, MINUTE_WATT, PREDICT_STEP, TIME_FORMAT
+from heating_load import temperature_feed_wanted
 from utils import average_temperature_minutes, battery_temperature_entities, dp1, minute_data, str2time
 
 # Bounds for a fitted model to be believed: outside them the fit is taken to be noise or a sensor fault
@@ -522,16 +523,16 @@ class BatteryThermal:
         Warn when battery_temperature_outdoor is on but the thermal model has nothing to run on (GH#5919).
 
         The model needs the battery temperature history (battery_temperature_history) and an outdoor temperature from the
-        Temperature component (temperature_enable). Without either the plan quietly keeps the history look back, so say why
-        through record_status. Repeated every cycle while the setting is missing, as for the other configuration warnings,
-        so it stays on the status sensor.
+        Temperature component, which fetches as temperature_enable says or, when that is not set, while the heat pump setting
+        is yes. Without either the plan quietly keeps the history look back, so say why through record_status. Repeated every
+        cycle while the setting is missing, as for the other configuration warnings, so it stays on the status sensor.
         """
         if not self.battery_temperature_outdoor:
             return
         if "battery_temperature_history" not in self.args:
             reason = "battery_temperature_history is not set"
-        elif not self.get_arg("temperature_enable", False, indirect=False):
-            reason = "the Temperature component is off (temperature_enable)"
+        elif not temperature_feed_wanted(self.get_arg("temperature_enable", None), self.get_arg("heat_pump", "auto")):
+            reason = "the outdoor temperature forecast is off (it needs temperature_enable: true)"
         else:
             return
         message = "Warn: battery_temperature_outdoor is on but {}, so the battery temperature forecast uses the history look back".format(reason)

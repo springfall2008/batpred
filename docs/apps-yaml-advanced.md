@@ -455,7 +455,8 @@ switching the plan over to it is opt-in, and a follow-on change will make the pl
 Check the files for anything personal before attaching them.
 
 By default Predbat forecasts the battery temperature by repeating the changes it saw over the same hours yesterday.
-With **battery_temperature_history** set and the [Temperature component](components.md#temperature-api-temperature) enabled (`temperature_enable: true`),
+With **battery_temperature_history** set and the [Temperature component](components-energy.md#temperature-api-temperature) fetching the outdoor temperature
+(set `temperature_enable: true`, or leave it unset with **select.predbat_heat_pump** on **yes**),
 Predbat also learns a thermal model of your battery and forecasts with it alongside. The model treats the battery as one mass that cools or warms
 towards the outdoor temperature and is warmed by its own charging and discharging, so a battery that charges hard overnight is forecast
 warmer than one that sits idle. It suits a battery outdoors or in an unheated shed; a battery in a garage or indoors is forecast colder than it gets.
