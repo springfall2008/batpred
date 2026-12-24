@@ -492,6 +492,8 @@ Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy
 
 ### Read the Dashboard Power Flow diagram
 
+**Refresh** asks Predbat to read the inverter now, instead of at its next scheduled read. Use it after changing something on the inverter. The diagram updates by itself once the new readings arrive.
+
 The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
 
 **Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
