@@ -5321,7 +5321,7 @@ class Fetch:
                 self.log("Loading {} from {}, attribute {}".format(name, entity_id, attribute))
                 data = self.get_state_wrapper(entity_id=entity_id, attribute=attribute)
             except (ValueError, TypeError) as e:
-                self.log("Warn: Unable to fetch {} data from sensor {}, exception {}".format(name, entity_id, e))
+                self.log("Error: Unable to fetch {} data from sensor {}, exception {}".format(name, entity_id, e))
                 data = None
 
             # Convert format from dict to array
