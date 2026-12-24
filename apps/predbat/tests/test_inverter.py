@@ -2959,6 +2959,18 @@ def test_reading_interval_from_poll_setting(test_name, my_predbat):
                 print("ERROR: {} started with {!r}, args {!r}: inv_reading_interval_s should be {}, got {}".format(inverter_type, started_with, poll, expected, inv.inv_reading_interval_s))
                 failed = True
 
+        # What counts is where the battery power is read from: an EMS that GivTCP drives is read every minute, whatever GE
+        # Cloud polls at beside it. Any other sensor may be fed by GE Cloud, so it keeps the interval
+        my_predbat.components = FakeComponents(FakeGECloud(30))
+        my_predbat.args["inverter_type"] = ["GEE"]
+        for entity, expected in (("sensor.predbat_givtcp_0_battery_power", None), ("sensor.predbat_gecloud_em1_battery_power", 30 * 60), ("sensor.my_battery_power", 30 * 60), (0, 30 * 60)):
+            my_predbat.args["battery_power"] = [entity]
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_reading_interval_s != expected:
+                print("ERROR: battery_power {}: inv_reading_interval_s should be {}, got {}".format(entity, expected, inv.inv_reading_interval_s))
+                failed = True
+        my_predbat.args.pop("battery_power", None)
+
         # GE Cloud not running yet: the default interval
         my_predbat.components = FakeComponents(None)
         my_predbat.args["inverter_type"] = ["GEC"]
