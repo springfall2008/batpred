@@ -347,6 +347,79 @@ def run_load_forecast_fetch_test(my_predbat):
     return failed
 
 
+class _StopFetch(Exception):
+    """Raised by a stub to end fetch_sensor_data() once the iBoost section has run."""
+
+
+def run_iboost_tank_soc_test(my_predbat):
+    """
+    The iboost_tank_soc read in fetch_sensor_data(): a number, including a real 0% tank, is used with
+    the forecast, while an unreadable sensor drops the forecast for the cycle, so the legacy smart plan
+    runs instead of the whole forecast being heated as if the tank were empty
+    """
+    failed = False
+    print("**** Running Test: iboost_tank_soc ****")
+
+    def stop(*args, **kwargs):
+        """The extra load forecast is read straight after the iBoost section: stop the fetch there."""
+        raise _StopFetch()
+
+    # The shared fixture's sensor history can't feed the load and energy reads ahead of the iBoost
+    # section, and they play no part in it
+    stubs = {
+        "minute_data_load": lambda *args, **kwargs: ({}, 0),
+        "minute_data_import_export": lambda *args, **kwargs: {},
+        "fetch_extra_load_forecast": stop,
+    }
+    attrs = ("iboost_enable", "iboost_forecast", "iboost_forecast_extent", "iboost_tank_soc_percent")
+    saved = {name: getattr(my_predbat, name) for name in attrs}
+    saved_args = dict(my_predbat.args)
+    orig_log = my_predbat.log
+    logs = []
+    dummy_items = my_predbat.ha_interface.dummy_items
+    try:
+        for name, stub in stubs.items():
+            setattr(my_predbat, name, stub)
+        my_predbat.log = lambda message, *args, **kwargs: logs.append(str(message))
+        my_predbat.iboost_enable = True
+        my_predbat.args["iboost_forecast"] = ["sensor.hot_water_demand$results"]
+        my_predbat.args["iboost_tank_soc"] = "sensor.tank_soc"
+        my_predbat.ha_interface.set_state("sensor.hot_water_demand", "ok", attributes={"results": make_forecast_attribute(my_predbat, [(780, 0.0), (840, 2.0)])})
+
+        # (sensor state, None for a sensor that does not exist; the percentage expected, None for the legacy fallback)
+        for state, expect_percent in [("55.5", 55.5), ("0", 0.0), ("unavailable", None), ("unknown", None), (None, None)]:
+            dummy_items.pop("sensor.tank_soc", None)
+            if state is not None:
+                my_predbat.ha_interface.set_state("sensor.tank_soc", state)
+            del logs[:]
+            try:
+                my_predbat.fetch_sensor_data(save=False)
+                print("ERROR: iboost_tank_soc state {!r}: the fetch did not reach the extra load forecast".format(state))
+                failed = True
+            except _StopFetch:
+                pass
+            if my_predbat.iboost_tank_soc_percent != expect_percent:
+                print("ERROR: iboost_tank_soc state {!r}: expected {}% got {}".format(state, expect_percent, my_predbat.iboost_tank_soc_percent))
+                failed = True
+            if bool(my_predbat.iboost_forecast) != (expect_percent is not None):
+                print("ERROR: iboost_tank_soc state {!r}: the forecast should be {}, got {}".format(state, "kept" if expect_percent is not None else "dropped", my_predbat.iboost_forecast))
+                failed = True
+            if any("Unable to read iboost_tank_soc" in line for line in logs) != (expect_percent is None):
+                print("ERROR: iboost_tank_soc state {!r}: the unreadable sensor warning is wrong: {}".format(state, logs))
+                failed = True
+    finally:
+        for name in stubs:
+            delattr(my_predbat, name)
+        my_predbat.log = orig_log
+        my_predbat.args = saved_args
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        for entity_id in ("sensor.hot_water_demand", "sensor.tank_soc"):
+            dummy_items.pop(entity_id, None)
+
+    return failed
+
+
 # Everything run_iboost_forecast_plan_test sets on the instance, restored to its entry value after each case
 PLAN_TEST_ATTRS = (
     "minutes_now",
@@ -430,6 +503,7 @@ def run_iboost_forecast_tests(my_predbat):
     forecast_attribute = make_forecast_attribute(my_predbat, forecast_points)
 
     failed |= run_load_forecast_fetch_test(my_predbat)
+    failed |= run_iboost_tank_soc_test(my_predbat)
 
     failed |= run_iboost_fetch_test(
         "iboost_fetch_basic",
@@ -597,6 +671,12 @@ def run_iboost_forecast_tests(my_predbat):
 
     # The reserve is held before the draw: only the shortfall over (reserve + demand) is booked
     failed |= run_iboost_forecast_plan_test("iboost_plan_reserve", my_predbat, {840: 1.5}, tank_soc_percent=20.0, reserve=1.0, expect_slots=[{"start": 780, "end": 800, "kwh": 0.5, "average": 5.0, "cost": 2.5}])
+
+    # A tank reading outside 0-100% is clamped: below 0% plans as an empty tank (a draw in the current
+    # interval books only itself, not a debt as well) and above 100% as a full one, so the draw after
+    # a full tank's worth is still heated for
+    failed |= run_iboost_forecast_plan_test("iboost_plan_soc_below_zero", my_predbat, {720: 0.5}, tank_soc_percent=-20.0, expect_slots=[{"start": 720, "end": 740, "kwh": 0.5, "average": 20.0, "cost": 10.0}])
+    failed |= run_iboost_forecast_plan_test("iboost_plan_soc_above_full", my_predbat, {840: 2.0, 960: 1.0}, tank_soc_percent=150.0, capacity=2.0, expect_slots=[{"start": 870, "end": 900, "kwh": 1.0, "average": 20.0, "cost": 20.0}])
 
     # Two draws share one cheap interval up to the capacity: the level trajectory peaks exactly
     # at the 1 kWh capacity and never above it
