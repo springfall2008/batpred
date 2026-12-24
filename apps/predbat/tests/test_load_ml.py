@@ -4152,6 +4152,10 @@ def _test_component_marks_itself_alive_during_training():
             """Swallow component logging."""
             return None
 
+        def get_arg(self, arg, default=None, **kwargs):
+            """Leave every setting at its default."""
+            return default
+
     class FakePredictor:
         """Captures the kwargs the component passes, and pulses the callback like a real run."""
 

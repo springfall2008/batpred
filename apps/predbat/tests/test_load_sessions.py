@@ -14,8 +14,8 @@ load out of the standard load forecasts, the in-day adjustment and the Load ML h
 
 from datetime import datetime, timedelta, timezone
 
-from const import PREDICT_STEP
-from load_sessions import LOAD_SESSION_LOAD_ATTEMPTS, LOAD_SESSION_STORE_MODULE, LOAD_SESSION_STORE_NAME, merge_session_windows, parse_session_window
+from const import BATTERY_RATE_GRID_LOAD_WAIT_MINUTES, PREDICT_STEP
+from load_sessions import LOAD_SESSION_STORE_MODULE, LOAD_SESSION_STORE_NAME, merge_session_windows, parse_session_window
 from tests.test_fetch_sensor_data import _Components, _run_fetch
 from utils import MinuteArray
 
@@ -141,12 +141,15 @@ def _sources(p):
         ("a manual import rate", {"manual_import_rates": {minute: 0 for minute in range(720, 810)}}, [(720, 750)]),
         ("a manual export rate", {"manual_export_rates": {minute: 0 for minute in range(720, 750)}}, [(720, 750)]),
         ("a dated override", {"rate_override_windows": [(690, 780)]}, [(690, 780)]),
+        ("a dated override of two hours", {"rate_override_windows": [(660, 780)]}, [(660, 780)]),
+        ("a dated override of over two hours", {"rate_override_windows": [(660, 781)]}, []),
+        ("a free session of over two hours", {"octopus_free_slots": [event(p, 540, 720)]}, [(540, 720)]),
         ("a session still to start", {"octopus_free_slots": [event(p, 725, 780)]}, []),
         ("a manual rate still to start", {"manual_import_rates": {minute: 0 for minute in range(780, 810)}}, []),
         ("a dated override still to start", {"rate_override_windows": [(721, 780)]}, []),
         ("an older dated override", {"rate_override_windows": [(-600, -540)]}, []),
         ("a session that cannot be read", {"octopus_free_slots": [{"start": "soon", "end": "later", "rate": 0}]}, []),
-        ("a session over two months ago", {"octopus_free_slots": [event(p, -61 * DAY, -61 * DAY + 60)]}, []),
+        ("a session over three months ago", {"octopus_free_slots": [event(p, -91 * DAY, -91 * DAY + 60)]}, []),
     ):
         reset_sources(p)
         for attribute, value in settings.items():
@@ -161,6 +164,45 @@ def _sources(p):
         p.update_load_sessions()
         started = {minute for start, end in expected for minute in range(max(p.minutes_now - end, 0), p.minutes_now - start)}
         failed = check(failed, p.load_session_minutes == started, "{} should leave out {} minutes with the switch on, got {}".format(name, len(started), len(p.load_session_minutes)))
+
+    # Load ML can keep more history than that, with the load in it as it was
+    reset_sources(p)
+    p.octopus_free_slots = [event(p, -91 * DAY, -91 * DAY + 60)]
+    p.args["load_ml_database_days"] = 120
+    try:
+        p.update_load_sessions()
+    finally:
+        del p.args["load_ml_database_days"]
+    return check(failed, len(p.load_session_windows) == 1, "a session still in the Load ML database should be recorded")
+
+
+def _logging(p):
+    """An override that is too long, and how many sessions are left out, are logged when they change and not every cycle."""
+    failed = False
+    reset_sources(p)
+    p.load_minutes_age = 7
+    p.load_exclude_sessions = True
+    p.rate_override_windows = [(0, DAY)]
+    p.load_session_windows = [(at(p, -30 * DAY), at(p, -30 * DAY + 60)), (at(p, -7 * DAY + 660), at(p, -7 * DAY + 730))]
+    logged = []
+    p.log = lambda message, *args, **kwargs: logged.append(message)
+
+    def cycle(minutes=0):
+        """What one cycle logs, a number of minutes later."""
+        logged.clear()
+        p.now_utc += timedelta(minutes=minutes)
+        p.update_load_sessions()
+        return list(logged)
+
+    try:
+        first = cycle()
+        failed = check(failed, len(first) == 2 and "Thu 15/01 00:00 to Fri 16/01 00:00" in first[0] and "leaving 1 session" in first[1] and "last 7 day" in first[1], "the long override and the one session in the history should be logged, got {}".format(first))
+        failed = check(failed, cycle(5) == [], "an unchanged count and override should not be logged again, got {}".format(logged))
+        aged = cycle(10)
+        failed = check(failed, len(aged) == 1 and "leaving 0 session" in aged[0], "a session leaving the history should be logged, got {}".format(aged))
+        failed = check(failed, len(p.load_session_windows) == 2, "both sessions should still be on record")
+    finally:
+        del p.log
     return failed
 
 
@@ -185,6 +227,10 @@ def _storage(p):
     p.components = _Components(storage=storage)
     p.octopus_free_slots = [event(p, 660, 720)]
     p.update_load_sessions()
+    p.now_utc += timedelta(minutes=BATTERY_RATE_GRID_LOAD_WAIT_MINUTES)
+    p.update_load_sessions()
+    failed = check(failed, storage.saves == 0, "nothing should be saved until several reads have found the store empty, got {} saves".format(storage.saves))
+    p.update_load_sessions()
     failed = check(failed, storage.data == {"windows": [["2026-01-15T11:00:00+0000", "2026-01-15T12:00:00+0000"]]}, "the session should be saved, got {}".format(storage.data))
     p.update_load_sessions()
     failed = check(failed, storage.saves == 1, "an unchanged record should not be saved again, got {} saves".format(storage.saves))
@@ -195,17 +241,31 @@ def _storage(p):
     p.update_load_sessions()
     failed = check(failed, p.load_session_windows == [(at(p, 660), at(p, 720))], "the session should be read back, got {}".format(p.load_session_windows))
 
-    # A restart with the store down: a session starts, then the store recovers
+    # A restart with the store down for a while: the record is read as soon as the store recovers, with no new session needed
     reset_sources(p)
     p.components = _Components(storage=storage)
     storage.down = True
-    storage.loads = 0
-    for _ in range(LOAD_SESSION_LOAD_ATTEMPTS + 2):
+    for _ in range(12):
+        p.now_utc += timedelta(minutes=5)
         p.update_load_sessions()
-    failed = check(failed, storage.loads == LOAD_SESSION_LOAD_ATTEMPTS, "reading should stop after {} tries, got {}".format(LOAD_SESSION_LOAD_ATTEMPTS, storage.loads))
+    failed = check(failed, p.load_session_windows == [], "nothing should be read with the store down")
+    storage.down = False
+    p.update_load_sessions()
+    failed = check(failed, p.load_session_windows == [(at(p, 660), at(p, 720))], "the session should be read once the store recovers, got {}".format(p.load_session_windows))
+    loads = storage.loads
+    p.update_load_sessions()
+    failed = check(failed, storage.loads == loads, "a record that has been read should not be read again")
+
+    # Reads fail just after a restart, though saving works: the saved record is not lost to a session that has started
+    reset_sources(p)
+    p.components = _Components(storage=storage)
+    real_load = storage.load
+    storage.load = FakeStorage().load
     p.octopus_free_slots = [event(p, 600, 630)]
     p.update_load_sessions()
-    storage.down = False
+    p.update_load_sessions()
+    failed = check(failed, len(storage.data["windows"]) == 1 and p.load_session_save_pending, "the session should wait to be saved, got {}".format(storage.data))
+    storage.load = real_load
     p.update_load_sessions()
     failed = check(failed, p.load_session_windows == [(at(p, 600), at(p, 630)), (at(p, 660), at(p, 720))] and len(storage.data["windows"]) == 2, "both sessions should be kept, got {} saved {}".format(p.load_session_windows, storage.data))
 
@@ -372,7 +432,7 @@ def test_load_sessions(my_predbat):
     failed = False
     saved = dict(my_predbat.__dict__)
     try:
-        for sub_test in (_windows, _sources, _override_windows, _storage, _weighted_forecast, _fixed_days, _inday_adjustment, _full_fetch):
+        for sub_test in (_windows, _sources, _logging, _override_windows, _storage, _weighted_forecast, _fixed_days, _inday_adjustment, _full_fetch):
             print("  {}".format(sub_test.__name__))
             set_clock(my_predbat)
             failed |= sub_test(my_predbat)

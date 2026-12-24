@@ -336,6 +336,17 @@ class LoadMLComponent(ComponentBase):
                 result[minute] = dp4(sum(others) / len(others))
         return result
 
+    def model_load_data(self):
+        """
+        The load history for the model to train on and predict from, with any sessions replaced if load_exclude_sessions is on.
+
+        load_data itself and the saved database keep the load as it was, so turning the switch off brings it back.
+        """
+        if not self.load_data or not self.get_arg("load_exclude_sessions", False):
+            return self.load_data
+        # The keys of load_data are minutes back from the last fetch
+        return self.replace_session_load(self.load_data, self.base.load_session_minutes_at(self.last_data_fetch or self.now_utc))
+
     def iboost_subtract_active(self):
         """True when iBoost/diverter energy is to be subtracted from load history, re-read so a switch change is picked up without a restart."""
         return bool(self.get_arg("iboost_energy_subtract", True) and self.get_arg("iboost_energy_today", default=None, indirect=False))
@@ -468,8 +479,6 @@ class LoadMLComponent(ComponentBase):
             for m in range(0, load_max_minute, PREDICT_STEP):
                 energy = self.get_from_incrementing(load_minutes_new, m, PREDICT_STEP, backwards=True)
                 load_energy_per_step[m] = dp4(energy)
-            if self.get_arg("load_exclude_sessions", False):
-                load_energy_per_step = self.replace_session_load(load_energy_per_step, self.base.load_session_minutes_at(load_time))
             load_minutes_new = load_energy_per_step
 
             # PV Data
@@ -777,7 +786,7 @@ class LoadMLComponent(ComponentBase):
             if 0:
                 self._log_prediction_input_table(now_utc)
             predictions = self.predictor.predict(
-                self.load_data,
+                self.model_load_data(),
                 now_utc,
                 midnight_utc,
                 pv_minutes=self.pv_data,
@@ -1078,7 +1087,7 @@ class LoadMLComponent(ComponentBase):
                 self.log("Warn: ML Component: Training with only {} days of data, recommend 3+ days for better accuracy".format(self.load_data_age_days))
 
             # Shallow copies are sufficient - predictor.train() only reads the dicts
-            load_data_snap = dict(self.load_data)
+            load_data_snap = dict(self.model_load_data())
             pv_data_snap = dict(self.pv_data) if self.pv_data else {}
             temp_data_snap = dict(self.temperature_data) if self.temperature_data else {}
             import_rates_snap = dict(self.import_rates_data) if self.import_rates_data else {}

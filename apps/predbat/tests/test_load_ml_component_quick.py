@@ -39,7 +39,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fetch_guards", _test_fetch_guards, "_fetch_load_data no sensor, empty history and exception guards"),
         ("fetch_startup_and_power", _test_fetch_startup_and_power, "_fetch_load_data startup fetch cap and load_power fill"),
         ("fetch_subtractions", _test_fetch_subtractions, "_fetch_load_data iBoost, car and load_exclude_energy subtraction"),
-        ("fetch_exclude_sessions", _test_fetch_exclude_sessions, "_fetch_load_data gives sessions the load of the same time on other days"),
+        ("exclude_sessions", _test_exclude_sessions, "training and prediction see sessions replaced, while load_data and the saved database keep them"),
         ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
         ("fetch_future_channels", _test_fetch_future_channels, "_fetch_load_data temperature and rate future channels plus rate history merge"),
         ("shift_and_merge_channels", _test_shift_and_merge_channels, "_shift_channel, _merge_channel and _shift_fetch_data"),
@@ -194,8 +194,8 @@ def _test_fetch_subtractions():
     assert any("Car charging subtraction applied" in message for message in base.log_messages)
 
 
-def _test_fetch_exclude_sessions():
-    """With load_exclude_sessions on, _fetch_load_data replaces each session's load with that of the same time on the other days."""
+def _test_exclude_sessions():
+    """With load_exclude_sessions on, the model is given the load of the same time on the other days for each session, and nothing else changes."""
     day = 24 * 60
     session = range(day + 600, day + 660, PREDICT_STEP)  # Yesterday, with 1.0 kWh a step against 0.1 the day before, 0.3 today and a gap three days ago
     load_minutes = {}
@@ -205,17 +205,35 @@ def _test_fetch_exclude_sessions():
         load_minutes[minute] = total
 
     for switch in (False, True):
-        base = _make_base(load_today=["sensor.load_today"], car_charging_hold=False, load_exclude_sessions=switch)
+        directory = _fixture_dir("exclude_sessions_{}".format(switch))
+        base = _make_base(config_root=directory, load_today=["sensor.load_today"], car_charging_hold=False, load_exclude_sessions=switch)
         base.minute_data_load = MagicMock(return_value=(dict(load_minutes), 4))
         base.load_session_minutes_at = MagicMock(return_value=set(range(session[0], session[-1] + PREDICT_STEP)))
         component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
-        result = _run_async(component._fetch_load_data())
-        assert abs(result[0][session[0]] - (0.2 if switch else 1.0)) < 1e-3, (switch, result[0][session[0]])
-        assert abs(result[0][session[-1]] - (0.2 if switch else 1.0)) < 1e-3, (switch, result[0][session[-1]])
-        # The steps either side, and the same time on another day, are left alone
-        assert abs(result[0][session[0] - PREDICT_STEP] - 0.2) < 1e-3 and abs(result[0][session[-1] + PREDICT_STEP] - 0.2) < 1e-3
-        assert abs(result[0][session[0] - day] - 0.3) < 1e-3
+        component.model_valid = True
+        component.predictor.predict = Mock(return_value={5: 1.0})
+        component.predictor.train = Mock(return_value=0.05)
+        component.predictor.save = Mock(return_value=False)
+        _run_async(component._do_fetch())
+        _run_async(component._do_training(False))
+        component._get_predictions(component.now_utc, component.midnight_utc)
+        for name, seen in (("train", component.predictor.train.call_args.args[0]), ("predict", component.predictor.predict.call_args.args[0])):
+            assert abs(seen[session[0]] - (0.2 if switch else 1.0)) < 1e-3, (name, switch, seen[session[0]])
+            assert abs(seen[session[-1]] - (0.2 if switch else 1.0)) < 1e-3, (name, switch, seen[session[-1]])
+            # The steps either side, and the same time on another day, are left alone
+            assert abs(seen[session[0] - PREDICT_STEP] - 0.2) < 1e-3 and abs(seen[session[-1] + PREDICT_STEP] - 0.2) < 1e-3
+            assert abs(seen[session[0] - day] - 0.3) < 1e-3
         assert base.load_session_minutes_at.called is switch
+        if switch:
+            base.load_session_minutes_at.assert_called_with(component.last_data_fetch)
+
+        # The history in memory and on disk keeps the load as it was, so the switch can be turned off again
+        _run_async(component.save_database_history())
+        with np.load(component.database_filepath, allow_pickle=False) as data:
+            saved = data["load"]
+        for minute in session:
+            assert abs(component.load_data[minute] - 1.0) < 1e-3, (switch, minute, component.load_data[minute])
+            assert abs(saved[minute // PREDICT_STEP] - 1.0) < 1e-3, (switch, minute, saved[minute // PREDICT_STEP])
 
     # With no other day to go by, the load is left as it was
     assert component.replace_session_load({0: 1.0, 5: 0.1}, {0, 1}) == {0: 1.0, 5: 0.1}
