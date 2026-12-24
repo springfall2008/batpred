@@ -130,7 +130,7 @@ If the PV forecast is above 0.2kWh for the slot it will be coloured Melon Red wi
 otherwise, it will be Silver-Grey.<BR>
 With [curtail_on_negative_export_price](customisation.md#curtailment-on-a-negative-export-price) on, a slot where Predbat expects some of the solar to be held back is coloured Lilac instead, whatever its size.
 That is a slot with a negative export price where the export block leaves solar the house and battery can't take (or, in **solar_production_off**, where the PV is off),
-or in **curtail_excess_and_negative_buy**, a slot in a charge window with a negative import price, where the PV is off so the house and battery import at a rate that pays.
+or in **curtail_excess_and_negative_buy**, a slot in a charge window with a negative import price, where the PV is off (or limited, on a hybrid inverter that needs it to reach the charge target) so the house and battery import at a rate that pays.
 A negative-price slot whose solar is all used is not coloured Lilac.
 
 - **Load kWh** - The predicted house load for the half-hour slot, estimated as a weighted average of the number of [days_previous](apps-yaml.md#basics)

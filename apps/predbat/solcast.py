@@ -1356,6 +1356,17 @@ class SolarAPI(ComponentBase):
         rates, _ = history_attribute_to_minute_data(self.now_utc_exact, history_attribute(history))
         return rates or {}
 
+    def curtail_rate_history(self, entity_id, days, tracked=True):
+        """rate_history() for leaving curtailed minutes out of a calibration scan, warning when there is none, as they then stay in."""
+        rates = self.rate_history(entity_id, days, tracked=tracked)
+        if not rates:
+            self.log(
+                "Warn: SolarAPI: PV Calibration: no rate history could be read from {} - minutes curtailed on its negative rates (curtail_on_negative_export_price) stay in the calibration and may read as low generation; check your recorder keeps it".format(
+                    entity_id
+                )
+            )
+        return rates
+
     def pv_calibration_scan(self, days, tracked=True):
         """
         The last `days` complete days of history as calibration evidence, {local date: {"slots": {minute of day: [forecast kWh,
@@ -1407,8 +1418,8 @@ class SolarAPI(ComponentBase):
         # compares the two over the same minutes (issue #3986). The rate history is only read when the feature is on
         curtailed_minutes = set()
         if self.curtail_mode != CURTAIL_MODE_OFF:
-            export_rates = self.rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
-            import_rates = self.rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
+            export_rates = self.curtail_rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
+            import_rates = self.curtail_rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
             for minute in set(pv_forecast) | set(pv_power_hist_calibrate):
                 if self.minute_curtailed(export_rates.get(minute), import_rates.get(minute)):
                     curtailed_minutes.add(minute)

@@ -2312,26 +2312,31 @@ class Output:
             curtail_reasons = []
             if curtail_slots:
                 # The row's strongest call: block over filling for export, off_full over headroom for solar
-                export_states = set()
-                solar_states = set()
-                pv_limits = []
+                row_slots = []
                 for try_minute in range(minute_start, minute_end, PREDICT_STEP):
                     index = (try_minute - self.minutes_now) // PREDICT_STEP
                     if 0 <= index < len(curtail_slots):
-                        export_states.add(curtail_slots[index]["export"])
-                        solar_states.add(curtail_slots[index]["solar"])
-                        if curtail_slots[index]["solar"] == CURTAIL_SOLAR_HEADROOM:
-                            pv_limits.append(curtail_slots[index]["pv_limit_w"])
+                        row_slots.append(curtail_slots[index])
+                export_states = {slot["export"] for slot in row_slots}
+                solar_states = {slot["solar"] for slot in row_slots}
+                pv_limits = [slot["pv_limit_w"] for slot in row_slots if slot["solar"] == CURTAIL_SOLAR_HEADROOM]
                 json_row["curtail_export"] = next((state for state in (CURTAIL_EXPORT_BLOCK, CURTAIL_EXPORT_FILLING) if state in export_states), CURTAIL_EXPORT_OFF)
                 json_row["curtail_solar"] = next((state for state in (CURTAIL_SOLAR_OFF_FULL, CURTAIL_SOLAR_HEADROOM) if state in solar_states), CURTAIL_SOLAR_OFF)
-                # Put first: the battery reason alone can say the surplus goes to the grid when it is curtailed
+                # Put first: the battery reason alone can say the surplus goes to the grid when it is curtailed. The rate quoted is the
+                # lowest over the steps that make the call, as a price can turn negative part-way through a row that opens positive
                 if json_row["curtail_solar"] != CURTAIL_SOLAR_OFF:
-                    params = {"curtail_rate": "{:.2f}".format(rate_value_import if json_row["curtail_solar"] == CURTAIL_SOLAR_HEADROOM else min(rate_value_export, rate_value_import))}
+                    solar_slots = [slot for slot in row_slots if slot["solar"] == json_row["curtail_solar"]]
+                    if json_row["curtail_solar"] == CURTAIL_SOLAR_HEADROOM:
+                        curtail_rate = min(slot["rate_import"] for slot in solar_slots)
+                    else:
+                        curtail_rate = min(min(slot["rate_export"], slot["rate_import"]) for slot in solar_slots)
+                    params = {"curtail_rate": "{:.2f}".format(curtail_rate)}
                     if pv_limits:
                         params["pv_limit_kw"] = "{:.1f}".format(min(pv_limits) / 1000.0)
                     curtail_reasons.append({"code": "curtail_solar_" + json_row["curtail_solar"], "params": params})
                 elif json_row["curtail_export"] != CURTAIL_EXPORT_OFF:
-                    curtail_reasons.append({"code": "curtail_export_" + json_row["curtail_export"], "params": {"curtail_rate": "{:.2f}".format(rate_value_export)}})
+                    curtail_rate = min(slot["rate_export"] for slot in row_slots if slot["export"] == json_row["curtail_export"])
+                    curtail_reasons.append({"code": "curtail_export_" + json_row["curtail_export"], "params": {"curtail_rate": "{:.2f}".format(curtail_rate)}})
 
             battery_reasons = reason_parts if reason_parts else demand_reason
             if curtail_slots and (json_row["curtail_export"] == CURTAIL_EXPORT_BLOCK or json_row["curtail_solar"] != CURTAIL_SOLAR_OFF):

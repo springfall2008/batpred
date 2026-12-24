@@ -348,12 +348,14 @@ Predbat does not perform the curtailment itself, it only models it - the actual 
     - **curtail_excess** - grid export is modelled as blocked whenever the export price is negative, while PV still charges the battery and supplies the house. Use this if your inverter or automation limits the export to zero.
     - **solar_production_off** - the PV is modelled as fully off whenever the export price is negative (no generation, so the battery is not charged from PV and the house is not supplied from PV). Use this if your inverter can only disable generation rather than limit export.
     - **curtail_excess_and_negative_buy** - as **curtail_excess**, and in addition the PV is modelled as off in any slot where the import price is negative and the plan has a charge window (charging the battery from the grid, or holding it once it reaches its charge target), so the house and the battery are paid to import instead of using free solar.
+      The exception is a hybrid inverter whose DC charge limit is above its AC one, when the grid alone cannot reach the charge target before the window ends: the PV is then limited to that DC headroom rather than off, so it adds to the grid charge (`headroom` on [**sensor.predbat_curtail_solar**](#curtailment-control-sensors)).
       In a negative-import slot without a charge window the PV stays on and keeps charging the battery as normal. Use this if your automation turns the PV off when the import price is negative.
 
 If you set **curtail_on_negative_export_price** in `apps.yaml` instead, `True` means **curtail_excess** and `False` (or `off`) means off.
 
 When enabled, Predbat caps the modelled export during negative-price slots, so it no longer books a phantom export cost for energy you actually withhold.
 It also excludes those curtailed slots from the PV calibration input (using the recorded history of the export rate sensor), so you can keep **metric_pv_calibration_enable** turned On - the deliberate curtailment is no longer mistaken for panel underperformance.
+This needs the history of `predbat.rates_export` (and of `predbat.rates` for **curtail_excess_and_negative_buy**), so [keep both in your recorder](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log). If Predbat can't read one it logs a warning, and the slots curtailed on that rate stay in the calibration.
 This is particularly useful for Forecast.Solar users, who have no auto-dampening to fall back on.
 Slots where solar is expected to be held back are shown in Lilac in the PV column of the Predbat plan (see [the plan card](predbat-plan-card.md#understanding-the-predbat-plan)).
 

@@ -645,6 +645,44 @@ def test_scan_negative_import_left_out_only_for_negative_buy():
     return failed
 
 
+def test_scan_warns_without_rate_history():
+    """
+    Curtailed minutes can only be left out where the rate history can be read, so a scan that finds none for a rate the
+    mode uses says so; with the rate recorded, or curtailment off, there is no warning.
+    """
+    from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
+
+    failed = False
+    # (mode, rate entities with no history, the entities warned about)
+    cases = [
+        (CURTAIL_MODE_EXCESS, [], []),
+        (CURTAIL_MODE_EXCESS, ["predbat.rates_export"], ["predbat.rates_export"]),
+        (CURTAIL_MODE_EXCESS, ["predbat.rates"], []),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, ["predbat.rates"], ["predbat.rates"]),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, ["predbat.rates_export", "predbat.rates"], ["predbat.rates_export", "predbat.rates"]),
+        (CURTAIL_MODE_OFF, ["predbat.rates_export", "predbat.rates"], []),
+    ]
+    for mode, missing, expect in cases:
+        test_api = create_test_solar_api()
+        logged = []
+        try:
+            build_history(test_api, 3, lambda minute: 2.0, curtailed_actual)
+            add_rate_history(test_api, 3, True, True)
+            recorded = test_api.solar.get_history_wrapper
+            test_api.solar.get_history_wrapper = lambda entity_id, days, **kwargs: None if entity_id in missing else recorded(entity_id, days, **kwargs)
+            test_api.solar.log = lambda message: logged.append(message)
+            test_api.mock_base.curtail_mode = mode
+            with test_api.patch_now_utc_exact():
+                evidence = test_api.solar.pv_calibration_scan(3)
+        finally:
+            test_api.cleanup()
+        warnings = [message for message in logged if message.startswith("Warn:") and "curtail_on_negative_export_price" in message]
+        warned = [entity for entity in ("predbat.rates_export", "predbat.rates") if any("from {} ".format(entity) in message for message in warnings)]
+        failed |= check("mode {} missing {} warned".format(mode, missing), warned == expect and len(warnings) == len(expect), logged)
+        failed |= check("mode {} missing {} still scanned".format(mode, missing), bool(evidence) and len(evidence) == 3, evidence and sorted(evidence))
+    return failed
+
+
 def test_minute_curtailed():
     """The per-minute curtailment test for each mode, the strict negative comparison and unknown rates."""
     from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS, CURTAIL_MODE_SOLAR_OFF, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
@@ -738,6 +776,7 @@ def run_pv_calibration_scan_tests(my_predbat=None):
         test_settings_warn_once,
         test_scan_curtailed_minutes_left_out,
         test_scan_negative_import_left_out_only_for_negative_buy,
+        test_scan_warns_without_rate_history,
         test_minute_curtailed,
         test_rate_history_keeps_five_minute_changes,
         test_scan_no_forecast_history_skips_generation_read,

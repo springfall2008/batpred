@@ -69,11 +69,12 @@ def _check_curtail_control_slot():
     return failed
 
 
-def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0, clock=None):
+def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0, clock=None, negative_from=0):
     """
     Plan 24 hours with a flat PV and load, negative prices in the first NEGATIVE_MINUTES, and optionally a charge window
     over them; return the published (curtail_export, curtail_solar) items, None for one not published. clock, a
     localised now, sets the clock as update_time() would, after reset_inverter() puts the fixture's back.
+    negative_from starts the negative prices that many minutes from now, for a price that changes part-way through a row.
     """
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
@@ -96,7 +97,7 @@ def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, nega
     pv_step = {minute: pv_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
     load_step = {minute: load_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
     reset_rates(my_predbat, 10.0, 5.0)
-    for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + NEGATIVE_MINUTES):
+    for minute in range(my_predbat.minutes_now + negative_from, my_predbat.minutes_now + NEGATIVE_MINUTES):
         if negative_export:
             my_predbat.rate_export[minute] = export_rate
         if negative_import:
@@ -272,6 +273,22 @@ def test_plan_curtail_control(my_predbat):
     if rows[0]["reasons"][0]["code"] != "curtail_solar_off_full":
         print("ERROR: solar off reason {}".format(rows[0]["reasons"][:1]))
         failed = True
+
+    # A price that turns negative part-way through the first row: the row carries the call, and its reason quotes the
+    # negative rate behind it, not the positive one the row opens at
+    for mode, hybrid, prices, code, params in (
+        (CURTAIL_MODE_EXCESS, False, {"negative_export": True}, "curtail_export_block", {"curtail_rate": "-5.00"}),
+        (CURTAIL_MODE_SOLAR_OFF, True, {"negative_export": True}, "curtail_solar_off_full", {"curtail_rate": "-5.00"}),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, True, {"negative_import": True, "charge_window": True}, "curtail_solar_headroom", {"curtail_rate": "-5.00", "pv_limit_kw": "1.0"}),
+    ):
+        _plan_sensors(my_predbat, mode, 0.0 if prices.get("charge_window") else 10.0, 3.0, 0.5, hybrid, negative_from=10, **prices)
+        row = _plan_rows(my_predbat, 3.0, 0.5)[0]
+        opens_at = row["import_rate"] if prices.get("negative_import") else row["export_rate"]
+        if opens_at < 0 or row["reasons"][0] != {"code": code, "params": params}:
+            print("ERROR: price negative part-way through a row: opens at {}, reason {} expected {} {}".format(opens_at, row["reasons"][:1], code, params))
+            failed = True
+        else:
+            print("Test: price negative part-way through a row, {} - OK".format(code))
 
     # Positive prices: nothing in the text
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 5.0, 3.0, 0.5, True)
