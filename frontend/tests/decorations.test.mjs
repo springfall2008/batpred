@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 import { loadTs, nodes, runTs } from './load-ts.mjs'
 
-const { getDecorationSeason, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
+const { getDecorationSeason, isFireworkNight, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
 
 test('the Christmas decorations are up from 1 to 31 December every year', () => {
   for (const year of [2026, 2027, 2030]) {
@@ -32,6 +32,29 @@ test('the Halloween decorations are up from 27 to 31 October every year', () => 
     assert.equal(getDecorationSeason(new Date(year, 10, 1)), null)
     assert.equal(getDecorationSeason(new Date(year, 8, 27)), null)
   }
+})
+
+test('fireworks go off on 31 October, 5 November and 31 December, until 1am', () => {
+  for (const [month, date] of [[9, 31], [10, 5], [11, 31]]) {
+    const at = (days, hours, minutes = 0) => isFireworkNight(new Date(2026, month, date + days, hours, minutes))
+    assert.equal(at(0, 17), true)
+    assert.equal(at(0, 23, 59), true)
+    assert.equal(at(1, 0, 59), true)
+    assert.equal(at(1, 1), false)
+    // Not before dawn that day, nor on the evenings either side
+    assert.equal(at(0, 0, 30), false)
+    assert.equal(at(0, 6), false)
+    assert.equal(at(-1, 21), false)
+    assert.equal(at(1, 21), false)
+  }
+})
+
+test('every firework has its own colour gradient and two rings of sparks', () => {
+  const { default: Fireworks } = loadTs(new URL('../src/components/Fireworks.tsx', import.meta.url))
+  const all = nodes(Fireworks())
+  const ids = all.filter(({ type }) => type === 'radialGradient').map(({ props }) => props.id)
+  assert.equal(new Set(ids).size, 6)
+  assert.deepEqual(all.filter(({ type }) => type === 'path').map(({ props }) => props.stroke), ids.flatMap((id) => [`url(#${id})`, `url(#${id})`]))
 })
 
 test('bulbs are evenly spaced along each run, with one at every corner', () => {
@@ -69,5 +92,8 @@ test('only the built-in house is decorated, and only while the switch is on', as
   assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
   assert.match(page, /<ChristmasDecorations\b/)
   assert.match(page, /season === 'two-moons' && <span className="overview-red-moon"/)
+  assert.match(page, /const fireworks = options\.decorations\.enabled && !customImage && isNight && isFireworkNight\(now\)/)
+  assert.match(page, /fireworks && <Fireworks \/>/)
+  assert.match(page, /fireworks && now\.getMonth\(\) === 10 && <span className="overview-bonfire"/)
   assert.match(page, /season === 'halloween' && <img className="overview-halloween"/)
 })
