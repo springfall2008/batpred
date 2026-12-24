@@ -120,8 +120,9 @@ pred_bat:
   #  - 200
 
   # The highest reserve Predbat may hold the battery on. Hanchu's discharge floor only accepts up
-  # to 45%, and hanchu_automatic sets this to that ceiling for you - only set it by hand without
-  # hanchu_automatic, and never above 45, or a hold above 45% drains the battery instead
+  # to 45% and hanchu_automatic sets this for you: a lower value you set here is used, and a higher
+  # one is reduced to the inverter's own limit. Without hanchu_automatic set it by hand, and never
+  # above 45, or a hold above 45% drains the battery instead
   #inverter_reserve_max : 45
 
   # Some batteries tail off their charge rate at high soc%

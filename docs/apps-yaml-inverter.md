@@ -529,7 +529,7 @@ Charge/discharge rate handling differs by system entitlement. Systems entitled t
 
 `battery_rate_max` is not reported by the API at all, so Predbat estimates it from the inverter's nominal AC power (`poinv`) rather than leave it unset - an unset value would silently fall back to a generic 2600W internal default instead. On a well-matched AlphaESS package `poinv` is close to the real battery rate, but where it isn't, correct it either with `battery_rate_max_scaling` (Predbat will suggest a value in the log once it has measured your actual achieved rate) or by setting `alphaess_battery_rate_max` directly to your pack's real limit in Watts.
 
-The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver.
+The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver. With more than one inverter, give `export_limit` as a list with one entry per inverter adding up to your site's limit (see [export_limit](#export_limit)).
 
 With `alphaess_automatic` on, discovery sets `switch.predbat_inverter_hybrid` from what each system reports (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A system is reported as AC-coupled (switch off) only on agreeing evidence - no DC PV strings reported alongside PV energy with no PV nameplate rating - and as a hybrid (switch on) when it reports DC PV strings. Until either has been seen it reports neither, since most AlphaESS units are DC-coupled hybrids; once decided, the answer is kept (across restarts too) rather than dropped each night or on a reading that leaves the strings out. If you have retrofitted an AC-coupled AlphaESS battery onto an existing PV system, check this switch by hand rather than relying on automatic detection.
 
@@ -820,6 +820,16 @@ This is used by Predbat in calculating the plan to emulate your inverter's softw
 approval was lower than your maximum inverter power (check your install information for details).
 
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
+
+With more than one inverter, give every one of them an entry. Predbat adds the entries together, so for a limit on your whole grid connection they must add up to it. For 3680 W across two inverters that is 1840 W each, not 3680 W each:
+
+```yaml
+  export_limit:
+    - 1840
+    - 1840
+```
+
+When [discovery](discovery-catalogue.md#automatic-configuration) configures more than one inverter, do not give your whole site's limit as a single value. With GE Cloud, GivTCP, Growatt, Sigenergy, Teslemetry and the PredBat Hub it counts once for every inverter, so two inverters with `export_limit: 3680` are planned as 7360 W. With SolaX, Enphase, Deye, AlphaESS and Hanchu it applies to the first inverter only, and unless its integration reports a limit (see below), an inverter left without an entry counts as unlimited, so the total is too. Fox and Solis use the inverter's own export setting instead of your value, and so does Sunsynk when it reports one (otherwise it behaves like SolaX).
 
 When the limit is below the battery's export rate, the plan's explanation for an export slot shows both figures, for example "discharging at up to 10.00kW (grid export limited to 3.68kW)", so you can see that the grid export, not the battery, sets the pace.
 

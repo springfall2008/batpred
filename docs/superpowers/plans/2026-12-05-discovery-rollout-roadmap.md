@@ -128,7 +128,7 @@ already binds are listed first, then each one's extras.
 | AlphaESS | 24 | `car_charging_energy`/`car_charging_power` (a charger, section 4) |
 | Deye | 22 | none; see 6(a) first |
 | Sunsynk | 24 | `soc_max_fallback` (already in `WRITTEN_TUNING`) |
-| Hanchu | 24 | `inverter_reserve_max`, which is not a binding setting |
+| Hanchu | 24 | `inverter_reserve_max`, which is not a binding setting (placed: a device limit, `LIMITED_SETTINGS`) |
 | Growatt | 23 | none |
 | Enphase | 23 | none |
 | Sigenergy | 26 | `inverter_limit_charge`/`inverter_limit_discharge` (in `WRITTEN_TUNING`); `car_charging_energy` |
@@ -139,11 +139,11 @@ already binds are listed first, then each one's extras.
 - [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt (#6564); hand-written cloud slots
       named by an account id are taken over (#6561), for a component that opts in with `match_account_ids`.
 - [x] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk (spec docs/superpowers/specs/2026-12-08-discovery-batch-b-design.md).
-- [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs; spec
+- [x] Batch C, after 6(a): Deye, AlphaESS, Hanchu (`inverter_reserve_max`: each inverter gets the lower of its own limit and the user's value; spec
       docs/superpowers/specs/2026-12-21-discovery-batch-c-design.md).
   - [x] Deye.
   - [x] AlphaESS.
-  - [ ] Hanchu.
+  - [x] Hanchu.
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
 
@@ -222,7 +222,7 @@ These carry over from #5228 and matter once the coordinator writes the settings.
 - [x] (a) Deye and AlphaESS dropped their energy bindings when a poll came back incomplete, while Sunsynk keeps
       them once it has seen them. Under the coordinator that difference makes the configuration flip back
       and forth. Decided (21 Dec 2026): Sunsynk's rule. A total is kept once seen, and bound only when every
-      inverter has reported it. Deye and AlphaESS follow it; Hanchu does when it is converted.
+      inverter has reported it. Deye, AlphaESS and Hanchu follow it.
 - [ ] (b) `inverter_definition` reads the battery level in kWh first (`soc_kw`), but `inverter.py` reads the
       percentage first (`soc_percent`). Make them agree.
 - [ ] (c) Fox `export_limit`/`import_limit` ratings are numeric only, but live settings may return strings.

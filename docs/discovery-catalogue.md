@@ -134,7 +134,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`) and **AlphaESS** (`alphaess_automatic`, which still sets the EV charger settings itself) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`), **AlphaESS** (`alphaess_automatic`, which still sets the EV charger settings itself) and **Hanchu** (`hanchu_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -231,6 +231,30 @@ record names it, and only at a slot you gave no value for it in `apps.yaml`: you
 (a single value counts as the first inverter's), and a slot you configured by hand keeps what it has. It
 is never cleared: when no record names it any more, it stays as it is. A cap discovery wrote moves with its
 inverter when the slots compact.
+
+### A limit a record names
+
+Some inverters only accept a reserve up to a limit of their own, and their record names it
+(`inverter_reserve_max`). A value above it would have Predbat hold a charge level the inverter cannot hold, so
+here your value does not always win: each inverter with a limit gets the lower of its limit and your value.
+Every other inverter gets your value, or 100 where you gave none. A single value in `apps.yaml` counts for every
+inverter, and a value that is not a number gives way to the limit, with a warning. Where no record names a
+limit, `apps.yaml` is left exactly as you wrote it.
+
+| Site | `apps.yaml` | Result |
+|---|---|---|
+| One Hanchu, limit 45 | none | `[45]` |
+| One Hanchu, limit 45 | `98` | `[45]` |
+| One Hanchu, limit 45 | `30` | `[30]` |
+| Two Hanchus, limits 45 and 40 | none | `[45, 40]` |
+| Hanchu (45), then a discovered GE Cloud inverter | `98` | `[45, 98]` |
+| Hanchu (45), then a discovered GE Cloud inverter | none | `[45, 100]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `98` | `[98, 45]` |
+| Hand-configured inverter in slot 0, Hanchu (45) in slot 1 | `[90, 30]` | `[90, 30]` |
+| No Hanchu | `98` | `98`, untouched |
+
+A value discovery wrote is not cleared if no record names a limit any more; a restart clears it. The manual API
+still overrides it.
 
 ### Takeover
 
@@ -547,6 +571,14 @@ hand-written slot whose entities name an inverter's serial is taken over; it war
 configured by hand as `AlphaESSCloud`. A system you unbind leaves the report, so its slot is released while other
 systems remain, unless `apps.yaml` itself configures the system (see the
 [AlphaESS notes](components-inverters.md#important-notes-alphaess)).
+
+Hanchu does the same, logging `Hanchu: discovery configuration matches the previous automatic configuration` or a
+`Warn: Hanchu: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
+rating per inverter, and only what the previous configuration bound is compared. A total you name in `apps.yaml` covers
+the whole site and is an `Info` line. `inverter_reserve_max` follows [its own rule](#a-limit-a-record-names), so it is not
+compared with the previous configuration; a `Warn` says if it is missing or above what the inverter can hold. A
+hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
+configured by hand as `HanchuCloud`.
 
 ## What is, and is not, redacted
 
