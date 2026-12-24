@@ -1335,13 +1335,16 @@ class SolarAPI(ComponentBase):
         underperforming. A negative export rate is curtailed in any mode but off; in curtail_excess_and_negative_buy a
         negative import rate is too (the PV may have been off for a charge window - which windows ran is not recorded, so
         every negative-import minute is left out). An unknown rate (None) is kept, and with the feature off nothing is left out.
+
+        The rates come from the recorded rate entities, which publish 2 decimal places, so a tiny negative rate is recorded as
+        "-0.0". The plan curtails on the unrounded rate, so the sign decides here, not a comparison with zero.
         """
         mode = self.curtail_mode
         if mode == CURTAIL_MODE_OFF:
             return False
-        if export_rate is not None and export_rate < 0:
+        if export_rate is not None and math.copysign(1.0, export_rate) < 0:
             return True
-        return mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate is not None and import_rate < 0
+        return mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate is not None and math.copysign(1.0, import_rate) < 0
 
     def rate_history(self, entity_id, days, tracked=True):
         """

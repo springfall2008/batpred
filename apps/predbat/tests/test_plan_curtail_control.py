@@ -69,12 +69,13 @@ def _check_curtail_control_slot():
     return failed
 
 
-def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0, clock=None, negative_from=0):
+def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0, clock=None, negative_from=0, window_from=0):
     """
     Plan 24 hours with a flat PV and load, negative prices in the first NEGATIVE_MINUTES, and optionally a charge window
     over them; return the published (curtail_export, curtail_solar) items, None for one not published. clock, a
     localised now, sets the clock as update_time() would, after reset_inverter() puts the fixture's back.
-    negative_from starts the negative prices that many minutes from now, for a price that changes part-way through a row.
+    negative_from starts the negative prices that many minutes from now, for a price that changes part-way through a row,
+    and window_from does the same for the charge window.
     """
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
@@ -104,7 +105,7 @@ def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, nega
             my_predbat.rate_import[minute] = -5.0
 
     if charge_window:
-        my_predbat.charge_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + NEGATIVE_MINUTES, "average": -5.0}]
+        my_predbat.charge_window_best = [{"start": my_predbat.minutes_now + window_from, "end": my_predbat.minutes_now + NEGATIVE_MINUTES, "average": -5.0}]
         my_predbat.charge_limit_best = [my_predbat.soc_max]
     else:
         my_predbat.charge_window_best = []
@@ -225,6 +226,16 @@ def test_plan_curtail_control(my_predbat):
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
     failed |= _check("solar_production_off", solar, CURTAIL_SOLAR_OFF_FULL, pv_limit_w=0, next_change=lambda v: v is not None)
 
+    # The solar is off and the house runs on the battery, so the SoC falls from 50%: that is not full, nor is it at the
+    # reserve, where the SoC is flat. From a full battery it is full now, although it falls from there
+    for name, soc_kw, full in (("falling SoC", 5.0, False), ("empty battery", 0.0, False), ("full battery, then falling", 10.0, True)):
+        export, _ = _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, soc_kw, 3.0, 0.5, True, negative_export=True)
+        failed |= _check("solar_production_off, {}".format(name), export, CURTAIL_EXPORT_BLOCK, soc_full_at=lambda v: (v is not None) == full)
+
+    # Filling from PV, 1 kWh short: full part-way through the negative price, when the planned state goes to block
+    export, _ = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 9.0, 3.0, 0.5, False, negative_export=True)
+    failed |= _check("AC-coupled fills", export, CURTAIL_EXPORT_FILLING, planned=lambda v: len(v) == 2 and v[1]["state"] == CURTAIL_EXPORT_BLOCK and v[1]["start"] == export["attributes"]["soc_full_at"])
+
     # Negative buy, hybrid AC 1 kW / DC 2 kW charging from empty: the grid alone cannot fill 10 kWh in 2 hours, so the
     # solar is limited to the 1 kW of DC headroom
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 0.0, 3.0, 0.0, True, negative_import=True, charge_window=True)
@@ -289,6 +300,25 @@ def test_plan_curtail_control(my_predbat):
             failed = True
         else:
             print("Test: price negative part-way through a row, {} - OK".format(code))
+
+    # The next curtailment names what starts it. In curtail_excess_and_negative_buy that is the charge window when the import
+    # rate is negative already, and the import rate when that is what changes, even with the export rate negative as well
+    window = "when a charge window starts at a negative import rate (-5.0"
+    turns = "when the import rate turns negative (-5.0"
+    for name, soc_kw, load_kw, negative_from, negative_export, expected, absent in (
+        ("window starts, solar off", 10.0, 0.5, 0, False, "- Solar will be turned off in 1 hour " + window, "turns negative"),
+        ("window starts, headroom", 0.0, 0.5, 0, False, "- Solar will be limited in 1 hour " + window, "turns negative"),
+        ("import rate turns", 10.0, 0.5, 60, False, "- Solar will be turned off in 1 hour " + turns, "charge window starts"),
+        ("both rates turn", 10.0, 0.5, 60, True, "- Solar will be turned off in 1 hour " + turns, "export rate turns"),
+    ):
+        _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, soc_kw, 0.5, load_kw, True, negative_import=True, negative_export=negative_export, charge_window=True, negative_from=negative_from, window_from=60)
+        failed |= _check_text("text, " + name, _plan_text(my_predbat), expected, absent)
+    # Now, with both rates negative, it is the import rate that has the solar off in this mode
+    _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 10.0, 0.5, 0.5, True, negative_import=True, negative_export=True, charge_window=True)
+    failed |= _check_text("text, solar off now by the import rate", _plan_text(my_predbat), "- Solar is turned off for the next 2 hours because the import rate is negative (-5.0")
+    # solar_production_off acts on the export rate
+    _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 10.0, 0.5, 0.5, True, negative_export=True, negative_import=True, negative_from=60)
+    failed |= _check_text("text, export rate turns", _plan_text(my_predbat), "- Solar will be turned off in 1 hour when the export rate turns negative (-5.0")
 
     # Positive prices: nothing in the text
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 5.0, 3.0, 0.5, True)

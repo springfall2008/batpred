@@ -24,6 +24,7 @@ from predbat import THIS_VERSION_DISPLAY
 from const import (
     PV_COLOR_CURTAILED,
     CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
     CURTAIL_EXPORT_OFF,
     CURTAIL_EXPORT_FILLING,
     CURTAIL_EXPORT_BLOCK,
@@ -1397,6 +1398,9 @@ class Output:
         def rate_text(rate):
             return "{}{}".format(dp2(rate), self.currency_symbols[1])
 
+        # What turns the solar off is the export rate in solar_production_off, and the import rate in curtail_excess_and_negative_buy
+        solar_rate = "export" if self.curtail_mode == CURTAIL_MODE_SOLAR_OFF else "import"
+
         now = slots[0]
         if call(now)[1] != CURTAIL_EXPORT_OFF:
             end = next((slot["minute"] for slot in slots[1:] if call(slot) != call(now)), slots[-1]["minute"] + PREDICT_STEP)
@@ -1404,21 +1408,22 @@ class Output:
             if now["solar"] == CURTAIL_SOLAR_HEADROOM:
                 return "- Solar is limited to {} kW for the next {} while the grid charges the battery at a negative import rate ({}).\n".format(dp1(now["pv_limit_w"] / 1000.0), duration, rate_text(now["rate_import"]))
             if now["solar"] == CURTAIL_SOLAR_OFF_FULL:
-                rate = now["rate_export"] if now["rate_export"] < 0 else now["rate_import"]
-                return "- Solar is turned off for the next {} because the {} rate is negative ({}).\n".format(duration, "export" if now["rate_export"] < 0 else "import", rate_text(rate))
+                return "- Solar is turned off for the next {} because the {} rate is negative ({}).\n".format(duration, solar_rate, rate_text(now["rate_" + solar_rate]))
             if now["export"] == CURTAIL_EXPORT_FILLING:
                 return "- The export rate is negative ({}): for the next {} solar still goes to the grid while the battery fills, then export is curtailed.\n".format(rate_text(now["rate_export"]), duration)
             return "- Export is curtailed for the next {} because the export rate is negative ({}).\n".format(duration, rate_text(now["rate_export"]))
 
-        upcoming = next((slot for slot in slots[1:] if call(slot)[1] != CURTAIL_EXPORT_OFF), None)
+        before, upcoming = next(((before, slot) for before, slot in zip(slots, slots[1:]) if call(slot)[1] != CURTAIL_EXPORT_OFF), (None, None))
         if upcoming is None:
             return ""
         duration = self.duration_string(upcoming["minute"] - self.minutes_now)
         if upcoming["solar"] != CURTAIL_SOLAR_OFF:
-            negative = "export" if upcoming["rate_export"] < 0 else "import"
-            return "- Solar will be {} in {} when the {} rate turns negative ({}).\n".format(
-                "limited" if upcoming["solar"] == CURTAIL_SOLAR_HEADROOM else "turned off", duration, negative, rate_text(upcoming["rate_export"] if negative == "export" else upcoming["rate_import"])
-            )
+            action = "limited" if upcoming["solar"] == CURTAIL_SOLAR_HEADROOM else "turned off"
+            rate = rate_text(upcoming["rate_" + solar_rate])
+            if before["rate_" + solar_rate] < 0:
+                # The rate is negative already, so what changes is the charge window that curtail_excess_and_negative_buy waits for
+                return "- Solar will be {} in {} when a charge window starts at a negative import rate ({}).\n".format(action, duration, rate)
+            return "- Solar will be {} in {} when the {} rate turns negative ({}).\n".format(action, duration, solar_rate, rate)
         return "- Export will be curtailed in {} when the export rate turns negative ({}).\n".format(duration, rate_text(upcoming["rate_export"]))
 
     def get_charge_rate_kw(self, charge_window_n, minute_start, minute_relative_start, pv_forecast_minute_step):

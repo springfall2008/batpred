@@ -558,10 +558,10 @@ def curtailed_actual(minute):
     return 0.4 if CURTAIL_START <= minute < CURTAIL_END else 2.0
 
 
-def add_rate_history(test_api, days, export_negative, import_negative):
+def add_rate_history(test_api, days, export_negative, import_negative, negative_rate=-5.0):
     """
     Extend the mocked history reader with predbat.rates_export and predbat.rates, every 5 minutes on the pv_today history's
-    minute basis: -5 in the negative-rate window when that rate is negative there, 10 otherwise.
+    minute basis: negative_rate in the negative-rate window when that rate is negative there, 10 otherwise.
     """
     solar = test_api.solar
     base = test_api.mock_base
@@ -575,7 +575,7 @@ def add_rate_history(test_api, days, export_negative, import_negative):
                 minute_ago = day * 1440 + base.minutes_now - step
                 if minute_ago < 0:
                     continue
-                state = -5.0 if negative and CURTAIL_START <= step < CURTAIL_END else 10.0
+                state = negative_rate if negative and CURTAIL_START <= step < CURTAIL_END else 10.0
                 stamp = base.now_utc_exact - timedelta(minutes=minute_ago)
                 entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": str(state), "attributes": {}})
         return entries
@@ -591,12 +591,12 @@ def add_rate_history(test_api, days, export_negative, import_negative):
     solar.get_history_wrapper = mock_get_history
 
 
-def scan_with_curtailment(mode, export_negative=True, import_negative=False, days=3):
+def scan_with_curtailment(mode, export_negative=True, import_negative=False, days=3, negative_rate=-5.0):
     """Scan `days` days of a flat 2 kW forecast against curtailed_actual with curtail mode `mode`; returns the evidence."""
     test_api = create_test_solar_api()
     try:
         build_history(test_api, days, lambda minute: 2.0, curtailed_actual)
-        add_rate_history(test_api, days, export_negative, import_negative)
+        add_rate_history(test_api, days, export_negative, import_negative, negative_rate=negative_rate)
         test_api.mock_base.curtail_mode = mode
         with test_api.patch_now_utc_exact():
             return test_api.solar.pv_calibration_scan(days)
@@ -645,6 +645,30 @@ def test_scan_negative_import_left_out_only_for_negative_buy():
     return failed
 
 
+def test_scan_rate_rounded_to_minus_zero_left_out():
+    """
+    The rate entities publish 2 decimal places, so a rate such as -0.00106 is recorded as "-0.0". The plan curtails on the
+    unrounded rate, so those minutes are left out as well, whichever rate it is.
+    """
+    from const import CURTAIL_MODE_EXCESS, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
+    from utils import dp2
+
+    failed = False
+    published = dp2(-0.00106)
+    failed |= check("published state", str(published) == "-0.0", published)
+    for name, mode, export_negative in (("export", CURTAIL_MODE_EXCESS, True), ("import", CURTAIL_MODE_EXCESS_NEGATIVE_BUY, False)):
+        evidence = scan_with_curtailment(mode, export_negative=export_negative, import_negative=not export_negative, negative_rate=published)
+        failed |= check("{} scanned".format(name), bool(evidence) and len(evidence) == 3, evidence and sorted(evidence))
+        for day, record in (evidence or {}).items():
+            forecast, actual = day_totals(record)
+            failed |= check("{} {} slot at -0.0 left out".format(name, day), 12 * 60 not in record["slots"], sorted(record["slots"]))
+            failed |= check("{} {} ratio".format(name, day), forecast > 0 and abs(actual / forecast - 1.0) < 0.02, (actual, forecast))
+    # A rate of exactly zero is not negative, so nothing is left out
+    for day, record in (scan_with_curtailment(CURTAIL_MODE_EXCESS, negative_rate=0.0) or {}).items():
+        failed |= check("{} slot at 0.0 kept".format(day), 12 * 60 in record["slots"], sorted(record["slots"]))
+    return failed
+
+
 def test_scan_warns_without_rate_history():
     """
     Curtailed minutes can only be left out where the rate history can be read, so a scan that finds none for a rate the
@@ -684,7 +708,7 @@ def test_scan_warns_without_rate_history():
 
 
 def test_minute_curtailed():
-    """The per-minute curtailment test for each mode, the strict negative comparison and unknown rates."""
+    """The per-minute curtailment test for each mode, the sign (a tiny negative rate is recorded as -0.0) and unknown rates."""
     from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS, CURTAIL_MODE_SOLAR_OFF, CURTAIL_MODE_EXCESS_NEGATIVE_BUY
 
     test_api = create_test_solar_api()
@@ -694,6 +718,10 @@ def test_minute_curtailed():
             (CURTAIL_MODE_OFF, -5, -5, False),
             (CURTAIL_MODE_EXCESS, -5, 10, True),
             (CURTAIL_MODE_EXCESS, 0, 10, False),
+            (CURTAIL_MODE_EXCESS, 0.0, 10, False),
+            (CURTAIL_MODE_EXCESS, -0.0, 10, True),
+            (CURTAIL_MODE_EXCESS, 5, -0.0, False),
+            (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -0.0, True),
             (CURTAIL_MODE_EXCESS, None, 10, False),
             (CURTAIL_MODE_EXCESS, 5, -5, False),
             (CURTAIL_MODE_SOLAR_OFF, -0.01, None, True),
@@ -775,6 +803,7 @@ def run_pv_calibration_scan_tests(my_predbat=None):
         test_scan_generation_on_its_own_minutes,
         test_settings_warn_once,
         test_scan_curtailed_minutes_left_out,
+        test_scan_rate_rounded_to_minus_zero_left_out,
         test_scan_negative_import_left_out_only_for_negative_buy,
         test_scan_warns_without_rate_history,
         test_minute_curtailed,

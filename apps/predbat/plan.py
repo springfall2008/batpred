@@ -6412,6 +6412,7 @@ class Plan:
                     "in_charge_window": window_n >= 0,
                     "battery_charge_w": int(round(battery_charge_w)),
                     "soc_rising": soc_rising,
+                    "soc_full": not soc_rising and calc_percent_limit(soc, self.soc_max) >= 100,
                 }
             )
         return slots
@@ -6461,8 +6462,9 @@ class Plan:
 
         soc_full_at = None
         for slot in slots:
-            # The battery is full from the first negative-export slot where the plan's SoC stops rising
-            if slot["rate_export"] < 0 and not slot["soc_rising"]:
+            # The first negative-export slot with the battery full. An SoC that isn't rising is not enough: with the solar
+            # off the house drains the battery, or it sits at its reserve
+            if slot["rate_export"] < 0 and slot["soc_full"]:
                 soc_full_at = stamp(slot["minute"])
                 break
 
