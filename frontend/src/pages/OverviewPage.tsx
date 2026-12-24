@@ -25,7 +25,7 @@ import halloweenDay from '../assets/house/halloween-day.webp'
 import halloweenNight from '../assets/house/halloween-night.webp'
 import ChristmasDecorations from '../components/ChristmasDecorations'
 import Fireworks from '../components/Fireworks'
-import { getDecorationSeason, isFireworkNight } from '../utils/decorations'
+import { getDecorationSeason, getFireworkEvening } from '../utils/decorations'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
@@ -463,8 +463,10 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const isNight = sceneKey.startsWith('night-')
   const now = useCurrentTime(60_000)
   // Drawn to fit the built-in art, so a custom picture gets none
-  const season = options.decorations.enabled && !customImage ? getDecorationSeason(now) : null
-  const fireworks = options.decorations.enabled && !customImage && isNight && isFireworkNight(now)
+  const decorated = options.decorations.enabled && !customImage
+  const fireworks = decorated && isNight ? getFireworkEvening(now) : null
+  // The evening's decorations stay up until its fireworks end after midnight
+  const season = decorated ? getDecorationSeason(fireworks ?? now) : null
   const location = powerFlow.location
   // Rain shows the wind by leaning, so the gusts only appear when it's dry
   const windData = options.weatherEffects.enabled && !sleet && weatherEffect !== 'rain' && weatherEffect !== 'storm' ? getOverviewWind(weather, location?.latitude ?? 0) : null
@@ -669,7 +671,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
           {season === 'two-moons' && <span className="overview-red-moon" aria-hidden="true" />}
           {fireworks && <Fireworks />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
-          {fireworks && now.getMonth() === 10 && <span className="overview-bonfire" aria-hidden="true"><img src={bonfire} alt="" /></span>}
+          {fireworks?.getMonth() === 10 && <span className="overview-bonfire" aria-hidden="true"><img src={bonfire} alt="" /></span>}
           {season === 'halloween' && <img className="overview-halloween" src={isNight ? halloweenNight : halloweenDay} alt="" />}
           {season === 'christmas' && <ChristmasDecorations night={isNight} />}
           {!customImage && isCatOnCar(sceneKey, weather, now) && <img className="overview-cat" src={cat} alt="" />}

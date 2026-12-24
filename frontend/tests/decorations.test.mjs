@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 import { loadTs, nodes, runTs } from './load-ts.mjs'
 
-const { getDecorationSeason, isFireworkNight, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
+const { getDecorationSeason, getFireworkEvening, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
 
 test('the Christmas decorations are up from 1 to 31 December every year', () => {
   for (const year of [2026, 2027, 2030]) {
@@ -36,7 +36,7 @@ test('the Halloween decorations are up from 27 to 31 October every year', () => 
 
 test('fireworks go off on 31 October, 5 November and 31 December, until 1am', () => {
   for (const [month, date] of [[9, 31], [10, 5], [11, 31]]) {
-    const at = (days, hours, minutes = 0) => isFireworkNight(new Date(2026, month, date + days, hours, minutes))
+    const at = (days, hours, minutes = 0) => getFireworkEvening(new Date(2026, month, date + days, hours, minutes)) !== null
     assert.equal(at(0, 17), true)
     assert.equal(at(0, 23, 59), true)
     assert.equal(at(1, 0, 59), true)
@@ -47,6 +47,15 @@ test('fireworks go off on 31 October, 5 November and 31 December, until 1am', ()
     assert.equal(at(-1, 21), false)
     assert.equal(at(1, 21), false)
   }
+})
+
+test('until 1am the house keeps the decorations of the evening before', () => {
+  const afterMidnight = (month, date) => getFireworkEvening(new Date(2026, month, date, 0, 30))
+  assert.equal(getDecorationSeason(afterMidnight(10, 1)), 'halloween')
+  assert.equal(getDecorationSeason(afterMidnight(12, 1)), 'christmas')
+  // The bonfire goes by the month, so Halloween's fireworks must not count as November's
+  assert.equal(afterMidnight(10, 1).getMonth(), 9)
+  assert.equal(afterMidnight(10, 6).getMonth(), 10)
 })
 
 test('every firework has its own colour gradient and two rings of sparks', () => {
@@ -89,11 +98,12 @@ test('the switch is on until it is turned off', () => {
 
 test('only the built-in house is decorated, and only while the switch is on', async () => {
   const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
-  assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
+  assert.match(page, /const decorated = options\.decorations\.enabled && !customImage\n/)
   assert.match(page, /<ChristmasDecorations\b/)
   assert.match(page, /season === 'two-moons' && <span className="overview-red-moon"/)
-  assert.match(page, /const fireworks = options\.decorations\.enabled && !customImage && isNight && isFireworkNight\(now\)/)
+  assert.match(page, /const fireworks = decorated && isNight \? getFireworkEvening\(now\) : null/)
+  assert.match(page, /const season = decorated \? getDecorationSeason\(fireworks \?\? now\) : null/)
   assert.match(page, /fireworks && <Fireworks \/>/)
-  assert.match(page, /fireworks && now\.getMonth\(\) === 10 && <span className="overview-bonfire"/)
+  assert.match(page, /fireworks\?\.getMonth\(\) === 10 && <span className="overview-bonfire"/)
   assert.match(page, /season === 'halloween' && <img className="overview-halloween"/)
 })

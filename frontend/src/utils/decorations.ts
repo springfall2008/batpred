@@ -9,10 +9,10 @@ export function getDecorationSeason(now: Date): DecorationSeason | null {
   return now.getMonth() === 11 ? 'christmas' : null
 }
 
-/** Whether it is a firework night by the browser's clock: 31 October, 5 November or 31 December, from the afternoon to 1am. The caller checks that it is dark. */
-export function isFireworkNight(now: Date): boolean {
+/** The evening the fireworks belong to, by the browser's clock: 31 October, 5 November or 31 December, from the afternoon to 1am the next day, otherwise null. The caller checks that it is dark. */
+export function getFireworkEvening(now: Date): Date | null {
   const evening = new Date(now.getTime() - 60 * 60 * 1000)
-  return evening.getHours() >= 12 && ['10-31', '11-5', '12-31'].includes(`${evening.getMonth() + 1}-${evening.getDate()}`)
+  return evening.getHours() >= 12 && ['10-31', '11-5', '12-31'].includes(`${evening.getMonth() + 1}-${evening.getDate()}`) ? evening : null
 }
 
 /** Bulb positions evenly spaced along each straight run of a wire, with one at every corner. */
