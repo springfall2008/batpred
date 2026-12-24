@@ -93,6 +93,17 @@ HEATING_ENERGY = 1.5
 HEATING_ON_DAYS = 4
 WARM_DAYS_MIN = 5  # fewer days than this at OFF_SEASON_TEMP or above: take a low percentile of all days instead
 
+# On mild days with the heating on, a heat pump ticks over at its lowest output for the heating hours, plus hot water, so
+# its energy levels off rather than falling to the warm-weather level as the curve does. From MILD_START to MILD_FULL
+# degrees below the balance point the forecast moves from the curve to the average of heating-season days of similar
+# temperature (within about MILD_SIGMA degrees) in the last MILD_DAYS, recent days counting more. It needs a total
+# weight of MILD_MIN_WEIGHT, about one recent day at the same temperature, or the curve is used
+MILD_START = 7.0
+MILD_FULL = 4.0
+MILD_SIGMA = 1.5
+MILD_DAYS = 120
+MILD_MIN_WEIGHT = 1.0
+
 # A building holds heat, so part of each day's temperature for the curve is the day before's
 YESTERDAY_WEIGHT = 0.15
 
@@ -190,16 +201,52 @@ def usable_days(days, today, window_days=WINDOW_DAYS):
     return sorted((d for d in days if d.plausible() and d.day not in lost and start <= d.day < today), key=lambda d: d.day)
 
 
-def off_season_days(usable, today):
-    """The dates the heating was switched off for the season, or an empty set while it is off now (see OFF_SEASON_TEMP)."""
+def heating_dates(usable):
+    """The dates the heating ran: days that used more than HEATING_ENERGY above the warm-weather level (hot water and standby)."""
     if not usable:
         return set()
     warm = [d.energy for d in usable if d.mean_temp >= OFF_SEASON_TEMP]
     idle = float(np.median(warm)) if len(warm) >= WARM_DAYS_MIN else float(np.percentile([d.energy for d in usable], 10))
-    heating = {d.day for d in usable if d.energy > idle + HEATING_ENERGY}
-    if not any(today - timedelta(days=ago) in heating for ago in range(1, HEATING_ON_DAYS + 1)):
+    return {d.day for d in usable if d.energy > idle + HEATING_ENERGY}
+
+
+def heating_is_on(heating, today):
+    """True when the heating ran (heating, a set of dates) on one of the last HEATING_ON_DAYS days."""
+    return any(today - timedelta(days=ago) in heating for ago in range(1, HEATING_ON_DAYS + 1))
+
+
+def in_heating_season(day, heating):
+    """True when the heating ran within OFF_SEASON_GAP days either side of day."""
+    return any(day + timedelta(days=gap) in heating for gap in range(-OFF_SEASON_GAP, OFF_SEASON_GAP + 1))
+
+
+def off_season_days(usable, today):
+    """The dates the heating was switched off for the season, or an empty set while it is off now (see OFF_SEASON_TEMP)."""
+    heating = heating_dates(usable)
+    if not heating_is_on(heating, today):
         return set()
-    return {d.day for d in usable if d.mean_temp < OFF_SEASON_TEMP and not any(d.day + timedelta(days=gap) in heating for gap in range(-OFF_SEASON_GAP, OFF_SEASON_GAP + 1))}
+    return {d.day for d in usable if d.mean_temp < OFF_SEASON_TEMP and not in_heating_season(d.day, heating)}
+
+
+def mild_day_energy(days, today, target_temp):
+    """The average energy of recent heating-season days near target_temp (see MILD_START), or None while the heating is off or too few are near."""
+    usable = usable_days(days, today)
+    heating = heating_dates(usable)
+    if not heating_is_on(heating, today):
+        return None
+    near = [d for d in usable if (today - d.day).days <= MILD_DAYS and in_heating_season(d.day, heating)]
+    weights = np.array([np.exp(-0.5 * ((d.mean_temp - target_temp) / MILD_SIGMA) ** 2 - (today - d.day).days / DECAY_DAYS) for d in near])
+    if not near or weights.sum() < MILD_MIN_WEIGHT:
+        return None
+    return float(np.average([d.energy for d in near], weights=weights))
+
+
+def day_energy(curve, days, today, target_temp):
+    """A day's forecast energy: the curve scaled by its recent bias, moving on mild days to what similar days used (mild_day_energy)."""
+    energy = curve.predict_day(target_temp) * curve.bias
+    mild = min(1.0, max(0.0, (target_temp - (curve.base - MILD_START)) / (MILD_START - MILD_FULL)))
+    similar = mild_day_energy(days, today, target_temp) if mild > 0 else None
+    return energy if similar is None else (1.0 - mild) * energy + mild * similar
 
 
 def with_yesterday(temps_by_day, day, temp, weight=YESTERDAY_WEIGHT):
@@ -387,7 +434,7 @@ def forecast_days(days, today, targets):
     """Hourly energy (24 values, kWh) for each (date, mean temperature) or (date, mean temperature, 24 hourly temperatures) in targets.
 
     Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy, scaled
-    by the recent bias (kept on the curve as curve.bias), spread by the similar-temperature shape, and with hourly
+    by the recent bias (kept on the curve as curve.bias), or on mild days what similar days used (day_energy), spread by the similar-temperature shape, and with hourly
     temperatures partly by each hour's heating need (temperature_spread); before the curve is ready each day is the
     recent average profile, or zero with no hourly history at all. Every temperature is mixed with the day before's.
     """
@@ -404,7 +451,7 @@ def forecast_days(days, today, targets):
         hourly_temps = target[2] if len(target) > 2 else None
         if curve:
             shape = temperature_spread(similar_day_shape(days, today, target_temp), curve.base, hourly_temps)
-            out[target_day] = curve.predict_day(target_temp) * curve.bias * shape
+            out[target_day] = day_energy(curve, days, today, target_temp) * shape
         elif fallback is not None:
             out[target_day] = fallback.copy()
         else:

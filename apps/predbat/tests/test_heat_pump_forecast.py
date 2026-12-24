@@ -19,10 +19,12 @@ from heat_pump_forecast import (
     DayRecord,
     HeatingCurve,
     curve_ready,
+    day_energy,
     fit_heating_curve,
     forecast_days,
     hourly_to_steps,
     lagged_days,
+    mild_day_energy,
     off_season_days,
     outage_days,
     recent_bias,
@@ -354,6 +356,29 @@ def _test_off_season_days_left_out_once_heating_is_on():
     assert not off_season_days(usable_days(still_off, TODAY), TODAY), "while the heating is off every day counts"
 
 
+def _test_mild_days_level_off_while_heating_is_on():
+    """A heat pump that ticks over at 7 kWh on mild heating days is forecast at about that, not at the curve's near-zero heating."""
+
+    def house(days_heating):
+        """The season house, but never using less than 7 kWh on a day the heating is on."""
+        return [DayRecord(d.day, d.mean_temp, max(d.energy, 7.0) if (TODAY - d.day).days <= days_heating else d.energy) for d in _season_days(days_heating)]
+
+    days = house(80)
+    curve = fit_heating_curve(days, TODAY)
+    curve.bias = recent_bias(curve, days, TODAY)
+    mild, cold = curve.base - 2.0, curve.base - 9.0
+    similar = mild_day_energy(days, TODAY, mild)
+    assert 6.0 <= similar <= 8.5, "similar days used about 7 kWh, apart from a few just before the heating went on, got {}".format(similar)
+    assert abs(day_energy(curve, days, TODAY, mild) - similar) < 1e-9, "a mild day should follow the similar days"
+    assert abs(day_energy(curve, days, TODAY, cold) - curve.predict_day(cold) * curve.bias) < 1e-9, "a cold day should follow the curve"
+    halfway = curve.base - 5.5
+    low, high = sorted([curve.predict_day(halfway) * curve.bias, mild_day_energy(days, TODAY, halfway)])
+    assert low <= day_energy(curve, days, TODAY, halfway) <= high, "in between it should blend the two"
+    assert mild_day_energy(days, TODAY, 40.0) is None, "with no similar days there is nothing to average"
+    off = _season_days(heating_on_from=0)
+    assert mild_day_energy(off, TODAY, 12.0) is None, "while the heating is off the curve is used"
+
+
 def _test_yesterdays_temperature_counts():
     """The same day is forecast higher after a cold day than after a mild one, and a missing day before leaves it alone."""
     days = _synthetic_days()
@@ -419,6 +444,7 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_forecast_follows_temperature,
         _test_outage_drops_mild_zero_and_part_days,
         _test_off_season_days_left_out_once_heating_is_on,
+        _test_mild_days_level_off_while_heating_is_on,
         _test_yesterdays_temperature_counts,
         _test_temperature_spread,
         _test_forecast_spreads_by_hourly_temperature,

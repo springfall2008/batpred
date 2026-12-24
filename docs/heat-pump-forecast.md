@@ -88,6 +88,10 @@ Above the balance point the forecast is the baseline a, which is mostly hot wate
 The last 365 days are used, with recent days counting more (weighting halves about every 60 days), so the curve follows changes to your heat pump's settings or your house.
 Days from around the same time last year count too: in December the house needs more heat at a given temperature than in April, with less sun and longer nights, so last winter's days help this winter's forecast.
 
+**Mild days.** With the heating on, a heat pump doesn't fade away to nothing as the weather gets milder: it ticks over at its lowest output during your heating hours, and still heats the hot water. The curve can't show that, and would forecast too little.
+So on mild days the forecast uses the average of your own days at a similar temperature from the last 120 days, with recent days counting more. It starts to take over from the curve at 7 °C below the balance point, and has fully taken over at 4 °C below.
+Only days around the time the heating was running are used. If it hasn't run in the last 4 days, or there are too few similar days, the curve is used. This means `forecast_days_kwh` can be higher or lower than the curve on your chart for a mild day.
+
 **Yesterday's temperature.** A house holds heat, so a mild day after a cold one needs more heating than a mild day after another mild one. The temperature used for each day is 85% that day's and 15% the day before's, both when the curve is fitted and when it is used for the forecast.
 
 **Heating switched off for the season.** While your heating is on, days when it was switched off are left out of the fit. Otherwise an autumn day at 12 °C, when the house was still warm from the summer, would teach the curve that 12 °C needs no heating.
