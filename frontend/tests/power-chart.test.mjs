@@ -2,25 +2,21 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import vm from 'node:vm'
 import { LineElement } from 'chart.js'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 
 // Capture the options PowerChart passes to Chart.js without mounting a canvas.
 function powerDatasets() {
   const source = fs.readFileSync(new URL('../src/components/PowerChart.tsx', import.meta.url), 'utf8')
-  const module = { exports: {} }
   let datasets
   class Chart {
     static register() {}
     constructor(canvas, config) { datasets = config.data.datasets }
   }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports,
+  const loaded = runTs(source, {
     document: { documentElement: {} },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     MutationObserver: class { observe() {} },
@@ -35,11 +31,12 @@ function powerDatasets() {
       if (name.endsWith('/powerChart')) return {
         cumulativeEnergyToPower: () => [], getPowerChartWindow: () => ({}), gridPowerPeaks: () => ({ import: 0, export: 0 })
       }
+      if (name.endsWith('/chartPlanOverlay')) return { chartPlanOverlay: () => [] }
       if (name.endsWith('.css') || name.endsWith('/chartZoom')) return {}
       return require(name)
     }
   })
-  module.exports.default({ data: { generated_at: '2026-12-19T00:00:00Z', series: {} }, plan: { rows: [] } })
+  loaded.default({ data: { generated_at: '2026-12-19T00:00:00Z', series: {} }, plan: { rows: [] } })
   return datasets
 }
 

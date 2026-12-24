@@ -741,7 +741,9 @@ COMPONENT_LIST = {
         "class": "temperature.TemperatureAPI",
         "name": "External Temperature API",
         "args": {
-            "temperature_enable": {"required_true": True, "config": "temperature_enable", "default": False},
+            # Built unless apps.yaml sets temperature_enable: false. When it is not set the component only fetches while the
+            # heat pump setting is yes, which can be chosen at any time
+            "temperature_enable": {"required_true": True, "config": "temperature_enable", "default": True},
             "temperature_latitude": {"required": False, "config": "temperature_latitude", "default": None},
             "temperature_longitude": {"required": False, "config": "temperature_longitude", "default": None},
             "temperature_url": {"required": False, "config": "temperature_url", "default": "https://api.open-meteo.com/v1/forecast?latitude=LATITUDE&longitude=LONGITUDE&hourly=temperature_2m&current=temperature_2m&past_days=28"},

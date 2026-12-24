@@ -19,8 +19,12 @@ and historical data extraction from incrementing energy counters.
 import math
 import re
 import array
+import contextlib
 import ctypes
+import errno
 import os
+import shutil
+import tempfile
 from multiprocessing import cpu_count
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone, time
@@ -4186,3 +4190,33 @@ def rate_slot_keys(first_slot):
             from_key = "from"
             to_key = "till"
     return rate_key, from_key, to_key, scale
+
+
+def write_apps_yaml(content, path="apps.yaml", backup_path="apps.yaml.backup"):
+    """Back up apps.yaml, then replace it in one step so a crash or a full disk can't leave half a file."""
+    shutil.copy2(path, backup_path)
+    # Replacing a symlink itself would leave the file it points to unchanged
+    path = os.path.realpath(path)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix="apps.yaml.", suffix=".tmp", delete=False) as handle:
+            name = handle.name
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Keep the owner and group too, or a save would lock other users out. Only root can set the owner, but a member can set the group
+        owner = os.stat(path)
+        with contextlib.suppress(OSError):
+            os.chown(name, -1, owner.st_gid)
+            os.chown(name, owner.st_uid, -1)
+        shutil.copymode(path, name)
+        os.replace(name, path)
+    except OSError as error:
+        # Some files can be written to but not replaced: one mounted on its own by Docker, or one in a folder Predbat can't write to
+        if error.errno not in (errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        with open(path, "w") as handle:
+            handle.write(content)
+    finally:
+        if name and os.path.exists(name):
+            os.unlink(name)

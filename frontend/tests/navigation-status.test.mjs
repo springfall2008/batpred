@@ -3,35 +3,26 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 const statusExpression = app.match(/const navigationPlanStatus = (.+)/)[1]
-const freshnessModule = { exports: {} }
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/dataFreshness.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS }
-}).outputText, { module: freshnessModule, exports: freshnessModule.exports })
-const navigationModule = { exports: {} }
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: navigationModule, exports: navigationModule.exports, URLSearchParams })
+const freshnessModule = runTs(fs.readFileSync(new URL('../src/utils/dataFreshness.ts', import.meta.url), 'utf8'))
+const navigationModule = runTs(fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.meta.url), 'utf8'), { URLSearchParams })
 const source = fs.readFileSync(new URL('../src/components/AppNavigation.tsx', import.meta.url), 'utf8')
-const module = { exports: {} }
-const defaultPage = { exports: {} }
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/defaultPage.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS }
-}).outputText, { module: defaultPage, exports: defaultPage.exports, URLSearchParams })
-vm.runInNewContext(ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText, {
-  module, exports: module.exports, URLSearchParams,
+const defaultPage = runTs(fs.readFileSync(new URL('../src/utils/defaultPage.ts', import.meta.url), 'utf8'), { URLSearchParams })
+const loaded = runTs(source, {
+  URLSearchParams,
   window: { location: { pathname: '/ui/config', search: '' }, matchMedia: () => ({ matches: false }) },
   localStorage: { getItem: () => 'light' },
   require(specifier) {
     if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
     if (/\.(css|png)$/.test(specifier)) return {}
-    if (specifier === '../utils/defaultPage') return defaultPage.exports
+    if (specifier === '../utils/defaultPage') return defaultPage
     if (specifier === './RestartDialog') return { default: () => null }
-    if (specifier === '../utils/uiNavigation') return navigationModule.exports
+    if (specifier === '../utils/uiNavigation') return navigationModule
     if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
     return require(specifier)
   }
@@ -39,9 +30,9 @@ vm.runInNewContext(ts.transpileModule(source, {
 
 function indicator(state) {
   const planTimestamp = state.planData?.plan?.timestamp ? Date.parse(state.planData.plan.timestamp) : null
-  const planFreshness = freshnessModule.exports.snapshotState(planTimestamp, Date.parse('2026-10-29T10:01:00Z'), 30 * 60_000, Boolean(state.apiErrors.plan))
+  const planFreshness = freshnessModule.snapshotState(planTimestamp, Date.parse('2026-10-29T10:01:00Z'), 30 * 60_000, Boolean(state.apiErrors.plan))
   const planStatus = vm.runInNewContext(statusExpression, { ...state, planFreshness })
-  const tree = module.exports.default({
+  const tree = loaded.default({
     collapsed: false, layout: 'horizontal', onCollapsedChange() {}, onLayoutChange() {},
     planStatus, batterySoc: null, chatEnabled: false, version: ''
   })
@@ -101,7 +92,7 @@ test('old plans and failed plan refreshes are explicitly cached', () => {
 })
 
 test('default page options come from the internal navigation links', () => {
-  const options = module.exports.defaultPageOptions
+  const options = loaded.defaultPageOptions
   const values = options.map(option => option.value)
   for (const page of ['dash', 'plan', 'overview', 'charts', 'entity', 'cards', 'config', 'theme']) assert.ok(values.includes(page), page)
   assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
