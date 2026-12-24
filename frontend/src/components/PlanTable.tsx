@@ -305,8 +305,8 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
     inputRef.current?.focus()
   }
 
-  /** Predbat calls the value "rate" for every kind of override. */
-  async function sendOverride(action: string, rate: number) {
+  /** Predbat calls the value "rate" for every kind of override. An error names what was being changed. */
+  async function sendOverride(action: string, rate: number, changing = subject) {
     setSaving(true)
     setError(null)
 
@@ -335,7 +335,7 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
       onOverrideSubmitted()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      setError(`Unable to update ${subject}: ${message}`)
+      setError(`Unable to update ${changing}: ${message}`)
     } finally {
       setSaving(false)
     }
@@ -760,7 +760,7 @@ function TargetCell({
       return
     }
 
-    await sendOverride('Set SOC Max', target)
+    await sendOverride('Set SOC Max', target, 'maximum SOC')
   }
 
   async function clearMaximum() {
@@ -769,7 +769,7 @@ function TargetCell({
     }
 
     setMaxFailed(true)
-    await sendOverride('Clear SOC Max', maximum.target)
+    await sendOverride('Clear SOC Max', maximum.target, 'maximum SOC')
   }
 
   const action = getActionType(row.state)
@@ -818,7 +818,7 @@ function TargetCell({
         {open && !isPast && (
           <div className="plan-cell-popover">
             <div className="plan-cell-popover-title">
-              {formatTime(row.time, timezone)} target override
+              {formatTime(row.time, timezone)} SOC override
             </div>
 
             <form onSubmit={setTarget}>

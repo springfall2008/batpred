@@ -463,11 +463,11 @@ test('plan override boxes treat a blank value as missing, not 0', () => {
   assert.doesNotMatch(source, /Number\(value\)/)
 })
 
-for (const [cell, action, expected, blankMessage, box = 0] of [
-  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.'],
-  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.'],
-  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.'],
-  ['TargetCell', 'Set SOC Max', '80', 'Enter a maximum between 0 and 100%.', 1]
+for (const [cell, action, expected, blankMessage, subject, box = 0] of [
+  ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.', 'rate'],
+  ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.', 'load forecast'],
+  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.', 'target SOC'],
+  ['TargetCell', 'Set SOC Max', '80', 'Enter a maximum between 0 and 100%.', 'maximum SOC', 1]
 ]) {
   test(`the ${action} box rejects a blank, shows a failed save and sends the value typed`, async () => {
     const react = { ...React, ...fakeHooks().react }
@@ -499,7 +499,7 @@ for (const [cell, action, expected, blankMessage, box = 0] of [
     assert.equal(posts.length, 0)
     assert.ok(text(render()('form')).includes(blankMessage))
     await submit(expected)
-    assert.match(text(render()('form')), /Unable to update .*: HTTP 500/)
+    assert.ok(text(render()('form')).includes(`Unable to update ${subject}: HTTP 500`))
     assert.equal(submitted, 0)
     ok = true
     await submit(expected)
@@ -527,6 +527,7 @@ test('the target cell shows a maximum SOC override and clears it without touchin
   const { type: Cell, props } = nodes(PlanTable({ plan, overrides: limited, debugEnabled: false, onOverrideSubmitted() {} })).find(node => node.type?.name === 'TargetCell')
   Object.assign(react, fakeHooks().react)
   const tree = Cell({ ...props, open: true })
+  assert.match(text(tree), /SOC override/)
   const clears = nodes(tree).filter(node => node.type === 'button' && /^(Use Predbat target|Remove maximum)$/.test(text(node)))
   assert.deepEqual(clears.map(text), ['Remove maximum'])
   await clears[0].props.onClick()

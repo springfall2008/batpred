@@ -1092,6 +1092,7 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
     width: auto;
     max-width: none;
     max-height: calc(100vh - var(--plan-mobile-keyboard-offset, 0px));
+    overflow-y: auto;
     padding: 0.8rem;
     padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
     border-radius: 1rem 1rem 0 0;
