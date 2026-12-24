@@ -486,9 +486,10 @@ If you have an EV on a smart-charging tariff with Eon.Next (such as Next Drive S
 With `kraken_provider: eon` Predbat prices dispatches that way automatically; see **intelligent_dispatch_billing** in the [car charging documentation](car-charging.md) to change it.
 
 With `kraken_provider: edf`, free hours you have booked through EDF Flextras are read from EDF every 30 minutes and priced at 0p in the plan, in the same way as [Octopus free electricity sessions](#octopus-free-power-up-events).
-
-Predbat also reads confirmed one-off bookings from EDF's separate free energy events screen. EDF may stop listing the available slots after a booking locks; Predbat keeps a known confirmed window while the event data is missing or unreadable. If EDF explicitly shows that a future booking is no longer confirmed, Predbat removes its 0p rate. Hours that have already started are kept for recent cost calculation.
 They are published on `sensor.predbat_kraken_<account>_free_electricity`.
+
+Predbat also reads confirmed one-off bookings from EDF's separate free energy events screen, and publishes them on the same sensor. EDF may stop listing the available slots after a booking locks; Predbat keeps a known confirmed window while the event data is missing or unreadable. If EDF explicitly shows that a future booking is no longer confirmed, Predbat removes its 0p rate. Hours that have already started are kept for recent cost calculation.
+
 EDF Power Perks sessions are announced by text message only and are not available from EDF's API, so they are not picked up automatically - use the [manual rate overrides](#manually-over-riding-energy-rates) to add one.
 
 ## Energidataservice Integration
