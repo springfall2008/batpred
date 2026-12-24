@@ -154,7 +154,7 @@ entry names its `car`.
 **AlphaESS** (`alphaess_automatic`) and **Sigenergy** (`sigenergy_automatic`) hand over chargers that measure energy but cannot say whether a car is plugged in.
 These serve no car, so they do not count towards `num_cars` and Predbat does not plan them. Their sensors are added to `car_charging_energy` (and
 `car_charging_power` for AlphaESS) after every car, hand-wired ones included, so their charging is taken out of the house load. AlphaESS replaces a
-`car_charging_energy` you wrote; Sigenergy, like the Ohme, keeps it unless another integration replaces it. When the last of these chargers goes,
+`car_charging_energy` you wrote; Sigenergy, like the Ohme, keeps it unless another integration replaces it, or it is empty or a `re:` pattern that matches no sensor. When the last of these chargers goes,
 the settings go back to what `apps.yaml` gives.
 
 ### Slots

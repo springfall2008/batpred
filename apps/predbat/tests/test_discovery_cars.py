@@ -548,7 +548,7 @@ def test_alphaess_goes_sigenergy_stays():
         base, coordinator = _setup(args={"car_charging_power": power} if power else {})
         _join(coordinator, "alphaess", report=_energy_report("alphaess"))
         sigenergy = {"automatic": True, "chargers": [charger_record("sigenergy:1", entities={"car_charging_energy": _entities("sigenergy")["car_charging_energy"]})]}
-        _join(coordinator, "sigenergy", report=sigenergy, keep_user_settings=("car_charging_energy",))
+        _join(coordinator, "sigenergy", report=sigenergy, keep_resolved_user_settings=("car_charging_energy",))
         assert base.args == {"car_charging_energy": ["sensor.alphaess_energy", "sensor.sigenergy_energy"], "car_charging_power": ["sensor.alphaess_power"]}, base.args
         coordinator.report("alphaess", {"automatic": True})
         assert base.args == dict({"car_charging_energy": ["sensor.sigenergy_energy"]}, **({"car_charging_power": power} if power else {})), base.args
