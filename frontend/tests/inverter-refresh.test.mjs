@@ -35,7 +35,9 @@ test('refresh asks Predbat to read the inverter once, and says so without claimi
   assert.equal(render().alert, '')
   assert.equal(render().button.props.disabled, true)
   // The note goes, and the button comes back, once new readings have had time to arrive
-  timers.findLast(timer => !timer.cleared).run()
+  const timer = timers.findLast(timer => !timer.cleared)
+  assert.equal(timer.ms, 20_000)
+  timer.run()
   assert.equal(render().status, '')
   assert.equal(render().button.props.disabled, false)
 })
