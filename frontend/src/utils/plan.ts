@@ -157,3 +157,18 @@ export function fitTableToWidth(scroll: Pick<HTMLElement, 'clientWidth' | 'scrol
   table.style.setProperty('--plan-fit-zoom', String(zoom))
   return zoom
 }
+
+/**
+ * What a plan cell shows in each scenario, one line each starting with the expected one, or '' when they all read the same.
+ * valueOf turns a scenario's stored value into the one the cell shows.
+ */
+export function scenarioText(plan: Pick<Plan, 'scenario_fields' | 'scenario_names'>, row: Pick<PlanRow, 'scenarios'>, field: string, expected: number, format: (value: number) => string, valueOf: (value: number, scenario: string) => number = (value) => value): string {
+  const index = plan.scenario_fields?.indexOf(field) ?? -1
+  if (!row.scenarios || index < 0) return ''
+  const shown = format(expected)
+  const others = Object.entries(row.scenarios)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([scenario, values]) => ({ name: plan.scenario_names?.[scenario] ?? `PV${scenario}`, text: format(valueOf(values[index], scenario)) }))
+  if (others.every(({ text }) => text === shown)) return ''
+  return [`Expected ${shown}`, ...others.map(({ name, text }) => `${name} ${text}`)].join('\n')
+}

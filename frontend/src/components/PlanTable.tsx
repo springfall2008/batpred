@@ -1,5 +1,5 @@
 import Popup from './Popup'
-import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -47,6 +47,7 @@ import {
   pastSlotClickOpensExplanation,
   fitTableToWidth,
   pickBatchSlot,
+  scenarioText,
   slotStarts,
   OVERRIDE_LIMIT_MS,
   type ActionType,
@@ -344,6 +345,19 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
   return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
 }
 
+/** A plan value with a tip giving it in each scenario. Without a difference to show it is just the value. */
+function ScenarioValue({ tip, children }: { tip: string; children: ReactNode }) {
+  if (!tip) return children
+  return (
+    <span className="plan-scenario-value">
+      {children}
+      <Popup passive className="plan-scenario-tooltip">{tip}</Popup>
+    </span>
+  )
+}
+
+const formatEnergy = (value: number) => `${value.toFixed(2)} kWh`
+
 type RateCellProps = {
   row: PlanRow
   timezone?: string
@@ -570,6 +584,7 @@ function RateCell({
 
 type LoadCellProps = {
   row: PlanRow
+  scenarioTip: string
   timezone?: string
   overrides: PlanOverrides
   isPast: boolean
@@ -584,6 +599,7 @@ type LoadCellProps = {
 
 function LoadCell({
   row,
+  scenarioTip,
   timezone,
   overrides,
   isPast,
@@ -629,7 +645,7 @@ function LoadCell({
             {row.load_forecast > 0 && row.load_color && (
               <span className="plan-value-indicator" style={{ backgroundColor: row.load_color }} aria-hidden="true" />
             )}
-            <span>{row.load_forecast.toFixed(2)}</span>
+            <ScenarioValue tip={scenarioTip}><span>{row.load_forecast.toFixed(2)}</span></ScenarioValue>
           </span>
 
           {override && <span className="plan-rate-manual-dot" title="Manual load override" aria-hidden="true" />}
@@ -1193,14 +1209,23 @@ export default function PlanTable({
   socBoundaries = DEFAULT_SOC_BOUNDARIES
 }: PlanTableProps) {
   const rows = plan.rows ?? []
-  const dailyCosts = (() => {
-    let offset = 0
-    return rows.map((row, index) => {
-      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
-      return row.total_cost - offset
-    })
-  })()
+  // The row each day's cost counts from: its midnight, or none on the first day
+  const dayStarts: (PlanRow | null)[] = []
+  rows.forEach((row, index) => {
+    const newDay = index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)
+    dayStarts.push(newDay ? row : dayStarts[index - 1] ?? null)
+  })
+  const totalCost = (index: number) => rows[index].total_cost - (plan.plan_daily_cost ? dayStarts[index]?.total_cost ?? 0 : 0)
+  const totalCostField = plan.scenario_fields?.indexOf('total_cost') ?? -1
+  // A scenario missing from the midnight row matched the expected plan there
+  const scenarioTotalCost = (index: number) => (value: number, scenario: string) => {
+    const start = plan.plan_daily_cost ? dayStarts[index] : null
+    return value - (start ? start.scenarios?.[scenario]?.[totalCostField] ?? start.total_cost : 0)
+  }
   const { major: currencyMajor, minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
+
+  const formatCost = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+  const formatCostChange = (value: number) => `${value > 0 ? '+' : ''}${formatCost(value)}`
 
   const showCar = plan.num_cars > 0
 
@@ -1212,7 +1237,6 @@ export default function PlanTable({
 
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
-  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
 
   const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
@@ -2114,7 +2138,7 @@ export default function PlanTable({
                         row.pv_forecast > 0 ? 'is-generating' : ''
                       ].filter(Boolean).join(' ')}
                     >
-                      {row.pv_forecast.toFixed(2)}
+                      <ScenarioValue tip={scenarioText(plan, row, 'pv_forecast', row.pv_forecast, formatEnergy)}>{row.pv_forecast.toFixed(2)}</ScenarioValue>
                       {debugEnabled && (row.pv_forecast10 ?? 0) > 0 && (
                         <small className="plan-debug-value">
                           ({row.pv_forecast10?.toFixed(2)})
@@ -2124,6 +2148,7 @@ export default function PlanTable({
 
                     <LoadCell
                       row={row}
+                      scenarioTip={scenarioText(plan, row, 'load_forecast', row.load_forecast, formatEnergy)}
                       timezone={plan.timezone}
                       overrides={overrides}
                       isPast={isPast}
@@ -2245,7 +2270,7 @@ export default function PlanTable({
                           style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
                           aria-hidden="true"
                         />
-                        <span>{row.soc_percent}%</span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'soc_percent', row.soc_percent, (value) => `${value}%`)}><span>{row.soc_percent}%</span></ScenarioValue>
                         {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
@@ -2262,21 +2287,20 @@ export default function PlanTable({
                             aria-hidden="true"
                           />
                         )}
-                        <span>
-                          {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
-                        </span>
+                        <ScenarioValue tip={scenarioText(plan, row, 'cost_change', row.cost_change, formatCostChange)}><span>{formatCostChange(row.cost_change)}</span></ScenarioValue>
                       </span>
                     </td>
 
                     {showBilling && (
                       <>
-                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
-                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                        <BilledCell row={row} money={formatCost} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={formatCost} />
                       </>
                     )}
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
+                    <td className="plan-number">
+                      <ScenarioValue tip={scenarioText(plan, row, 'total_cost', totalCost(index), formatCost, scenarioTotalCost(index))}>{formatCost(totalCost(index))}</ScenarioValue>
+                    </td>
 
                     {showCarbon && (
                       <>

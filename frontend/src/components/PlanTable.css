@@ -978,6 +978,10 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   background: currentColor;
 }
 
+.plan-table .plan-scenario-tooltip {
+  white-space: pre-line;
+}
+
 .plan-target-maximum {
   color: var(--color-text-muted);
   font-size: 0.7rem;
@@ -1015,6 +1019,11 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
  */
 @media (hover: none) {
   .plan-action-tooltip {
+    display: none;
+  }
+
+  /* A tap on the load value opens its editor, so don't open the scenario tip over it too. */
+  .plan-load-button .plan-scenario-tooltip {
     display: none;
   }
 }

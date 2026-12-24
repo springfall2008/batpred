@@ -534,6 +534,35 @@ test('the target cell shows a maximum SOC override and clears it without touchin
   assert.deepEqual(posts, [['Clear SOC Max', '80']])
 })
 
+test('plan cells explain what each scenario gives, and stay quiet where the scenarios agree', () => {
+  const scenarioPlan = {
+    ...plan, scenario_fields: ['soc_percent', 'pv_forecast', 'load_forecast', 'cost_change', 'total_cost'], scenario_names: { 10: 'Pessimistic', 90: 'Optimistic' },
+    rows: [{ ...row, scenarios: { 90: [75, 2.4, 0.5, -0.05, 1.1], 10: [48, 0.8, 0.5, 0.2, 1.5] } }]
+  }
+  const tips = html => [...html.matchAll(/class="popup plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1].split('\n'))
+  assert.deepEqual(tips(renderPlanTable(false, scenarioPlan)), [
+    ['Expected 1.20 kWh', 'Pessimistic 0.80 kWh', 'Optimistic 2.40 kWh'],
+    // The load is the same in every scenario, so it has no tip
+    ['Expected 60%', 'Pessimistic 48%', 'Optimistic 75%'],
+    ['Expected +€0.12', 'Pessimistic +€0.20', 'Optimistic -€0.05'],
+    ['Expected €1.23', 'Pessimistic €1.50', 'Optimistic €1.10']
+  ])
+  // Field order comes from the plan, and a scenario the plan does not name is still shown
+  const reordered = { ...scenarioPlan, scenario_fields: ['load_forecast'], scenario_names: undefined, rows: [{ ...row, scenarios: { 10: [0.9] } }] }
+  assert.deepEqual(tips(renderPlanTable(false, reordered)), [['Expected 0.50 kWh', 'PV10 0.90 kWh']])
+  assert.deepEqual(tips(renderPlanTable(false)), [])
+})
+
+test('scenario totals restart each day when the plan shows daily costs', () => {
+  const day = (time, total_cost, scenarios) => ({ ...row, time, total_cost, scenarios })
+  const daily = {
+    ...plan, timezone: 'UTC', plan_daily_cost: true, scenario_fields: ['total_cost'], scenario_names: { 10: 'Pessimistic' },
+    rows: [day('2099-01-01T23:30:00Z', 1, { 10: [2] }), day('2099-01-02T00:00:00Z', 1.5, { 10: [3] }), day('2099-01-02T00:30:00Z', 1.75, { 10: [4] })]
+  }
+  const tips = [...renderPlanTable(false, daily).matchAll(/plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1])
+  assert.deepEqual(tips, ['Expected €1.00\nPessimistic €2.00', 'Expected €0.25\nPessimistic €1.00'])
+})
+
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
   const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)

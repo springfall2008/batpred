@@ -65,6 +65,9 @@ export type PlanRow = {
 
   description: string
 
+  // This slot's values in each other scenario, in Plan.scenario_fields order. A scenario that matches the row throughout is left out.
+  scenarios?: Record<string, number[]>
+
   // Supplier billing, on History views only once Octopus/Kraken has published the half-hourly bill (major currency unit)
   billed?: number | null
   billed_buckets?: Record<string, { kwh: number; cost: number }> | null
@@ -124,6 +127,8 @@ export type Plan = {
   car_charging_from_battery: boolean
   car_energy_reported_load: boolean
   description?: string[]
+  scenario_fields?: string[]
+  scenario_names?: Record<string, string>
   history_events?: string[]
   billing_summary?: BillingSummary
   totals?: {
