@@ -1,0 +1,21 @@
+type Point = { x: number; y: number }
+
+export type DecorationSeason = 'christmas'
+
+/** Which decorations the Overview house wears, by the browser's clock: Christmas from 1 to 31 December each year, otherwise none. */
+export function getDecorationSeason(now: Date): DecorationSeason | null {
+  return now.getMonth() === 11 ? 'christmas' : null
+}
+
+/** Bulb positions evenly spaced along each straight run of a wire, with one at every corner. */
+export function lightsAlong(corners: Point[], spacing: number): Point[] {
+  return corners.flatMap((start, index) => {
+    const end = corners[index + 1]
+    if (!end) return [start]
+    const count = Math.max(1, Math.round(Math.hypot(end.x - start.x, end.y - start.y) / spacing))
+    return Array.from({ length: count }, (_, step) => ({
+      x: Math.round(start.x + (end.x - start.x) * step / count),
+      y: Math.round(start.y + (end.y - start.y) * step / count)
+    }))
+  })
+}
