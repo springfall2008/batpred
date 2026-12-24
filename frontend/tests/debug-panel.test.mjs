@@ -1,25 +1,20 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/components/DebugPanel.tsx', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, {
-  module, exports: module.exports,
+const loaded = runTs(source, {
   require(specifier) { return specifier.endsWith('.css') || specifier === './RestartDialog' || specifier === './Modal' ? { __esModule: true, default: () => null } : require(specifier) }
 })
 
 test('debug history downloads recent snapshots from the registered backend route', () => {
-  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: {}, powerFlowData: null }))
+  const html = renderToStaticMarkup(React.createElement(loaded.default, { planData: {}, statusData: {}, powerFlowData: null }))
   const href = html.match(/href="([^"]*debug_history[^"]*)"/)?.[1]
   assert.equal(href, '../debug_history_download_recent')
   assert.match(html, /Download recent debug snapshots/)
@@ -36,7 +31,7 @@ test('debug history downloads recent snapshots from the registered backend route
 test('debug panel has no Debug switch, and the dashboard always shows the panel', () => {
   // switch.predbat_debug_enable is a developer tool, not a dashboard control
   for (const debug_enable of [true, false]) {
-    const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null }))
+    const html = renderToStaticMarkup(React.createElement(loaded.default, { planData: {}, statusData: { debug_enable }, powerFlowData: null }))
     assert.doesNotMatch(html, /type="checkbox"/)
     assert.doesNotMatch(html, /Debug logging/)
   }
@@ -48,7 +43,7 @@ test('debug panel has no Debug switch, and the dashboard always shows the panel'
 
 test('raw API data is not stringified while its sections are closed', () => {
   const planData = { toJSON() { throw new Error('plan data was stringified while closed') } }
-  const html = renderToStaticMarkup(React.createElement(module.exports.default, { planData, statusData: {}, powerFlowData: null }))
+  const html = renderToStaticMarkup(React.createElement(loaded.default, { planData, statusData: {}, powerFlowData: null }))
   assert.match(html, /Raw API data/)
   assert.doesNotMatch(html, /<pre>/)
   // The sub-sections mount only while Raw API data is open, so collapsing it unmounts one left expanded inside
@@ -61,9 +56,7 @@ test('the Debug panel Restart opens the shared restart dialog instead of window.
   let states = [], cursor = 0
   const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
   const RestartDialog = () => null
-  const panelModule = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module: panelModule, exports: panelModule.exports,
+  const Panel = runTs(source, {
     window: { confirm: () => { throw new Error('window.confirm should not be used for restart') } },
     require(specifier) {
       if (specifier === 'react') return react
@@ -71,8 +64,7 @@ test('the Debug panel Restart opens the shared restart dialog instead of window.
       if (specifier === './Modal') return { __esModule: true, default: () => null }
       return specifier.endsWith('.css') ? {} : require(specifier)
     }
-  })
-  const Panel = panelModule.exports.default
+  }).default
   const props = { planData: {}, statusData: {}, powerFlowData: null }
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => { cursor = 0; return nodes(Panel(props)) }
@@ -91,9 +83,8 @@ test('apps.yaml downloads ask masked or with credentials in a dialog, and Cancel
   const react = { useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], value => { states[index] = value }] } }
   const Modal = () => null
   const window = { location: { href: '' }, confirm: () => { throw new Error('window.confirm should not be used for apps.yaml') } }
-  const panelModule = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module: panelModule, exports: panelModule.exports, window,
+  const panelModule = runTs(source, {
+    window,
     require(specifier) {
       if (specifier === 'react') return react
       if (specifier === './Modal') return { __esModule: true, default: Modal }
@@ -102,7 +93,7 @@ test('apps.yaml downloads ask masked or with credentials in a dialog, and Cancel
     }
   })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children, node.props?.footer].flat(Infinity).flatMap(nodes)]
-  const render = () => { cursor = 0; return nodes(panelModule.exports.default({ planData: {}, statusData: {}, powerFlowData: null })) }
+  const render = () => { cursor = 0; return nodes(panelModule.default({ planData: {}, statusData: {}, powerFlowData: null })) }
   const button = label => render().find(node => node.type === 'button' && [node.props.children].flat(Infinity).includes(label))
   const modal = () => render().find(node => node.type === Modal)
 

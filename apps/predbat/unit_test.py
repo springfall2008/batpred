@@ -22,6 +22,10 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+# The environment as the caller gave it. Importing predbat sets default BLAS thread counts, which worker_environment()
+# would otherwise take for the caller's own and give every --jobs worker instead of its share of the cores
+CALLER_ENVIRONMENT = dict(os.environ)
+
 from predbat import PredBat
 from tests.test_infra import FIXTURE_MINUTES_NOW, TestHAInterface, set_plot_enabled
 from tests.test_compute_metric import run_compute_metric_tests
@@ -280,6 +284,7 @@ from tests.test_units import run_test_units
 from tests.test_previous_days_modal import test_previous_days_modal_filter
 from tests.test_load_forecast_history import test_load_forecast_history
 from tests.test_holiday_mode import test_holiday_mode
+from tests.test_heating_load import test_heating_load
 from tests.test_inday_adjustment_carry import test_inday_adjustment_carry
 from tests.test_filtered_load_minute import test_filtered_load_minute
 from tests.test_load_exclude_energy import test_load_exclude_energy
@@ -837,6 +842,7 @@ def main():
         ("previous_days_modal", test_previous_days_modal_filter, "Previous days modal filter tests", False),
         ("load_forecast_history", test_load_forecast_history, "Weighted historical load forecast tests", False),
         ("holiday_mode", test_holiday_mode, "Holiday mode load forecast tests", False),
+        ("heating_load", test_heating_load, "Temperature-aware load forecast: heating need, learnt share, storage and correction", False),
         ("inday_adjustment_carry", test_inday_adjustment_carry, "In-day adjustment midnight carry-over tests", False),
         ("filtered_load_minute", test_filtered_load_minute, "Filtered load minute / window tests", False),
         ("load_exclude_energy", test_load_exclude_energy, "load_exclude_energy: other loads removed from the load history (#6769)", False),
@@ -1203,7 +1209,7 @@ def main():
         # ComponentBase lifecycle tests
         ("component_base", test_component_base_all, "ComponentBase tests (all)", False),
         ("components", test_components_all, "Components registry tests (all)", False),
-        ("openblas_env", test_openblas_env, "OPENBLAS_THREAD_TIMEOUT set before NumPy loads", False),
+        ("openblas_env", test_openblas_env, "OpenBLAS spin timeout and BLAS thread limit set before NumPy loads", False),
         ("coordinator", test_coordinator_all, "Discovery catalogue coordinator tests", False),
         ("bindings", test_bindings_all, "Discovery bindings: manual slots, allocation and replay", False),
         ("discovery_contract", run_discovery_contract_tests, "Discovery reporter contract checks", False),
@@ -1467,7 +1473,7 @@ def main():
         # PREDBAT_COVERAGE makes each worker measure itself (see worker_commands) and gate the run on the
         # module coverage floor below, as the nightly coverage-floor job does for the whole suite
         commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [], coverage=os.environ.get("PREDBAT_COVERAGE") == "1")
-        env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
+        env = worker_environment(CALLER_ENVIRONMENT, args.jobs, usable_cpus(available_cpu_count()))
         print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
         start = time.time()
         results, never_run = run_workers(commands, [entry[0] for entry in tests_to_run], log_dir, run_dir=os.getcwd(), env=env, timings=timings)

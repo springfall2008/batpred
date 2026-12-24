@@ -89,10 +89,10 @@ class LoadMLComponent(ComponentBase):
         self.ml_weight_decay = 0.01
         self.ml_dropout_rate = 0.1
         self.ml_max_days_history = load_ml_max_days_history
-        # Curriculum learning: expand training window from oldest week forward
+        # Curriculum learning, for the initial training only: expand training window from oldest week forward
         self.ml_curriculum_window_days = 7  # Initial window size in days
-        self.ml_curriculum_step_days = 1  # Days added per subsequent pass
-        self.ml_curriculum_max_passes = 4  # Max intermediate passes (0 = no limit)
+        self.ml_curriculum_step_days = 5  # Days added per subsequent pass
+        self.ml_curriculum_max_passes = 8  # Max intermediate passes (0 = no limit)
         self.load_ml_database_days = load_ml_database_days
         self.ml_validation_holdout_hours = 48
         self.run_timeout = 2 * 60 * 60  # 2 hours timeout for the whole run to prevent runaway execution
@@ -1089,25 +1089,26 @@ class LoadMLComponent(ComponentBase):
                     validation_holdout_hours=holdout_hours,
                     patience=patience,
                     curriculum_window_days=window_days,
-                    curriculum_step_days=5,
-                    max_intermediate_passes=8,
+                    curriculum_step_days=step_days,
+                    max_intermediate_passes=max_intermediate_passes,
                     progress_callback=self.update_success_timestamp,
                 )
             else:
-                val_mae = self.predictor.train_curriculum(
+                # One pass over the full dataset. The weights are already trained, so there is nothing for a
+                # curriculum to build up: its windows leave out the newest days, which are what a fine-tune is
+                # for, and each costs as much as this whole pass (GH#3896)
+                val_mae = self.predictor.train(
                     load_data_snap,
                     now_utc_snap,
                     pv_minutes=pv_data_snap,
                     temp_minutes=temp_data_snap,
                     import_rates=import_rates_snap,
                     export_rates=export_rates_snap,
+                    is_initial=False,
                     epochs=epochs,
                     time_decay_days=time_decay,
                     validation_holdout_hours=holdout_hours,
                     patience=patience,
-                    curriculum_window_days=window_days,
-                    curriculum_step_days=step_days,
-                    max_intermediate_passes=max_intermediate_passes,
                     progress_callback=self.update_success_timestamp,
                 )
 
