@@ -79,6 +79,8 @@ class MockSolisAPI(SolisAPI):
         self.nominal_voltage_reported = {}
         self.nominal_pack_voltage = None
         self.capacity_voltage_warned = set()
+        self.storage_mode_unreadable_warned = set()
+        self.storage_mode_refused_warned = set()
         # No wall-clock pause in tests; the settle re-read itself is asserted by the tests that
         # care about it, and every other test would just be waiting for nothing.
         self.verify_settle_seconds = 0
@@ -1434,6 +1436,10 @@ def test_solis_catalogue_battery_ratings_carry_only_stated_facts():
     api.nominal_pack_voltage = 51.2
     ratings = {r["device_id"]: r for r in api.build_discovery()["inverters"]}["solis:BAT001"]["ratings"]
     assert ratings == {"inverter_limit": 5000.0, "battery_capacity_ah": 200.0, "battery_pack_count": 2}, ratings
+    # A junk register read is not a stated capacity (issue #5190)
+    api.cached_values["BAT001"][SOLIS_CID_BATTERY_CAPACITY] = SOLIS_JUNK_READ
+    ratings = {r["device_id"]: r for r in api.build_discovery()["inverters"]}["solis:BAT001"]["ratings"]
+    assert ratings == {"inverter_limit": 5000.0}, ratings
     return False
 
 
@@ -2537,6 +2543,9 @@ def run_solis_tests(my_predbat):
         failed |= test_parse_cid_number_is_strict()
         failed |= asyncio.run(test_storage_mode_is_not_written_from_an_unreadable_mode())
         failed |= asyncio.run(test_junk_soc_limit_and_current_reads_are_not_used())
+        failed |= asyncio.run(test_unreadable_storage_mode_is_warned_once())
+        failed |= asyncio.run(test_junk_cached_slot_current_is_rewritten())
+        failed |= asyncio.run(test_junk_slot_and_limit_registers_are_not_used())
         failed |= asyncio.run(test_set_storage_mode_if_needed_all_modes())
         failed |= asyncio.run(test_compute_solis_mode_value_can_drop_the_tou_bit())
         failed |= asyncio.run(test_storage_mode_drops_the_tou_bit_on_tou_v2_firmware())
@@ -7398,6 +7407,90 @@ async def test_junk_soc_limit_and_current_reads_are_not_used():
     assert api.max_charge_current[inverter_sn] == 100.0, api.max_charge_current[inverter_sn]
     assert api.max_discharge_current[inverter_sn] == 50.0, api.max_discharge_current[inverter_sn]
     print("PASSED: junk SOC limit and current reads are not used")
+    return False
+
+
+async def test_unreadable_storage_mode_is_warned_once():
+    """Issue #5190: the mode is read several times a cycle, so a junk read must not fill the log with warnings"""
+    print("\n=== Test: unreadable storage mode is warned about once ===")
+    api = MockSolisAPI()
+    inverter_sn = "519003"
+    api.inverter_sn = [inverter_sn]
+
+    def count(text):
+        """How many log lines contain text"""
+        return len([m for m in api.log_messages if text in m])
+
+    for round_number in (1, 2):
+        api.cached_values[inverter_sn] = {SOLIS_CID_STORAGE_MODE: SOLIS_JUNK_READ}
+        for _ in range(3):
+            api.get_current_solis_mode_value(inverter_sn)
+            await api.set_storage_mode_if_needed(inverter_sn, "Self-Use")
+        assert count("Warn: Failed to parse storage mode value") == round_number, api.log_messages
+        assert count("Warn: Solis API not setting storage mode") == round_number, api.log_messages
+        assert count("Info: Solis API not setting storage mode") == 2 * round_number, api.log_messages
+
+        # Once the mode can be read, a later junk read is news again
+        api.cached_values[inverter_sn] = {SOLIS_CID_STORAGE_MODE: "51"}
+        assert api.get_current_solis_mode_value(inverter_sn) == 51
+    print("PASSED: unreadable storage mode is warned about once")
+    return False
+
+
+async def test_junk_cached_slot_current_is_rewritten():
+    """Issue #5190: a cached slot current that is not a number is written over, and doesn't stop the rest of the V2 pass"""
+    print("\n=== Test: junk cached slot current is rewritten ===")
+    for direction, enable_cid, current_cids in (("charge", SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_CURRENT), ("discharge", SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_DISCHARGE_CURRENT)):
+        for junk in ("", "junk", SOLIS_JUNK_READ):
+            api = MockSolisAPI()
+            inverter_sn = "519004"
+            api.inverter_sn = [inverter_sn]
+            api.inverter_details[inverter_sn] = {}
+            api.is_tou_v2_mode = lambda sn: True
+            slot = {"charge_enable": 0, "discharge_enable": 0}
+            slot.update({f"{direction}_enable": 1, f"{direction}_start_time": "02:00", f"{direction}_end_time": "05:00", f"{direction}_soc": 50, f"{direction}_current": 30})
+            api.charge_discharge_time_windows[inverter_sn] = {1: slot}
+            api.cached_values[inverter_sn] = {enable_cid: "1", current_cids[0]: junk}
+
+            assert await api.write_time_windows_if_changed(inverter_sn) is True, (direction, junk, api.log_messages)
+            written = [float(call["value"]) for call in api.read_and_write_cid_calls if call["cid"] == current_cids[0]]
+            assert written == [30.0], (direction, junk, api.read_and_write_cid_calls)
+            assert not any("write_time_windows_if_changed failed" in m for m in api.log_messages), (direction, junk, api.log_messages)
+    print("PASSED: junk cached slot current is rewritten")
+    return False
+
+
+async def test_junk_slot_and_limit_registers_are_not_used():
+    """Issue #5190: junk slot, max current and capacity registers don't reach the slot caps, the decoded windows or the sensors"""
+    print("\n=== Test: junk slot and limit registers are not used ===")
+    # No inverter power, so no rated current hides the register
+    api, inverter_sn = _limits_api({SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT: SOLIS_JUNK_READ, SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT: "50"}, power=None)
+    limits = api.slot_current_limits(inverter_sn)
+    assert (limits["charge"], limits["discharge"]) == (60.0, 50.0), limits
+    assert limits["charge_register"] is None, limits
+
+    api.cached_values[inverter_sn].update(
+        {
+            SOLIS_CID_CHARGE_CURRENT[0]: SOLIS_JUNK_READ,
+            SOLIS_CID_DISCHARGE_CURRENT[0]: "25",
+            SOLIS_CID_CHARGE_SOC_BASE: SOLIS_JUNK_READ,
+            SOLIS_CID_DISCHARGE_SOC[0]: "15",
+            SOLIS_CID_CHARGE_ENABLE_BASE: SOLIS_JUNK_READ,
+            SOLIS_CID_DISCHARGE_ENABLE_BASE: "1",
+        }
+    )
+    slot = (await api.decode_time_windows_v2(inverter_sn))[1]
+    assert (slot["charge_current"], slot["charge_soc"], slot["charge_enable"]) == (0.0, 0.0, 0), slot
+    assert (slot["discharge_current"], slot["discharge_soc"], slot["discharge_enable"]) == (25.0, 15.0, 1), slot
+
+    entity_id = f"sensor.predbat_solis_{inverter_sn.lower()}_battery_capacity"
+    api.cached_values[inverter_sn][SOLIS_CID_BATTERY_CAPACITY] = SOLIS_JUNK_READ
+    await api.publish_entities()
+    assert entity_id not in api.dashboard_items, api.dashboard_items.get(entity_id)
+    api.cached_values[inverter_sn][SOLIS_CID_BATTERY_CAPACITY] = "100"
+    await api.publish_entities()
+    assert entity_id in api.dashboard_items
+    print("PASSED: junk slot and limit registers are not used")
     return False
 
 

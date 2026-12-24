@@ -760,6 +760,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.battery_seen = set()  # Inverters seen with a parsable batteryHealthSoh (drives_battery() is sticky)
         self.automatic_check_logged = set()  # The checker's lines already logged
         self.capacity_voltage_warned = set()  # Inverters already warned about an estimated capacity voltage
+        self.storage_mode_unreadable_warned = set()  # Inverters already warned about a storage mode that can't be read, until it can
+        self.storage_mode_refused_warned = set()  # Inverters already warned that the storage mode is not set for that reason
         self.verify_settle_seconds = SOLIS_VERIFY_SETTLE_SECONDS  # Pause before a verify read is re-taken, 0 in tests
         self.control_event_loop = None  # The component's own loop, recorded by run() so the executor thread can hand work to it
         self.read_only_reset_error = ""  # Why the last Demo schedule handover was not confirmed, "" when it was or none was due
@@ -877,7 +879,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
     def parallel_master_share(self, inverter_sn, slot, direction, register_current):
         """inverter_sn's own share of a slot current read back from its register: the value less what parallel_slot_current() adds for its slaves, never below 0A."""
-        current = float(register_current) if register_current else 0.0
+        current = parse_cid_number(register_current, default=0.0)
         return max(0.0, current - self.parallel_slot_current(inverter_sn, slot, direction, 0))
 
     def _detail_battery_state(self, inverter_sn):
@@ -1426,10 +1428,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 "charge_end_time": charge_end,
                 "discharge_start_time": discharge_start,
                 "discharge_end_time": discharge_end,
-                "charge_soc": float(charge_soc) if charge_soc else 0.0,
-                "discharge_soc": float(discharge_soc) if discharge_soc else 0.0,
-                "charge_enable": int(charge_enable) if charge_enable else 0,
-                "discharge_enable": int(discharge_enable) if discharge_enable else 0,
+                "charge_soc": parse_cid_number(charge_soc, default=0.0, minimum=0, maximum=100),
+                "discharge_soc": parse_cid_number(discharge_soc, default=0.0, minimum=0, maximum=100),
+                "charge_enable": parse_cid_int(charge_enable, default=0),
+                "discharge_enable": parse_cid_int(discharge_enable, default=0),
                 "field_length": 0,  # Indicate v2 format
             }
         self.charge_discharge_time_windows[inverter_sn] = result
@@ -1680,9 +1682,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
             # This feeds publish_entities() as well as the write path, so an unreadable register is
             # treated as not read rather than raising and stopping everything from being published
             register = values.get(register_cid)
-            try:
-                base = float(register) if register is not None else SOLIS_SLOT_CURRENT_DEFAULT_AMPS
-            except (TypeError, ValueError):
+            base = parse_cid_number(register, minimum=0)
+            if base is None:
                 register, base = None, SOLIS_SLOT_CURRENT_DEFAULT_AMPS
             limits[direction + "_register"] = register
             limits[direction + "_base"] = base
@@ -3343,10 +3344,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
             elif power > 0 and power_unit == "W":
                 ratings["inverter_limit"] = power
             if has_battery:
-                try:
-                    capacity_ah = float(self.cached_values.get(sn, {}).get(SOLIS_CID_BATTERY_CAPACITY))
-                except (TypeError, ValueError):
-                    capacity_ah = 0.0
+                capacity_ah = parse_cid_number(self.cached_values.get(sn, {}).get(SOLIS_CID_BATTERY_CAPACITY), default=0.0)
                 if capacity_ah > 0:
                     pack_count = self.parallel_battery_count.get(sn, 1)
                     ratings["battery_capacity_ah"] = capacity_ah * pack_count
@@ -4497,10 +4495,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 app="solis"
             )
 
-            battery_capacity_ah = values.get(SOLIS_CID_BATTERY_CAPACITY, None)
-            if battery_capacity_ah is not None:
-                try:
-                    battery_capacity_ah = float(battery_capacity_ah)
+            battery_capacity_register = values.get(SOLIS_CID_BATTERY_CAPACITY, None)
+            if battery_capacity_register is not None:
+                battery_capacity_ah = parse_cid_number(battery_capacity_register, minimum=0)
+                if battery_capacity_ah is not None:
                     # Must account for parallel batteries (issue #4493) - SOLIS_CID_BATTERY_CAPACITY
                     # is the per-battery Ah rating, same as the max charge/discharge current CIDs
                     # handled in _calculate_max_currents() above.
@@ -4541,8 +4539,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
                         },
                         app="solis"
                     )
-                except (ValueError, TypeError):
-                    self.log("Warn: Failed to convert battery capacity for {}: {}".format(inverter_sn, battery_capacity_ah))  # Debug log
+                else:
+                    self.log("Warn: Failed to convert battery capacity for {}: {}".format(inverter_sn, battery_capacity_register))  # Debug log
 
     @staticmethod
     def _energy_kwh(detail, field):
@@ -4574,8 +4572,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
             return 1 << SOLIS_BIT_SELF_USE
         mode_value = parse_cid_int(value, minimum=0, maximum=SOLIS_STORAGE_MODE_MAX)
         if mode_value is None:
-            self.log(f"Warn: Failed to parse storage mode value for {inverter_sn}: {value}")
+            # publish_entities() reads the mode several times a cycle, so warn once until it can be read again
+            if inverter_sn not in self.storage_mode_unreadable_warned:
+                self.storage_mode_unreadable_warned.add(inverter_sn)
+                self.log(f"Warn: Failed to parse storage mode value for {inverter_sn}: {value} (this warning will not repeat until the mode can be read again)")
             return unreadable
+        self.storage_mode_unreadable_warned.discard(inverter_sn)
+        self.storage_mode_refused_warned.discard(inverter_sn)
         return mode_value
 
     # ==================== Control Methods ====================
@@ -4592,7 +4595,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
             cached_mode = self.get_current_solis_mode_value(inverter_sn, unreadable=None)
             if cached_mode is None:
                 # The other bits of the register are kept as read, so a mode can't be built from a junk read
-                self.log(f"Warn: Solis API not setting storage mode {mode} on {inverter_sn}, the current storage mode can't be read")
+                # This runs every cycle, so only the first refusal is a warning until the mode can be read again
+                level = "Info" if inverter_sn in self.storage_mode_refused_warned else "Warn"
+                self.storage_mode_refused_warned.add(inverter_sn)
+                self.log(f"{level}: Solis API not setting storage mode {mode} on {inverter_sn}, the current storage mode can't be read")
                 return
             # TOU V2 firmware dropped bit 1 from the mode table, so asking for it there only
             # produces a write that reads back without it (issues #4707, #4774)
