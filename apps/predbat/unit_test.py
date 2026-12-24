@@ -67,6 +67,7 @@ from tests.test_octopus_smart_control import run_octopus_smart_control_tests
 from tests.test_octopus_smart_control_switch import test_octopus_smart_control_switch
 from tests.test_car_manual_soc import run_car_manual_soc_tests
 from tests.test_car_max_rate import run_car_max_rate_tests
+from tests.test_car_soc import run_car_soc_tests
 from tests.test_fetch_config_options import test_fetch_config_options, test_save_restore_options_are_per_engine
 from tests.test_multi_inverter import run_inverter_multi_tests
 from tests.test_heterogeneous_fleet import test_heterogeneous_fleet
@@ -470,6 +471,8 @@ from tests.test_components import test_components_all
 from tests.test_openblas_env import test_openblas_env
 from tests.test_coordinator import test_coordinator_all
 from tests.test_bindings import test_bindings_all
+from tests.test_car_bindings import run_car_bindings_tests
+from tests.test_discovery_cars import run_discovery_cars_tests
 from tests.test_discovery_contract import run_discovery_contract_tests
 from tests.test_discovery_catalogue import test_discovery_catalogue_all
 from tests.test_discovery_automatic import test_discovery_automatic_all
@@ -1003,6 +1006,7 @@ def main():
         ("octopus_smart_control_switch", test_octopus_smart_control_switch, "Built-in Octopus component Smart Control switch: state, SUSPEND/UNSUSPEND commands, rollback, wiring", False),
         ("octopus_smart_control", run_octopus_smart_control_tests, "Planned Octopus dispatches are ignored while Smart Control is off", False),
         ("car_manual_soc", run_car_manual_soc_tests, "Manual car SoC: automatic enable, reset on unplug, energy-sensor tracking", False),
+        ("car_soc", run_car_soc_tests, "Which car each car_charging_soc entry is for, with more cars than entries", False),
         ("car_max_rate", run_car_max_rate_tests, "car_charging_max_rate caps each car's charge rate, per car, held through sensor drop-outs, and against the Octopus raise", False),
         ("rate_add_io_slots", run_rate_add_io_slots_tests, "Rate add IO slots tests", False),
         ("iog_car_need_gate", run_iog_car_need_gate_tests, "IOG car-need gate: no cheap rate for dispatch minutes no car needs", False),
@@ -1221,6 +1225,8 @@ def main():
         ("openblas_env", test_openblas_env, "OpenBLAS spin timeout and BLAS thread limit set before NumPy loads", False),
         ("coordinator", test_coordinator_all, "Discovery catalogue coordinator tests", False),
         ("bindings", test_bindings_all, "Discovery bindings: manual slots, allocation and replay", False),
+        ("car_bindings", run_car_bindings_tests, "Discovery car bindings: charger order and car settings", False),
+        ("discovery_cars", run_discovery_cars_tests, "Discovery car pass: chargers opting in and the car settings written", False),
         ("discovery_contract", run_discovery_contract_tests, "Discovery reporter contract checks", False),
         ("discovery_catalogue", test_discovery_catalogue_all, "End-to-end discovery catalogue assembly and the observe-only invariant", False),
         ("discovery_automatic", test_discovery_automatic_all, "Discovery automatic inverter configuration: triggers and GE Cloud acceptance", False),
