@@ -4948,7 +4948,12 @@ def _test_ems_spare_slots(my_predbat):
         ge_cloud = MockGECloudDirect()
         ge_cloud.ems_device = "ems001"
         ge_cloud.devices_dict = {"battery": ["inv001"], "ems": "ems001", "gateway": None, "pv": []}
-        ge_cloud.base = SimpleNamespace(set_charge_window=True, set_export_window=False)
+
+        def mode(charge, export):
+            """Predbat in control of the charge and/or export window."""
+            ge_cloud.base.set_read_only, ge_cloud.base.set_charge_window, ge_cloud.base.set_export_window = False, charge, export
+
+        failed = 0
         noon = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
         ge_cloud._now_utc_exact = noon
         writes = []
@@ -4976,7 +4981,9 @@ def _test_ems_spare_slots(my_predbat):
                 print("ERROR: {}: expected {}, got {}".format(name, expected, got))
             return got != expected
 
-        failed = 0
+        # Nothing until Predbat has read its settings
+        failed += expect("mode not known yet", await repair(registers({("Charge", 2): ("13:00", "15:00")})), [])
+        mode(True, True)
         # Slots 2-4 of every kind go to 00:00-00:00 and stay there; slot 1 is Predbat's. The start and end are two
         # writes, so the one that keeps noon outside the half-written window goes first, whichever side of it the slot is
         regs = registers({("Charge", 2): ("13:00", "15:00"), ("Charge", 3): ("00:00", "00:00"), ("Discharge", 2): ("07:00", "09:00"), ("Export", 4): ("22:00", "00:00")})
@@ -5015,22 +5022,46 @@ def _test_ems_spare_slots(my_predbat):
         ge_cloud._now_utc_exact = noon
         refused = set()
 
-        # Not in Monitor or Control SoC only mode, where the EMS's own schedule is what runs, and not without both times
-        ge_cloud.base = SimpleNamespace(set_charge_window=False, set_export_window=False)
-        failed += expect("no window controlled", await repair(registers({("Charge", 2): ("13:00", "15:00")})), [])
-        ge_cloud.base = SimpleNamespace()
-        failed += expect("mode not known yet", await repair(registers({("Charge", 2): ("13:00", "15:00")})), [])
-        ge_cloud.base = SimpleNamespace(set_charge_window=False, set_export_window=True)
+        # Only the kinds Predbat controls: in Control charge mode the export slots are the owner's, and in Monitor or Control
+        # SoC only mode the EMS's own schedule is what runs. The discharge slots go with either, as the reserve does
+        windows = {("Charge", 2): ("13:00", "00:00"), ("Discharge", 2): ("16:00", "00:00"), ("Export", 2): ("17:00", "00:00")}
+        for charge, export, expected in ((True, False, ["charge", "discharge"]), (False, True, ["discharge", "export"]), (False, False, [])):
+            mode(charge, export)
+            failed += expect("charge {} export {}".format(charge, export), await repair(registers(windows)), [(kind + "_2_start", "00:00") for kind in expected])
+        mode(True, True)
         failed += expect("a time not read", await repair(registers({("Charge", 2): ("13:00", None)})), [])
 
-        # Once GivEnergy holds the device off part way, the rest waits for it
+        # A slot already over has its start written first, though the other half-written window would be shorter. With now
+        # inside the slot either one is running, so the shorter is left: 13:00-00:00, not 00:00-15:00, but 00:00-15:00, not 07:00-00:00
+        end_first, start_first = [("charge_2_end", "00:00"), ("charge_2_start", "00:00")], [("charge_2_start", "00:00"), ("charge_2_end", "00:00")]
+        for hour, window, expected in ((16, ("13:00", "15:00"), start_first), (14, ("13:00", "15:00"), end_first), (14, ("07:00", "15:00"), start_first)):
+            ge_cloud._now_utc_exact = noon.replace(hour=hour)
+            failed += expect("{}:00 with slot {}".format(hour, window), await repair(registers({("Charge", 2): window})), expected)
+        # The registers are in the account's timezone: 10:30 here is 09:30 there, before the slot and not inside it
+        ge_cloud._now_utc_exact = noon.replace(hour=10, minute=30)
+        ge_cloud.get_timezone_offset_minutes = lambda: -60
+        failed += expect("account an hour behind", await repair(registers({("Charge", 2): ("10:00", "12:00")})), end_first)
+        ge_cloud.get_timezone_offset_minutes = lambda: 0
+        ge_cloud._now_utc_exact = noon
+
+        # A refusal that has the device held off stops there, as nothing more can be sent, not even to put a time back. The
+        # slot is not held off as well: a half-written one is finished as soon as the device's own hold is over
         async def hold(device, key, value):
             writes.append((key, value))
+            if key != "charge_2_start":
+                return {"value": value}
             ge_cloud.device_hold[device] = {"until": noon + timedelta(minutes=5), "seconds": 300, "code": -2}
             return None
 
         ge_cloud.async_write_inverter_setting = hold
-        failed += expect("held off part way", await repair(registers({("Charge", 2): ("13:00", "15:00"), ("Charge", 3): ("18:00", "19:00")})), [("charge_2_end", "00:00")])
+        ge_cloud.log_messages.clear()
+        regs = registers({("Charge", 2): ("13:00", "15:00"), ("Charge", 3): ("00:00", "19:00")})
+        failed += expect("held off part way", await repair(regs), [("charge_2_end", "00:00"), ("charge_2_start", "00:00")])
+        failed += expect("half-written slot reported", len([m for m in ge_cloud.log_messages if "Warn" in m and "13:00-00:00" in m]), 1)
+        failed += expect("device still held", await repair(regs), [])
+        ge_cloud.async_write_inverter_setting = mock_write
+        ge_cloud._now_utc_exact = noon + timedelta(minutes=5)
+        failed += expect("finished after the device's hold", await repair(regs), [("charge_2_start", "00:00"), ("charge_3_end", "00:00")])
         return 1 if failed else 0
 
     return run_async(test())

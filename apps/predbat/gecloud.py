@@ -1010,6 +1010,17 @@ def find_ems_spare_slots(registers):
     return slots
 
 
+def ems_slot_off_end_first(start, end, now):
+    """
+    Whether to write a slot's end before its start when turning it off, all as HH:MM in the register's own timezone.
+
+    Between the two writes the slot runs from start to midnight (end written) or from midnight to end (start written).
+    Prefer the one that does not contain now, then the shorter.
+    """
+    start, end, now = (int(value[:2]) * 60 + int(value[3:5]) for value in (start, end, now))
+    return (now >= start, 24 * 60 - start) <= (now < end, end)
+
+
 def ems_discharge_slot_whole_day(registers):
     """
     Whether the EMS's own discharge slot 1 is reported and spans the whole day
@@ -2164,23 +2175,26 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         Turn off (00:00-00:00) the EMS's charge, discharge and export slots 2-4: Predbat drives slot 1 only, and the EMS
         runs any other slot that is set on its own schedule, so it would charge from the grid or export against the plan.
 
-        Called by repair_ems_baseline(), so only while Predbat is in control and not read only; and not while Predbat
-        controls neither window (Monitor and Control SoC only), as the EMS's own schedule is then what runs the plant.
-        The discharge slots wait until discharge slot 1 spans the whole day, as the plant can only discharge inside one.
+        Called by repair_ems_baseline(), so only while Predbat is in control and not read only. A charge slot is turned off
+        only while Predbat controls the charge window and an export slot only while it controls the export window: in Control
+        charge mode it leaves export, slot 1 included, to the owner. The discharge slots go with either, as the reserve does,
+        once discharge slot 1 spans the whole day, as the plant can only discharge inside one.
 
-        A slot's start and end are separate writes, and between them the slot runs from midnight to its end, or from its
-        start to midnight. The one that keeps now outside that goes first, and is put back when the other is refused, so a
-        refusal never leaves a longer slot than the owner's. The slot is then held off as in repair_ems_baseline().
-        Returns True when a slot was turned off.
+        A slot's start and end are separate writes (see ems_slot_off_end_first()). When the second is refused the first is put
+        back, as the half-written slot can be longer than the owner's, and the slot is held off as in repair_ems_baseline().
+        A refusal that has the whole device held off (hold_device()) stops there, as nothing more can be sent: the slot is
+        finished on the first settings cycle after that hold. Returns True when a slot was turned off.
         """
-        base = getattr(self, "base", None)
-        if not (getattr(base, "set_charge_window", False) or getattr(base, "set_export_window", False)):
-            return False
+        controlled = {"charge": self.charge_window_controlled, "export": self.export_window_controlled}
+        controlled["discharge"] = any(controlled.values())
         slots = find_ems_spare_slots(registers)
         holds = {slot: hold for slot, hold in self.ems_spare_slot_hold.get(device, {}).items() if slot in slots}
         now = self.now_utc_exact
+        register_now = self.local_time_to_register(now.strftime("%H:%M"))
         changed = False
         for (kind, slot), ((start_key, start), (end_key, end)) in slots.items():
+            if not controlled[kind]:
+                continue
             hold = holds.get((kind, slot))
             if hold and now < hold["until"]:
                 continue
@@ -2190,7 +2204,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 break
             self.log("GECloud: Turning off EMS {} {} slot {}, which Predbat does not use, previous window was {}-{}".format(device, kind, slot, start, end))
             order = [(start_key, start), (end_key, end)]
-            if now.strftime("%H:%M") < start:
+            if ems_slot_off_end_first(start, end, register_now):
                 order.reverse()
             written = []
             for key, value in order:
@@ -2203,6 +2217,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 holds.pop((kind, slot), None)
                 changed = True
                 continue
+            if self.device_held(device):
+                if written:
+                    left = [normalise_register_time(registers[key]["value"]) for key in (start_key, end_key)]
+                    self.log("GECloud: Warn: EMS {} {} slot {} is half turned off, at {}-{}, until the device takes writes again".format(device, kind, slot, *left))
+                break
             for key, value in written:
                 if not await self.write_ems_slot_time(device, registers, key, value):
                     self.log("GECloud: Warn: EMS {} {} slot {} is left half changed, set it to 00:00-00:00 by hand".format(device, kind, slot))
