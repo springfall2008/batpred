@@ -479,7 +479,7 @@ If you have a heat pump, turn on **Subtract heat pump** to exclude its power fro
 
 ![image](images/web-interface-overview-view.webp)
 
-Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
+Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and heat-pump cards accept extra, optional entities.
 
 With carbon enabled, the Grid card shows the current carbon intensity and the carbon of today's imports. If no carbon forecast has arrived (for example while the Carbon Intensity API is down), it hides those figures and shows **Carbon data unavailable** in orange under the grid power instead.
 
@@ -534,11 +534,11 @@ pred_bat:
 
 The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
-To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
+To add an air-source or ground-source heat pump to Overview, enable the card explicitly and provide a daily energy entity if one is available. The existing `ashp_*` setting names are retained for compatibility and work with either type of heat pump:
 
 ```yaml
 pred_bat:
-  # Show the ASHP card without a PredHeat configuration.
+  # Show the heat-pump card without a PredHeat configuration.
   ashp_enable: true
 
   # Optional current electrical power draw and operating mode.
@@ -570,7 +570,7 @@ ashp_status should point to an entity that returns `off` / `hot_water` / `heatin
 
 ```
 
-When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
+When PredHeat is configured in `pump` mode, Overview enables the heat-pump card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the heat-pump card.
 
 Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading and weather effects.
 
