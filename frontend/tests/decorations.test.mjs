@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
-import { runTs } from './load-ts.mjs'
+import { loadTs, nodes, runTs } from './load-ts.mjs'
 
 const { getDecorationSeason, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
 
@@ -22,10 +22,31 @@ test('bulbs are evenly spaced along each run, with one at every corner', () => {
   assert.deepEqual(plain(lightsAlong([{ x: 0, y: 0 }, { x: 5, y: 0 }], 25)), [[0, 0], [5, 0]])
 })
 
+test('the decorations are a tree, a wreath and four colours of bulb, dimmed at night', () => {
+  const { default: ChristmasDecorations } = loadTs(new URL('../src/components/ChristmasDecorations.tsx', import.meta.url), {
+    mocks: { 'christmas-tree.webp': 'tree.webp', 'christmas-wreath.webp': 'wreath.webp' }
+  })
+  const day = nodes(ChristmasDecorations({ night: false }))
+  assert.equal(day.filter(({ type }) => type === 'image').map(({ props }) => props.href).join(), 'tree.webp,wreath.webp')
+  const groups = day.filter(({ props }) => props.className?.startsWith('overview-christmas-lights'))
+  assert.equal(groups.map(({ props }) => props.className.split(' ')[1]).join(), 'is-red,is-gold,is-green,is-blue')
+  for (const group of groups) assert.ok(nodes(group).some(({ type }) => type === 'circle'), `${group.props.className} has no bulbs`)
+
+  const isNight = ([svg]) => svg.props.className.split(' ').includes('is-night')
+  assert.equal(isNight(day), false)
+  assert.equal(isNight(nodes(ChristmasDecorations({ night: true }))), true)
+})
+
+test('the switch is on until it is turned off', () => {
+  const decorations = (stored = {}) => loadTs(new URL('../src/hooks/useOverviewOptions.ts', import.meta.url), {
+    mocks: { '/useStoredState': { useStoredState: (key, initial) => [stored[key] ?? initial, () => {}] } }
+  }).useOverviewOptions().decorations
+  assert.equal(decorations().enabled, true)
+  assert.equal(decorations({ 'predbat-overview-decorations': 'off' }).enabled, false)
+})
+
 test('only the built-in house is decorated, and only while the switch is on', async () => {
   const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
-  assert.match(page, /const season = options\.decorations\.enabled && !customImage \? getDecorationSeason\(now\) : null/)
-  assert.match(page, /\{season === 'christmas' && <ChristmasDecorations /)
-  const hook = await readFile(new URL('../src/hooks/useOverviewOptions.ts', import.meta.url), 'utf8')
-  assert.match(hook, /'predbat-overview-decorations', 'on', ON_OFF/)
+  assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
+  assert.match(page, /<ChristmasDecorations\b/)
 })
