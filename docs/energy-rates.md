@@ -870,6 +870,8 @@ If a date is specified then the rate override applies to that specific date, oth
 - **rate** is an optional figure in pence to override the rate for the specific period
 - **rate_increment** is optional and is the number of pence to add (or subtract) to the reported energy rates during this period
 
+If your load is unusual during an override with a **date**, such as a free hour, you can keep it out of later load forecasts with [**switch.predbat_load_exclude_sessions**](customisation.md#historical-load-data).
+
 ## Rate offsets
 
 If you are on an Agile or Tracker tariff you can tune future unknown energy rates by adjusting the entities **input_number.predbat_metric_future_rate_offset_import** (*expert mode*)

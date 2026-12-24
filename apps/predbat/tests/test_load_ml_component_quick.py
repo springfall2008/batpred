@@ -39,6 +39,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("fetch_guards", _test_fetch_guards, "_fetch_load_data no sensor, empty history and exception guards"),
         ("fetch_startup_and_power", _test_fetch_startup_and_power, "_fetch_load_data startup fetch cap and load_power fill"),
         ("fetch_subtractions", _test_fetch_subtractions, "_fetch_load_data iBoost, car and load_exclude_energy subtraction"),
+        ("fetch_exclude_sessions", _test_fetch_exclude_sessions, "_fetch_load_data gives sessions the load of the same time on other days"),
         ("fetch_car_threshold", _test_fetch_car_threshold, "_fetch_load_data car-rate threshold subtraction when no car series"),
         ("fetch_future_channels", _test_fetch_future_channels, "_fetch_load_data temperature and rate future channels plus rate history merge"),
         ("shift_and_merge_channels", _test_shift_and_merge_channels, "_shift_channel, _merge_channel and _shift_fetch_data"),
@@ -191,6 +192,33 @@ def _test_fetch_subtractions():
     assert any("Applying iBoost energy subtraction" in message for message in base.log_messages)
     assert any("Removing load_exclude_energy" in message for message in base.log_messages)
     assert any("Car charging subtraction applied" in message for message in base.log_messages)
+
+
+def _test_fetch_exclude_sessions():
+    """With load_exclude_sessions on, _fetch_load_data replaces each session's load with that of the same time on the other days."""
+    day = 24 * 60
+    session = range(day + 600, day + 660, PREDICT_STEP)  # Yesterday, with 1.0 kWh a step against 0.1 the day before, 0.3 today and a gap three days ago
+    load_minutes = {}
+    total = 0.0
+    for minute in range(4 * day, -1, -PREDICT_STEP):
+        total += 1.0 if minute in session else {0: 0.3, 1: 0.2, 2: 0.1, 3: 0.0}.get(minute // day, 0.1)
+        load_minutes[minute] = total
+
+    for switch in (False, True):
+        base = _make_base(load_today=["sensor.load_today"], car_charging_hold=False, load_exclude_sessions=switch)
+        base.minute_data_load = MagicMock(return_value=(dict(load_minutes), 4))
+        base.load_session_minutes_at = MagicMock(return_value=set(range(session[0], session[-1] + PREDICT_STEP)))
+        component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
+        result = _run_async(component._fetch_load_data())
+        assert abs(result[0][session[0]] - (0.2 if switch else 1.0)) < 1e-3, (switch, result[0][session[0]])
+        assert abs(result[0][session[-1]] - (0.2 if switch else 1.0)) < 1e-3, (switch, result[0][session[-1]])
+        # The steps either side, and the same time on another day, are left alone
+        assert abs(result[0][session[0] - PREDICT_STEP] - 0.2) < 1e-3 and abs(result[0][session[-1] + PREDICT_STEP] - 0.2) < 1e-3
+        assert abs(result[0][session[0] - day] - 0.3) < 1e-3
+        assert base.load_session_minutes_at.called is switch
+
+    # With no other day to go by, the load is left as it was
+    assert component.replace_session_load({0: 1.0, 5: 0.1}, {0, 1}) == {0: 1.0, 5: 0.1}
 
 
 def _test_fetch_car_threshold():

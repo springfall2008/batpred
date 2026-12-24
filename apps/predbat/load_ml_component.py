@@ -318,6 +318,24 @@ class LoadMLComponent(ComponentBase):
             result[minute] = dp4(total_energy)
         return result
 
+    def replace_session_load(self, load_energy_per_step, session_minutes):
+        """
+        Give each step in a session the average load of the same time on the other days, so the model neither learns from
+        the session nor predicts from it. They are replaced and not left out, as the daily patterns and the last day's
+        load that predictions start from need a value for every step. A step no other day has a load for is left alone.
+
+        load_energy_per_step is {minute: kWh per step} and session_minutes a set, both in minutes back from now.
+        """
+        day = 24 * 60
+        steps = {minute for minute in load_energy_per_step if any(minute + offset in session_minutes for offset in range(PREDICT_STEP))}
+        result = dict(load_energy_per_step)
+        for minute in steps:
+            others = [load_energy_per_step.get(other, 0) for other in range(minute % day, max(load_energy_per_step) + 1, day) if other not in steps]
+            others = [energy for energy in others if energy > 0]  # Zero is a gap in the history
+            if others:
+                result[minute] = dp4(sum(others) / len(others))
+        return result
+
     def iboost_subtract_active(self):
         """True when iBoost/diverter energy is to be subtracted from load history, re-read so a switch change is picked up without a restart."""
         return bool(self.get_arg("iboost_energy_subtract", True) and self.get_arg("iboost_energy_today", default=None, indirect=False))
@@ -450,6 +468,8 @@ class LoadMLComponent(ComponentBase):
             for m in range(0, load_max_minute, PREDICT_STEP):
                 energy = self.get_from_incrementing(load_minutes_new, m, PREDICT_STEP, backwards=True)
                 load_energy_per_step[m] = dp4(energy)
+            if self.get_arg("load_exclude_sessions", False):
+                load_energy_per_step = self.replace_session_load(load_energy_per_step, self.base.load_session_minutes_at(load_time))
             load_minutes_new = load_energy_per_step
 
             # PV Data

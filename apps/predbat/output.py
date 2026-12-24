@@ -3359,6 +3359,7 @@ class Output:
         load_predict_data = {}
         additional_predict_data = {}
         additional_total_now = 0.0
+        session_load_extra = 0.0
         total_forecast_value_pred = 0
         total_forecast_value_pred_now = 0
 
@@ -3471,6 +3472,8 @@ class Output:
                 actual_total_today += load_value_today
                 total_forecast_value_pred_now += forecast_value_pred
                 additional_total_now += additional_value_pred
+                if self.load_session_excluded(range(minutes_now - minute - 1, minutes_now - minute - 1 + step)):
+                    session_load_extra += load_value_today - additional_value_pred - load_value_pred
             else:
                 actual_total_today += load_value_pred
 
@@ -3521,7 +3524,9 @@ class Output:
         # Three hours of today's data, counted in real minutes since the day began (GH#5760)
         # Named loads that have run are in the actual load but not in the model it is compared with, so they are
         # taken out first: otherwise each one would scale up the rest of the day's forecast as well as being added to it
-        actual_total_model = actual_total_today - additional_total_now
+        # What a session or one-off rate override added to the load (or took off it) says nothing about the rest of the
+        # day either, so with load_exclude_sessions on those minutes count as having run to the forecast
+        actual_total_model = actual_total_today - additional_total_now - session_load_extra
         if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_model > 0.0:
             # Make a ratio only if we have enough data to consider the outcome
             difference = 1.0 + ((actual_total_model - load_total_pred) / actual_total_model)
@@ -3568,6 +3573,8 @@ class Output:
                     dp2(load_total_pred_now), dp2(car_total_pred), dp2(import_ignored_load_pred), dp2(total_forecast_value_pred_now)
                 )
             )
+            if session_load_extra:
+                self.log("Today's in-day adjustment ignores {}kWh of load above the forecast (below if negative) in sessions and rate overrides.".format(dp2(session_load_extra)))
             self.log("Today's actual load so far {}kWh with {}kWh car/iBoost/excluded load removed, and {}kWh import ignored.".format(dp2(actual_total_now), dp2(car_total_actual), dp2(import_ignored_load_actual)))
 
         # Create adjusted curve
