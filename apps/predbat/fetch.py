@@ -45,6 +45,7 @@ from utils import (
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
 from car_bindings import hand_wired_note
+from heating_load import normalise_setting
 from const import (
     MINUTE_WATT,
     PREDICT_STEP,
@@ -283,19 +284,27 @@ class Fetch:
             return 1.0
         return (24 * 60 - minutes_now) / (24 * 60)
 
-    def inday_adjustment_at(self, minute_absolute, scale_today):
+    def inday_adjustment_at(self, minute_absolute, scale_today, carry=0.0, minutes_now=0):
         """
         In-day load adjustment factor to apply at a given minute from midnight today.
 
-        Today keeps the factor in full. Tomorrow it decays on exactly the curve load_today_comparison() will
-        use when it seeds tomorrow's factor from today's final value, so the plan agrees with what Predbat
-        will actually apply a few hours later - resetting to 1.0 at midnight instead left tonight's overnight
-        charge sized against a forecast Predbat was about to correct (batpred#4732). Beyond tomorrow there is
-        no measurement left to carry and the factor is neutral.
+        Today's factor blends what today has measured with what yesterday left behind. carry is yesterday's part
+        (its final factor less 1, before any limit), and it fades: a slot later today only gets the weight yesterday will still have
+        when that slot arrives, not the weight it has at minutes_now. The measured part applies to today in full.
+
+        Tomorrow the factor decays on exactly the curve load_today_comparison() will use when it seeds tomorrow's
+        factor from today's final value, so the plan agrees with what Predbat will actually apply a few hours
+        later - resetting to 1.0 at midnight instead left tonight's overnight charge sized against a forecast
+        Predbat was about to correct (batpred#4732). It starts from the factor now, not the faded one at the end
+        of today: carrying the faded one into tomorrow was tried and was no better. Beyond tomorrow there is no
+        measurement left to carry and the factor is neutral.
         """
         day_offset = minute_absolute // (24 * 60)
         if day_offset <= 0:
-            return scale_today
+            if not carry:
+                return scale_today
+            faded = scale_today + carry * (self.inday_yesterday_weight(minute_absolute) - self.inday_yesterday_weight(minutes_now))
+            return min(max(faded, 0.5), 2.0)
         if day_offset > 1:
             return 1.0
         return 1.0 + (scale_today - 1.0) * self.inday_yesterday_weight(minute_absolute % (24 * 60))
@@ -318,9 +327,12 @@ class Fetch:
         flip=False,
         load_adjust=None,
         load_baseline=None,
+        scale_today_carry=0.0,
     ):
         """
         Create cached step data for historical array
+
+        scale_today_carry is the part of scale_today that came from yesterday, which fades through today
         """
         if load_baseline is None:
             load_baseline = {}
@@ -341,7 +353,7 @@ class Fetch:
 
             # Carry the in-day adjustment over midnight on the decay curve load_today_comparison() will
             # apply tomorrow, rather than resetting it to 1.0 (batpred#4732)
-            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today)
+            scale_slot = self.inday_adjustment_at(minute_absolute, scale_today, scale_today_carry, minutes_now)
 
             if type_load and not forward:
                 if self.load_forecast_only:
@@ -1556,10 +1568,11 @@ class Fetch:
                 return None if value is None else repr(float(value))
 
             self.log(
-                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
+                "Replay input: state soc_kw {} soc_max {} inday {} inday_carry {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
                     exact(self.soc_kw),
                     exact(self.soc_max),
                     exact(self.load_inday_adjustment),
+                    exact(self.load_inday_carry),
                     exact(self.cost_today_sofar),
                     exact(self.load_minutes_now),
                     exact(self.import_today_now),
@@ -1844,6 +1857,7 @@ class Fetch:
         self.low_rates = []
         self.low_rates_tariff = []
         self.high_export_rates = []
+        self.export_blocked_minutes = set()
         self.octopus_slots = [[] for _ in range(self.num_cars)]
         # The clock has advanced even if a missing load source aborts this fetch before the car slots.
         self.octopus_slots_planned = {}
@@ -2193,6 +2207,9 @@ class Fetch:
         if self.rate_export:
             lowest, highest = self.scan_export_windows(alt_rates=self.rate_import)
             self.log("High export rate found rates in range {}{} to {}{}, {} export candidate window(s) for the optimiser".format(lowest, curr, highest, curr, len(self.high_export_rates)))
+            # Not for the tariff comparison, which fetches with save off
+            if save:
+                self.log_export_blocked()
 
         # Find charging windows
         if self.rate_import:
@@ -2272,12 +2289,17 @@ class Fetch:
 
         if save:
             self.log_replay_load_forecast()
+            try:
+                self.publish_heating_adjustment()
+            except Exception as e:
+                self.log("Warn: Heating load: failed to publish the adjustment: {}".format(e))
 
         # Load today vs actual
         if self.load_minutes:
             self.load_inday_adjustment = self.load_today_comparison(self.load_minutes, self.load_forecast, self.car_charging_energy, self.import_today, self.minutes_now, save=save)
         else:
             self.load_inday_adjustment = 1.0
+            self.load_inday_carry = 0.0
 
         force_replan = dynamic_load_car_changed or octopus_surplus_changed or io_confirmed_changed
         # Compare on the change-detection signature, not the raw slots, so the per-cycle re-clocking
@@ -3981,10 +4003,10 @@ class Fetch:
         """
         Work out min and max rates
         """
-        rate_min = 99999
+        rate_min = float("inf")
         rate_min_minute = 0
         rate_max_minute = 0
-        rate_max = 0
+        rate_max = -float("inf")
         rate_average = 0
         rate_n = 0
         rate = 0
@@ -4004,8 +4026,9 @@ class Fetch:
                     rate_average += rate
                     rate_n += 1
                 minute += 1
-        if rate_n:
-            rate_average /= rate_n
+        if not rate_n:
+            return 99999, 0, 0, rate_min_minute, rate_max_minute
+        rate_average /= rate_n
 
         return dp2(rate_min), dp2(rate_max), dp2(rate_average), rate_min_minute, rate_max_minute
 
@@ -4039,8 +4062,8 @@ class Fetch:
         if not saving_minutes or not rate_base:
             return self.rate_minmax(rates)[:3]
 
-        rate_min = 99999
-        rate_max = 0
+        rate_min = float("inf")
+        rate_max = -float("inf")
         rate_total = 0
         rate_n = 0
 
@@ -4101,16 +4124,69 @@ class Fetch:
         high_export_rates_tariff is the tariff's own high-rate windows, at or above rate_export_cost_threshold,
         and drives the high_rate_export sensors - publishing the tariff's cheapest band as the next high rate
         would be wrong. In automatic mode the threshold is then ratcheted to the cheapest high-rate window.
+        With set_export_block_cheap_import on, the optimiser's candidates are scanned from
+        export_rates_without_cheap_import(), so no export is offered where the slot's own import price
+        would refill the battery at a profit (#3325); the tariff windows and sensors are unchanged.
         Returns the lowest and highest average of the high-rate windows.
         """
         self.high_export_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_export, 5, self.rate_export_cost_threshold, True, alt_rates=alt_rates)
-        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold:
-            self.high_export_rates, _, _ = self.rate_scan_window(self.rate_export, 5, self.rate_export_candidate_threshold, True, alt_rates=alt_rates)
+        candidate_rates = self.export_rates_without_cheap_import()
+        if self.rate_export_candidate_threshold < self.rate_export_cost_threshold or self.export_blocked_minutes:
+            # The tariff scan above is reused only when it was made on the same rates at the same threshold
+            candidate_threshold = min(self.rate_export_candidate_threshold, self.rate_export_cost_threshold)
+            self.high_export_rates, _, _ = self.rate_scan_window(candidate_rates, 5, candidate_threshold, True, alt_rates=alt_rates)
         else:
             self.high_export_rates = self.high_export_rates_tariff
         if self.rate_high_threshold == 0 and lowest <= self.rate_export_max:
             self.rate_export_cost_threshold = lowest
         return lowest, highest
+
+    def export_rates_without_cheap_import(self):
+        """
+        The export rates the optimiser may plan a forced export in, under set_export_block_cheap_import (#3325)
+
+        With the switch off, or nothing blocked, this is rate_export itself, and export_blocked_minutes is empty.
+        With it on, each minute where buying at that minute's import rate and selling at its export rate is a
+        profit after losses (loss_adjusted_export_rate() above loss_adjusted_import_rate(), the rates the plan's
+        debug view shows) blocks its whole 5-minute step, the grid find_charge_window() reads the rates on, so no
+        window can straddle a blocked minute. The blocked minutes are left out of the map returned and recorded
+        in export_blocked_minutes. The import rate is the one the plan uses, so an Intelligent Octopus slot counts
+        when the plan prices it cheap. A minute missing from the map ends a window in find_charge_window(), so a
+        window crossing a blocked slot is split around it. Exporting stored energy in a slot where import costs
+        more than export pays stays allowed. Manual export and manual freeze export slots are left alone.
+        """
+        self.export_blocked_minutes = set()
+        if not self.set_export_block_cheap_import:
+            return self.rate_export
+
+        manual_slots = set(self.manual_export_times + self.manual_freeze_export_times)
+        interval = self.plan_interval_minutes
+        blocked_steps = set()
+        for minute, export_rate in self.rate_export.items():
+            import_rate = self.rate_import.get(minute, None)
+            if import_rate is None or (minute - minute % interval) in manual_slots:
+                continue
+            if self.loss_adjusted_export_rate(export_rate) > self.loss_adjusted_import_rate(import_rate):
+                blocked_steps.add(minute - minute % 5)
+        if not blocked_steps:
+            return self.rate_export
+
+        self.export_blocked_minutes = {minute for minute in self.rate_export if (minute - minute % 5) in blocked_steps}
+        return {minute: rate for minute, rate in self.rate_export.items() if minute not in self.export_blocked_minutes}
+
+    def log_export_blocked(self):
+        """Log the periods from now on that set_export_block_cheap_import blocked, as ranges."""
+        runs = [run for run in self.minute_runs(self.minutes_now, self.minutes_now + self.forecast_minutes, self.export_blocked_minutes) if run[2]]
+        if runs:
+            self.log("Export blocked where import is cheaper than export after losses: {}".format(", ".join("{} - {}".format(self.time_abs_str(start), self.time_abs_str(end)) for start, end, _ in runs)))
+
+    def loss_adjusted_import_rate(self, rate):
+        """What a kWh bought at this import rate costs once stored and used from the battery: losses in, plus the cycle cost."""
+        return rate / self.battery_loss / self.inverter_loss + self.metric_battery_cycle
+
+    def loss_adjusted_export_rate(self, rate):
+        """What a kWh taken from the battery earns at this export rate: losses out, less the cycle cost."""
+        return rate * self.battery_loss_discharge * self.inverter_loss - self.metric_battery_cycle
 
     def rate_scan_window(self, rates, rate_low_min_window, threshold_rate, find_high, return_raw=False, alt_rates=None, pv_light_dark=None, start_minute=0):
         """
@@ -4120,8 +4196,8 @@ class Fetch:
         pv_light_dark = pv_light_dark or {}
         minute = start_minute
         found_rates = []
-        lowest = 99
-        highest = -99
+        lowest = float("inf")
+        highest = -float("inf")
 
         while True:
             rate_low_start, rate_low_end, rate_low_average = self.find_charge_window(rates, minute, threshold_rate, find_high, alt_rates=alt_rates, pv_light_dark=pv_light_dark)
@@ -4142,6 +4218,8 @@ class Fetch:
             else:
                 break
 
+        if not found_rates:
+            return found_rates, 99, -99
         return found_rates, lowest, highest
 
     def find_low_rate_windows(self, alt_rates=None, pv_light_dark=None):
@@ -4991,6 +5069,24 @@ class Fetch:
         min_buckets = LOAD_FORECAST_RECORDED_MIN_MINUTES // PREDICT_STEP
         return {state: totals[state] / counts[state] for state in totals if counts[state] >= min_buckets}
 
+    def load_history_day_weight(self, day_dow, history_dow, days_back):
+        """
+        Weight a past day's load has in the weighted-bucket forecast of a day, before any holiday matching.
+
+        Args:
+            day_dow, history_dow: weekday (0 Monday - 6 Sunday) of the day forecast and of the past day
+            days_back: how many days before the day forecast the past day is
+        """
+        if history_dow == day_dow:
+            weekday_factor = 1.0
+        elif (history_dow >= 5) == (day_dow >= 5):
+            # Both weekend or both weekday
+            weekday_factor = 0.7
+        else:
+            weekday_factor = 0.5
+        # Age: 0.9 for yesterday, reducing by 0.03 per day down to a floor of 0.1
+        return weekday_factor * max(0.1, 0.9 - (days_back - 1) * 0.03)
+
     def compute_load_forecast_history(self, now_utc):
         """
         Build a forward load estimate from all available history (up to LOAD_FORECAST_HISTORY_MAX_DAYS days)
@@ -5024,6 +5120,9 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
+        In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
+        included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
+
         Returns a cumulative-from-midnight kWh dict (same format as the ML load forecast), or {} if no data.
         """
         if not self.load_minutes:
@@ -5047,17 +5146,8 @@ class Fetch:
         day_age_weight = {}
         for d in range(1, num_days + 1):
             hist_dow = (now_utc - timedelta(days=d)).weekday()
-            if hist_dow == today_dow:
-                weekday_factor = 1.0
-            elif (hist_dow >= 5) == (today_dow >= 5):
-                # Both weekend or both weekday
-                weekday_factor = 0.7
-            else:
-                weekday_factor = 0.5
-            # Age: 0.9 for yesterday (d=1), reducing by 0.03 per day down to a floor of 0.1
-            age_factor = max(0.1, 0.9 - (d - 1) * 0.03)
-            day_age_weight[d] = age_factor
-            day_static_weight[d] = weekday_factor * age_factor
+            day_age_weight[d] = self.load_history_day_weight(today_dow, today_dow, d)
+            day_static_weight[d] = self.load_history_day_weight(today_dow, hist_dow, d)
 
         # Build the per-step (5-minute) weighted-average estimate, keyed by minute-from-midnight, across the
         # whole horizon from midnight today through the end of the plan so the resulting array is genuinely
@@ -5069,6 +5159,7 @@ class Fetch:
         average_slots = 0
         recorded_average = None  # built on first use - only slots no previous day covers need it
         base_step = self.base_load * PREDICT_STEP / 60.0
+        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts in the slots outside holidays
         for minute_absolute in range(0, horizon_end, PREDICT_STEP):
             tod = minute_absolute % (24 * 60)  # time of day of this slot
             # Holiday state of the day this slot falls on, not of today. holiday_days_left counts whole days
@@ -5079,6 +5170,8 @@ class Fetch:
             match_weight = 0.0
             all_total = 0.0
             all_weight = 0.0
+            match_days = []
+            all_days = []
             for d in range(1, num_days + 1):
                 # Sample d whole days ago at this slot's time of day. Counting in whole days from today keeps
                 # each day distinct and handles midnight crossings (the slot may be tomorrow or later).
@@ -5089,10 +5182,16 @@ class Fetch:
                 sample, holiday_active = bucket
                 all_total += sample * day_static_weight[d]
                 all_weight += day_static_weight[d]
+                all_days.append(d)
                 if holiday_active == slot_holiday:
                     weight = day_age_weight[d] if slot_holiday else day_static_weight[d]
                     match_total += sample * weight
                     match_weight += weight
+                    match_days.append(d)
+            if not slot_holiday:
+                # As the forecast below does, fall back to every day when none was outside a holiday
+                for d in match_days or all_days:
+                    history_weights[d] += day_static_weight[d]
             if all_weight == 0 and tod <= self.minutes_now:
                 # No previous day recorded this time of day, but today already has (new install, batpred#5548).
                 # A time of day still ahead of us today would be a future minute, so it is never read.
@@ -5137,6 +5236,9 @@ class Fetch:
             return {}
         if today_slots or average_slots:
             self.log("Load forecast: no previous-day history for some times of day, {} slots filled from today's load at the same time and {} from the average of all recorded load".format(today_slots, average_slots))
+
+        # Move each day with its outside temperature in homes heated by electricity
+        per_step = self.heating_correct_forecast(now_utc, per_step, history_weights, num_days, holiday_minutes, max_holiday_index)
 
         # Convert per-step kWh buckets into a cumulative-from-midnight dict, filling every minute by linear
         # interpolation across each 5-minute span so get_from_incrementing(..., backwards=False) reproduces
@@ -5407,6 +5509,7 @@ class Fetch:
         # Days previous
         self.holiday_days_left = self.get_arg("holiday_days_left")
         self.holiday_load_scaling = self.get_arg("holiday_load_scaling", 0.7)
+        self.heat_pump = normalise_setting(self.get_arg("heat_pump", "auto"))
         self.load_forecast_only = self.get_arg("load_forecast_only", False)
 
         self.days_previous = self.get_arg("days_previous", [7])
@@ -5551,6 +5654,7 @@ class Fetch:
         self.get_car_charging_planned()
         self.dynamic_load_car_check_config()
         self.load_inday_adjustment = 1.0
+        self.load_inday_carry = 0.0
 
         self.combine_rate_threshold = self.get_arg("combine_rate_threshold")
         self.combine_export_slots = self.get_arg("combine_export_slots")
@@ -5585,6 +5689,7 @@ class Fetch:
         self.set_status_notify = self.get_arg("set_status_notify")
         self.set_inverter_notify = self.get_arg("set_inverter_notify")
         self.set_export_freeze_only = self.get_arg("set_export_freeze_only")
+        self.set_export_block_cheap_import = self.get_arg("set_export_block_cheap_import")
         self.set_discharge_during_charge = self.get_arg("set_discharge_during_charge")
         self.set_freeze_export_during_demand = self.get_arg("set_freeze_export_during_demand")
         self.export_more_solar = self.get_arg("export_more_solar")
@@ -5621,7 +5726,6 @@ class Fetch:
         self.log("Predbat mode is set to {}".format(self.predbat_mode))
 
         self.calculate_export_oncharge = self.get_arg("calculate_export_oncharge")
-        self.calculate_export_on_pv = self.get_arg("calculate_export_on_pv")
         self.calculate_second_pass = self.get_arg("calculate_second_pass")
         self.prediction_kernel_enable = self.get_arg("prediction_kernel_enable", True)
         self.calculate_inday_adjustment = self.get_arg("calculate_inday_adjustment")

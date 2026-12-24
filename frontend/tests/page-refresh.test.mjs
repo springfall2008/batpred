@@ -91,8 +91,8 @@ test('the modern UI polls when the tab is shown and cleans the listener up', () 
   assert.match(app, /document\.removeEventListener\('visibilitychange', refreshOnVisible\)/)
   assert.match(app, /function refreshOnVisible\(\) \{\s*if \(!document\.hidden\)/)
   // Each dashboard poll is skipped while the tab is hidden; refreshOnVisible catches up when it returns.
-  for (const fetcher of ['fetchStatus', 'fetchPlan', 'fetchPowerFlow']) {
-    assert.match(app, new RegExp(`Timer = window\\.setInterval\\(\\(\\) => \\{\\s*if \\(document\\.hidden\\) return\\s*${fetcher}\\(\\)`))
+  for (const [fetcher, source] of [['fetchStatus', 'status'], ['fetchPlan', 'plan'], ['fetchPowerFlow', 'powerFlow']]) {
+    assert.match(app, new RegExp(`Timer = window\\.setInterval\\(\\(\\) => \\{\\s*if \\(document\\.hidden \\|\\| inFlightRef\\.current\\.${source}\\) return\\s*${fetcher}\\(\\)`))
   }
 })
 

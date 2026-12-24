@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import make_mocked_request
@@ -4890,6 +4891,13 @@ def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
             failed = True
         if agent.providers[0]["url"] != "https://openrouter.ai/api/v1":
             print("ERROR: a failed write still adopted the providers in memory: {}".format(agent.providers))
+            failed = True
+
+        # A write that fails part-way leaves the file whole.
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            status, body = _save_providers(page, [good])
+        if status != 500 or open(web_chat.APPS_YAML_PATH).read() != APPS_YAML_WITH_PROVIDERS:
+            print("ERROR: a full disk changed apps.yaml: {} {}".format(status, body))
             failed = True
 
         # A cleared key field clears the key from the file.
