@@ -278,6 +278,10 @@ KRAKEN_PROPERTIES_QUERY = """{{
 KRAKEN_FLEXTRAS_HOURS_URL = "https://www.edfenergy.com/support/energyhub/api/weekend-saver/v1/{account_id}/{property_id}/ui/hours"
 KRAKEN_FLEXTRAS_EVENTS_URL = "https://www.edfenergy.com/support/energyhub/api/energy-events/v1/{account_id}/{property_id}/ui/free-energy-events"
 KRAKEN_FLEXTRAS_REFRESH_MINUTES = 30
+# Event booking statuses. EDF have only been seen to send the confirmed pair (an event with nothing booked has no
+# status at all); the not-booked values are guesses at a cancellation. Anything else is reported, not acted on.
+KRAKEN_FLEXTRAS_EVENT_CONFIRMED = ("LOCKED", "BOOKED")
+KRAKEN_FLEXTRAS_EVENT_NOT_BOOKED = ("CANCELLED", "CANCELED", "NOT_BOOKED")
 # Booked slot times are UK wall-clock, although the booking call labels them UTC.
 KRAKEN_FLEXTRAS_TZ = ZoneInfo("Europe/London")
 
@@ -1800,6 +1804,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
 
         The locked banner and status are documented by the captured fixture in
         HomeAssistant-EDFEnergy commit 87e61e72; its hours screen is a different endpoint.
+
+        Slot ids carry a bare date and hours with no zone or offset. They are read as UK wall-clock because
+        they match the hours EDF show the customer: the captured SLOT-christmas-2026-12-26-08-16 is described
+        as "Boxing Day, 8am - 4pm". Both captures are from winter, when UK time is UTC, so a summer event is
+        still to be confirmed.
         """
         keep_after = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
         for event_id, window in list(self.flextras_event_sessions.items()):
@@ -1827,16 +1836,19 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 continue
             status, selected = props.get("bookingStatus"), props.get("selectedId")
             slots = by_id.get(event_id)
-            explicit_unconfirmed = isinstance(status, str) and bool(status.strip()) and status not in ("LOCKED", "BOOKED")
-            listed_unselected = status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
-            if explicit_unconfirmed or listed_unselected:
+            confirmed = status in KRAKEN_FLEXTRAS_EVENT_CONFIRMED
+            not_booked = status in KRAKEN_FLEXTRAS_EVENT_NOT_BOOKED
+            if status is not None and not confirmed and not not_booked:
+                self.log(f"Warn: Kraken: Flextras event {event_id} has unrecognised booking status {status!r} - not treated as a new booking or as a cancellation")
+            listed_unselected = not confirmed and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
+            if not_booked or listed_unselected:
                 previous = self.flextras_event_sessions.get(event_id)
                 if previous and str2time(previous["start"]) > now:
                     del self.flextras_event_sessions[event_id]
                     removed += 1
                 pending.discard(event_id)
                 continue
-            if status not in ("LOCKED", "BOOKED") or not isinstance(selected, str):
+            if not confirmed or not isinstance(selected, str):
                 continue
             match = re.fullmatch(r"SLOT-" + re.escape(event_id) + r"-(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})", selected)
             if not match:
@@ -1846,8 +1858,6 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             if status == "BOOKED" and not (isinstance(slots, list) and any(isinstance(slot, dict) and slot.get("slotId") == selected and slot.get("status") == "SELECTED" for slot in slots)):
                 continue
             day, start_hour, end_hour = match.groups()
-            if start_hour == end_hour:
-                continue
             start = self._flextras_slot_utc(day, start_hour + ":00")
             end = self._flextras_slot_utc(day, end_hour + ":00", day_offset=int(end_hour == "00"))
             if start is None or end is None:
@@ -2202,6 +2212,28 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         self.billing.stop()
 
 
+async def print_flextras_events(kraken):
+    """Fetch the EDF events screen for the --flextras replay and print the raw response and the bookings read from it."""
+    import json
+
+    print("\n--- One-off events screen ---")
+    print(f"GET {KRAKEN_FLEXTRAS_EVENTS_URL.format(account_id=kraken.account_id, property_id=kraken.flextras_property_id)}")
+    status, body = await kraken._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
+    if status is None:
+        print("No request was made - auth or network failure (see log above).")
+        return
+    print(f"HTTP {status}")
+    if status != 200:
+        print(f"Body: {str(body)[:2000]}")
+        return
+    print(f"Body: {json.dumps(body, indent=2)}")
+    kraken._merge_flextras_events(body, datetime.now(timezone.utc))
+    if not kraken.flextras_event_sessions:
+        print("No event bookings read from this screen.")
+    for event_id, window in kraken.flextras_event_sessions.items():
+        print(f"Event booking (UTC, would be priced at 0p) {event_id}: {window['start']} -> {window['end']}")
+
+
 async def test_kraken_api(
     provider,
     account_id,
@@ -2233,8 +2265,8 @@ async def test_kraken_api(
     With --discover the viewer query lists every account and its import/export tariffs
     (useful for debugging missing export rates); with --introspect-type it prints the fields
     of a schema type (e.g. an applicableRates connection node); with --flextras it fetches the
-    EDF Flextras hours screen through the same request the component makes and prints the raw
-    response and the booked hours parsed from it; otherwise a single run() runs.
+    EDF Flextras events and hours screens through the same requests the component makes and prints
+    the raw responses and the bookings parsed from them; otherwise a single run() runs.
     """
     import json
     import os
@@ -2293,6 +2325,8 @@ async def test_kraken_api(
             if not kraken.flextras_property_id:
                 print("No property id found - the properties query failed or returned nothing (see log above). Pass --property-id to skip it.")
                 return
+        await print_flextras_events(kraken)
+        print("\n--- Booked hours screen ---")
         print(f"GET {KRAKEN_FLEXTRAS_HOURS_URL.format(account_id=account_id, property_id=kraken.flextras_property_id)}")
         status, body = await kraken._async_get_flextras_screen()
         if status is None:
@@ -2381,6 +2415,7 @@ async def test_kraken_api(
     print(f"Export account id      : {kraken.export_account_id}")
     print(f"Export rates available : {kraken.export_rates_available}")
     print(f"Flextras free hours    : {kraken.flextras_sessions} (property {kraken.flextras_property_id})")
+    print(f"Flextras event bookings: {kraken.flextras_event_sessions}")
     print(f"OAuth failed           : {kraken.oauth_failed}")
     print(f"Requests={kraken.requests_total}  Failures={kraken.failures_total}")
 
@@ -2487,7 +2522,7 @@ def main():  # pragma: no cover
     parser.add_argument("--discover", action="store_true", help="List all accounts and their import/export tariffs instead of a full run")
     parser.add_argument("--introspect-type", help="Print the fields of a schema type (e.g. ApplicableRateConnectionType) instead of a full run")
     parser.add_argument("--dispatches", action="store_true", help="Check for SmartFlex devices and print their planned/completed intelligent dispatches")
-    parser.add_argument("--flextras", action="store_true", help="Fetch the EDF Flextras hours screen, print the raw response and the booked free hours parsed from it")
+    parser.add_argument("--flextras", action="store_true", help="Fetch the EDF Flextras events and hours screens, print the raw responses and the bookings parsed from them")
     parser.add_argument("--property-id", help="Kraken property id for --flextras (default: looked up with the properties query)")
 
     args = parser.parse_args()
