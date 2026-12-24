@@ -1839,8 +1839,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             confirmed = status in KRAKEN_FLEXTRAS_EVENT_CONFIRMED
             not_booked = status in KRAKEN_FLEXTRAS_EVENT_NOT_BOOKED
             if status is not None and not confirmed and not not_booked:
-                self.log(f"Warn: Kraken: Flextras event {event_id} has unrecognised booking status {status!r} - not treated as a new booking or as a cancellation")
-            listed_unselected = not confirmed and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
+                self.log("Warn: Kraken: Flextras event has an unrecognised booking status; no booking change inferred")
+            listed_unselected = status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots)
             if not_booked or listed_unselected:
                 previous = self.flextras_event_sessions.get(event_id)
                 if previous and str2time(previous["start"]) > now:
@@ -2213,25 +2213,20 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
 
 
 async def print_flextras_events(kraken):
-    """Fetch the EDF events screen for the --flextras replay and print the raw response and the bookings read from it."""
-    import json
-
+    """Report the EDF events screen status and parsed windows without account data."""
     print("\n--- One-off events screen ---")
-    print(f"GET {KRAKEN_FLEXTRAS_EVENTS_URL.format(account_id=kraken.account_id, property_id=kraken.flextras_property_id)}")
     status, body = await kraken._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
     if status is None:
         print("No request was made - auth or network failure (see log above).")
         return
     print(f"HTTP {status}")
     if status != 200:
-        print(f"Body: {str(body)[:2000]}")
         return
-    print(f"Body: {json.dumps(body, indent=2)}")
     kraken._merge_flextras_events(body, datetime.now(timezone.utc))
     if not kraken.flextras_event_sessions:
         print("No event bookings read from this screen.")
-    for event_id, window in kraken.flextras_event_sessions.items():
-        print(f"Event booking (UTC, would be priced at 0p) {event_id}: {window['start']} -> {window['end']}")
+    for window in kraken.flextras_event_sessions.values():
+        print(f"Event booking (UTC, would be priced at 0p): {window['start']} -> {window['end']}")
 
 
 async def test_kraken_api(
@@ -2266,9 +2261,8 @@ async def test_kraken_api(
     (useful for debugging missing export rates); with --introspect-type it prints the fields
     of a schema type (e.g. an applicableRates connection node); with --flextras it fetches the
     EDF Flextras events and hours screens through the same requests the component makes and prints
-    the raw responses and the bookings parsed from them; otherwise a single run() runs.
+    their response status and parsed booking windows; otherwise a single run() runs.
     """
-    import json
     import os
 
     # Supabase env vars must be set before KrakenAPI is constructed so OAuthMixin sees them.
@@ -2295,7 +2289,10 @@ async def test_kraken_api(
         if missing:
             print(f"Warn: OAuth selected but missing {', '.join(missing)} — token refresh will be skipped and calls will fail.")
 
-    print(f"Testing Kraken API — provider={provider} account={account_id} auth={auth_method}")
+    if flextras:
+        print(f"Testing Kraken API — provider={provider} auth={auth_method}")
+    else:
+        print(f"Testing Kraken API — provider={provider} account={account_id} auth={auth_method}")
 
     mock_base = KrakenMockBase(user_id=user_id)
     kraken = KrakenAPI(
@@ -2321,24 +2318,20 @@ async def test_kraken_api(
         kraken.flextras_property_id = property_id
         if not property_id:
             kraken.flextras_property_id = await kraken.async_find_property_id()
-            print(f"Property id (properties query): {kraken.flextras_property_id}")
             if not kraken.flextras_property_id:
                 print("No property id found - the properties query failed or returned nothing (see log above). Pass --property-id to skip it.")
                 return
         await print_flextras_events(kraken)
         print("\n--- Booked hours screen ---")
-        print(f"GET {KRAKEN_FLEXTRAS_HOURS_URL.format(account_id=account_id, property_id=kraken.flextras_property_id)}")
         status, body = await kraken._async_get_flextras_screen()
         if status is None:
             print("No request was made - auth or network failure (see log above).")
             return
         print(f"HTTP {status}")
         if status != 200:
-            print(f"Body: {str(body)[:2000]}")
             print("The component treats this as 'Flextras not available' and keeps any booked hours it already holds.")
             return
-        print(f"Body: {json.dumps(body, indent=2)}")
-        booked = kraken.parse_flextras_booked_hours(body, log=print)
+        booked = kraken.parse_flextras_booked_hours(body)
         if booked is None:
             print("\nScreen NOT recognised (no usable BOOKED_HOURS_LIST component) - the component would keep what it had.")
         elif not booked:
@@ -2415,7 +2408,7 @@ async def test_kraken_api(
     print(f"Export account id      : {kraken.export_account_id}")
     print(f"Export rates available : {kraken.export_rates_available}")
     print(f"Flextras free hours    : {kraken.flextras_sessions} (property {kraken.flextras_property_id})")
-    print(f"Flextras event bookings: {kraken.flextras_event_sessions}")
+    print(f"Flextras event bookings: {list(kraken.flextras_event_sessions.values())}")
     print(f"OAuth failed           : {kraken.oauth_failed}")
     print(f"Requests={kraken.requests_total}  Failures={kraken.failures_total}")
 
@@ -2522,7 +2515,7 @@ def main():  # pragma: no cover
     parser.add_argument("--discover", action="store_true", help="List all accounts and their import/export tariffs instead of a full run")
     parser.add_argument("--introspect-type", help="Print the fields of a schema type (e.g. ApplicableRateConnectionType) instead of a full run")
     parser.add_argument("--dispatches", action="store_true", help="Check for SmartFlex devices and print their planned/completed intelligent dispatches")
-    parser.add_argument("--flextras", action="store_true", help="Fetch the EDF Flextras events and hours screens, print the raw responses and the bookings parsed from them")
+    parser.add_argument("--flextras", action="store_true", help="Fetch EDF Flextras events and hours, reporting response status and parsed booking windows")
     parser.add_argument("--property-id", help="Kraken property id for --flextras (default: looked up with the properties query)")
 
     args = parser.parse_args()

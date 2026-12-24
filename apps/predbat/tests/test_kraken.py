@@ -3234,19 +3234,25 @@ def test_flextras_unrecognised_event_status_keeps_booking():
     api.log.reset_mock()
     api._merge_flextras_events(body, now)
     assert api.flextras_event_sessions == held
-    assert any("CONFIRMED" in str(call) for call in api.log.call_args_list), "the unrecognised status is reported"
+    logged = str(api.log.call_args_list)
+    assert "unrecognised booking status" in logged
+    assert "CONFIRMED" not in logged and "christmas" not in logged and selected_id not in logged
 
     # Without a held booking an unrecognised status is not enough to start pricing hours at 0p
     api.flextras_event_sessions = {}
     api._merge_flextras_events(body, now)
     assert api.flextras_event_sessions == {}
 
-    # Nothing selected and every slot back on offer is a hand-back, whatever the status says
+    # An unknown status is not a hand-back, even if metadata and the selection are incomplete.
     api.flextras_event_sessions = held.copy()
     banner["props"]["selectedId"] = None
     api._merge_flextras_events(body, now)
     assert api.flextras_event_sessions == held, "no slots listed, so nothing shows a hand-back"
     body["meta"]["energyEvents"] = [{"id": "christmas", "availableSlots": [slot]}]
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == held
+    # The captured unbooked shape has no booking status or selection and lists available slots.
+    del banner["props"]["bookingStatus"]
     api._merge_flextras_events(body, now)
     assert api.flextras_event_sessions == {}
 
@@ -3269,9 +3275,9 @@ def test_flextras_events_replay_tool():
     day = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
     banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-test-{day}-08-16"}}
     for response, expected in (
-        ((200, {"active": True, "components": [banner]}), f"test: {day}T"),
+        ((200, {"active": True, "components": [banner], "account": "PRIVATE_ACCOUNT_MARKER"}), f"{day}T"),
         ((200, {"active": False}), "No event bookings"),
-        ((503, "down"), "HTTP 503"),
+        ((503, "PRIVATE_ACCOUNT_MARKER"), "HTTP 503"),
         ((None, None), "No request was made"),
     ):
         api = _flextras_api()
@@ -3281,6 +3287,7 @@ def test_flextras_events_replay_tool():
             asyncio.run(print_flextras_events(api))
         output = "\n".join(str(call.args[0]) for call in printed.call_args_list)
         assert expected in output, output
+        assert "12345" not in output and "PRIVATE_ACCOUNT_MARKER" not in output and "SLOT-test-" not in output, output
         assert api._async_get_flextras_screen.await_args.args == (KRAKEN_FLEXTRAS_EVENTS_URL,)
 
 
