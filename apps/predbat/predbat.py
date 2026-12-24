@@ -404,6 +404,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.watch_list = []
         self.restart_active = False
         self.clock_skew_warn_time = {}  # Per-inverter time the moderate clock-skew warning was last logged, so it repeats hourly rather than every cycle
+        self.ems_discharge_slot_hold = {}  # EMS discharge slot entity -> when a reset that did not land may be tried again
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()

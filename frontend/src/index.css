@@ -109,7 +109,8 @@ body {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Not 0.01ms: that starts a transition on every element, and a large plan then freezes for seconds when its rows change */
+    transition-duration: 0s !important;
   }
 }
 

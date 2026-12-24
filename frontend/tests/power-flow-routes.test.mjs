@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
-import ts from 'typescript'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { runTs } from './load-ts.mjs'
+
 const source = fs.readFileSync(new URL('../src/utils/powerFlow.ts', import.meta.url), 'utf8')
-const module = { exports: {} }
-vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module, exports: module.exports })
-const { resolvePowerFlow, getFlowDuration, gridToCarPath, pathEndPoint } = module.exports
+const { resolvePowerFlow, getFlowDuration, gridToCarPath, pathEndPoint } = runTs(source)
 
 test('outside-clamp overview route uses the configured grid and car points', () => {
   assert.equal(gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }, { x: 1200, y: 700 }), 'M 1430 480 L 1470 480 L 1470 970 L 792 970 L 792 870')
@@ -91,12 +89,7 @@ test('dot speed increases with power and stays capped', () => {
 
 const require = createRequire(import.meta.url)
 function loadComponent(file, preference = 'off') {
-  const module = { exports: {} }
-  const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-  }).outputText
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports,
+  return runTs(fs.readFileSync(file, 'utf8'), {
     require(specifier) {
       if (specifier.endsWith('.css')) return {}
       if (specifier === '../hooks/useStoredState') return { useStoredState: () => [preference, () => {}] }
@@ -107,7 +100,6 @@ function loadComponent(file, preference = 'off') {
       return require(specifier)
     }
   })
-  return module.exports
 }
 const diagramFile = new URL('../src/components/SimplePowerFlow.tsx', import.meta.url).pathname
 function renderDiagram(data, preference, socBoundaries = { low: 20, medium: 50 }) {

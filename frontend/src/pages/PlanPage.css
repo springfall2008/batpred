@@ -446,8 +446,14 @@
   }
 
   .plan-table .plan-action-chevron,
+  .plan-table .plan-batch-check,
   .plan-table .plan-now-label {
     display: none;
+  }
+
+  /* In place of the tick box: a white ring inside the icon's circle, as the cell clips one outside, with a thin edge to show it up in light mode */
+  .plan-table .is-batch-selected .plan-action {
+    box-shadow: inset 0 0 0 1px var(--color-primary), inset 0 0 0 4px #fff;
   }
 
   .plan-table .plan-value-with-indicator {
