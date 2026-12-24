@@ -561,6 +561,10 @@ test('scenario totals restart each day when the plan shows daily costs', () => {
   }
   const tips = [...renderPlanTable(false, daily).matchAll(/plan-scenario-tooltip"[^>]*>([^<]*)</g)].map(match => match[1])
   assert.deepEqual(tips, ['Expected €1.00\nPessimistic €2.00', 'Expected €0.25\nPessimistic €1.00'])
+
+  // A scenario left out of the midnight row matched the expected plan there, so its day starts from the same total
+  const same = { ...daily, rows: [daily.rows[0], day('2099-01-02T00:00:00Z', 1.5), daily.rows[2]] }
+  assert.match(renderPlanTable(false, same), /Expected €0\.25\nPessimistic €2\.50</)
 })
 
 test('export rates are coloured like the import rates', () => {

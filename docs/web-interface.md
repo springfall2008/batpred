@@ -134,7 +134,7 @@ In the modern interface, click a slot's action instead of its time. **Batch sele
 
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
 
-In the modern interface, hover over a slot's PV, load, SOC, cost or total to see what it would be in the plan's [pessimistic and optimistic scenarios](customisation.md#expected-pessimistic-and-optimistic-scenarios). On a touch screen, tap the value (except for load, where a tap opens the load override). A value that is the same in every scenario shows nothing.
+In the modern interface, hover over a slot's PV, load, SOC, cost or total to see what it would be in the plan's [pessimistic and optimistic scenarios](customisation.md#expected-pessimistic-and-optimistic-scenarios). On a touch screen, tap the value instead; the load values can't be shown there, as a tap on the load opens its override. A value that is the same in every scenario shows nothing. Only the current plan has scenarios, so the 'History' and 'Compare' views don't show them.
 
 In the modern interface, click a slot's target to set a **Target SOC** (the least the battery should hold) or a **Maximum SOC** (the most it should hold) for that slot. A maximum is shown beside the target as, for example, **max 80%**, and **Remove maximum** clears it. They are the same overrides as the [manual SoC selectors](customisation.md#manual-control).
 
