@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 
 function load(path, stubs = {}) {
-  const compiled = ts.transpileModule(fs.readFileSync(new URL(path, import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, {
-    module, exports: module.exports, URLSearchParams,
+  return runTs(fs.readFileSync(new URL(path, import.meta.url), 'utf8'), {
+    URLSearchParams,
     window: { location: { pathname: '/ui/dash', search: '' }, matchMedia: () => ({ matches: false }) },
     localStorage: { getItem: () => 'light' },
     require(specifier) {
@@ -26,7 +22,6 @@ function load(path, stubs = {}) {
       return require(specifier)
     }
   })
-  return module.exports
 }
 
 const Modal = ({ title, children, footer }) => React.createElement('div', { 'data-title': title }, children, footer)
