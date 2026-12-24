@@ -507,6 +507,14 @@
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
 }
 
+/* Drawn at the built-in art's size, so it lines up with every scene */
+.overview-scene > .overview-halloween {
+  position: absolute;
+  inset: 0;
+  filter: none;
+  pointer-events: none;
+}
+
 /* On the bonnet of the built-in art's car */
 .overview-scene > .overview-cat {
   position: absolute;

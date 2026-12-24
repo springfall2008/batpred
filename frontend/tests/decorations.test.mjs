@@ -15,6 +15,16 @@ test('the Christmas decorations are up from 1 to 31 December every year', () => 
   }
 })
 
+test('the Halloween decorations are up from 27 to 31 October every year', () => {
+  for (const year of [2026, 2027, 2030]) {
+    assert.equal(getDecorationSeason(new Date(year, 9, 26, 23, 59, 59)), null)
+    assert.equal(getDecorationSeason(new Date(year, 9, 27)), 'halloween')
+    assert.equal(getDecorationSeason(new Date(year, 9, 31, 23, 59, 59)), 'halloween')
+    assert.equal(getDecorationSeason(new Date(year, 10, 1)), null)
+    assert.equal(getDecorationSeason(new Date(year, 8, 27)), null)
+  }
+})
+
 test('bulbs are evenly spaced along each run, with one at every corner', () => {
   const plain = (points) => points.map(({ x, y }) => [x, y])
   assert.deepEqual(plain(lightsAlong([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }], 25)), [[0, 0], [25, 0], [50, 0], [75, 0], [100, 0], [100, 25], [100, 50]])
@@ -49,4 +59,5 @@ test('only the built-in house is decorated, and only while the switch is on', as
   const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
   assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
   assert.match(page, /<ChristmasDecorations\b/)
+  assert.match(page, /season === 'halloween' && <img className="overview-halloween"/)
 })

@@ -1,9 +1,10 @@
 type Point = { x: number; y: number }
 
-export type DecorationSeason = 'christmas'
+export type DecorationSeason = 'christmas' | 'halloween'
 
-/** Which decorations the Overview house wears, by the browser's clock: Christmas from 1 to 31 December each year, otherwise none. */
+/** Which decorations the Overview house wears, by the browser's clock: Halloween from 27 to 31 October and Christmas from 1 to 31 December each year, otherwise none. */
 export function getDecorationSeason(now: Date): DecorationSeason | null {
+  if (now.getMonth() === 9 && now.getDate() >= 27) return 'halloween'
   return now.getMonth() === 11 ? 'christmas' : null
 }
 
