@@ -45,6 +45,7 @@ def test_slot_clipping():
     cases = [
         # (name, charges, exports, slot minutes, expected charges)
         ("#6553 abutting charge then export", [(1080, 1095, 5.0)], [(1095, 1110, EXPORTING)], 30, []),
+        ("export covering a whole charge slot replaces the charge", [(1080, 1110, 5.0)], [(1080, 1110, EXPORTING)], 30, []),
         ("export-on-charge on keeps the abutting charge", [(1080, 1095, 5.0)], [(1095, 1110, EXPORTING)], 0, [(1080, 1095, 5.0)]),
         ("charge from an earlier slot is cut back to the slot start", [(1050, 1095, 5.0)], [(1095, 1110, EXPORTING)], 30, [(1050, 1080, 5.0)]),
         ("charge after an export in the same slot starts at the next slot", [(1090, 1140, 5.0)], [(1080, 1090, EXPORTING)], 30, [(1110, 1140, 5.0)]),
