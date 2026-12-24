@@ -34,7 +34,7 @@ Each integration keeps its automatic configuration rules, and a home with one ch
 | --- | --- |
 | `car_charging_planned`, `car_charging_plugged`, `car_charging_power` | Discovery wins |
 | `car_charging_now` | The user's value wins, except on the Hub |
-| `car_charging_energy` | Discovery wins, except that Ohme and Sigenergy leave a value the user wrote. Ohme's power reading follows its energy |
+| `car_charging_energy` | Discovery wins, except that Ohme and Sigenergy leave a value the user wrote, if it resolves to one: an empty setting or a `re:` pattern that matches nothing is replaced. Ohme's power reading follows its energy |
 | `car_charging_soc` | Ohme only, at car 0, unless the user set one |
 | `octopus_intelligent_*`, `octopus_ready_time`, `octopus_charge_limit` | Not touched by the coordinator. Octopus, Kraken and Ohme go on writing them |
 

@@ -381,7 +381,7 @@ def test_no_command_before_a_newer_plan():
 | Integration | `device_id` | Entities | Opt-in |
 | --- | --- | --- | --- |
 | AlphaESS | `alphaess:evc:{serial}` | `car_charging_energy`, `car_charging_power` | no options |
-| Sigenergy AC | `sigenergy:evac:{system slug}` | `car_charging_energy` | `keep_user_settings=("car_charging_energy",)` |
+| Sigenergy AC | `sigenergy:evac:{system slug}` | `car_charging_energy` | `keep_resolved_user_settings=("car_charging_energy",)` |
 | Sigenergy DC | `sigenergy:evdc:{system slug}` | `car_charging_energy` | the same |
 
 **Behaviour:**
