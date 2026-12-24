@@ -1,18 +1,13 @@
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 12000;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, #000 55%, transparent);
-}
+.modal-dialog::backdrop { background: color-mix(in srgb, #000 55%, transparent); }
 
 .modal-dialog {
-  display: flex;
-  flex-direction: column;
-  width: min(100%, 36rem);
+  width: min(100% - 2rem, 36rem);
+  max-width: none;
   max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: var(--color-surface);
@@ -21,7 +16,15 @@
   outline: none;
 }
 
-.modal-dialog.is-wide { width: min(100%, 52rem); }
+.modal-dialog[open] { display: flex; flex-direction: column; }
+
+.modal-dialog.is-wide { width: min(100% - 2rem, 52rem); }
+
+.modal-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 
 .modal-header,
 .modal-footer {
@@ -42,8 +45,10 @@
   font-size: 1rem;
 }
 
-.modal-close {
+/* Two classes, so a page's own button padding doesn't squash the icon */
+.modal-header .modal-close {
   display: grid;
+  padding: 0;
   width: 2rem;
   height: 2rem;
   flex: 0 0 auto;
@@ -55,7 +60,7 @@
   cursor: pointer;
 }
 
-.modal-close:hover { border-color: var(--color-current); color: var(--color-current); }
+.modal-header .modal-close:hover { border-color: var(--color-current); color: var(--color-current); }
 
 .modal-body {
   min-height: 0;
