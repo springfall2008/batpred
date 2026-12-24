@@ -2084,6 +2084,9 @@ class UserInterface:
     def manual_select(self, config_item, value):
         """
         Selection on manual times dropdown
+
+        For manual times the value can be several slots separated by commas, "[Mon 10:00,Mon 10:30]" to clear them,
+        so a batch updates each dropdown once and requests one re-plan.
         """
         item = self.config_index.get(config_item)
         if not item:
@@ -2115,9 +2118,10 @@ class UserInterface:
                 values_list = [v for v in values_list if not v.startswith(time_part + "=")]
                 if len(values_list) < old_count:
                     self.log(f"Cleared rate override for {time_part}")
-            elif value in values_list:
-                # For non-rate overrides, remove exact match
-                values_list.remove(value)
+            else:
+                # For non-rate overrides, remove exact matches
+                cleared = value.split(",")
+                values_list = [v for v in values_list if v not in cleared]
         else:
             # For manual rates, remove any existing override for the same time slot before adding new one
             if manual_rate and "=" in value:
@@ -2128,9 +2132,10 @@ class UserInterface:
                 if len(values_list) < old_count:
                     self.log(f"Removed existing rate override for {time_part} before adding new value")
 
-            if value not in values_list:
-                values_list.append(value)
-                exclude_list.append(value)
+            for slot in [value] if manual_rate else value.split(","):
+                if slot not in values_list:
+                    values_list.append(slot)
+                    exclude_list.append(slot)
         item_value = ",".join(values_list)
         if item_value:
             item_value = "+" + item_value
