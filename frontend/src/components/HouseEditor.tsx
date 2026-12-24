@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import ConfirmDialog from './ConfirmDialog'
 import { SCENE_IMAGES } from './houseImages'
 import { availableHouseVariants, DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, housePointFromPointer, loadHouseSettings, type HousePositions, type HouseSettings } from './houseSettings'
 import './HouseEditor.css'
@@ -26,6 +27,7 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
   const [groupName, setGroupName] = useState(GROUPS[0].name)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmingReset, setConfirmingReset] = useState(false)
   const [imageVersion, setImageVersion] = useState(0)
   const svgRef = useRef<SVGSVGElement>(null)
   const variantRef = useRef<HTMLSelectElement>(null)
@@ -123,7 +125,8 @@ export default function HouseEditor({ hasCar, hasHeatPump }: { hasCar?: boolean;
         <button type="button" disabled={!dirty || busy} onClick={() => setDraft(clonePositions(savedPositions))}>Cancel</button>
         <button type="button" disabled={!dirty || busy} onClick={() => void request('../api/house/positions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions: draft }) }, true)}>Save positions</button>
       </div>
-      <button type="button" className="house-reset-all" disabled={busy} onClick={() => { if (window.confirm('Remove all custom house images and reset their line positions?')) void request('../api/house', { method: 'DELETE' }, true) }}>Reset all customisations</button>
+      <button type="button" className="house-reset-all" disabled={busy} onClick={() => setConfirmingReset(true)}>Reset all customisations</button>
+      {confirmingReset && <ConfirmDialog title="Reset customisations" confirmLabel="Reset" onConfirm={() => void request('../api/house', { method: 'DELETE' }, true)} onClose={() => setConfirmingReset(false)}><p>Remove all custom house images and reset their line positions?</p></ConfirmDialog>}
     </>}
   </div>
 }

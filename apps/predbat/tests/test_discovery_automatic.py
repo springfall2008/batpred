@@ -2005,7 +2005,7 @@ def test_standby_records_exposed():
 def test_standby_ems_line():
     """GE Cloud reports an EMS, GivTCP the inverter directly: GE Cloud configures it and the EMS line names givtcp."""
     base, coordinator, _, _ = _shared_setup(gecloud_composition="ems")
-    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet"
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself"
     assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
     print("PASS: standby EMS line")
@@ -2211,7 +2211,7 @@ def test_accept_gecloud_ems_keeps_givtcp_standby():
     """[10] GE Cloud reports an EMS for the inverter GivTCP reads directly: GE Cloud configures it, GivTCP waits, one line says why."""
     base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456", composition="ems")])
     assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
-    ems = [l for l in lines if "configured from gecloud, givtcp cannot drive it as ems yet" in l]
+    ems = [l for l in lines if "configured from gecloud, as givtcp does not report the EMS itself" in l]
     assert len(ems) == 1, ems
     print("PASS: accept GE Cloud EMS keeps GivTCP on standby")
     return 0

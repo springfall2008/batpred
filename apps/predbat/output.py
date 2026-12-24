@@ -3561,6 +3561,7 @@ class Output:
         today_damped_factor = 1.0
         if not apply_inday_adjustment:
             difference_cap = 1.0
+            self.load_inday_carry = 0.0
         else:
             # Apply damping factor to today's adjustment
             today_damped_factor = (difference - 1.0) * self.metric_inday_adjust_damping + 1.0
@@ -3568,9 +3569,17 @@ class Output:
             # Blend yesterday's and today's adjustment factors
             difference_cap = (yesterday_adjustment * yesterday_weight) + (today_damped_factor * (1.0 - yesterday_weight))
 
+            # What the blend comes to once yesterday's part has faded out
+            difference_faded = difference_cap - (yesterday_adjustment - 1.0) * yesterday_weight
+
             # Cap adjustment within 1/2 to 2x
             difference_cap = max(difference_cap, 0.5)
             difference_cap = min(difference_cap, 2.0)
+
+            # Yesterday's part fades through the rest of today, see inday_adjustment_at(). This is yesterday's factor
+            # less 1 unless a limit applies. Then the fade runs between the limited values: taking all of yesterday off
+            # a factor already held at the limit would lift the forecast when both days are low
+            self.load_inday_carry = (difference_cap - min(max(difference_faded, 0.5), 2.0)) / yesterday_weight if yesterday_weight > 0 else 0.0
 
         if save:
             self.log(
@@ -3590,7 +3599,7 @@ class Output:
         load_adjusted = actual_total_now
         for minute in range(0, 24 * 60, step):
             if minute >= minutes_now:
-                load = load_predict_data[minute] * difference_cap + additional_predict_data.get(minute, 0.0)
+                load = load_predict_data[minute] * self.inday_adjustment_at(minute, difference_cap, self.load_inday_carry, minutes_now) + additional_predict_data.get(minute, 0.0)
                 load_adjusted += load
                 minute_timestamp = self.midnight_utc + timedelta(seconds=60 * minute)
                 stamp = minute_timestamp.strftime(TIME_FORMAT)
@@ -4987,7 +4996,6 @@ class Output:
         opts = ""
         opts += "mode({}), ".format(self.predbat_mode)
         opts += "calculate_export_oncharge({}), ".format(self.calculate_export_oncharge)
-        opts += "calculate_export_on_pv({}), ".format(self.calculate_export_on_pv)
         opts += "set_export_freeze_only({}), ".format(self.set_export_freeze_only)
         opts += "set_export_block_cheap_import({}), ".format(self.set_export_block_cheap_import)
         opts += "set_charge_freeze_only({}), ".format(self.set_charge_freeze_only)

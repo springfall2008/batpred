@@ -6981,7 +6981,8 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', rate || '0');
+        // A blank box is sent as it is, and Predbat asks for a number: 0 is a real rate
+        formData.append('rate', rate);
         formData.append('action', action);
 
         // Send the override request to the server
@@ -7057,7 +7058,7 @@ def get_plan_css():
         // Create a form data object to send the override parameters
         const formData = new FormData();
         formData.append('time', time);
-        formData.append('rate', adjustment || '0');
+        formData.append('rate', adjustment);
         formData.append('action', action);
         // Send the override request to the server
         fetch('./rate_override', {
@@ -7314,7 +7315,7 @@ def get_plan_css():
         const formData = new FormData();
         formData.append('time', time);
         formData.append('action', action);
-        formData.append('rate', value || '0');
+        formData.append('rate', value);
 
         // Send the override request to the server
         fetch('./rate_override', {
