@@ -583,6 +583,25 @@ test('history shows the car rate beside the house rate where they differ', () =>
   assert.doesNotMatch(render([split], false), /plan-rate-car/)
 })
 
+test('history links each slot to the debug snapshot taken at its start', () => {
+  const PlanTable = loadPlanTable().default
+  const rows = [{ ...row, time: '2026-12-24T02:00:00+0000' }, { ...row, time: '2026-12-24T02:30:00+0000' }]
+  const render = debugSnapshots => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows, timezone: 'Europe/London' }, overrides, debugEnabled: false, readOnly: true, onOverrideSubmitted() {}, debugSnapshots }))
+  const html = render([{ id: 'a b&c', timestamp: '2026-12-24T02:30:00.400000+00:00' }, { id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }, { id: 'broken', timestamp: '' }])
+  assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map(match => match[1]), ['../debug_history_download?id=a%20b%26c'])
+  assert.match(html, /aria-label="Download the debug snapshot from 02:30"/)
+
+  // Every row keeps the same number of cells, and the column goes when no slot has a snapshot
+  const cells = markup => ({
+    head: markup.match(/<thead>.*<\/thead>/)[0].match(/<th>/g).length,
+    body: [...markup.matchAll(/<tr class="plan-row.*?<\/tr>/g)].map(match => match[0].match(/<td/g).length),
+    foot: markup.match(/<tfoot>.*<\/tfoot>/)[0].match(/<td/g).length + 3
+  })
+  assert.deepEqual(cells(html), { head: 11, body: [11, 11], foot: 11 })
+  assert.deepEqual(cells(render([])), { head: 10, body: [10, 10], foot: 10 })
+  assert.doesNotMatch(render([{ id: 'between', timestamp: '2026-12-24T02:10:00+00:00' }]), /debug_history_download/)
+})
+
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
   const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)

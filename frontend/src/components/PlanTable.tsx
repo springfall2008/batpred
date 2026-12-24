@@ -16,6 +16,7 @@ import {
   faClock,
   faCloudBolt,
   faCrosshairs,
+  faDownload,
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
@@ -33,7 +34,7 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import NordPoolIcon from './NordPoolIcon'
 import { getRateSource } from './rateSource'
 
-import type { Plan, PlanOverrides } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
 import { parseNumberInput } from '../utils/numberInput'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
@@ -45,6 +46,7 @@ import {
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  debugSnapshotAt,
   fitTableToWidth,
   pickBatchSlot,
   scenarioText,
@@ -93,6 +95,8 @@ type PlanTableProps = {
   onOverrideSubmitted: () => void
   /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
   socBoundaries?: SocBoundaries
+  /** Retained debug history, linked from the slots it was taken in (the History view) */
+  debugSnapshots?: DebugSnapshot[]
 }
 
 type PlanRow = Plan['rows'][number]
@@ -1219,7 +1223,8 @@ export default function PlanTable({
   debugEnabled,
   readOnly = false,
   onOverrideSubmitted,
-  socBoundaries = DEFAULT_SOC_BOUNDARIES
+  socBoundaries = DEFAULT_SOC_BOUNDARIES,
+  debugSnapshots = []
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   // The row each day's cost counts from: its midnight, or none on the first day
@@ -1251,7 +1256,10 @@ export default function PlanTable({
   // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
   const showBilling = rows.some((row) => row.billed !== undefined)
 
-  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
+  const rowSnapshots = rows.map((row) => debugSnapshotAt(debugSnapshots, row.time))
+  const showSnapshots = rowSnapshots.some(Boolean)
+
+  const columnCount = 10 + (showSnapshots ? 1 : 0) + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1423,7 +1431,7 @@ export default function PlanTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
-  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : []), ...(showSnapshots ? ['snapshot'] : [])]
   const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
   const compactCss = compact
     ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
@@ -1808,6 +1816,16 @@ export default function PlanTable({
                     />
                   </th>
                 </>
+              )}
+
+              {showSnapshots && (
+                <th>
+                  <ColumnHeading
+                    label="Debug"
+                    icon={faDownload}
+                    help="Download Predbat's saved state from this slot, to attach to a bug report. Only a limited number are kept."
+                  />
+                </th>
               )}
             </tr>
           </thead>
@@ -2351,6 +2369,16 @@ export default function PlanTable({
                         </td>
                       </>
                     )}
+
+                    {showSnapshots && (
+                      <td className="plan-number plan-snapshot">
+                        {rowSnapshots[index] && (
+                          <a href={`../debug_history_download?id=${encodeURIComponent(rowSnapshots[index].id)}`} aria-label={`Download the debug snapshot from ${formatTime(row.time, plan.timezone)}`}>
+                            <FontAwesomeIcon icon={faDownload} aria-hidden="true" /> Download
+                          </a>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 </Fragment>
               )
@@ -2385,6 +2413,7 @@ export default function PlanTable({
                     <td>{plan.totals.total_carbon?.toFixed(2) ?? '—'}</td>
                   </>
                 )}
+                {showSnapshots && <td></td>}
               </tr>
             </tfoot>
           )}

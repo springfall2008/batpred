@@ -149,6 +149,11 @@ export type Plan = {
   }
 }
 
+export type DebugSnapshot = {
+  id: string
+  timestamp: string
+}
+
 export type PlanData = {
   unchanged: boolean
   plan: Plan

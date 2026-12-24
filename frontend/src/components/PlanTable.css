@@ -989,6 +989,11 @@ body:has(.plan-batch-bar) :is(.plan-calculating-overlay.is-non-blocking, .api-er
   white-space: pre-line;
 }
 
+.plan-snapshot a {
+  color: var(--color-current);
+  white-space: nowrap;
+}
+
 .plan-target-maximum {
   color: var(--color-text-muted);
   font-size: 0.7rem;

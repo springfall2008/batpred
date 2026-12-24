@@ -1,4 +1,4 @@
-import type { Plan, PlanRow } from '../types/plan'
+import type { DebugSnapshot, Plan, PlanRow } from '../types/plan'
 
 export type PlanView = 'plan' | 'yesterday' | 'baseline'
 
@@ -171,4 +171,10 @@ export function scenarioText(plan: Pick<Plan, 'scenario_fields' | 'scenario_name
     .map(([scenario, values]) => ({ name: plan.scenario_names?.[scenario] ?? `PV${scenario}`, text: format(valueOf(values[index], scenario)) }))
   if (others.every(({ text }) => text === shown)) return ''
   return [`Expected ${shown}`, ...others.map(({ name, text }) => `${name} ${text}`)].join('\n')
+}
+
+/** The debug snapshot taken at a slot's start, if one was kept. Predbat stamps each with the start of its slot, so only an exact match (to the second) belongs to it. */
+export function debugSnapshotAt(snapshots: DebugSnapshot[], time: string): DebugSnapshot | null {
+  const start = Date.parse(time)
+  return snapshots.find((snapshot) => Math.abs(Date.parse(snapshot.timestamp) - start) <= 1000) ?? null
 }
