@@ -14,6 +14,7 @@ export default function CardsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState<'plan' | 'glance' | null>(null)
+  const [copyFailed, setCopyFailed] = useState(false)
   const planYamlRef = useRef<HTMLTextAreaElement>(null)
   const glanceYamlRef = useRef<HTMLTextAreaElement>(null)
 
@@ -37,11 +38,14 @@ export default function CardsPage() {
 
   async function copyYaml(yaml: string, source: 'plan' | 'glance', textarea: HTMLTextAreaElement | null) {
     textarea?.select()
+    let done = true
     try {
       await navigator.clipboard.writeText(yaml)
     } catch {
-      document.execCommand('copy')
+      done = document.execCommand('copy')
     }
+    setCopyFailed(!done)
+    if (!done) return
     setCopied(source)
     window.setTimeout(() => setCopied(null), 1800)
   }
@@ -50,7 +54,16 @@ export default function CardsPage() {
   const statusState = statusEntity ? states[statusEntity.id] : undefined
   const status = `${String(statusState?.state ?? '')} ${String(statusState?.attributes?.detail ?? '')}`.toLowerCase()
   const statusIcon = status.includes('hold for car') ? faCar : status.startsWith('charg') ? faBatteryHalf : status.startsWith('export') ? faArrowUpFromBracket : faHouse
-  const glanceIcons = [statusIcon, faBatteryHalf, faBolt, faClock, faBullseye, faClock, faBullseye, faCoins]
+  const glanceIcons = {
+    status: statusIcon,
+    soc_kw_h0: faBatteryHalf,
+    rates: faBolt,
+    best_charge_start: faClock,
+    best_charge_limit: faBullseye,
+    best_export_start: faClock,
+    best_export_limit: faBullseye,
+    cost_today: faCoins
+  }
 
   return (
     <section className="cards-page">
@@ -59,6 +72,7 @@ export default function CardsPage() {
       </header>
 
       {error && <div className="cards-error" role="alert">Unable to load entity IDs: {error}</div>}
+      {copyFailed && <div className="cards-error" role="alert">Your browser blocked copying. The YAML is selected, so copy it with your keyboard or its menu.</div>}
       {loading && <div className="cards-loading">Loading your Predbat entities…</div>}
 
       {!loading && rows.length > 0 && (
@@ -107,9 +121,9 @@ export default function CardsPage() {
               <section className="ha-card-preview" aria-label="Glance summary card preview">
                 <h4>Predbat Summary</h4>
                 <div className="ha-glance-grid">
-                  {rows.map((row, index) => (
+                  {rows.map((row) => (
                     <div key={row.id}>
-                      <FontAwesomeIcon icon={glanceIcons[index]} />
+                      <FontAwesomeIcon icon={glanceIcons[row.suffix]} />
                       <strong>{formatEntityState(states[row.id])}</strong>
                       <span>{row.name}</span>
                     </div>

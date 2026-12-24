@@ -35,3 +35,5 @@ colour values.
 - Keep visible keyboard focus states.
 - Do not rely on colour alone to convey a planned action or warning.
 - Respect the existing light, dark and automatic theme settings.
+- Ask with `ConfirmDialog`, not `window.confirm()`: a browser that suppresses
+  dialogs answers "no" without showing anything.

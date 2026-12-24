@@ -504,6 +504,8 @@ The box is already there when you open a PR on GitHub's website. If you open one
 - [ ] I agree that this contribution is made under clause 8 of the Predbat licence (License.md), and that it is my own work or I have the right to submit it.
 ```
 
+If the box is missing, an automatic comment on the PR asks you to add it. Only a box in the description counts, not one in a comment.
+
 The PR should describe the work you've done in a way that
 makes it easy for someone to review your work, and either
 add comments or approve it. A good description covers:
