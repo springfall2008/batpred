@@ -1380,6 +1380,13 @@ class Output:
 
         return sentence
 
+    def curtail_solar_rate(self):
+        """
+        The rate that turns the solar off or limits it in the current curtail mode (see curtail_control_slot()): the
+        "export" rate in solar_production_off, and the "import" rate in curtail_excess_and_negative_buy.
+        """
+        return "export" if self.curtail_mode == CURTAIL_MODE_SOLAR_OFF else "import"
+
     def curtail_text_sentence(self):
         """
         One line for the textual plan on curtailment at a negative price (issue #3986): what is curtailed now and for
@@ -1398,8 +1405,7 @@ class Output:
         def rate_text(rate):
             return "{}{}".format(dp2(rate), self.currency_symbols[1])
 
-        # What turns the solar off is the export rate in solar_production_off, and the import rate in curtail_excess_and_negative_buy
-        solar_rate = "export" if self.curtail_mode == CURTAIL_MODE_SOLAR_OFF else "import"
+        solar_rate = self.curtail_solar_rate()
 
         now = slots[0]
         if call(now)[1] != CURTAIL_EXPORT_OFF:
@@ -2330,11 +2336,9 @@ class Output:
                 # Put first: the battery reason alone can say the surplus goes to the grid when it is curtailed. The rate quoted is the
                 # lowest over the steps that make the call, as a price can turn negative part-way through a row that opens positive
                 if json_row["curtail_solar"] != CURTAIL_SOLAR_OFF:
-                    solar_slots = [slot for slot in row_slots if slot["solar"] == json_row["curtail_solar"]]
-                    if json_row["curtail_solar"] == CURTAIL_SOLAR_HEADROOM:
-                        curtail_rate = min(slot["rate_import"] for slot in solar_slots)
-                    else:
-                        curtail_rate = min(min(slot["rate_export"], slot["rate_import"]) for slot in solar_slots)
+                    # Only the rate the mode acts on: with both negative, the other can be the lower of the two
+                    solar_rate = "rate_" + self.curtail_solar_rate()
+                    curtail_rate = min(slot[solar_rate] for slot in row_slots if slot["solar"] == json_row["curtail_solar"])
                     params = {"curtail_rate": "{:.2f}".format(curtail_rate)}
                     if pv_limits:
                         params["pv_limit_kw"] = "{:.1f}".format(min(pv_limits) / 1000.0)

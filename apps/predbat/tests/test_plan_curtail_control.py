@@ -301,6 +301,17 @@ def test_plan_curtail_control(my_predbat):
         else:
             print("Test: price negative part-way through a row, {} - OK".format(code))
 
+    # With both rates negative the row's reason quotes the one that turns the solar off in the mode, even when the other is
+    # lower: the import rate (-5) in curtail_excess_and_negative_buy, and the export rate in solar_production_off
+    for mode, export_rate, expected in ((CURTAIL_MODE_EXCESS_NEGATIVE_BUY, -6.0, "-5.00"), (CURTAIL_MODE_SOLAR_OFF, -2.0, "-2.00")):
+        _plan_sensors(my_predbat, mode, 10.0, 3.0, 0.5, True, negative_import=True, negative_export=True, charge_window=True, export_rate=export_rate)
+        reason = _plan_rows(my_predbat, 3.0, 0.5)[0]["reasons"][0]
+        if reason != {"code": "curtail_solar_off_full", "params": {"curtail_rate": expected}}:
+            print("ERROR: both rates negative, mode {}: reason {} expected curtail_solar_off_full at {}".format(mode, reason, expected))
+            failed = True
+        else:
+            print("Test: both rates negative, mode {}, reason quotes {} - OK".format(mode, expected))
+
     # The next curtailment names what starts it. In curtail_excess_and_negative_buy that is the charge window when the import
     # rate is negative already, and the import rate when that is what changes, even with the export rate negative as well
     window = "when a charge window starts at a negative import rate (-5.0"
