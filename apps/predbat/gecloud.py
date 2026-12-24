@@ -3374,7 +3374,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
 
         # Always empty - see _meter_cross_link for why a CT clamp does not become a
         # fabricated meters record.
-        return {"automatic": self.automatic and self.inverter_control, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic and self.inverter_control, "automatic_chargers": self.automatic_evc, "inverters": inverters, "meters": [], "chargers": chargers, "cars": cars}
 
     def _discovery_evc_records(self):
         """(chargers, cars) records for the GivEnergy EV chargers, in car order.

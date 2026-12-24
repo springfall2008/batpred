@@ -383,6 +383,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.validate_config_slow_retries_done = 0
         self.ha_interface = None
         self.num_cars = 0
+        # When the car plan was last published (the cycle's start), for a charger whose car number has just changed
+        self.car_plan_published = None
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
@@ -2705,6 +2707,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         auto-configuration. Headless hosts can disable timer-based validation retries and use
         the returned validation result. Plan restoration stays explicit, after host policy.
         """
+        # Before the settings are registered, as the car ones are offered only when there is a car
+        self.count_wired_car()
         self.load_user_config(quiet=quiet, register=True)
         if before_validate is not None:
             before_validate(self)

@@ -139,6 +139,15 @@ automatic option still configures itself as before, and running one of them alon
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
 
+### Chargers
+
+The **Wallbox** (`wallbox_automatic`) and **Hypervolt** (`hypervolt_automatic`) integrations hand their chargers over too. The coordinator
+writes `car_charging_planned`, `car_charging_plugged`, `car_charging_now`, `car_charging_energy`, `car_charging_power` and `num_cars` from
+every charger they report: integrations in name order, each one's chargers in its own order. A `num_cars` in `apps.yaml` is a minimum, the
+entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept. Each placed charger's catalogue
+entry names its `car`. The other charger integrations still write these settings themselves, so running one of them alongside a Wallbox
+or Hypervolt charger is not supported: only one of them is planned, and Predbat logs a warning naming both.
+
 ### Slots
 
 Each inverter Predbat drives is a **slot**: index `N` of every per-inverter list in `apps.yaml`

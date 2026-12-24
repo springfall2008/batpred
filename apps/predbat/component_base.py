@@ -124,6 +124,27 @@ def writes(func):
     return func
 
 
+def note_apps_yaml_override(base, log, arg, value, overwrite):
+    """ComponentBase.note_apps_yaml_override() for a caller that is not a component (the discovery coordinator): the same lines and once-per-key record."""
+    raw_args = getattr(base, "args_from_apps_yaml", None) or {}
+    raw_value = raw_args.get(arg)
+    user_configured = raw_value is not None and raw_value != value
+    overridden = getattr(base, "apps_yaml_overridden", None)
+    if user_configured and overwrite and overridden is not None:
+        overridden.add(arg)
+    warned = getattr(base, "apps_yaml_override_warned", None)
+    if user_configured and warned is not None and arg not in warned:
+        warned.add(arg)
+        if overwrite:
+            # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
+            # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
+            if arg != "car_charging_energy":
+                log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
+        else:
+            log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
+    return user_configured
+
+
 class ComponentBase(ABC):
     """
     Base class for all Predbat components.
@@ -350,23 +371,7 @@ class ComponentBase(ABC):
         For a caller that decides which value wins some other way (GE Cloud, whose kept settings the discovery coordinator
         keeps), so the user sees the same line and it shares set_arg_auto()'s once-per-key record. Writes nothing.
         """
-        raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
-        raw_value = raw_args.get(arg)
-        user_configured = raw_value is not None and raw_value != value
-        overridden = getattr(self.base, "apps_yaml_overridden", None)
-        if user_configured and overwrite and overridden is not None:
-            overridden.add(arg)
-        warned = getattr(self.base, "apps_yaml_override_warned", None)
-        if user_configured and warned is not None and arg not in warned:
-            warned.add(arg)
-            if overwrite:
-                # car_charging_energy once also listed other loads, so removing the entry can be the wrong advice:
-                # Fetch's car_charging_energy_check() names each entry auto-discovery dropped, from apps_yaml_overridden (#6769)
-                if arg != "car_charging_energy":
-                    self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
-            else:
-                self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
-        return user_configured
+        return note_apps_yaml_override(self.base, self.log, arg, value, overwrite)
 
     def forget_apps_yaml_override(self, arg):
         """Record that auto-discovery no longer replaces the user's apps.yaml value of arg, as note_apps_yaml_override() records that it does.
@@ -517,6 +522,23 @@ class ComponentBase(ABC):
         return coordinator.allow_automatic(
             self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings, match_account_ids=match_account_ids, match_own_entities=match_own_entities
         )
+
+    def allow_automatic_charger_config(self, **options):
+        """Ask the coordinator to write this component's chargers into the car settings; returns whether it will (see Coordinator.allow_automatic_chargers()).
+
+        False when there is no coordinator, as for allow_automatic_config().
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return False
+        return coordinator.allow_automatic_chargers(self.component_name, **options)
+
+    def discovery_charger_car(self, device_id):
+        """(car, when given) for one of this component's chargers, or None when it has not been told (see Coordinator.charger_car())."""
+        coordinator = self._coordinator()
+        if not coordinator:
+            return None
+        return coordinator.charger_car(self.component_name, device_id)
 
     def held_skip_settings(self):
         """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).

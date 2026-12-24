@@ -11,6 +11,7 @@ A component describes what it found by implementing `build_discovery()`, returni
 def build_discovery(self):
     return {
         "automatic": self.automatic,   # whether THIS component wired apps.yaml to what it found
+        "automatic_chargers": self.automatic_evc,   # the same for its car chargers - only if they have a switch of their own
         "inverters": [...],            # any section keys you have records for - omit the rest
     }
 ```
@@ -120,6 +121,8 @@ Two rules remain yours to follow:
    this particular install with this particular firmware version. Pass your descriptors through
    `self.discovery_entities(descriptors)`, which keeps only those Home Assistant has actually seen -
    claiming an entity exists that Home Assistant has never seen is worse than omitting it.
+   The exception is the car settings of a charger handed to the coordinator (Wallbox and Hypervolt): their
+   names are fixed by the charger id, and a charger missing one is not given a car, so they are all reported.
 
 2. **Never invent a record to resolve a cross-link - a dangling one is fine.** A device can point at
    another with a cross-link field (`measures_meter`, `charged_by`, ...) without the thing on the

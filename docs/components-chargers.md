@@ -262,7 +262,7 @@ A locked charger cannot be paused or resumed: Wallbox refuses both. Predbat ther
 
 ### Automatic configuration (wallbox)
 
-With `wallbox_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Wallbox entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `wallbox_automatic` on (the default), Predbat adds every Wallbox charger to **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now**, and manages **num_cars** for you: a value in `apps.yaml` is a minimum. Your Wallbox chargers are numbered in order of their id, and a charger added to the account while Predbat is running goes after them. A charger that cannot be read keeps its place. If you also have Hypervolt chargers they are added too, Hypervolt before Wallbox, and the log says which car each charger is. A car you wire up by hand must be listed after the discovered chargers' own entries, with **num_cars** counting it - see [the example](car-charging.md#adding-a-car-by-hand-beside-a-discovered-charger). A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one. A **car_charging_now** you have set yourself is kept.
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 
@@ -381,7 +381,7 @@ Hypervolt 2.0 chargers on older firmware cannot report a car that is plugged in 
 
 ### Automatic configuration (hypervolt)
 
-With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `hypervolt_automatic` on (the default), Predbat adds every Hypervolt charger to **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now**, and manages **num_cars** for you: a value in `apps.yaml` is a minimum. Your Hypervolt chargers are numbered in order of their id, and a charger added to the account while Predbat is running goes after them. A charger that cannot be read keeps its place. If you also have Wallbox chargers they are added too, Hypervolt before Wallbox, and the log says which car each charger is. A car you wire up by hand must be listed after the discovered chargers' own entries, with **num_cars** counting it - see [the example](car-charging.md#adding-a-car-by-hand-beside-a-discovered-charger). A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one. A **car_charging_now** you have set yourself is kept.
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 
