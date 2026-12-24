@@ -12,7 +12,7 @@ function OptionSwitch({ label, description, checked, disabled = false, onChange 
 
 /** Overview options on the Theme & UI page: the switches are per browser, the house images (HouseEditor) are saved server-side. */
 export default function OverviewOptions({ hasCar, hasHeatPump }: { hasCar?: boolean; hasHeatPump?: boolean }) {
-  const { weatherEffects, detailedWeather, dailyForecast } = useOverviewOptions()
+  const { weatherEffects, detailedWeather, dailyForecast, carWhenPluggedIn } = useOverviewOptions()
   return (
     <section id="overview-options" className="theme-section overview-options">
       <h2>Overview</h2>
@@ -22,7 +22,9 @@ export default function OverviewOptions({ hasCar, hasHeatPump }: { hasCar?: bool
       <div className="theme-switch-nested">
         <OptionSwitch label="Daily forecast" description="Show the next four days under the hourly forecast." checked={dailyForecast.enabled} disabled={!detailedWeather.enabled} onChange={dailyForecast.set} />
       </div>
-      <HouseEditor hasCar={hasCar} hasHeatPump={hasHeatPump} />
+      {hasCar !== false && <OptionSwitch label="Only display car when plugged in" description="Show the house without the car while your charger reports it unplugged." checked={carWhenPluggedIn.enabled} onChange={carWhenPluggedIn.set} />}
+      {/* With the switch on, Overview can show both the car and no-car images, so offer both */}
+      <HouseEditor hasCar={hasCar && carWhenPluggedIn.enabled ? undefined : hasCar} hasHeatPump={hasHeatPump} />
     </section>
   )
 }
