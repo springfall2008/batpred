@@ -18,7 +18,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
   let cleanups = []
   let effects = []
   let index = 0
-  const page = { rows, readOnly, openTip: false, focused: null, submitted: 0, clock: 1000 }
+  const page = { rows, readOnly, openTip: false, menu: null, focused: null, submitted: 0, clock: 1000 }
   const listeners = { keydown: keyListeners, pointerdown: pressListeners }
   const react = {
     ...require('react'),
@@ -39,7 +39,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
     ...(now && { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [now])) } } }),
     window: {},
     document: {
-      querySelector: (selector) => selector.includes(':focus-visible') || page.openTip ? {} : null,
+      querySelector: (selector) => selector === '.plan-action-menu' ? page.menu : selector.includes(':focus-visible') || page.openTip ? {} : null,
       addEventListener: (type, listener) => listeners[type]?.add(listener),
       removeEventListener: (type, listener) => listeners[type]?.delete(listener)
     },
@@ -301,4 +301,20 @@ test('a slot save that lands late neither ends a newer batch nor hides that anot
   finish[2]({ success: true })
   await settle()
   assert.match(table.status(), /^1 slot selected/)
+})
+
+test('closing a slot menu with Escape, a save or a failed save returns focus to its button', async () => {
+  const close = {
+    escape: (table) => table.escape(),
+    save: async (table) => { table.menuItem('Charge').props.onClick(); await new Promise((resolve) => setImmediate(resolve)) }
+  }
+  for (const [how, success] of [['escape', true], ['save', true], ['save', false]]) {
+    const table = planTable({ rows, reply: { success, message: 'No' } })
+    const focused = []
+    table.openMenu(1)
+    table.page.menu = { parentElement: { querySelector: (selector) => ({ focus: () => focused.push(selector) }) } }
+    await close[how](table)
+    assert.deepEqual(focused, ['button'], `${how}, success ${success}`)
+    assert.equal(table.byClass('plan-action-menu').length, success ? 0 : 1)
+  }
 })

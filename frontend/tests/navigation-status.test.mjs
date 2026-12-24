@@ -117,7 +117,8 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   const { default: Navigation } = loadTs(new URL('../src/components/AppNavigation.tsx', import.meta.url), {
     URLSearchParams, document,
     window: { matchMedia: () => wide },
-    mocks: { react: hooks.react, '.png': {}, RestartDialog: { default: () => null } }
+    // flushSync renders before it returns
+    mocks: { react: hooks.react, 'react-dom': { flushSync: update => { update(); render() } }, '.png': {}, RestartDialog: { default: () => null } }
   })
   const render = () => {
     hooks.begin()
@@ -149,4 +150,11 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
     assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
     assert.equal(listeners.size, 0)
   }
+
+  // The navigation handler runs straight after the link's own, and moves focus into the page
+  click('mobile-menu-button')
+  const link = nodes(render()).find(node => node.type === 'a' && node.props.href === './plan' && node.props.onClick)
+  assert.deepEqual(inert(), [true, true, true])
+  link.props.onClick()
+  assert.deepEqual(inert(), [false, false, false])
 })

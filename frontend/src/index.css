@@ -186,6 +186,7 @@ main {
   [aria-pressed='true'],
   [aria-current='page'] {
     forced-color-adjust: none;
+    outline-color: CanvasText !important;
     background: Highlight !important;
     color: HighlightText !important;
   }
