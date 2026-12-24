@@ -45,6 +45,7 @@ def test_load_ml_component_quick(my_predbat=None):
         ("get_predictions_success", _test_get_predictions_success, "_get_predictions caches a predictor result"),
         ("run_startup_and_delay", _test_run_startup_and_delay, "run() startup fetch days from saved history and initial-training delay"),
         ("run_fine_tune_stale_refetch", _test_run_fine_tune_stale_refetch, "run() fine-tune log, stale re-fetch and finally cleanup"),
+        ("fine_tune_single_pass", _test_fine_tune_single_pass, "_do_training makes one full-dataset pass for a fine-tune and the curriculum for the initial training"),
         ("database_round_trip", _test_database_round_trip, "save_database_history writes NaN-sentinel channels and load restores them"),
         ("database_iboost_mismatch", _test_database_iboost_mismatch, "load_database_history discards a database saved under different iBoost subtraction"),
     ]
@@ -317,7 +318,8 @@ def _test_run_startup_and_delay():
 def _test_run_fine_tune_stale_refetch():
     """run() fine-tunes on a stale model, re-fetches after training and always clears the calculating flag."""
     base = _make_base(load_today=["sensor.load_today"])
-    component = _make_run_component(base, initial_training_done=True, last_train_time=datetime.now(timezone.utc) - timedelta(hours=3))
+    component = _make_run_component(base, initial_training_done=True)
+    component.last_train_time = component.now_utc - timedelta(seconds=component.ml_retrain_interval_seconds)
     component.last_data_fetch = datetime.now(timezone.utc) - timedelta(minutes=10)
     fetch_calls = []
 
@@ -336,6 +338,38 @@ def _test_run_fine_tune_stale_refetch():
     assert any("Starting fine-tune training" in message for message in base.log_messages)
     assert any("stale after training" in message for message in base.log_messages)
     assert component.save_database_history.await_count == 0  # load_ml_database_days=0
+
+
+def _test_fine_tune_single_pass():
+    """A fine-tune is one train() over the whole history; only the initial training walks the curriculum (GH#3896).
+
+    The predictor is real apart from train() itself, so the passes counted are the ones train_curriculum() would make.
+    """
+    history = {minute: 0.1 for minute in range(0, 60 * 24 * 60 + 1, PREDICT_STEP)}  # 60 days
+    for is_initial, expected_passes in ((False, 1), (True, 9)):  # initial: 8 windows of up to 57 days, then the full pass
+        base = _make_base(load_today=["sensor.load_today"])
+        component = LoadMLComponent(base, load_ml_enable=True)
+        component.load_data = dict(history)
+        component.load_data_age_days = 60
+        component.pv_data = {0: 0.2, -5: 0.3}
+        component.predictor.train = Mock(return_value=0.05)
+        component.predictor.train_curriculum = Mock(wraps=component.predictor.train_curriculum)
+
+        _run_async(component._do_training(is_initial))
+
+        calls = component.predictor.train.call_args_list
+        assert len(calls) == expected_passes, "is_initial={}: expected {} training passes, got {}".format(is_initial, expected_passes, len(calls))
+        assert component.predictor.train_curriculum.call_count == int(is_initial)
+        # The last pass, which for a fine-tune is the only one, sees all the data as of now
+        assert calls[-1].args == (history, base.now_utc)
+        assert calls[-1].kwargs["pv_minutes"] == component.pv_data
+        assert calls[-1].kwargs["epochs"] == (component.ml_epochs_initial if is_initial else component.ml_epochs_update)
+        if is_initial:
+            assert max(calls[0].args[0]) == 22 * 24 * 60, "the smallest of the last 8 windows is the oldest 22 days"
+        else:
+            assert calls[-1].kwargs["is_initial"] is False
+        assert component.last_train_time is not None
+        assert component.model_status == "active"
 
 
 def _test_database_round_trip():

@@ -465,8 +465,13 @@ def standby_line(entry, bindings):
         return "Coordinator: inverter slot {}: {} is reported by {} ({}) and {} ({}) - configured from {}".format(
             slot, serial, entry["active_source"], active.get("connection") or "-", entry["source"], entry.get("connection") or "-", entry["active_source"]
         )
-    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {} cannot drive it as {} yet".format(
-        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], entry["source"], entry["active_composition"]
+    if entry["active_composition"] == "ems":
+        # The source may well drive an EMS, once it is given the EMS as well as the inverters behind it (GivTCP: its endpoint in givtcp_rest)
+        reason = "as {} does not report the EMS itself".format(entry["source"])
+    else:
+        reason = "{} cannot drive it as {} yet".format(entry["source"], entry["active_composition"])
+    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {}".format(
+        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], reason
     )
 
 
@@ -563,6 +568,12 @@ class Coordinator:
             self.automatic[component_name] = options
         self.configure()
         return True
+
+    def automatic_skip_settings(self, component_name):
+        """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""
+        with self.lock:
+            options = self.automatic.get(component_name)
+            return None if options is None else options["skip_settings"]
 
     def configure(self):
         """One automatic configuration pass: build the bindings, replay what differs into args, then check. Never raises.

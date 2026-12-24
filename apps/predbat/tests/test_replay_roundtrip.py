@@ -345,7 +345,7 @@ def run_replay_pv_outcome_tests(my_predbat):
 
     The harness forecast's p50 is exactly what the dummy generated, with p10 at 0.6 and p90 at 1.2 times it. PV steps
     from 2 kW to 4 kW half way through the hour, so each run's PV so far pins the gaps to the right minutes. More PV
-    must leave more in the battery for no more cost. Each case replays on a fresh instance, as --replay_pv_outcome all
+    must leave more energy stored or exported for no more cost. Each case replays on a fresh instance, as --replay_pv_outcome all
     does.
     """
     # Half-hourly kW: 2 kW from 11:00, 4 kW from 11:30 to 16:00, against a flat 0.5 kW load, so the 10 kWh battery
@@ -380,8 +380,10 @@ def run_replay_pv_outcome_tests(my_predbat):
         if not math.isclose(summary["pv_kwh"], pv50["pv_kwh"] * ratio, rel_tol=0.01):
             print("ERROR: the {} outcome fed {} kWh, expected {} times PV50's {} kWh".format(name, summary["pv_kwh"], ratio, pv50["pv_kwh"]))
             failed += 1
-    if not pv10["end_soc_kwh"] < pv50["end_soc_kwh"] < pv90["end_soc_kwh"]:
-        print("ERROR: more PV should leave more in the battery, got end SoC {} / {} / {} kWh for PV10 / PV50 / PV90".format(pv10["end_soc_kwh"], pv50["end_soc_kwh"], pv90["end_soc_kwh"]))
+    # The plan is free to sell the extra PV rather than store it, so what is left in the battery alone need not rise
+    kept = [summary["end_soc_kwh"] + summary["export_kwh"] - summary["import_kwh"] for summary in (pv10, pv50, pv90)]
+    if not kept[0] < kept[1] < kept[2]:
+        print("ERROR: more PV should leave more energy stored or exported, got {:.3f} / {:.3f} / {:.3f} kWh for PV10 / PV50 / PV90".format(*kept))
         failed += 1
     if not pv10["cost_less_end_value_p"] >= pv50["cost_less_end_value_p"] >= pv90["cost_less_end_value_p"]:
         print("ERROR: more PV should not cost more, got {} / {} / {}p for PV10 / PV50 / PV90".format(pv10["cost_less_end_value_p"], pv50["cost_less_end_value_p"], pv90["cost_less_end_value_p"]))

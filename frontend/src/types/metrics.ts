@@ -41,7 +41,7 @@ export type DashboardMetrics = {
   cost_today: number
   savings_today_pvbat: number
   savings_today_actual: number
-  savings_today_predbat: number
+  savings_today_predbat_adjusted: number
   api_services: Record<string, ApiServiceMetrics>
   solcast_api_limit: number
   solcast_api_used: number
