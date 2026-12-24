@@ -9,13 +9,16 @@
 """Tests for the DEYE Cloud API component (``deye.py``)."""
 
 import predbat  # noqa: F401  (import first - avoids circular import: config.py does `from predbat import THIS_VERSION`)
+import copy
 import pytz
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from coordinator import validate_report
 from deye import DeyeAPI
-from deye_const import DEYE_BASE_URLS, DEYE_TELEMETRY_KEYS, CONFIG_BATTERY_KEYS, DEYE_LATEST_BODY_KEY
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from deye_const import DEYE_BASE_URLS, DEYE_TELEMETRY_KEYS, CONFIG_BATTERY_KEYS, DEYE_LATEST_BODY_KEY, DEYE_ENERGY_KEYS
+from mock_base import CoordinatorHarness, MockBase
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+from tests.discovery_config_helpers import assert_matches_legacy, attach_coordinator, checker_warnings, opt_in_only, site_lines
 from tests.test_infra import run_async as run_async_local
 
 # Inverter AC rating handed to test doubles. Self-use TOU slots are written at the
@@ -443,7 +446,7 @@ def test_rated_power_survives_a_payload_that_omits_it():
     """A later payload without RatedPower must not wipe a rating captured earlier.
 
     Coercing an absent key to 0.0 would stop publish_data() emitting the inverter_limit
-    sensor and stop automatic_config() mapping it, even though the device had reported the
+    sensor and stop the discovery record binding it, even though the device had reported the
     rating on a previous cycle. DEYE responses are demonstrably not always complete —
     config/battery returned "config point not supported" transiently on this same site.
     """
@@ -663,6 +666,7 @@ def test_run_first_cycle_publishes_and_configures():
     async def fake_auto():
         """Fake automatic_config that records the call."""
         seq["configured"] += 1
+        return True
 
     from unittest.mock import patch
 
@@ -751,6 +755,9 @@ def test_deye_catalogue_describes_each_inverter():
     if "info" in record:
         print("ERROR: Deye holds no model or firmware, so info must be absent: {}".format(record["info"]))
         failed = True
+    if "hybrid" in record:
+        print("ERROR: Deye holds nothing that tells a hybrid from an AC-coupled inverter, so hybrid must be absent: {}".format(record["hybrid"]))
+        failed = True
     return failed
 
 
@@ -799,7 +806,7 @@ def test_deye_catalogue_round_trips_through_validate_report():
 def test_deye_catalogue_filed_when_first_cycle_defers():
     """run() files the report even on a first cycle that defers startup because the live poll failed.
 
-    `if first and not live_ok: return False` - and automatic_config() after it - would otherwise
+    `if first and not live_ok: return False` - and the automatic configuration opt-in after it - would otherwise
     swallow the report on exactly the installs whose dump most needs to say what hardware was found.
     Built on test_run_first_cycle_publishes_and_configures(); only fetch_device_data() differs.
     """
@@ -839,6 +846,7 @@ def test_deye_catalogue_filed_when_first_cycle_defers():
     async def fake_auto():
         """Record that automatic_config() ran."""
         seq["configured"] += 1
+        return True
 
     with patch.multiple(
         d,
@@ -870,7 +878,7 @@ def _deye_driven_fleet(*serials, station_ids=(10,)):
     """A MockDeye whose inverters were each read from the live device/latest and config/battery samples.
 
     fetch_device_data() fills telemetry, the daily energy counters, RatedPower and the derived pack
-    voltage exactly as a live cycle does, so automatic_config() binds every setting it can - gated
+    voltage exactly as a live cycle does, so _legacy_bindings() binds every setting it can - gated
     ones included - and the record has to match all of them.
     """
     d = MockDeye()
@@ -896,10 +904,10 @@ def test_deye_record_rebuilds_inverter_def():
 
 
 def test_deye_record_agrees_with_automatic_config():
-    """Agreement both ways: every setting automatic_config() binds is in the record, and the record binds nothing else."""
+    """Agreement both ways: every setting the previous automatic configuration bound is in the record, and the record binds nothing else."""
     d = _deye_driven_fleet("INV1")
     records = validated_inverters(d.build_discovery())
-    captured = capture_automatic_config(d)
+    captured = d._legacy_bindings()
     for index, record in enumerate(records):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
@@ -914,7 +922,7 @@ def test_deye_two_inverters_give_two_distinct_records():
     d = _deye_driven_fleet("INV1", "INV2")
     records = validated_inverters(d.build_discovery())
     assert [record["device_id"] for record in records] == ["deye:INV1", "deye:INV2"], records
-    captured = capture_automatic_config(d)
+    captured = d._legacy_bindings()
     for index, record in enumerate(records):
         assert_definition_complete(record, DeyeAPI.WRITE_AND_POLL_SLEEP)
         assert_record_agrees(record, captured, index=index)
@@ -931,7 +939,7 @@ def test_deye_record_keeps_pv_when_automatic_ignore_pv():
     d = _deye_driven_fleet("INV1")
     d.automatic_ignore_pv = True
     record = validated_inverters(d.build_discovery())[0]
-    captured = capture_automatic_config(d)
+    captured = d._legacy_bindings()
     assert "pv_power" not in captured and "pv_today" not in captured, sorted(captured)
     assert record["entities"]["pv_power"]["entity_id"] == d._sensor_name("INV1", "pv_power"), record["entities"].get("pv_power")
     assert record["entities"]["pv_today"]["entity_id"] == d._sensor_name("INV1", "pv_today"), record["entities"].get("pv_today")
@@ -941,31 +949,597 @@ def test_deye_record_keeps_pv_when_automatic_ignore_pv():
 
 
 def test_deye_record_is_per_device_in_a_mixed_fleet():
-    """Each record lists what its own inverter publishes, not automatic_config()'s fleet-wide gate (D10).
+    """Each record lists what its own inverter publishes (D10), except an energy total, which every inverter must report.
 
-    automatic_config() binds battery_min_soc, battery_rate_max and each energy counter as ONE list
-    across every inverter, so when INV2 has no config/battery and no load_today it binds them for
-    neither. INV1's record still carries them - its sensors are published - and INV2's does not.
+    The previous automatic configuration bound battery_min_soc, battery_rate_max and each energy counter as ONE list across
+    every inverter, so when INV2 has no config/battery it bound the ratings for neither. INV1's record still carries them - its
+    sensors are published - and INV2's does not. INV2 has never reported load_today, so neither record binds it.
     """
     d = _deye_driven_fleet("INV1", "INV2")
     d.device_battery_config.pop("INV2")
     d.device_energy["INV2"].pop("load_today")
     records = validated_inverters(d.build_discovery())
-    captured = capture_automatic_config(d)
-    withheld = ("battery_min_soc", "battery_rate_max", "load_today")
-    for name in withheld:
+    captured = d._legacy_bindings()
+    withheld = ("battery_min_soc", "battery_rate_max")
+    for name in withheld + ("load_today",):
         assert name not in captured, (name, sorted(captured))
     for index, record in enumerate(records):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index, allowed_extra=withheld)
     inv1, inv2 = records[0]["entities"], records[1]["entities"]
-    for name, leaf in (("battery_min_soc", "battery_reserve_min"), ("battery_rate_max", "battery_rate_max"), ("load_today", "load_today")):
+    for name, leaf in (("battery_min_soc", "battery_reserve_min"), ("battery_rate_max", "battery_rate_max")):
         assert inv1[name]["entity_id"] == d._sensor_name("INV1", leaf), (name, inv1.get(name))
         assert name not in inv2, (name, sorted(inv2))
+    assert "load_today" not in inv1 and "load_today" not in inv2, (sorted(inv1), sorted(inv2))
+    assert "import_today" in inv1 and "import_today" in inv2, (sorted(inv1), sorted(inv2))
     assert "soc_max" in inv2 and "inverter_limit" in inv2, sorted(inv2)
     assert records[0]["ratings"]["battery_min_soc"] == 14, records[0]["ratings"]
     assert "battery_min_soc" not in records[1]["ratings"], records[1]["ratings"]
     return False
+
+
+# Automatic configuration through the discovery coordinator
+
+# As long as a real serial: discovery takes a hand-written slot over only by one of MIN_SERIAL_LENGTH characters or more
+DY_A, DY_B = "DEYE000111", "DEYE000222"
+
+
+def test_deye_legacy_bindings():
+    """The previous automatic configuration for two inverters: types, count, invert flags and lower-case entity ids."""
+    legacy = _deye_driven_fleet(DY_A, DY_B)._legacy_bindings()
+    assert legacy["inverter_type"] == ["DeyeCloud", "DeyeCloud"] and legacy["num_inverters"] == 2, legacy
+    for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
+        assert legacy[flag] == [False, False], (flag, legacy[flag])
+    assert legacy["soc_percent"] == ["sensor.predbat_deye_deye000111_soc", "sensor.predbat_deye_deye000222_soc"], legacy["soc_percent"]
+    assert legacy["reserve"] == ["number.predbat_deye_deye000111_battery_schedule_reserve", "number.predbat_deye_deye000222_battery_schedule_reserve"], legacy["reserve"]
+    assert MockDeye()._legacy_bindings() == {}, "nothing with no inverter"
+    return False
+
+
+def test_deye_legacy_bindings_write_no_none():
+    """Drift guard: the previous configuration never wrote None, so Deye needs no reset_settings."""
+    for serials in (("INV1",), (DY_A, DY_B)):
+        legacy = _deye_driven_fleet(*serials)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+    return False
+
+
+def test_deye_record_keeps_total_through_partial_poll():
+    """A total an inverter has reported stays in its record when a later poll leaves the counters out."""
+    d = _deye_driven_fleet("INV1")
+    d.build_discovery()
+    d.device_energy["INV1"] = {}
+    record = validated_inverters(d.build_discovery())[0]
+    assert record["entities"]["load_today"]["entity_id"] == d._sensor_name("INV1", "load_today"), record["entities"].get("load_today")
+    return False
+
+
+def _deye_run_patches(d, telemetry=True):
+    """A context manager patching the network calls run() makes: one inverter, its telemetry (or none) and settings."""
+
+    async def fake_dev_list():
+        """Discover one inverter."""
+        d.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_data(sn):
+        """A SoC reading, or nothing when the poll fails."""
+        if not telemetry:
+            return {}
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    return patch.multiple(
+        d,
+        get_device_list=fake_dev_list,
+        fetch_device_data=fake_data,
+        fetch_battery_config=AsyncMock(return_value={}),
+        publish_data=AsyncMock(),
+        publish_schedule_settings_ha=AsyncMock(),
+        get_schedule_settings_ha=AsyncMock(return_value={}),
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
+    )
+
+
+def test_deye_run_does_not_opt_in_before_live_poll():
+    """A first cycle whose live poll fails defers without opting in; a later good one opts in."""
+    d = MockDeye(auth_method="oauth")
+    d.access_token = "tok"
+    d.automatic = True
+    opt_ins, _ = opt_in_only(d)
+    with _deye_run_patches(d, telemetry=False):
+        assert run_async_local(d.run(0, True)) is False
+    assert opt_ins == [], opt_ins
+    d._tier_refreshed.pop("live", None)
+    with _deye_run_patches(d):
+        assert run_async_local(d.run(60, True)) is True
+    assert len(opt_ins) == 1, opt_ins
+    return False
+
+
+def _deye_site(serials=(DY_A, DY_B), apps_yaml=None, setup=None):
+    """_deye_driven_fleet(serials) on a real Coordinator after one cycle of run()'s two calls: (base, d, harness). setup(d) runs before it."""
+    d = _deye_driven_fleet(*serials)
+    d.automatic = True
+    if setup:
+        setup(d)
+    base, harness = attach_coordinator(d, "deye", apps_yaml)
+    d.file_discovery_report()
+    run_async_local(d.configure_until_done())
+    d.file_discovery_report()
+    return base, d, harness
+
+
+def test_deye_run_configures_through_discovery():
+    """run() with automatic on configures args through the coordinator, making no set_arg call of its own."""
+    d = MockDeye(auth_method="oauth")
+    d.access_token = "tok"
+    d.automatic = True
+    base, harness = attach_coordinator(d, "deye")
+    d.set_arg = MagicMock()
+    d.set_arg_auto = MagicMock()
+    with _deye_run_patches(d):
+        assert run_async_local(d.run(0, True)) is True
+    assert not d.set_arg.call_count and not d.set_arg_auto.call_count, (d.set_arg.call_args_list, d.set_arg_auto.call_args_list)
+    assert base.args["inverter_type"] == ["DeyeCloud"] and base.args["num_inverters"] == 1, base.args
+    return False
+
+
+def test_accept_deye_one_inverter():
+    """Through the real Coordinator: args equal the previous configuration for one inverter and the checker is quiet."""
+    base, d, harness = _deye_site((DY_A,))
+    lines = site_lines(d, harness)
+    assert_matches_legacy(base, d)
+    assert checker_warnings(lines, "DEYE") == [], lines
+    assert "DEYE: discovery configuration matches the previous automatic configuration" in lines, lines
+    return False
+
+
+def test_accept_deye_two_inverters():
+    """Two inverters configure as the previous automatic configuration did and the checker is quiet."""
+    base, d, harness = _deye_site()
+    lines = site_lines(d, harness)
+    assert_matches_legacy(base, d)
+    assert checker_warnings(lines, "DEYE") == [], lines
+    return False
+
+
+def test_accept_deye_apps_yaml_holds_old_config():
+    """An apps.yaml holding the previous configuration names each serial, so discovery takes both slots over."""
+    old = _deye_driven_fleet(DY_A, DY_B)._legacy_bindings()
+    base, d, harness = _deye_site(apps_yaml=old)
+    lines = site_lines(d, harness)
+    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["DeyeCloud", "DeyeCloud"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert len(base.args["load_today"]) == 2, base.args["load_today"]
+    assert_matches_legacy(base, d)
+    assert checker_warnings(lines, "DEYE") == [], lines
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
+def test_accept_deye_manual_slot_kept():
+    """A hand-written GivTCP slot stays slot 0 and the two inverters take slots 1 and 2."""
+    base, d, harness = _deye_site(apps_yaml={"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]})
+    lines = site_lines(d, harness)
+    assert base.args["inverter_type"] == ["GE", "DeyeCloud", "DeyeCloud"] and base.args["num_inverters"] == 3, base.args
+    assert_matches_legacy(base, d, offset=1)
+    assert checker_warnings(lines, "DEYE") == [], lines
+    return False
+
+
+def test_accept_deye_rating_falls_back_per_slot():
+    """B reports no RatedPower: A's inverter_limit is bound, B keeps the user's apps.yaml value at its slot."""
+
+    def no_rating_for_b(d):
+        """B reports no RatedPower."""
+        del d.device_rated_power[DY_B]
+
+    base, d, harness = _deye_site(apps_yaml={"inverter_limit": [5000, 3600]}, setup=no_rating_for_b)
+    lines = site_lines(d, harness)
+    assert base.args["inverter_limit"] == [d._sensor_name(DY_A, "inverter_limit"), 3600], base.args.get("inverter_limit")
+    expected = "Warn: DEYE no RatedPower reported by {}, set inverter_limit in apps.yaml for it, as a list with one entry per inverter".format(DY_B)
+    assert lines.count(expected) == 1, lines
+    assert checker_warnings(lines, "DEYE") == [], lines
+    return False
+
+
+def _deye_polled(base, harness, energy):
+    """A DeyeAPI for two inverters on base's Coordinator whose live poll brings back energy[serial] totals, or nothing for a serial not named.
+
+    Ratings are as restore_state() brings them back from the cache, so only the energy totals depend on the poll.
+    """
+    d = MockDeye(auth_method="oauth")
+    d.access_token = "tok"
+    d.automatic = True
+    fleet = _deye_driven_fleet(DY_A, DY_B)
+    for name in ("device_battery_config", "device_pack_voltage", "device_rated_power", "device_capacity"):
+        setattr(d, name, copy.deepcopy(getattr(fleet, name)))
+    d.base = base
+    d.component_name = "deye"
+    harness.register("deye", d)
+
+    async def fake_dev_list():
+        """Discover both inverters."""
+        d.device_list = [DY_A, DY_B]
+        return d.device_list
+
+    async def fake_data(sn):
+        """A SoC reading and the totals in energy, or nothing when the poll fails."""
+        if sn not in energy:
+            return {}
+        d.device_energy[sn] = {total: 1.0 for total in energy[sn]}
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    d.patches = patch.multiple(
+        d,
+        get_device_list=fake_dev_list,
+        fetch_device_data=fake_data,
+        fetch_battery_config=AsyncMock(return_value={}),
+        publish_data=AsyncMock(),
+        publish_schedule_settings_ha=AsyncMock(),
+        get_schedule_settings_ha=AsyncMock(return_value={}),
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
+    )
+    return d
+
+
+def _deye_poll(d, first=True):
+    """One run() cycle with a live poll."""
+    d._tier_refreshed.pop("live", None)
+    with d.patches:
+        return run_async_local(d.run(0 if first else 60, first))
+
+
+def _deye_restart(first_poll):
+    """Configure two inverters, then restart: a new DeyeAPI on the same Coordinator whose first poll brings back first_poll.
+
+    The totals must be untouched by that cycle and, after a complete poll, bound for both inverters with the checker quiet.
+    """
+    everything = {DY_A: tuple(DEYE_ENERGY_KEYS), DY_B: tuple(DEYE_ENERGY_KEYS)}
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = {}
+    base.apps_yaml_override_warned = set()
+    assert _deye_poll(_deye_polled(base, harness, everything)) is True
+    before = {total: copy.deepcopy(base.args.get(total)) for total in DEYE_ENERGY_KEYS}
+    assert all(len(value or []) == 2 for value in before.values()), before
+
+    writes = []
+    real_set_arg = base.set_arg
+
+    def set_arg(key, value, index=None):
+        """Record the write, then make it."""
+        writes.append((key, copy.deepcopy(value)))
+        real_set_arg(key, value, index=index)
+
+    base.set_arg = set_arg
+    polled = dict(first_poll)
+    d = _deye_polled(base, harness, polled)
+    _deye_poll(d)
+    assert {total: base.args.get(total) for total in DEYE_ENERGY_KEYS} == before, ({total: base.args.get(total) for total in DEYE_ENERGY_KEYS}, before)
+
+    polled.update(everything)
+    assert _deye_poll(d, first=not d.automatic_config_done) is True
+    for total in DEYE_ENERGY_KEYS:
+        assert base.args.get(total) == [d._sensor_name(sn, total) for sn in (DY_A, DY_B)], (total, base.args.get(total))
+    assert not [write for write in writes if write[0] in DEYE_ENERGY_KEYS and write[1] is None], writes
+    assert checker_warnings(d.log_messages + harness.log_lines, "DEYE") == [], d.log_messages + harness.log_lines
+
+
+def test_accept_deye_restart_with_a_failed_first_poll():
+    """Case A: the first live poll after a restart returns nothing, and no energy total is lost."""
+    _deye_restart({})
+    return False
+
+
+def test_accept_deye_restart_missing_a_total():
+    """Case B: one inverter leaves load_today out of the first poll after a restart, and it stays bound."""
+    _deye_restart({DY_A: tuple(DEYE_ENERGY_KEYS), DY_B: tuple(total for total in DEYE_ENERGY_KEYS if total != "load_today")})
+    return False
+
+
+def test_accept_deye_record_wins_over_user_rating():
+    """An apps.yaml soc_max is replaced by the inverter's own sensor, as the previous configuration did."""
+    base, d, harness = _deye_site((DY_A,), apps_yaml={"soc_max": [10]})
+    lines = site_lines(d, harness)
+    assert base.args["soc_max"] == [d._sensor_name(DY_A, "battery_capacity")], base.args.get("soc_max")
+    assert checker_warnings(lines, "DEYE") == [], lines
+    return False
+
+
+def test_get_station_ids_failure_returns_empty():
+    """A failed station/list warns and yields no station ids rather than raising."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: every endpoint reports a failure."""
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        stations = run_async_local(d.get_station_ids())
+    if stations != []:
+        print(f"ERROR: stations {stations}")
+        failed = True
+    if not any("station/list failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/list warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_get_station_ids_failure_returns_empty"
+
+
+def test_get_device_list_device_failure_and_pagination():
+    """A failed station/device page warns and stops; a full page against a larger total fetches the next page."""
+    failed = False
+    d = MockDeye()
+
+    # (a) The first page reports a failure: warn and stop with no devices.
+    async def fake_post_fail(endpoint_key, body):
+        """Fake DEYE POST: stations resolve, devices fail."""
+        if endpoint_key == "station_list":
+            return {"success": True, "stationList": [{"id": 10}]}
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post_fail):
+        devices = run_async_local(d.get_device_list())
+    if devices != []:
+        print(f"ERROR: devices {devices}")
+        failed = True
+    if not any("station/device failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/device warning: {d.log_messages}")
+        failed = True
+
+    # (b) Pagination: a full first page (== the fixed page size) against a larger total
+    # must fetch the next page before stopping.
+    d2 = MockDeye()
+    pages = {
+        1: {"success": True, "total": 150, "deviceListItems": [{"deviceType": "INVERTER", "deviceSn": f"INV{i:03d}"} for i in range(100)]},
+        2: {"success": True, "total": 150, "deviceListItems": [{"deviceType": "INVERTER", "deviceSn": f"INV{i:03d}"} for i in range(100, 150)]},
+    }
+
+    async def fake_post_pages(endpoint_key, body):
+        """Fake DEYE POST: serve device pages by requested page number."""
+        if endpoint_key == "station_list":
+            return {"success": True, "stationList": [{"id": 10}]}
+        return pages[body["page"]]
+
+    with patch.object(d2, "_post", side_effect=fake_post_pages):
+        devices = run_async_local(d2.get_device_list())
+    if len(devices) != 150 or devices[0] != "INV000" or devices[-1] != "INV149":
+        print(f"ERROR: pagination lost devices: {len(devices)} {devices[:2]} {devices[-2:]}")
+        failed = True
+    assert not failed, "test_get_device_list_device_failure_and_pagination"
+
+
+def test_fetch_device_data_empty_rows():
+    """A success body with no deviceDataList rows yields no telemetry, not a zeroed one."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: success but no rows."""
+        return {"success": True, "deviceDataList": []}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        out = run_async_local(d.fetch_device_data("INV1"))
+    if out != {}:
+        print(f"ERROR: expected empty telemetry, got {out}")
+        failed = True
+    if "INV1" in d.device_values:
+        print("ERROR: empty rows must not cache device values")
+        failed = True
+    assert not failed, "test_fetch_device_data_empty_rows"
+
+
+def test_fetch_measure_points_and_station_latest_failures():
+    """The read-only first-cycle reads fail soft: a failure body warns and yields {}."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: every endpoint reports a failure."""
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        measures = run_async_local(d.fetch_measure_points("INV1"))
+        latest = run_async_local(d.fetch_station_latest(10))
+    if measures != {}:
+        print(f"ERROR: measure points {measures}")
+        failed = True
+    if latest != {}:
+        print(f"ERROR: station latest {latest}")
+        failed = True
+    if not any("device/measurePoints failed" in m for m in d.log_messages):
+        print(f"ERROR: no measurePoints warning: {d.log_messages}")
+        failed = True
+    if not any("station/latest failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/latest warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_fetch_measure_points_and_station_latest_failures"
+
+
+def test_run_token_and_oauth_gates():
+    """run()'s two credential gates: a failed app-credentials login and an invalid OAuth token both skip the run."""
+    failed = False
+
+    # (a) app_credentials with no token: a failing fetch_token skips the run.
+    d = MockDeye(auth_method="app_credentials")
+
+    async def fake_fetch_token():
+        """Simulate a failed login."""
+        return False
+
+    with patch.object(d, "fetch_token", side_effect=fake_fetch_token):
+        ok = run_async_local(d.run(0, True))
+    if ok:
+        print("ERROR: run should skip when the token is unavailable")
+        failed = True
+    if not any("token unavailable" in m for m in d.log_messages):
+        print(f"ERROR: no token warning: {d.log_messages}")
+        failed = True
+
+    # (b) OAuth mode with an invalid token: the OAuth check failure skips the run.
+    d2 = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_invalid(*args, **kwargs):
+        """Simulate an OAuth check that fails."""
+        return False
+
+    with patch.object(d2, "check_and_refresh_oauth_token", side_effect=fake_oauth_invalid):
+        ok = run_async_local(d2.run(0, True))
+    if ok:
+        print("ERROR: run should skip when the OAuth token is invalid")
+        failed = True
+    if not any("OAuth token invalid" in m for m in d2.log_messages):
+        print(f"ERROR: no OAuth warning: {d2.log_messages}")
+        failed = True
+    assert not failed, "test_run_token_and_oauth_gates"
+
+
+def test_run_reports_no_inverters():
+    """Discovery finding nothing ends the run with an error, before any publish."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Simulate discovery finding nothing."""
+        d.device_list = []
+        return []
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            ok = run_async_local(d.run(0, True))
+    if ok:
+        print("ERROR: run should fail with no inverters")
+        failed = True
+    if not any("no inverters found" in m for m in d.log_messages):
+        print(f"ERROR: no error log: {d.log_messages}")
+        failed = True
+    assert not failed, "test_run_reports_no_inverters"
+
+
+def test_run_survives_schedule_read_failure():
+    """A schedule read that explodes is logged per device and the run still completes."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Fake device discovery returning a single inverter serial."""
+        d.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_data(sn):
+        """Fake telemetry fetch caching a single SoC reading."""
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    async def fake_batt(sn):
+        """Fake battery config fetch returning an empty payload."""
+        return {}
+
+    async def fake_publish():
+        """Fake publish that is a no-op."""
+        pass
+
+    async def fake_pub_sched(sn):
+        """Fake schedule publish that is a no-op."""
+        pass
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            with patch.object(d, "fetch_device_data", side_effect=fake_data):
+                with patch.object(d, "fetch_battery_config", side_effect=fake_batt):
+                    with patch.object(d, "publish_data", side_effect=fake_publish):
+                        with patch.object(d, "publish_schedule_settings_ha", side_effect=fake_pub_sched):
+                            with patch.object(d, "get_schedule_settings_ha", side_effect=RuntimeError("schedule read exploded")):
+                                with patch.object(d, "fetch_measure_points", AsyncMock(return_value={})):
+                                    with patch.object(d, "fetch_tou_config", AsyncMock(return_value=[])):
+                                        ok = run_async_local(d.run(0, True))
+    if not ok:
+        print("ERROR: run should complete despite the schedule read failure")
+        failed = True
+    if not any("schedule read failed" in m for m in d.log_messages):
+        print(f"ERROR: no schedule-read warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_run_survives_schedule_read_failure"
+
+
+def test_run_survives_order_poll_exception():
+    """An exploding order poll is logged and counted, deferring the order rather than losing it."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+    d.pending_orders["INV1"] = "ord-1"
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Fake device discovery returning a single inverter serial."""
+        d.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_data(sn):
+        """Fake telemetry fetch caching a single SoC reading."""
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    async def fake_batt(sn):
+        """Fake battery config fetch returning an empty payload."""
+        return {}
+
+    async def fake_publish():
+        """Fake publish that is a no-op."""
+        pass
+
+    async def fake_pub_sched(sn):
+        """Fake schedule publish that is a no-op."""
+        pass
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            with patch.object(d, "fetch_device_data", side_effect=fake_data):
+                with patch.object(d, "fetch_battery_config", side_effect=fake_batt):
+                    with patch.object(d, "publish_data", side_effect=fake_publish):
+                        with patch.object(d, "publish_schedule_settings_ha", side_effect=fake_pub_sched):
+                            with patch.object(d, "get_schedule_settings_ha", AsyncMock(return_value={})):
+                                with patch.object(d, "fetch_measure_points", AsyncMock(return_value={})):
+                                    with patch.object(d, "fetch_tou_config", AsyncMock(return_value=[])):
+                                        with patch.object(d, "poll_order", side_effect=RuntimeError("poll exploded")):
+                                            ok = run_async_local(d.run(0, True))
+    if not ok:
+        print("ERROR: run should complete despite the order poll failure")
+        failed = True
+    if not any("order poll failed" in m for m in d.log_messages):
+        print(f"ERROR: no order-poll warning: {d.log_messages}")
+        failed = True
+    if d.order_poll_count.get("INV1") != 1:
+        print(f"ERROR: poll count not incremented: {d.order_poll_count}")
+        failed = True
+    assert not failed, "test_run_survives_order_poll_exception"
+
+
+def test_final_logs_shutdown():
+    """final() logs the shutdown line and does not raise."""
+    failed = False
+    d = MockDeye()
+    run_async_local(d.final())
+    if not any("DeyeAPI shutdown" in m for m in d.log_messages):
+        print(f"ERROR: no shutdown log: {d.log_messages}")
+        failed = True
+    assert not failed, "test_final_logs_shutdown"
 
 
 def run_deye_api_tests(my_predbat):
@@ -1003,6 +1577,28 @@ def run_deye_api_tests(my_predbat):
         ("two_inverters_two_records", test_deye_two_inverters_give_two_distinct_records),
         ("record_keeps_pv_when_ignored", test_deye_record_keeps_pv_when_automatic_ignore_pv),
         ("record_is_per_device_in_mixed_fleet", test_deye_record_is_per_device_in_a_mixed_fleet),
+        ("legacy_bindings", test_deye_legacy_bindings),
+        ("legacy_bindings_write_no_none", test_deye_legacy_bindings_write_no_none),
+        ("record_keeps_total_through_partial_poll", test_deye_record_keeps_total_through_partial_poll),
+        ("run_does_not_opt_in_before_live_poll", test_deye_run_does_not_opt_in_before_live_poll),
+        ("run_configures_through_discovery", test_deye_run_configures_through_discovery),
+        ("accept_one_inverter", test_accept_deye_one_inverter),
+        ("accept_two_inverters", test_accept_deye_two_inverters),
+        ("accept_apps_yaml_holds_old_config", test_accept_deye_apps_yaml_holds_old_config),
+        ("accept_manual_slot_kept", test_accept_deye_manual_slot_kept),
+        ("accept_rating_falls_back_per_slot", test_accept_deye_rating_falls_back_per_slot),
+        ("accept_record_wins_over_user_rating", test_accept_deye_record_wins_over_user_rating),
+        ("accept_restart_with_a_failed_first_poll", test_accept_deye_restart_with_a_failed_first_poll),
+        ("accept_restart_missing_a_total", test_accept_deye_restart_missing_a_total),
+        ("station_ids_failure", test_get_station_ids_failure_returns_empty),
+        ("device_list_failure_and_pagination", test_get_device_list_device_failure_and_pagination),
+        ("fetch_device_data_empty_rows", test_fetch_device_data_empty_rows),
+        ("measure_points_station_latest_failures", test_fetch_measure_points_and_station_latest_failures),
+        ("run_token_and_oauth_gates", test_run_token_and_oauth_gates),
+        ("run_reports_no_inverters", test_run_reports_no_inverters),
+        ("run_survives_schedule_read_failure", test_run_survives_schedule_read_failure),
+        ("run_survives_order_poll_exception", test_run_survives_order_poll_exception),
+        ("final_logs_shutdown", test_final_logs_shutdown),
     ]:
         try:
             if fn():

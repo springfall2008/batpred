@@ -36,11 +36,17 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-KERNEL_ABI_VERSION = 15
+# ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
+# ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
+KERNEL_ABI_VERSION = 17
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-KERNEL_PARITY_REVISION = 25
+# Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
+# Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+# Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
+# Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
+KERNEL_PARITY_REVISION = 29
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -103,6 +109,7 @@ class PkContext(ctypes.Structure):
         ("inverter_limit", ctypes.c_double),
         ("export_limit", ctypes.c_double),
         ("pv_ac_limit", ctypes.c_double),
+        ("site_import_limit", ctypes.c_double),
         ("battery_rate_min", ctypes.c_double),
         ("battery_rate_max_charge", ctypes.c_double),
         ("battery_rate_max_charge_dc", ctypes.c_double),
@@ -139,7 +146,6 @@ class PkContext(ctypes.Structure):
         ("set_export_window", ctypes.c_int32),
         ("set_discharge_during_charge", ctypes.c_int32),
         ("set_export_low_power", ctypes.c_int32),
-        ("calculate_export_on_pv", ctypes.c_int32),
         ("inverter_can_charge_during_export", ctypes.c_int32),
         ("inverter_support_feedin_first", ctypes.c_int32),
         ("inverter_reserve_full_only_above_80", ctypes.c_int32),
@@ -794,8 +800,9 @@ def create_kernel_context(pred, static_cache=None):
     the context could not be built; 0 means the Python engine will be used.
 
     static_cache is an opt-in dict for a caller building several contexts that differ ONLY in their
-    load forecast - calculate_marginal_costs builds 28 such contexts, one per matrix cell. Passing
-    the same dict to each build computes the load-independent arrays once instead of 28 times, which
+    load forecast - calculate_marginal_costs builds one such context per matrix cell (28 by default,
+    more with a longer marginal_forecast_hours). Passing the same dict to each build computes the
+    load-independent arrays once instead of once per cell, which
     is nearly all of the work here. The contract is the caller's to keep: anything else that differs
     between contexts sharing a cache - rates, PV, temperature, carbon, car slots - would be silently
     taken from the first build. Callers with nothing to share pass nothing and get a full build.
@@ -873,6 +880,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.inverter_limit = pred.inverter_limit
         ctx.export_limit = pred.export_limit
         ctx.pv_ac_limit = pred.pv_ac_limit
+        ctx.site_import_limit = pred.site_import_limit
         ctx.battery_rate_min = pred.battery_rate_min
         ctx.battery_rate_max_charge = pred.battery_rate_max_charge
         ctx.battery_rate_max_charge_dc = pred.battery_rate_max_charge_dc
@@ -911,7 +919,6 @@ def create_kernel_context(pred, static_cache=None):
         ctx.set_export_window = 1 if pred.set_export_window else 0
         ctx.set_discharge_during_charge = 1 if pred.set_discharge_during_charge else 0
         ctx.set_export_low_power = 1 if pred.set_export_low_power else 0
-        ctx.calculate_export_on_pv = 1 if pred.calculate_export_on_pv else 0
         ctx.inverter_can_charge_during_export = 1 if pred.inverter_can_charge_during_export else 0
         ctx.inverter_support_feedin_first = 1 if pred.inverter_support_feedin_first else 0
         ctx.inverter_reserve_full_only_above_80 = 1 if pred.inverter_reserve_full_only_above_80 else 0
@@ -1037,6 +1044,7 @@ def reset_kernel_run_state(pred):
     pred.predict_iboost_best = {}
     pred.predict_carbon_best = {}
     pred.predict_clipped_best = {}
+    pred.predict_export_best = {}
     pred.predict_car_hold_best = {}
     pred.iboost_running = False
     pred.iboost_running_solar = False

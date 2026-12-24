@@ -9,6 +9,9 @@ rendered inside the standard PredBat navigation shell.
 Dark/light mode is derived automatically from the ``body.dark-mode`` class used
 by the rest of the PredBat web UI - no separate theme toggle is needed.
 """
+from web_money import MONEY_JS
+
+
 def get_metrics_dashboard_css():
     """Return scoped CSS for the metrics dashboard component."""
     return """<style>
@@ -179,7 +182,7 @@ function mdRenderHealth(d) {
   var up = mdIsUp(d.up), ver = mdExtractVersion(d.up);
   var planOk = d.plan_valid >= 1, configOk = d.config_valid >= 1;
   var cards = [
-    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: 'v' + ver},
+    {label:'Status',      value: up ? 'UP' : 'DOWN',              cls: mdStatusClass(up),       sub: ver},
     {label:'Config',      value: configOk ? 'Valid' : 'Invalid',  cls: mdStatusClass(configOk), sub: d.config_warnings > 0 ? d.config_warnings + ' warnings' : 'No warnings'},
     {label:'Plan',        value: planOk ? 'Valid' : 'Stale',      cls: mdStatusClass(planOk),   sub: mdFmt(d.plan_age_minutes, 0) + ' min old'},
     {label:'Last Update', value: mdAgo(d.last_update_timestamp),  cls: '', sub: ''},
@@ -195,13 +198,26 @@ function mdRenderHealth(d) {
   document.getElementById('mdHealthCards').innerHTML = h;
 }
 
+"""
+        + MONEY_JS
+        + r"""
+// Money in pence via the shared pbMoney; a missing value shows as a dash.
+function mdMoney(curr, pence) { return pbMoney(curr, pence) || '\u2014'; }
+// A negative cost means the house earned money: show it green. A positive cost is normal, not an error.
+function mdCostClass(pence) { var p = pbMinorUnits(pence); return (p !== null && p < 0) ? 'md-status-ok' : ''; }
+// A positive saving is good (green). A negative one stays neutral: a day can come out behind the baseline
+// on forecast error alone, which is not a fault.
+function mdSavingClass(pence) { var p = pbMinorUnits(pence); return (p !== null && p > 0) ? 'md-status-ok' : ''; }
+
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
+  // Both savings are adjusted for the battery's change in charge, as the savings_yesterday_* sensors are
+  // (savings_total_predbat still sums the unadjusted daily figure).
   var cards = [
-    {label:'Cost Today',       value: curr + mdFmt(d.cost_today / 100, 2),           cls: 'md-status-err'},
-    {label:'Savings Yesterday (PV+Bat)', value: curr + mdFmt(d.savings_today_pvbat / 100, 2),  cls: 'md-status-ok'},
-    {label:'Savings Yesterday (PredBat)', value: curr + mdFmt(d.savings_today_predbat / 100, 2), cls: 'md-status-ok'},
-    {label:'Cost Yesterday (Actual)', value: curr + mdFmt(d.savings_today_actual / 100, 2), cls: 'md-status-ok'},
+    {label:'Cost Today',       value: mdMoney(curr, d.cost_today),           cls: mdCostClass(d.cost_today)},
+    {label:'Savings Yesterday (PV+Bat)', value: mdMoney(curr, d.savings_today_pvbat),  cls: mdSavingClass(d.savings_today_pvbat)},
+    {label:'Savings Yesterday (PredBat)', value: mdMoney(curr, d.savings_today_predbat_adjusted), cls: mdSavingClass(d.savings_today_predbat_adjusted)},
+    {label:'Cost Yesterday (Actual)', value: mdMoney(curr, d.savings_today_actual), cls: mdCostClass(d.savings_today_actual)},
   ];
   var h = '';
   cards.forEach(function (c) {
