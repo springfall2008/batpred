@@ -34,7 +34,8 @@ const EMPTY_OVERRIDES: PlanOverrides = {
   manual_import_rates: [],
   manual_export_rates: [],
   manual_load_adjust: [],
-  manual_soc: []
+  manual_soc: [],
+  manual_soc_max: []
 }
 
 // The dot is hidden from screen readers, which read the event names instead; the title is for mouse users

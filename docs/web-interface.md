@@ -134,6 +134,8 @@ In the modern interface, click a slot's action instead of its time. **Batch sele
 
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
 
+In the modern interface, click a slot's target to set a **Target SOC** (the least the battery should hold) or a **Maximum SOC** (the most it should hold) for that slot. A maximum is shown beside the target as, for example, **max 80%**, and **Remove maximum** clears it. They are the same overrides as the [manual SoC selectors](customisation.md#manual-control).
+
 You can also [create a Predbat Plan card](predbat-plan-card.md) to show Predbat's plan on your own custom dashboard.
 
 ### Charts View

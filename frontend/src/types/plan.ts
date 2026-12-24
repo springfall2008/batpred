@@ -178,4 +178,6 @@ export type PlanOverrides = {
   manual_load_adjust: ManualLoadOverride[]
 
   manual_soc: ManualSocOverride[]
+  // The most charge the battery should hold at the slot, where manual_soc is the least
+  manual_soc_max: ManualSocOverride[]
 }

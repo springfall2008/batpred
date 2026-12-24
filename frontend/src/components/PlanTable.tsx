@@ -709,6 +709,11 @@ function TargetCell({
 
   const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
 
+  const maximum = overrides.manual_soc_max.find((item) => item.minutes === row.slot_minute) ?? null
+  const [maxValue, setMaxValue] = useState('')
+  // The box an error belongs to, as both save through the same hook
+  const [maxFailed, setMaxFailed] = useState(false)
+
   const plannedTarget = row.state_target?.trim() ? Number(row.state_target) : null
 
   /*
@@ -721,6 +726,7 @@ function TargetCell({
 
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
+    setMaxFailed(false)
 
     const target = parseNumberInput(value)
 
@@ -738,7 +744,32 @@ function TargetCell({
       return
     }
 
+    setMaxFailed(false)
     await sendOverride('Clear SOC', override.target)
+  }
+
+  async function setMaximum(event: React.FormEvent) {
+    event.preventDefault()
+    setMaxFailed(true)
+
+    const target = parseNumberInput(maxValue)
+
+    if (target === null || target < 0 || target > 100) {
+      setError('Enter a maximum between 0 and 100%.')
+
+      return
+    }
+
+    await sendOverride('Set SOC Max', target)
+  }
+
+  async function clearMaximum() {
+    if (!maximum) {
+      return
+    }
+
+    setMaxFailed(true)
+    await sendOverride('Clear SOC Max', maximum.target)
   }
 
   const action = getActionType(row.state)
@@ -757,12 +788,15 @@ function TargetCell({
       <div ref={controlRef} className="plan-target-control">
         <button
           type="button"
-          className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
+          className={['plan-target-button', override || maximum ? 'is-manual' : ''].filter(Boolean).join(' ')}
           tabIndex={batching ? -1 : undefined}
           // Without a target, the slot's predicted SOC is a useful starting point.
-          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
+          onClick={() => {
+            setMaxValue(String(maximum?.target ?? row.soc_percent))
+            toggleEditor(displayedTarget ?? row.soc_percent)
+          }}
           aria-disabled={isPast}
-          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}${maximum ? `, maximum ${maximum.target}%` : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 
@@ -775,57 +809,107 @@ function TargetCell({
           {override && (
             <span className="plan-target-manual-dot" title="Manual SOC target" aria-hidden="true" />
           )}
+
+          {maximum && (
+            <small className="plan-target-maximum" title="Manual maximum SOC">max {maximum.target}%</small>
+          )}
         </button>
 
         {open && !isPast && (
-          <form className="plan-cell-popover" onSubmit={setTarget}>
+          <div className="plan-cell-popover">
             <div className="plan-cell-popover-title">
               {formatTime(row.time, timezone)} target override
             </div>
 
-            <label>
-              <span>Target SOC</span>
+            <form onSubmit={setTarget}>
+              <label>
+                <span>Target SOC</span>
 
-              <div className="plan-target-input">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="1"
-                  inputMode="numeric"
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
-                  ref={inputRef}
-                  disabled={saving}
-                />
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={value}
+                    onChange={(event) => setValue(event.target.value)}
+                    ref={inputRef}
+                    disabled={saving}
+                  />
 
-                <span>%</span>
-              </div>
-            </label>
+                  <span>%</span>
+                </div>
+              </label>
 
-            <button type="submit" disabled={saving}>
-              {saving ? 'Saving…' : 'Set target'}
-            </button>
-
-            {override && (
-              <button
-                type="button"
-                className="plan-target-clear"
-                disabled={saving}
-                onClick={() => {
-                  void clearTarget()
-                }}
-              >
-                Use Predbat target
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set target'}
               </button>
-            )}
 
-            {error && (
-              <div className="plan-target-error" role="alert">
-                {error}
-              </div>
-            )}
-          </form>
+              {override && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearTarget()
+                  }}
+                >
+                  Use Predbat target
+                </button>
+              )}
+
+              {error && !maxFailed && (
+                <div className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+
+            <form onSubmit={setMaximum}>
+              <label>
+                <span>Maximum SOC</span>
+
+                <div className="plan-rate-input">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    inputMode="numeric"
+                    value={maxValue}
+                    onChange={(event) => setMaxValue(event.target.value)}
+                    disabled={saving}
+                  />
+
+                  <span>%</span>
+                </div>
+              </label>
+
+              <button type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Set maximum'}
+              </button>
+
+              {maximum && (
+                <button
+                  type="button"
+                  className="plan-target-clear"
+                  disabled={saving}
+                  onClick={() => {
+                    void clearMaximum()
+                  }}
+                >
+                  Remove maximum
+                </button>
+              )}
+
+              {error && maxFailed && (
+                <div className="plan-rate-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+          </div>
         )}
       </div>
     </td>

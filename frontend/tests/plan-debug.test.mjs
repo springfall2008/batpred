@@ -131,16 +131,17 @@ const overrides = {
   manual_import_rates: [],
   manual_export_rates: [],
   manual_load_adjust: [],
-  manual_soc: []
+  manual_soc: [],
+  manual_soc_max: []
 }
 
-function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
+function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}, selectedOverrides = overrides) {
   const PlanTable = loadPlanTable(globals).default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
       plan: selectedPlan,
-      overrides,
+      overrides: selectedOverrides,
       debugEnabled,
       onOverrideSubmitted() {}
     })
@@ -462,10 +463,11 @@ test('plan override boxes treat a blank value as missing, not 0', () => {
   assert.doesNotMatch(source, /Number\(value\)/)
 })
 
-for (const [cell, action, expected, blankMessage] of [
+for (const [cell, action, expected, blankMessage, box = 0] of [
   ['RateCell', 'Set Import', '12.5', 'Enter a valid rate.'],
   ['LoadCell', 'Set Load', '0.7', 'Enter a valid load forecast.'],
-  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.']
+  ['TargetCell', 'Set SOC', '55', 'Enter a target between 0 and 100%.'],
+  ['TargetCell', 'Set SOC Max', '80', 'Enter a maximum between 0 and 100%.', 1]
 ]) {
   test(`the ${action} box rejects a blank, shows a failed save and sends the value typed`, async () => {
     const react = { ...React, ...fakeHooks().react }
@@ -486,7 +488,7 @@ for (const [cell, action, expected, blankMessage] of [
       hooks.begin()
       const tree = Cell({ ...props, open, onToggle: () => { open = !open }, onClose: () => { open = false } })
       hooks.flush()
-      return type => nodes(tree).find(node => node.type === type)
+      return type => nodes(tree).filter(node => node.type === type)[type === 'button' ? 0 : box]
     }
     const submit = async value => {
       render()('input').props.onChange({ target: { value } })
@@ -506,6 +508,30 @@ for (const [cell, action, expected, blankMessage] of [
     assert.equal(submitted, 1)
   })
 }
+
+test('the target cell shows a maximum SOC override and clears it without touching the minimum', async () => {
+  const limited = { ...overrides, manual_soc_max: [{ minutes: 720, target: 80 }] }
+  const cellOf = html => html.match(/<td class="[^"]*plan-target.*?<\/td>/)[0]
+  const shown = cellOf(renderPlanTable(false, plan, {}, limited))
+  assert.match(shown, /aria-label="Target SOC 60%, maximum 80%"/)
+  assert.match(shown, /max 80%/)
+  assert.doesNotMatch(cellOf(renderPlanTable(false, plan)), /max/)
+
+  const react = { ...React, ...fakeHooks().react }
+  const posts = []
+  const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
+    mocks: { react, 'react-dom': { flushSync: run => run() } },
+    FormData, document: { addEventListener() {}, removeEventListener() {} },
+    fetch: async (url, { body }) => { posts.push([body.get('action'), body.get('rate')]); return { ok: true, json: async () => ({ success: true }) } }
+  })
+  const { type: Cell, props } = nodes(PlanTable({ plan, overrides: limited, debugEnabled: false, onOverrideSubmitted() {} })).find(node => node.type?.name === 'TargetCell')
+  Object.assign(react, fakeHooks().react)
+  const tree = Cell({ ...props, open: true })
+  const clears = nodes(tree).filter(node => node.type === 'button' && /^(Use Predbat target|Remove maximum)$/.test(text(node)))
+  assert.deepEqual(clears.map(text), ['Remove maximum'])
+  await clears[0].props.onClick()
+  assert.deepEqual(posts, [['Clear SOC Max', '80']])
+})
 
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
