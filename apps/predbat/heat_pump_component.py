@@ -440,11 +440,20 @@ class HeatPumpForecast(ComponentBase):
                 self.set_day(day, temp_local=mean)
 
     def update_recent(self, today, days=RECENT_DAYS):
-        """Refresh the last few complete days (days of them) from the recent history and the temperature sensor."""
-        series = self.base.minute_data_import_export(days + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
-        if series:
-            for days_ago, hourly in hourly_from_incrementing(series, self.minutes_now, days).items():
-                self.set_day(today - timedelta(days=days_ago), hourly=hourly)
+        """
+        Refresh the last few complete days (days of them) from the meter's hourly long-term statistics, which Home
+        Assistant keeps right across a meter reset, else from the recent state history; and the temperature sensor.
+        """
+        rows = self.fetch_statistics(self.midnight_utc - timedelta(days=days), self.midnight_utc)
+        if rows:
+            for day, hourly in hourly_from_statistics(rows, self.midnight_utc).items():
+                if day < today:
+                    self.set_day(day, hourly=hourly)
+        else:
+            series = self.base.minute_data_import_export(days + 1, self.now_utc, self.energy_entities, required_unit="kWh", required=False)
+            if series:
+                for days_ago, hourly in hourly_from_incrementing(series, self.minutes_now, days).items():
+                    self.set_day(today - timedelta(days=days_ago), hourly=hourly)
         for day, mean in daily_means_from_hourly(self.temperature_hourly(), self.midnight_utc).items():
             if day < today:
                 self.set_day(day, temp=mean)
