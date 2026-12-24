@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const source = readFileSync(new URL('../src/utils/componentConfig.ts', import.meta.url), 'utf8')
-const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-const module = { exports: {} }
-vm.runInNewContext(output, { module, exports: module.exports, JSON, Number, Array, String, Object, isFinite })
-const { initialFieldState, validateFieldValue, buildConfigSave } = module.exports
+const { initialFieldState, validateFieldValue, buildConfigSave } = runTs(source, { JSON, Number, Array, String, Object, isFinite })
 
 const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, ...extra })
 

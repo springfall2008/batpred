@@ -216,6 +216,7 @@ dwindow
 Dykstra
 Dykstra's
 eauth
+EBUSY
 echargingpile
 ECONNRESET
 ecosmart
@@ -258,6 +259,7 @@ entrez
 eonnext
 epod
 epvtoday
+EROFS
 errno
 esac
 ESSAPI
