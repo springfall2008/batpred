@@ -237,7 +237,10 @@ The card editor reports that it can't show this card in the visual editor; edit 
 ## Charting the forecast against what was used
 
 With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used, and the outdoor temperature on a second axis.
-The header shows today's energy so far, used against forecast, up to now. Each figure takes the colour of its series: orange for what was used, blue for the forecast, and grey for the outdoor temperature (dashed where it is forecast).
+The header shows today's energy so far, used against forecast, up to now.
+Used today is added up from Home Assistant's 5-minute statistics rather than read from the sensor, so like the hourly bars it is unaffected by the recorder purging the sensor's history.
+The catch is that it can be up to 5 minutes behind the sensor's own reading, which is around 0.1 kWh while the heat pump is running hard.
+Each figure takes the colour of its series: orange for what was used, blue for the forecast, and grey for the outdoor temperature (dashed where it is forecast).
 Replace `sensor.ashp_energy_today` with your `heat_pump_energy` sensor:
 
 ```yaml
