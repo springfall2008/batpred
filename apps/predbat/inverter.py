@@ -56,6 +56,9 @@ TIME_FORMAT_HMS = "%H:%M:%S"
 
 # The settings that name a hand-wired GivEnergy EMS's discharge slot 1, and the times that make it span the whole day
 EMS_DISCHARGE_SLOT_WHOLE_DAY = {"idle_start_time": "00:00:00", "idle_end_time": "23:59:00"}
+# A reset of that slot that did not land is not tried again for this long, doubling on each further failure up to the maximum
+EMS_DISCHARGE_SLOT_HOLD = timedelta(hours=1)
+EMS_DISCHARGE_SLOT_HOLD_MAX = timedelta(hours=24)
 
 # Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
 # inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
@@ -3083,15 +3086,33 @@ class Inverter(BatteryCurve):
         The plant cannot discharge outside that slot, and versions before v10.0.1 wrote it as an idle window that
         could be left at 00:00-00:00. GE Cloud does the same in repair_ems_baseline(). Only called while Predbat is
         in control. A time that cannot be read is left alone.
+
+        A write that does not land spends the whole retry ladder (up to 100 seconds) finding out, so the entity is
+        then held off for EMS_DISCHARGE_SLOT_HOLD, doubling to EMS_DISCHARGE_SLOT_HOLD_MAX, rather than stalling every
+        plan cycle. The hold is kept on the base, as every inverter behind an EMS names the same entities.
         """
+        holds = self.base.ems_discharge_slot_hold
         for name, entity_id in self.ems_discharge_slot_entities().items():
             whole_day = EMS_DISCHARGE_SLOT_WHOLE_DAY[name]
             current = self.base.get_state_wrapper(entity_id)
             # Compared to the minute, as some entities hold HH:MM and some HH:MM:SS
-            if not isinstance(current, str) or ":" not in current or current[:5] == whole_day[:5]:
+            if not isinstance(current, str) or ":" not in current:
+                continue
+            if current[:5] == whole_day[:5]:
+                holds.pop(entity_id, None)
+                continue
+            hold = holds.get(entity_id)
+            if hold and self.base.now_utc < hold["until"]:
                 continue
             self.base.log("Inverter {} setting EMS discharge slot 1 {} to {}, previous value was {}".format(self.id, entity_id, whole_day, current))
-            self.write_and_poll_option(name, entity_id, whole_day)
+            if self.write_and_poll_option(name, entity_id, whole_day):
+                holds.pop(entity_id, None)
+            else:
+                length = min(hold["length"] * 2, EMS_DISCHARGE_SLOT_HOLD_MAX) if hold else EMS_DISCHARGE_SLOT_HOLD
+                holds[entity_id] = {"until": self.base.now_utc + length, "length": length}
+                self.base.log(
+                    "Warn: Inverter {} could not set EMS discharge slot 1 {} to {}, will try again in {} hours - set it by hand, as the battery cannot discharge outside this slot".format(self.id, entity_id, whole_day, int(length.total_seconds() // 3600))
+                )
 
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         """

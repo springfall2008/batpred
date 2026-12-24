@@ -507,6 +507,7 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
     saved_args = copy.deepcopy(my_predbat.args)
     had_raw = hasattr(my_predbat, "args_from_apps_yaml")
     saved_raw = copy.deepcopy(getattr(my_predbat, "args_from_apps_yaml", None))
+    saved_now = my_predbat.now_utc
     items = my_predbat.ha_interface.dummy_items
     saved_items = dict(items)
     start_id, end_id = "select.givtcp_ems_discharge_start_time_slot_1", "select.givtcp_ems_discharge_end_time_slot_1"
@@ -571,6 +572,36 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
         inv.adjust_idle_time(charge_start="00:00:00", charge_end="00:00:00", discharge_start="16:00:00", discharge_end="19:00:00")
         failed |= check("export planned", whole_day)
 
+        # A write that does not land takes up to 100 seconds to give up, so it is not repeated every plan cycle: it is held
+        # off for an hour, doubling to a day, for every inverter sharing the EMS
+        start_time = my_predbat.now_utc
+        inv, other = build("00:00:00", "16:00:00"), build("00:00:00", "16:00:00", inverter_id=1)
+        attempts = []
+        for each in (inv, other):
+            each.write_and_poll_option = lambda name, entity_id, value: attempts.append(entity_id)
+        expected_attempts = 0
+        due = 0
+        for hold in (1, 2, 4, 8, 16, 24, 24):
+            for hours, landed in ((due, True), (due + hold - 0.1, False)):
+                my_predbat.now_utc = start_time + timedelta(hours=hours)
+                expected_attempts += 1 if landed else 0
+                inv.ems_discharge_slot_reset()
+                other.ems_discharge_slot_reset()
+                if attempts != [end_id] * expected_attempts:
+                    print("ERROR: test_ems_discharge_slot_kept_at_whole_day: {} hours in there should have been {} attempts got {}".format(hours, expected_attempts, attempts))
+                    failed = True
+            due += hold
+
+        # Once the slot reads as the whole day the hold is dropped, so a later change is put back at once
+        my_predbat.now_utc = start_time + timedelta(hours=due - 0.1)
+        items[end_id] = "23:59:00"
+        inv.ems_discharge_slot_reset()
+        items[end_id] = "16:00:00"
+        inv = build("00:00:00", "16:00:00")
+        inv.ems_discharge_slot_reset()
+        failed |= check("changed again after recovering", whole_day)
+        my_predbat.now_utc = start_time
+
         # Only an EMS is treated this way: any other type still gets Predbat's own dummies, and its entities are not touched
         inv = build("12:00:00", "16:00:00", inverter_type="GE")
         inv.ems_discharge_slot_reset()
@@ -592,6 +623,8 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
                 print("ERROR: test_ems_discharge_slot_kept_at_whole_day: with nothing in apps.yaml {} should stay the dummy at 00:00:00, got {} at {}".format(arg, my_predbat.args[arg][0], my_predbat.get_state_wrapper(dummy)))
                 failed = True
     finally:
+        my_predbat.now_utc = saved_now
+        my_predbat.ems_discharge_slot_hold = {}
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
         if had_raw:
