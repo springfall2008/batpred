@@ -406,6 +406,8 @@ Things to know:
 
 With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
 
+If Super Eco starts charging outside a planned slot, see [Solar charging of an EV during forced battery export](car-charging-solar.md#solar-charging-of-an-ev-during-forced-battery-export).
+
 ### Configuration Options (hypervolt)
 
 | Option | Type | Required | Default | Config Key | Description |

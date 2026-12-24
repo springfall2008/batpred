@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { pollWhileVisible } from '../utils/polling'
 
 export const COLOURS = [
   ['battery-low', 'Battery low'], ['battery-medium', 'Battery medium'], ['battery-high', 'Battery high'],
@@ -53,8 +54,8 @@ export function useThemeSettings() {
       }
     }
     void refresh()
-    const timer = window.setInterval(refresh, 30_000)
-    return () => { cancelled = true; window.clearInterval(timer) }
+    const stopPolling = pollWhileVisible(refresh, 30_000)
+    return () => { cancelled = true; stopPolling() }
   }, [])
 
   useEffect(() => {

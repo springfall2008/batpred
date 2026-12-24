@@ -35,8 +35,9 @@ with email addresses removed. "Show raw values" (`?raw=1`) switches to the docum
 raw view is labelled on screen and is **not safe to share**: Predbat's web interface has no
 authentication of its own, so treat raw mode the way you already treat the Apps page.
 
-**A debug dump.** Every `predbat_debug.yaml` (the file you download from the web interface's
-**Debug** panel and attach to a bug report, and each debug history snapshot) carries the full
+**A debug dump.** In the modern interface, open [Log](web-interface.md#log-view) and select **Download debug YAML**.
+In the classic interface, select **Create** on the dashboard **Debug** panel.
+Predbat generates the dump from the live state even with debug mode off. The downloaded dump and every debug history snapshot each carry the full
 catalogue under a top-level `discovery:` key. This is the complete document, in the form described
 below: no passwords, keys or email addresses, but every identifier readable.
 
@@ -133,7 +134,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`) and **Sunsynk** (`sunsynk_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`) and **Deye** (`deye_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -185,14 +186,16 @@ slots' entries, in slot order. Entries you put past your own `num_inverters` in 
 extras and are kept after those; the PV-only devices' entries follow them, for a component that
 counts PV-only devices (GE Cloud with `ge_cloud_automatic_split_pv`). An entity already in the list,
 because you listed it yourself, say, is not added a second time. `battery_temperature_history` is set once, from the lowest-numbered
-discovered slot.
+discovered slot. GivTCP puts `load_today`, `import_today` and `export_today` on its first driven inverter's record only, because
+inverters on one site share the grid CT and would each report the same figures.
 
 ### Options a component passes
 
 - **Skipped settings** are left exactly as `apps.yaml` has them: GE Cloud skips `load_today` when
   `ge_cloud_load_today_ignore` is set, Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
   is set, and Solis skips `load_today`, `pv_today`, `load_power` and `pv_power` when
-  `solis_cloud_pv_load_ignore` is set. A skipped summed setting such as `load_today` is left alone as a
+  `solis_cloud_pv_load_ignore` is set. GivTCP skips each of `load_today`, `import_today`, `export_today` and
+  `pv_today` that `apps.yaml` names, so your list is the whole total. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
@@ -252,23 +255,32 @@ Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 
 ```
 
 A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
-site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+site id, Sigenergy's system id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
 (casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
 another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
 account covering several devices never takes a slot over. Only the integrations whose entities are named this way use it
-(SolaX Cloud and Enphase today); another integration's account or station id never takes a slot over:
+(SolaX Cloud, Enphase and Sigenergy today); another integration's account or station id never takes a slot over:
 
 ```text
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
+Teslemetry's entities (`predbat_teslemetry_*`) name no serial or account at all, so it is recognised by its entities
+themselves: a manual slot whose per-inverter entry is exactly one of the entity ids the Powerwall's record binds is
+taken over. Only Teslemetry publishes those entities, and an entity counts only when exactly one discovered inverter
+binds it. A longer entity id that merely starts with one of them does not count:
+
+```text
+Warn: Coordinator: Inverter slot 0: teslemetry inverter with entity number.predbat_teslemetry_schedule_charge_soc is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
 So an install still carrying an older `givenergy_cloud.yaml` template's bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
-`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
-with its own warning. The serials are looked for in your settings as they were before discovery first
+`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id, or own
+entity) is cleared, with its own warning. The serials are looked for in your settings as they were before discovery first
 wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
-that shares no serial, URL or account id with a discovered one is never changed.
+that shares no serial, URL, account id or own entity with a discovered one is never changed.
 
 ### A slot with no inverter_type
 
@@ -306,7 +318,7 @@ source configuring that inverter instead and the slot it uses. The log says so o
 
 ```text
 Coordinator: inverter slot 0: ce1234g567 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp
-Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself
 ```
 
 An inverter keeps its slot when the source configuring it changes. GivTCP records carry their endpoint URL as
@@ -501,23 +513,31 @@ serial is taken over; it warns about any other inverter you configured by hand a
 Teslemetry does the same, logging `Teslemetry: discovery configuration matches the previous automatic configuration`
 or a `Warn: Teslemetry: discovery ...` line per difference. A `soc_max`, `battery_rate_max`, `inverter_limit`,
 `export_limit` or `battery_min_soc` you set in `apps.yaml` is yours, as before, and so is `battery_export_permitted`
-now: each is an `Info` line. No Tesla entity names the Powerwall's serial or site id, so a slot you configured by hand
-as `TESLA` is never taken over, even one naming Teslemetry's own `predbat_teslemetry_*` entities. It warns about each:
-Teslemetry drives one site, so that slot is almost certainly the same Powerwall, counted and driven twice until you
-remove it from `apps.yaml`.
+now: each is an `Info` line. A slot you configured by hand that binds any of Teslemetry's own `predbat_teslemetry_*`
+entities, such as the previous automatic configuration saved into `apps.yaml`, is taken over (see Takeover above). It
+warns about any other slot you configured by hand as `TESLA`, such as one left from a Tesla template naming the Home
+Assistant integration's entities: Teslemetry drives one site, so that slot is almost certainly the same Powerwall,
+counted and driven twice until you remove it from `apps.yaml`.
 
 Sigenergy does the same, logging `SigenergyAPI: discovery configuration matches the previous automatic configuration`
 or a `Warn: SigenergyAPI: discovery ...` line per difference. Each record counts its system's third-party PV lifetime
 in `pv_today` through `extra_entities`, so `pv_today` is compared by what it counts, in any order. An `export_limit` or
 `battery_min_soc` you set in `apps.yaml` is yours, as before, and is an `Info` line. Sigenergy's entities are named by
-the system id, not a serial, so a slot you configured by hand as `SIG` or `SIGCLOUD` is never taken over, even one
-naming Sigenergy's own entities; it warns about each.
+the system id (its last 12 characters, lowercased), not a serial, so each record reports that as its account id: a slot
+you configured by hand whose entities name it, such as the previous automatic configuration saved into `apps.yaml`, is
+taken over (see Takeover above). It warns about any other slot you configured by hand as `SIG` or `SIGCLOUD`.
 
 Sunsynk does the same, logging `Sunsynk: discovery configuration matches the previous automatic configuration` or a
 `Warn: Sunsynk: discovery ...` line per difference. As with Growatt, an energy total is bound only when every inverter
 reports it and a rating per inverter, and only what the previous configuration bound is compared. A
 `battery_size_power` you set in `apps.yaml` is yours and is an `Info` line. A hand-written slot whose entities name an
 inverter's serial is taken over; it warns about any other inverter you configured by hand as `SK` or `SunsynkCloud`.
+
+Deye does the same, logging `DEYE: discovery configuration matches the previous automatic configuration` or a
+`Warn: DEYE: discovery ...` line per difference. As with Sunsynk, an energy total is bound only when every inverter
+reports it and a rating per inverter, and only what the previous configuration bound is compared. A hand-written slot
+whose entities name an inverter's serial is taken over; it warns about any other inverter you configured by hand as
+`DeyeCloud`.
 
 ## What is, and is not, redacted
 

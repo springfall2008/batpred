@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+
+import { loadTs, nodes, runTs } from './load-ts.mjs'
+
+const { getDecorationSeason, lightsAlong } = runTs(await readFile(new URL('../src/utils/decorations.ts', import.meta.url), 'utf8'))
+
+test('the Christmas decorations are up from 1 to 31 December every year', () => {
+  for (const year of [2026, 2027, 2030]) {
+    assert.equal(getDecorationSeason(new Date(year, 10, 30, 23, 59, 59)), null)
+    assert.equal(getDecorationSeason(new Date(year, 11, 1)), 'christmas')
+    assert.equal(getDecorationSeason(new Date(year, 11, 31, 23, 59, 59)), 'christmas')
+    assert.equal(getDecorationSeason(new Date(year + 1, 0, 1)), null)
+  }
+})
+
+test('bulbs are evenly spaced along each run, with one at every corner', () => {
+  const plain = (points) => points.map(({ x, y }) => [x, y])
+  assert.deepEqual(plain(lightsAlong([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }], 25)), [[0, 0], [25, 0], [50, 0], [75, 0], [100, 0], [100, 25], [100, 50]])
+  // A run shorter than the spacing still gets a bulb at each end
+  assert.deepEqual(plain(lightsAlong([{ x: 0, y: 0 }, { x: 5, y: 0 }], 25)), [[0, 0], [5, 0]])
+})
+
+test('the decorations are a tree, a wreath and four colours of bulb, dimmed at night', () => {
+  const { default: ChristmasDecorations } = loadTs(new URL('../src/components/ChristmasDecorations.tsx', import.meta.url), {
+    mocks: { 'christmas-tree.webp': 'tree.webp', 'christmas-wreath.webp': 'wreath.webp' }
+  })
+  const day = nodes(ChristmasDecorations({ night: false }))
+  assert.equal(day.filter(({ type }) => type === 'image').map(({ props }) => props.href).join(), 'tree.webp,wreath.webp')
+  const groups = day.filter(({ props }) => props.className?.startsWith('overview-christmas-lights'))
+  assert.equal(groups.map(({ props }) => props.className.split(' ')[1]).join(), 'is-red,is-gold,is-green,is-blue')
+  for (const group of groups) assert.ok(nodes(group).some(({ type }) => type === 'circle'), `${group.props.className} has no bulbs`)
+
+  const isNight = ([svg]) => svg.props.className.split(' ').includes('is-night')
+  assert.equal(isNight(day), false)
+  assert.equal(isNight(nodes(ChristmasDecorations({ night: true }))), true)
+})
+
+test('the switch is on until it is turned off', () => {
+  const decorations = (stored = {}) => loadTs(new URL('../src/hooks/useOverviewOptions.ts', import.meta.url), {
+    mocks: { '/useStoredState': { useStoredState: (key, initial) => [stored[key] ?? initial, () => {}] } }
+  }).useOverviewOptions().decorations
+  assert.equal(decorations().enabled, true)
+  assert.equal(decorations({ 'predbat-overview-decorations': 'off' }).enabled, false)
+})
+
+test('only the built-in house is decorated, and only while the switch is on', async () => {
+  const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
+  assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
+  assert.match(page, /<ChristmasDecorations\b/)
+})

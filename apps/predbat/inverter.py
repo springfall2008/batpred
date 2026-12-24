@@ -54,6 +54,12 @@ from utils import services_send_power, calc_percent_limit, compute_window_minute
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
+# The settings that name a hand-wired GivEnergy EMS's discharge slot 1, and the times that make it span the whole day
+EMS_DISCHARGE_SLOT_WHOLE_DAY = {"idle_start_time": "00:00:00", "idle_end_time": "23:59:00"}
+# A reset of that slot that did not land is not tried again for this long, doubling on each further failure up to the maximum
+EMS_DISCHARGE_SLOT_HOLD_SECONDS = 60 * 60
+EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS = 24 * 60 * 60
+
 # Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
 # inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
 READING_INTERVAL_COMPONENT = {"GEC": "gecloud", "GEE": "gecloud"}
@@ -588,9 +594,11 @@ class Inverter(BatteryCurve):
         # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
         # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
         # (the component rounds some values that args would accept, and reads the setting only when it starts). While the
-        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
+        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept.
+        # It does not apply when the battery power, which the monitor judges, comes from GivTCP: an EMS (GEE) it drives is
+        # read every minute, even with GE Cloud running beside it
         reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
-        if reading_component:
+        if reading_component and "givtcp_" not in str(self.base.get_arg("battery_power", None, indirect=False, index=self.id)):
             components = getattr(self.base, "components", None)
             component = components.get_component(reading_component) if components else None
             if component:
@@ -636,6 +644,13 @@ class Inverter(BatteryCurve):
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]
         self.inv_write_and_poll_sleep = INVERTER_DEF[self.inverter_type]["write_and_poll_sleep"]
+        # Seconds to wait after the export window times are rewritten, before the mode write and discharge_start_service (#4180)
+        discharge_window_service_write_delay = INVERTER_DEF[self.inverter_type].get("discharge_window_service_write_delay", 30)
+        try:
+            self.inv_discharge_window_service_write_delay = max(0.0, float(discharge_window_service_write_delay))
+        except (TypeError, ValueError):
+            self.log("Warn: Inverter {}: discharge_window_service_write_delay {} is not a number of seconds, using 30".format(self.id, discharge_window_service_write_delay))
+            self.inv_discharge_window_service_write_delay = 30.0
         # Only take effect when a row sets them explicitly - currently only GWMQTT does
         self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
         self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
@@ -938,12 +953,14 @@ class Inverter(BatteryCurve):
                     self.create_missing_arg(entity_name, "23:59:00")
                     self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "23:59:00")
 
-        # Create dummy idle time entities
+        # Create dummy idle time entities. A GivEnergy EMS wired up by hand (GivTCP or GE Local) keeps the entities
+        # apps.yaml gives it: they are the EMS's discharge slot 1, which ems_discharge_slot_reset() holds at the whole day
         if not self.inv_has_idle_time:
-            self.create_missing_arg("idle_start_time", "00:00:00")
-            self.create_missing_arg("idle_end_time", "00:00:00")
-            self.base.args["idle_start_time"][self.id] = self.create_entity("idle_start_time", "00:00:00")
-            self.base.args["idle_end_time"][self.id] = self.create_entity("idle_end_time", "00:00:00")
+            for entity_name in EMS_DISCHARGE_SLOT_WHOLE_DAY:
+                # Read before create_missing_arg(), which turns a single value into a list of defaults
+                configured = self.user_configured_entity(entity_name) if self.inverter_type == "GEE" else None
+                self.create_missing_arg(entity_name, "00:00:00")
+                self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "00:00:00")
 
     def battery_size_tracking(self):
         # Battery size determination: fused auto-scaling + find_battery_size logic
@@ -3013,10 +3030,10 @@ class Inverter(BatteryCurve):
                 return
             self.eco_toggle_warned = None
 
-        if changed_start_end:
+        if changed_start_end and self.inv_discharge_window_service_write_delay > 0:
             # XXX: Workaround for GivTCP window state update time to take effort
-            self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
-            self.sleep(30)
+            self.base.log("Sleeping (workaround) {:g} seconds as start/end of discharge window was just adjusted".format(self.inv_discharge_window_service_write_delay))
+            self.sleep(self.inv_discharge_window_service_write_delay)
         old_inverter_mode = self.base.get_arg("inverter_mode", index=self.id)
 
         if self.inv_has_ge_eco_toggle:
@@ -3052,10 +3069,60 @@ class Inverter(BatteryCurve):
 
             self.base.log("Inverter {} set force export to {}".format(self.id, force_export))
 
+    def ems_discharge_slot_entities(self):
+        """
+        The entities apps.yaml gives a GivEnergy EMS as idle_start_time/idle_end_time, keyed by setting name.
+
+        They are the EMS's own discharge slot 1. Empty for any other inverter type, for one given an idle window of
+        its own (has_idle_time), and where apps.yaml names none - on GE Cloud, whose component looks after the slot.
+        """
+        if self.inverter_type != "GEE" or self.inv_has_idle_time:
+            return {}
+        entities = {name: self.user_configured_entity(name) for name in EMS_DISCHARGE_SLOT_WHOLE_DAY}
+        return {name: entity_id for name, entity_id in entities.items() if entity_id}
+
+    def ems_discharge_slot_reset(self):
+        """
+        Put the discharge slot 1 of a GivEnergy EMS wired up by hand (GivTCP or GE Local) back to 00:00-23:59.
+
+        The plant cannot discharge outside that slot, and versions before v10.0.1 wrote it as an idle window that
+        could be left at 00:00-00:00. GE Cloud does the same in repair_ems_baseline(). Only called while Predbat is
+        in control. A time that cannot be read is left alone.
+
+        A write that does not land spends the whole retry ladder (up to 100 seconds) finding out, so the entity is
+        then held off for EMS_DISCHARGE_SLOT_HOLD_SECONDS, doubling to EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS, rather than
+        stalling every plan cycle. The hold is kept on the base, as every inverter behind an EMS names the same entities,
+        and in seconds, as a debug dump holding a timedelta cannot be read back.
+        """
+        holds = self.base.ems_discharge_slot_hold
+        for name, entity_id in self.ems_discharge_slot_entities().items():
+            whole_day = EMS_DISCHARGE_SLOT_WHOLE_DAY[name]
+            current = self.base.get_state_wrapper(entity_id)
+            # Compared to the minute, as some entities hold HH:MM and some HH:MM:SS
+            if not isinstance(current, str) or ":" not in current:
+                continue
+            if current[:5] == whole_day[:5]:
+                holds.pop(entity_id, None)
+                continue
+            hold = holds.get(entity_id)
+            if hold and self.base.now_utc < hold["until"]:
+                continue
+            self.base.log("Inverter {} setting EMS discharge slot 1 {} to {}, previous value was {}".format(self.id, entity_id, whole_day, current))
+            if self.write_and_poll_option(name, entity_id, whole_day):
+                holds.pop(entity_id, None)
+            else:
+                seconds = min(hold["seconds"] * 2, EMS_DISCHARGE_SLOT_HOLD_MAX_SECONDS) if hold else EMS_DISCHARGE_SLOT_HOLD_SECONDS
+                holds[entity_id] = {"until": self.base.now_utc + timedelta(seconds=seconds), "seconds": seconds}
+                self.base.log("Warn: Inverter {} could not set EMS discharge slot 1 {} to {}, will try again in {} hours - set it by hand, as the battery cannot discharge outside this slot".format(self.id, entity_id, whole_day, seconds // 3600))
+
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         """
         Adjust inverter idle time based on charge/discharge times
         """
+        if self.ems_discharge_slot_entities():
+            # An EMS's discharge slot 1 spans the whole day, it is not an idle window
+            return
+
         if charge_start:
             self.track_charge_start = charge_start
         if charge_end:
@@ -3531,6 +3598,10 @@ class Inverter(BatteryCurve):
         new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
         return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
+    def service_hash_key(self, domain):
+        """Key of this inverter's "previously called" service record for a domain (charge/discharge)."""
+        return "{}_{}".format(self.id, domain)
+
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
         Call a service template with data
@@ -3544,7 +3615,11 @@ class Inverter(BatteryCurve):
         if not isinstance(service_list, list):
             service_list = [service_list]
 
-        hash_index = domain
+        # Each inverter keeps its own record per domain. A record shared by every inverter judged this
+        # inverter against whatever the previous inverter had just sent: divergent start/freeze calls
+        # overwrote each other and were re-sent every cycle, and an identical stop already sent by
+        # another inverter skipped this inverter's stop, leaving it force charging (#5627).
+        hash_index = self.service_hash_key(domain)
         last_service_hash = self.base.last_service_hash.get(hash_index, "")
         this_service_hash = hash(str(service) + "_" + str(data) + "_" + str(extra_data))
         service_repeat = last_service_hash == this_service_hash
@@ -3576,8 +3651,8 @@ class Inverter(BatteryCurve):
                         use_index = None
                         if isinstance(value, list):
                             use_index = self.id
-                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default="", extra_args=full_data)
-                        if value:
+                        value = self.base.resolve_arg(service_template, value, indirect=False, index=use_index, default=None, extra_args=full_data)
+                        if value is not None:
                             service_data[key] = value
 
             if service_name and service_repeat and not service_always:

@@ -720,7 +720,7 @@ def _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, fai
     """
     print("  test: yesterday's in-day factor read at yesterday's end on a clock-change day (GH#5760)")
     london = pytz.timezone("Europe/London")
-    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "midnight_utc", "minutes_now", "local_tz", "calculate_inday_adjustment", "log")}
+    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "midnight_utc", "minutes_now", "local_tz", "calculate_inday_adjustment", "load_inday_carry", "log")}
     saved_history = my_predbat.__dict__.get("get_history_wrapper")
     prefix = my_predbat.prefix
 
@@ -749,7 +749,151 @@ def _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, fai
             failed = True
         else:
             print("  PASS: yesterday's final in-day factor used on the clock-change day")
+        if abs(my_predbat.load_inday_carry - 0.5) > 0.001:
+            print("  ERROR: expected a carry of 0.5 from yesterday's final factor on the autumn change day, got {}".format(my_predbat.load_inday_carry))
+            failed = True
     finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if saved_history is None:
+            my_predbat.__dict__.pop("get_history_wrapper", None)
+        else:
+            my_predbat.get_history_wrapper = saved_history
+    return failed
+
+
+def _test_carry_recorded_and_faded_in_adjusted_curve(my_predbat, failed):
+    """
+    The comparison records how much of today's factor came from yesterday, and the adjusted curve on the chart fades it
+    slot by slot exactly as the plan does. With the in-day adjustment off, or LoadML as the source, nothing is carried.
+    """
+    print("  test: yesterday's part of the in-day factor is recorded and fades in the adjusted curve")
+    names = ["car_charging_hold", "car_charging_energy", "iboost_energy_subtract", "iboost_energy_today", "base_load", "load_forecast_only", "days_previous", "days_previous_weight", "load_minutes_age"]
+    names += ["load_scaling", "load_scaling_dynamic", "manual_load_adjust", "house_load_additional_forecast_adjust", "now_utc", "midnight_utc", "minutes_now", "calculate_inday_adjustment", "plan_interval_minutes"]
+    names += ["load_inday_carry", "args"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+    saved_history = my_predbat.__dict__.get("get_history_wrapper")
+    history_entity = my_predbat.prefix + ".load_inday_adjustment"
+    midnight_utc = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    minutes_now = 60  # 01:00
+    history = [[{"state": "150.0", "last_updated": (midnight_utc - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S+00:00")}]]
+
+    def _get_history_wrapper(entity_id, days=30, required=True, tracked=True):
+        """Return yesterday's factor of 150% for the in-day adjustment."""
+        return history if entity_id == history_entity else None
+
+    try:
+        my_predbat.car_charging_hold = False
+        my_predbat.car_charging_energy = None
+        my_predbat.iboost_energy_subtract = False
+        my_predbat.iboost_energy_today = None
+        my_predbat.base_load = 0.0
+        my_predbat.load_forecast_only = False
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_minutes_age = 1
+        my_predbat.load_scaling = 1.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.house_load_additional_forecast_adjust = {}
+        my_predbat.calculate_inday_adjustment = True
+        my_predbat.plan_interval_minutes = 30
+        my_predbat.midnight_utc = midnight_utc
+        my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+        my_predbat.minutes_now = minutes_now
+        my_predbat.get_history_wrapper = _get_history_wrapper
+        my_predbat.args = {**saved["args"], "load_ml_enable": False, "load_ml_source": False}
+
+        per_step = 1.0  # 0.2 kWh per minute
+        load_minutes = build_cumulative(per_step / 5, 3000)
+        import_minutes = build_cumulative(0.0, 3000)
+
+        def run():
+            """Run the comparison at 01:00 and return today's factor."""
+            return my_predbat.load_today_comparison(load_minutes, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+
+        result = run()
+        if abs(result - 1.5) > 0.001 or abs(my_predbat.load_inday_carry - 0.5) > 0.001:
+            print("  ERROR: expected factor 1.5 and carry 0.5 at 01:00, got {} and {}".format(result, my_predbat.load_inday_carry))
+            failed = True
+        curve = my_predbat.dashboard_values[my_predbat.prefix + ".load_energy_adjusted"]["attributes"]["results"]
+        # At 20:00 a sixth of yesterday's 50% is left: 1.5 + 0.5 * (1/6 - 1)
+        for minute, literal in ((65, 1.5), (20 * 60, 1.0833)):
+            stamps = [(midnight_utc + timedelta(minutes=when)).strftime(TIME_FORMAT) for when in (minute - 5, minute)]
+            got = curve[stamps[1]] - curve[stamps[0]]
+            want = per_step * my_predbat.inday_adjustment_at(minute, result, my_predbat.load_inday_carry, minutes_now)
+            if abs(got - want) > 0.002 or abs(got - per_step * literal) > 0.002:
+                print("  ERROR: adjusted curve step at minute {} is {:.4f}, plan would use {:.4f}, expected {:.4f}".format(minute, got, want, per_step * literal))
+                failed = True
+
+        for label, inday, load_ml in (("in-day adjustment off", False, False), ("LoadML as the source", True, True)):
+            my_predbat.calculate_inday_adjustment = inday
+            my_predbat.args = {**saved["args"], "load_ml_enable": load_ml, "load_ml_source": load_ml}
+            my_predbat.load_inday_carry = 0.5
+            result = run()
+            if result != 1.0 or my_predbat.load_inday_carry != 0.0:
+                print("  ERROR: with {} expected factor 1.0 and carry 0.0, got {} and {}".format(label, result, my_predbat.load_inday_carry))
+                failed = True
+        if not failed:
+            print("  PASS: carry recorded, faded in the adjusted curve, and cleared when the adjustment does not apply")
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if saved_history is None:
+            my_predbat.__dict__.pop("get_history_wrapper", None)
+        else:
+            my_predbat.get_history_wrapper = saved_history
+    return failed
+
+
+def _test_two_low_days_stay_low(my_predbat, failed):
+    """
+    When yesterday and today are both very low, such as on a holiday, the factor is held at its 0.5 limit. The fade must
+    not start from that limit and climb: with yesterday's part gone, today's own measurement still says 0.5 or less.
+    """
+    print("  test: two very low days running do not lift the evening forecast off the 0.5 limit")
+    names = ["car_charging_hold", "car_charging_energy", "iboost_energy_subtract", "iboost_energy_today", "base_load", "load_forecast_only", "days_previous", "days_previous_weight", "load_minutes_age"]
+    names += ["load_scaling", "load_scaling_dynamic", "manual_load_adjust", "house_load_additional_forecast_adjust", "now_utc", "midnight_utc", "minutes_now", "calculate_inday_adjustment", "plan_interval_minutes"]
+    names += ["load_inday_carry", "metric_inday_adjust_damping", "args"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+    saved_history = my_predbat.__dict__.get("get_history_wrapper")
+    history_entity = my_predbat.prefix + ".load_inday_adjustment"
+    midnight_utc = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    minutes_now = 15 * 60
+    history = [[{"state": "50.0", "last_updated": (midnight_utc - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S+00:00")}]]
+    size = 3000
+    # 0.02 kWh a minute yesterday, 30% of it today
+    data = {size - 1: 0.0}
+    for i in range(size - 2, -1, -1):
+        data[i] = data[i + 1] + (0.006 if i < minutes_now else 0.02)
+
+    try:
+        for name, value in dict(car_charging_hold=False, car_charging_energy=None, iboost_energy_subtract=False, iboost_energy_today=None, base_load=0.0, load_forecast_only=False, days_previous=[1], days_previous_weight=[1.0], load_minutes_age=1).items():
+            setattr(my_predbat, name, value)
+        for name, value in dict(load_scaling=1.0, load_scaling_dynamic={}, manual_load_adjust={}, house_load_additional_forecast_adjust={}, calculate_inday_adjustment=True, plan_interval_minutes=30, metric_inday_adjust_damping=0.95).items():
+            setattr(my_predbat, name, value)
+        my_predbat.midnight_utc = midnight_utc
+        my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+        my_predbat.minutes_now = minutes_now
+        my_predbat.get_history_wrapper = lambda entity_id, days=30, required=True, tracked=True: history if entity_id == history_entity else None
+        my_predbat.args = {**saved["args"], "load_ml_enable": False, "load_ml_source": False}
+        result = my_predbat.load_today_comparison(MinuteArray(data, size), {}, {}, build_cumulative(0.0, size), minutes_now=minutes_now, step=5, save=False)
+        # Without yesterday the blend comes to 0.54. Taking all of yesterday's part off the limited factor instead would
+        # give 0.5 + 0.5 * 0.375 = 0.69
+        last = my_predbat.inday_adjustment_at(23 * 60 + 55, result, my_predbat.load_inday_carry, minutes_now)
+        if result != 0.5 or abs(last - 0.538) > 0.01:
+            print("  ERROR: expected the factor at its 0.5 limit now and 0.538 at 23:55, got {} and {:.3f}".format(result, last))
+            failed = True
+        else:
+            print("  PASS: the last slot of a second low day stays at {:.3f}".format(last))
+        # The clocks go back: the 25th hour is past the end of the blend, with nothing of yesterday left to fade
+        my_predbat.inday_yesterday_weight = lambda minutes: 0.0
+        my_predbat.load_today_comparison(MinuteArray(data, size), {}, {}, build_cumulative(0.0, size), minutes_now=minutes_now, step=5, save=False)
+        if my_predbat.load_inday_carry != 0.0:
+            print("  ERROR: with no weight left nothing should be carried, got {}".format(my_predbat.load_inday_carry))
+            failed = True
+    finally:
+        my_predbat.__dict__.pop("inday_yesterday_weight", None)
         for name, value in saved.items():
             setattr(my_predbat, name, value)
         if saved_history is None:
@@ -853,6 +997,8 @@ def test_load_today_comparison(my_predbat):
     failed = _test_heat_pump_forecast_does_not_move_divergence(my_predbat, failed) or failed
     failed = _test_predicted_today_stable_across_the_day(my_predbat, failed) or failed
     failed = _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, failed) or failed
+    failed = _test_carry_recorded_and_faded_in_adjusted_curve(my_predbat, failed) or failed
+    failed = _test_two_low_days_stay_low(my_predbat, failed) or failed
     failed = _test_clock_change_day_edges(my_predbat, failed) or failed
 
     return failed
