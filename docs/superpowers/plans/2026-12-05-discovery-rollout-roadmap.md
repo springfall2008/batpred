@@ -142,7 +142,7 @@ already binds are listed first, then each one's extras.
 - [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs; spec
       docs/superpowers/specs/2026-12-21-discovery-batch-c-design.md).
   - [x] Deye.
-  - [ ] AlphaESS.
+  - [x] AlphaESS.
   - [ ] Hanchu.
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
@@ -222,7 +222,7 @@ These carry over from #5228 and matter once the coordinator writes the settings.
 - [x] (a) Deye and AlphaESS dropped their energy bindings when a poll came back incomplete, while Sunsynk keeps
       them once it has seen them. Under the coordinator that difference makes the configuration flip back
       and forth. Decided (21 Dec 2026): Sunsynk's rule. A total is kept once seen, and bound only when every
-      inverter has reported it. Deye follows it; AlphaESS and Hanchu do when they are converted.
+      inverter has reported it. Deye and AlphaESS follow it; Hanchu does when it is converted.
 - [ ] (b) `inverter_definition` reads the battery level in kWh first (`soc_kw`), but `inverter.py` reads the
       percentage first (`soc_percent`). Make them agree.
 - [ ] (c) Fox `export_limit`/`import_limit` ratings are numeric only, but live settings may return strings.

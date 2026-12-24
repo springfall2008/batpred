@@ -134,7 +134,7 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`) and **Deye** (`deye_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`) and **AlphaESS** (`alphaess_automatic`, which still sets the EV charger settings itself) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -538,6 +538,15 @@ Deye does the same, logging `DEYE: discovery configuration matches the previous 
 reports it and a rating per inverter, and only what the previous configuration bound is compared. A hand-written slot
 whose entities name an inverter's serial is taken over; it warns about any other inverter you configured by hand as
 `DeyeCloud`.
+
+AlphaESS does the same, logging `AlphaESS: discovery configuration matches the previous automatic configuration` or a
+`Warn: AlphaESS: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
+rating per inverter, and only what the previous configuration bound is compared. The EV charger settings
+(`car_charging_energy` and `car_charging_power`) are not handed over: AlphaESS sets them itself and keeps them in step with the systems whose load is counted. A
+hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
+configured by hand as `AlphaESSCloud`. A system you unbind leaves the report, so its slot is released while other
+systems remain, unless `apps.yaml` itself configures the system (see the
+[AlphaESS notes](components-inverters.md#important-notes-alphaess)).
 
 ## What is, and is not, redacted
 
