@@ -572,6 +572,7 @@ class MockConfigProvider:
             "iboost_smart_min_length": 60,
             "iboost_on_export": False,
             "iboost_prevent_discharge": False,
+            "iboost_holiday_pause": False,
             "iboost_solar": False,
             "iboost_solar_excess": 1.0,
             "iboost_rate_threshold": 10.0,
@@ -749,6 +750,8 @@ def reset_inverter(my_predbat):
     my_predbat.iboost_smart = False
     my_predbat.iboost_on_export = False
     my_predbat.iboost_prevent_discharge = False
+    my_predbat.iboost_holiday_pause = False
+    my_predbat.iboost_start_minute = 0
     my_predbat.minutes_now = FIXTURE_MINUTES_NOW
     my_predbat.best_soc_keep = 0.0
     my_predbat.carbon_enable = 0
@@ -844,6 +847,8 @@ def simple_scenario(
     iboost_enable=False,
     iboost_on_export=False,
     iboost_prevent_discharge=False,
+    iboost_start_minute=0,
+    iboost_plan=None,
     charge_scaling10=1.0,
     assert_iboost_running=False,
     assert_iboost_running_solar=False,
@@ -954,6 +959,7 @@ def simple_scenario(
     my_predbat.iboost_smart_min_length = iboost_smart_min_length
     my_predbat.iboost_on_export = iboost_on_export
     my_predbat.iboost_prevent_discharge = iboost_prevent_discharge
+    my_predbat.iboost_start_minute = iboost_start_minute
     my_predbat.rate_gas = {n: rate_gas for n in range(my_predbat.forecast_minutes + my_predbat.minutes_now)}
     my_predbat.iboost_gas_scale = gas_scale
     my_predbat.iboost_charging = iboost_charging
@@ -965,7 +971,10 @@ def simple_scenario(
     my_predbat.inverter_support_feedin_first = inverter_support_feedin_first
     my_predbat.charge_scaling10 = charge_scaling10
 
-    if my_predbat.iboost_enable and (((not iboost_solar) and (not iboost_charging)) or iboost_smart):
+    if iboost_plan is not None:
+        # A plan given by the test stands in for the planner's, to model slots the planner itself would not make
+        my_predbat.iboost_plan = iboost_plan
+    elif my_predbat.iboost_enable and (((not iboost_solar) and (not iboost_charging)) or iboost_smart):
         my_predbat.iboost_plan = my_predbat.plan_iboost_smart()
     else:
         my_predbat.iboost_plan = []

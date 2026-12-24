@@ -156,6 +156,7 @@ SCENARIO_STATE_ATTRS = [
     "iboost_today",
     "rate_gas",
     "iboost_plan",
+    "iboost_start_minute",
     "end_record",
     "car_planned_by_predbat",
     "car_charging_guest",
@@ -349,6 +350,7 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
 
     # iBoost
     my_predbat.iboost_enable = rng.random() < 0.4
+    my_predbat.iboost_start_minute = 0
     if my_predbat.iboost_enable:
         my_predbat.iboost_solar = rng.choice([True, False])
         my_predbat.iboost_solar_excess = rng.choice([True, False])
@@ -375,6 +377,11 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
             my_predbat.iboost_plan = plan
         else:
             my_predbat.iboost_plan = []
+        # A holiday pause in about two thirds of the iBoost scenarios: ending at a midnight inside or beyond the
+        # forecast, or at any minute of it. A separate generator, seeded from a draw already made, so the main
+        # scenario stream is unchanged
+        pause_rng = random.Random(int(my_predbat.iboost_max_power * 1e9))
+        my_predbat.iboost_start_minute = pause_rng.choice([0, 0, 24 * 60, 48 * 60, 72 * 60, my_predbat.minutes_now + pause_rng.randrange(0, my_predbat.forecast_minutes)])
 
     # Last, and from a generator of its own, so every configuration rng drew before is unchanged
     if cancel_rng is None:
@@ -653,6 +660,8 @@ def run_edge_case_tests(my_predbat):
     forecast_minutes = my_predbat.forecast_minutes
     full_window = [{"start": minutes_now, "end": minutes_now + forecast_minutes, "average": 10}]
     half_window = [{"start": minutes_now, "end": minutes_now + forecast_minutes // 2, "average": 10}]
+    # The first midnight after the forecast starts, where a one day holiday pause of iBoost ends
+    pause_end = (minutes_now // (24 * 60) + 1) * 24 * 60
 
     cases = [
         # name, config overrides, charge_limit, charge_window, export_window, export_limits, pv_kw, load_kw, end_record
@@ -907,6 +916,153 @@ def run_edge_case_tests(my_predbat):
             [],
             [],
             0,
+            0.5,
+            forecast_minutes,
+        ),
+        # A holiday pause, nothing before iboost_start_minute: one case per way iBoost draws energy, each with the
+        # end of the pause inside the forecast, then a pause that ends off the 5 minute grid and one that never ends
+        (
+            "iboost_pause_charging",
+            {
+                "iboost_enable": True,
+                "iboost_charging": True,
+                "iboost_start_minute": pause_end,
+                "iboost_max_energy": 5.0,
+                "iboost_max_power": 3.0 / 60.0,
+                "iboost_min_power": 0.0,
+                "iboost_min_soc": 0,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 0.5,
+                "iboost_plan": [],
+            },
+            [100.0],
+            full_window,
+            [],
+            [],
+            0,
+            0.5,
+            forecast_minutes,
+        ),
+        (
+            "iboost_pause_solar",
+            {
+                "iboost_enable": True,
+                "iboost_solar": True,
+                "iboost_solar_excess": False,
+                "iboost_start_minute": pause_end,
+                "iboost_max_energy": 8.0,
+                "iboost_max_power": 2.0 / 60.0,
+                "iboost_min_power": 0.1 / 60.0,
+                "iboost_min_soc": 10,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 1.0,
+                "iboost_plan": [],
+                "soc_kw": 50.0,
+            },
+            [],
+            [],
+            [],
+            [],
+            3.0,
+            0.5,
+            forecast_minutes,
+        ),
+        (
+            "iboost_pause_solar_excess",
+            {
+                "iboost_enable": True,
+                "iboost_solar": True,
+                "iboost_solar_excess": True,
+                "iboost_start_minute": pause_end,
+                "iboost_max_energy": 8.0,
+                "iboost_max_power": 2.0 / 60.0,
+                "iboost_min_power": 0.1 / 60.0,
+                "iboost_min_soc": 0,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 0.0,
+                "iboost_plan": [],
+                "soc_kw": 100.0,
+            },
+            [],
+            [],
+            [],
+            [],
+            3.0,
+            0.2,
+            forecast_minutes,
+        ),
+        (
+            "iboost_pause_plan",
+            {
+                "iboost_enable": True,
+                "iboost_plan": [{"start": pause_end - 60, "end": pause_end + 120, "kwh": 6.0}],
+                "iboost_start_minute": pause_end,
+                "iboost_max_energy": 5.0,
+                "iboost_max_power": 3.0 / 60.0,
+                "iboost_min_power": 0.0,
+                "iboost_min_soc": 0,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 0.0,
+            },
+            [],
+            [],
+            [],
+            [],
+            0,
+            0.5,
+            forecast_minutes,
+        ),
+        (
+            "iboost_pause_off_grid",
+            {
+                "iboost_enable": True,
+                "iboost_solar": True,
+                "iboost_solar_excess": False,
+                "iboost_charging": True,
+                "iboost_plan": [{"start": minutes_now, "end": minutes_now + 180, "kwh": 6.0}],
+                "iboost_start_minute": minutes_now + 62,
+                "iboost_max_energy": 20.0,
+                "iboost_max_power": 3.0 / 60.0,
+                "iboost_min_power": 0.0,
+                "iboost_min_soc": 0,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 0.0,
+            },
+            [100.0],
+            half_window,
+            [],
+            [],
+            1.0,
+            0.5,
+            forecast_minutes,
+        ),
+        (
+            "iboost_pause_whole_forecast",
+            {
+                "iboost_enable": True,
+                "iboost_solar": True,
+                "iboost_solar_excess": False,
+                "iboost_charging": True,
+                "iboost_plan": [{"start": minutes_now + 60, "end": minutes_now + 180, "kwh": 4.0}],
+                "iboost_start_minute": 28 * 24 * 60,
+                "iboost_max_energy": 20.0,
+                "iboost_max_power": 3.0 / 60.0,
+                "iboost_min_power": 0.0,
+                "iboost_min_soc": 0,
+                "iboost_rate_threshold": 9999,
+                "iboost_rate_threshold_export": 9999,
+                "iboost_today": 0.0,
+            },
+            [100.0],
+            full_window,
+            [],
+            [],
+            1.0,
             0.5,
             forecast_minutes,
         ),

@@ -2341,6 +2341,157 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         assert_iboost_running_solar=True,
     )
 
+    # iBoost holiday pause: nothing runs before iboost_start_minute. The fixture starts at noon, so a pause that ends at
+    # the next midnight covers the first 12 hours of the 24 hour forecast and leaves the last 12
+    reset_rates(my_predbat, import_rate, export_rate)
+    reset_inverter(my_predbat)
+    pause_end = 24 * 60
+    # Solar: without a pause all of the PV is diverted, with one the first 12 hours are exported instead
+    failed |= simple_scenario(
+        "iboost_pause_solar_off", my_predbat, 0, 1.0, assert_final_metric=0, assert_final_soc=0, with_battery=False, iboost_enable=True, iboost_solar=True, export_limit=1, assert_final_iboost=24, assert_iboost_running=True, assert_iboost_running_solar=True
+    )
+    failed |= simple_scenario(
+        "iboost_pause_solar", my_predbat, 0, 1.0, assert_final_metric=-export_rate * 12, assert_final_soc=0, with_battery=False, iboost_enable=True, iboost_solar=True, export_limit=1, iboost_start_minute=pause_end, assert_final_iboost=12
+    )
+    # Solar excess only
+    failed |= simple_scenario(
+        "iboost_pause_solar_excess_off",
+        my_predbat,
+        0,
+        1.0,
+        assert_final_metric=0,
+        assert_final_soc=0,
+        with_battery=False,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_solar_excess=True,
+        export_limit=1,
+        assert_final_iboost=24,
+        assert_iboost_running=True,
+        assert_iboost_running_solar=True,
+    )
+    failed |= simple_scenario(
+        "iboost_pause_solar_excess",
+        my_predbat,
+        0,
+        1.0,
+        assert_final_metric=-export_rate * 12,
+        assert_final_soc=0,
+        with_battery=False,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_solar_excess=True,
+        export_limit=1,
+        iboost_start_minute=pause_end,
+        assert_final_iboost=12,
+    )
+    # Battery charging: the charge window covers the whole forecast, the diverter joins it only once the pause is over
+    failed |= simple_scenario(
+        "iboost_pause_charging_off",
+        my_predbat,
+        0,
+        0,
+        assert_final_metric=import_rate * (10 + 24),
+        assert_final_soc=10,
+        with_battery=True,
+        charge=10,
+        battery_size=10,
+        iboost_enable=True,
+        iboost_charging=True,
+        export_limit=1,
+        assert_final_iboost=24,
+        assert_iboost_running=True,
+        assert_iboost_running_full=True,
+    )
+    failed |= simple_scenario(
+        "iboost_pause_charging",
+        my_predbat,
+        0,
+        0,
+        assert_final_metric=import_rate * (10 + 12),
+        assert_final_soc=10,
+        with_battery=True,
+        charge=10,
+        battery_size=10,
+        iboost_enable=True,
+        iboost_charging=True,
+        export_limit=1,
+        iboost_start_minute=pause_end,
+        assert_final_iboost=12,
+    )
+    # Energy rates only and smart: the planner leaves today empty and gives tomorrow its whole daily budget
+    for pause_name, pause_smart in [("iboost_pause_rates", False), ("iboost_pause_smart", True)]:
+        failed |= simple_scenario(
+            pause_name + "_off",
+            my_predbat,
+            0,
+            0,
+            assert_final_metric=import_rate * 200,
+            assert_final_soc=0,
+            with_battery=False,
+            iboost_enable=True,
+            iboost_smart=pause_smart,
+            assert_final_iboost=200,
+            assert_iboost_running=True,
+            assert_iboost_running_full=True,
+        )
+        failed |= simple_scenario(pause_name, my_predbat, 0, 0, assert_final_metric=import_rate * 100, assert_final_soc=0, with_battery=False, iboost_enable=True, iboost_smart=pause_smart, iboost_start_minute=pause_end, assert_final_iboost=100)
+    # A planned slot that runs across the end of the pause only draws power after it, whoever made the plan
+    pause_plan = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 24 * 60, "kwh": 24.0}]
+    failed |= simple_scenario(
+        "iboost_pause_plan_slot_off",
+        my_predbat,
+        0,
+        0,
+        assert_final_metric=import_rate * 24,
+        assert_final_soc=0,
+        with_battery=False,
+        iboost_enable=True,
+        iboost_plan=pause_plan,
+        export_limit=1,
+        assert_final_iboost=24,
+        assert_iboost_running=True,
+        assert_iboost_running_full=True,
+    )
+    failed |= simple_scenario(
+        "iboost_pause_plan_slot", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=0, with_battery=False, iboost_enable=True, iboost_plan=pause_plan, export_limit=1, iboost_start_minute=pause_end, assert_final_iboost=12
+    )
+    # Daily budget: energy already used today is not carried into the first day after the pause, which gets the
+    # whole of iboost_max_energy. Without a pause today takes the 3 kWh that is left and tomorrow takes 5
+    my_predbat.iboost_today = 2.0
+    failed |= simple_scenario(
+        "iboost_pause_budget_off",
+        my_predbat,
+        0,
+        1.0,
+        assert_final_metric=-export_rate * (24 - 8),
+        assert_final_soc=0,
+        with_battery=False,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_max_energy=5,
+        export_limit=1,
+        assert_final_iboost=2 + 3 + 5,
+        assert_iboost_running=True,
+        assert_iboost_running_solar=True,
+    )
+    failed |= simple_scenario(
+        "iboost_pause_budget",
+        my_predbat,
+        0,
+        1.0,
+        assert_final_metric=-export_rate * (24 - 5),
+        assert_final_soc=0,
+        with_battery=False,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_max_energy=5,
+        export_limit=1,
+        iboost_start_minute=pause_end,
+        assert_final_iboost=2 + 5,
+    )
+    my_predbat.iboost_today = 0
+
     # PV AC limit tests (AC-coupled / non-hybrid inverters only)
     reset_rates(my_predbat, import_rate, export_rate)
     reset_inverter(my_predbat)

@@ -7190,7 +7190,8 @@ class Plan:
                 day_start_minutes = day * 24 * 60
                 day_end_minutes = day_start_minutes + 24 * 60
 
-                slot_start = max(window["start"], self.minutes_now, day_start_minutes)
+                # iboost_start_minute is the midnight that ends a holiday pause (0 otherwise), so a paused day has no slots
+                slot_start = max(window["start"], self.minutes_now, day_start_minutes, self.iboost_start_minute)
                 slot_end = min(window["end"], day_end_minutes)
 
                 if slot_start < slot_end:

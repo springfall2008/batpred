@@ -908,6 +908,24 @@ Gas rates can be considered if iBoost is used for heating water, and the system 
 
 - **input_number.predbat_iboost_gas_scale** Allows gas rates (set in `apps.yaml`) to be scaled before comparison with electric rates, to account for lower gas boiler efficiency. Should be set to the reciprocal of the boiler efficiency, i.e. 1.25 for an 80% efficient gas boiler - default 1.0.
 
+### iBoost during holiday mode
+
+[Holiday mode](#holiday-mode) lowers the load forecast, but on its own it leaves iBoost running as normal: holiday mode does not always mean that the house is empty,
+and surplus solar may still be worth diverting while you are away.
+
+- **switch.predbat_iboost_holiday_pause** Whether iBoost is paused on the days that holiday mode covers - default False.
+
+When the switch is On, Predbat plans no iBoost energy on any day that counts as a holiday, and **binary_sensor.predbat_iboost_active** stays off on those days.
+The pause applies to every iBoost mode, including solar diversion, so surplus solar goes to the battery or is exported instead.
+
+The pause follows **input_number.predbat_holiday_days_left** day by day, in the same way as the load forecast. Days in the plan that fall after the holiday are planned as normal while
+you are still away, each with its full **input_number.predbat_iboost_max_energy**, so hot water (or whatever the diverter heats) is planned again from midnight on the day the count reaches zero.
+The count goes down during the first run after midnight, so on that day **binary_sensor.predbat_iboost_active** can first turn on in the run that follows, about five minutes later.
+
+The pause works in whole days. Set **input_number.predbat_holiday_days_left** so that it does not include the day you return, otherwise nothing is heated until the midnight after you are home.
+
+With the switch Off, or with **input_number.predbat_holiday_days_left** at 0, iBoost is not affected.
+
 ### iBoost output data
 
 When switch.predbat_iboost_enable is turned On, Predbat creates the configuration entities in the sections above. When it is turned Off, those entities are kept but their friendly names are prefixed with "[Disabled]" and they are omitted from the generated dashboard. The predbat.iboost_best and binary_sensor.predbat_iboost_active entities are published on every plan publish regardless of the switch, showing 0 kWh and off when iBoost is disabled. The iBoost column of the Predbat plan only appears when switch.predbat_iboost_enable is True.
@@ -974,6 +992,9 @@ so it retires itself automatically once the first holiday day has been recorded.
 
 Just set holiday mode for the days you are away and Predbat does the rest - **turn it off as soon as you are back**,
 so that the plan switches straight back to your normal load history.
+
+Holiday mode does not stop [iBoost](#iboost) unless you ask it to. If you use the iBoost model and do not want the diverter to run while you are away, turn on
+**switch.predbat_iboost_holiday_pause** (see [iBoost during holiday mode](#iboost-during-holiday-mode)). It is off by default.
 
 ### Holiday mode with days_previous_auto off
 

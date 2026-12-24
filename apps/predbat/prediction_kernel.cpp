@@ -69,7 +69,8 @@
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
-#define PK_ABI_VERSION 17
+// ABI 20: iboost_start_minute follows iboost_on_export in PkContext (18 and 19 are taken by changes still in review).
+#define PK_ABI_VERSION 20
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -99,7 +100,9 @@
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
-#define PK_PARITY_REVISION 29
+// Parity 33: no iBoost energy before iboost_start_minute, the end of a holiday pause - neither a planned slot nor the charging and solar modes
+// (30 to 32 are taken by changes still in review).
+#define PK_PARITY_REVISION 33
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -406,6 +409,7 @@ struct PkContext {
     int32_t iboost_charging;
     int32_t iboost_prevent_discharge;
     int32_t iboost_on_export;
+    int32_t iboost_start_minute;      // first absolute minute iBoost may run at, 0 unless a holiday pause is in force
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
 };
@@ -1300,6 +1304,12 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         bool iboost_rate_okay = true;
         double iboost_amount = 0;
         if (c->iboost_enable) {
+            // Holiday pause: nothing runs before iboost_start_minute, neither a planned slot nor the charging and solar modes
+            const bool iboost_paused = minute_absolute < c->iboost_start_minute;
+            if (iboost_paused) {
+                iboost_rate_okay = false;
+            }
+
             // Boost on energy rates
             if (import_rate > c->iboost_rate_threshold) {
                 iboost_rate_okay = false;
@@ -1321,7 +1331,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             }
 
             // iBoost based on plan for given rates - prediction.py:731-733
-            if (c->has_iboost_plan && (c->iboost_on_export || (export_window_n < 0))) {
+            if (c->has_iboost_plan && !iboost_paused && (c->iboost_on_export || (export_window_n < 0))) {
                 const double iboost_load = c->iboost_plan_load[k] * step / 60.0;
                 iboost_amount = std::min({iboost_load, c->iboost_max_power * step, std::max(c->iboost_max_energy - iboost_today_kwh, 0.0)});
             }
