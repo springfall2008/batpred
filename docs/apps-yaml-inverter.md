@@ -1129,7 +1129,7 @@ or
 #### Inverter Info  
 
 - **inverter_reserve_max** - When set defines the maximum reserve setting in % (default is 100)
-- **inverter_mode** - Givenergy inverter mode control
+- **inverter_mode** - Givenergy inverter mode control. For inverter type `GEC` this is the eco mode switch, or the battery power mode select of GE Local (`givenergy-hass`).
 - **inverter_time** - Inverter timestamp, used to track the last update of the inverter data
 - **inverter_battery_rate_min** - Defines the minimum discharge/charge rate of the battery in watts (default is 0)
 
@@ -1150,7 +1150,7 @@ or
 - **scheduled_charge_enable** - Switch to enable/disable battery charge according to the charge start/end times defined above.
 - **scheduled_discharge_enable** - Switch to enable/disable battery discharge according to the discharge start/end times defined above.
 - **discharge_target_soc** - Set the battery target percent for timed exports, will be written to minimum by Predbat.
-- **pause_mode** - GivEnergy pause mode register (if present)
+- **pause_mode** - GivEnergy pause mode register (if present). The option names of GE Cloud, GivTCP and GE Local (`givenergy-hass`) are recognised.
 - **pause_start_time** - scheduled pause start time (only if supported by your inverter)
 - **pause_end_time** - scheduled pause start time (only if supported by your inverter)
 - **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)

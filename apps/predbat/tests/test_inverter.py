@@ -2565,6 +2565,83 @@ def test_adjust_ge_eco_toggle_missing_entity(test_name, inv, force_export, inver
     return failed
 
 
+def test_pause_mode_names(test_name, ha, inv):
+    """
+    Test that adjust_pause_mode writes the names that the pause select offers, from each of them to each other.
+
+    An option that a select does not offer is refused by Home Assistant, so the pause would never start, or never end.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    wanted = [(False, False), (True, False), (False, True), (True, True)]
+    cloud = ["Not Paused", "Pause Charge", "Pause Discharge", "Pause Charge & Discharge"]
+    givtcp = ["Disabled", "PauseCharge", "PauseDischarge", "PauseBoth"]
+    local = ["Disabled", "Pause Charge", "Pause Discharge", "Pause Both"]
+    # names, whether the select says what its options are, and the values it can start from
+    cases = [(cloud, True, cloud + ["unavailable"]), (givtcp, True, givtcp), (local, True, local + ["unavailable"]), (cloud, False, cloud), (givtcp, False, givtcp)]
+
+    orig_has_pause = inv.inv_has_timed_pause
+    names = ("pause_mode", "pause_start_time", "pause_end_time")
+    orig_args = {name: inv.base.args.pop(name) for name in names if name in inv.base.args}
+    try:
+        inv.inv_has_timed_pause = True
+        inv.base.args["pause_mode"] = "select.pause_names"
+        for options, says, starts in cases:
+            for start in starts:
+                for number, (charge, discharge) in enumerate(wanted):
+                    ha.dummy_items["select.pause_names"] = {"state": start, "options": options} if says else start
+                    inv.adjust_pause_mode(pause_charge=charge, pause_discharge=discharge)
+                    got = ha.get_state("select.pause_names")
+                    if got != options[number]:
+                        print("ERROR: from {} with options {} expected {} got {}".format(start, options if says else None, options[number], got))
+                        failed = True
+    finally:
+        inv.inv_has_timed_pause = orig_has_pause
+        inv.base.args.pop("pause_mode", None)
+        inv.base.args.update(orig_args)
+        ha.dummy_items.pop("select.pause_names", None)
+    return failed
+
+
+def test_eco_select(test_name, ha, inv):
+    """
+    Test the eco toggle on a select with an option for each: Self Consumption is eco on, Export is eco off.
+
+    A select without both options, or another kind of entity, is still refused, and left as it was.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    orig_toggle, orig_mode, orig_arg = inv.inv_has_ge_eco_toggle, inv.inv_has_ge_inverter_mode, inv.base.args.get("inverter_mode")
+    ours, other = ["Export", "Self Consumption"], ["Eco", "Timed Export"]
+    cases = [("select.eco_or_export", ours, start, export, "Export" if export else "Self Consumption") for start in ours + ["unavailable"] for export in (True, False)]
+    cases += [("select.eco_or_export", other, "Eco", True, None), ("select.eco_or_export", None, "Export", False, None)]
+    cases += [("select.eco_or_export", ["Self Consumption"], "Self Consumption", True, None), ("sensor.eco_or_export", ours, "Self Consumption", True, None)]
+    try:
+        inv.inv_has_ge_eco_toggle = True
+        inv.inv_has_ge_inverter_mode = False
+        for entity_id, options, start, export, expect in cases:
+            inv.base.args["inverter_mode"] = entity_id
+            ha.dummy_items[entity_id] = {"state": start, "options": options} if options else start
+            inv.adjust_inverter_mode(export)
+            got = ha.get_state(entity_id)
+            # None expected: refused with a warning, and left as it was
+            if got != (expect or start) or bool(inv.eco_toggle_warned) != (expect is None):
+                print("ERROR: {} from {} with options {} and export {} expected {} got {}".format(entity_id, start, options, export, expect, got))
+                failed = True
+        # An input_select helper can stand in for a select, as an input_boolean can for a switch
+        ha.dummy_items["input_select.eco_or_export"] = {"state": "Export", "options": ours}
+        if not inv.is_eco_select("input_select.eco_or_export"):
+            print("ERROR: an input_select with both options should be accepted")
+            failed = True
+    finally:
+        inv.inv_has_ge_eco_toggle, inv.inv_has_ge_inverter_mode = orig_toggle, orig_mode
+        inv.base.args["inverter_mode"] = orig_arg
+        inv.eco_toggle_warned = None
+        for entity_id in ("select.eco_or_export", "sensor.eco_or_export", "input_select.eco_or_export"):
+            ha.dummy_items.pop(entity_id, None)
+    return failed
+
+
 def test_adjust_pause_mode_writes_the_window(test_name, ha, inv):
     """
     Test adjust_pause_mode's mainline write path: a GivTCP-spelled mode select plus start/end time
@@ -7339,6 +7416,8 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_export", inv, True, None, False)
     failed |= test_adjust_ge_eco_toggle_warns_once(ha, inv)
     failed |= test_adjust_pause_mode_writes_the_window("pause_window_write", ha, inv)
+    failed |= test_pause_mode_names("pause_mode_names", ha, inv)
+    failed |= test_eco_select("eco_select", ha, inv)
     failed |= test_adjust_pause_mode_gives_up_without_entities("pause_give_up", ha, inv)
     failed |= test_fox_no_predbat_inverter_mode_control("fox_no_predbat_inverter_mode_control", my_predbat)
     failed |= test_reading_interval_from_poll_setting("reading_interval_from_poll_setting", my_predbat)
