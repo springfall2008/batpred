@@ -280,6 +280,7 @@ from tests.test_units import run_test_units
 from tests.test_previous_days_modal import test_previous_days_modal_filter
 from tests.test_load_forecast_history import test_load_forecast_history
 from tests.test_holiday_mode import test_holiday_mode
+from tests.test_heating_load import test_heating_load
 from tests.test_inday_adjustment_carry import test_inday_adjustment_carry
 from tests.test_filtered_load_minute import test_filtered_load_minute
 from tests.test_load_exclude_energy import test_load_exclude_energy
@@ -837,6 +838,7 @@ def main():
         ("previous_days_modal", test_previous_days_modal_filter, "Previous days modal filter tests", False),
         ("load_forecast_history", test_load_forecast_history, "Weighted historical load forecast tests", False),
         ("holiday_mode", test_holiday_mode, "Holiday mode load forecast tests", False),
+        ("heating_load", test_heating_load, "Temperature-aware load forecast: heating need, learnt share, storage and correction", False),
         ("inday_adjustment_carry", test_inday_adjustment_carry, "In-day adjustment midnight carry-over tests", False),
         ("filtered_load_minute", test_filtered_load_minute, "Filtered load minute / window tests", False),
         ("load_exclude_energy", test_load_exclude_energy, "load_exclude_energy: other loads removed from the load history (#6769)", False),
