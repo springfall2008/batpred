@@ -123,7 +123,14 @@ If you see `Forward temperature/rate forecast ran out for N of 576 rollout steps
 
 **CPU use while training:**
 
-Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (that setting only controls the plan's threads). NumPy's matrix library uses its own threads for the network's matrix products. The optimiser step runs on up to 3 threads, never more than the CPUs Predbat may use, which in a container with a CPU limit is that limit rather than the host's core count. The threads exist only while a training runs.
+Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (that setting only controls the plan's threads). NumPy's matrix library uses its own threads for the network's matrix products: by default half the CPUs Predbat may use, at least 1 and at most 4, which leaves room for Home Assistant. The optimiser step runs on up to 3 threads, never more than the CPUs Predbat may use, which in a container with a CPU limit is that limit rather than the host's core count. The optimiser's threads exist only while a training runs.
+
+The matrix library reads its thread count once, when it loads, which is before Predbat has read `apps.yaml`, so there is no `apps.yaml` setting for it. If you run Predbat in your own Docker container you can choose the number with environment variables, which Predbat never overrides:
+
+- `OMP_NUM_THREADS` sets it for whichever matrix library NumPy was built with
+- `OPENBLAS_NUM_THREADS` (the usual one on Linux and Windows), `MKL_NUM_THREADS` or `VECLIB_MAXIMUM_THREADS` (macOS) set it for that library alone
+
+For example, `docker run -e OPENBLAS_NUM_THREADS=1 ...` keeps the matrix products on one thread, so training takes longer but uses less of the machine at once.
 
 **Regularisation:**
 
@@ -137,14 +144,14 @@ Training uses several CPU cores, whatever the `threads` setting in `apps.yaml` (
 
 ### Curriculum Training
 
-Both the first training on a new or reset dataset and each later fine-tune use **curriculum learning** rather than a single pass over all available data.
+The first training on a new or reset dataset uses **curriculum learning** rather than a single pass over all available data. Later fine-tunes do not: see [Fine-tuning](#fine-tuning) below.
 
 **How it works:**
 
 1. The available history is divided into progressively larger windows starting from the oldest data.
-2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 24 h of *that slice*.
-3. Each following window is larger by a fixed step: 5 days for the first training, 1 day (`ml_curriculum_step_days`) for a fine-tune.
-4. Only the largest intermediate windows are used - at most 8 for the first training and 4 (`ml_curriculum_max_passes`) for a fine-tune - and the final pass then trains on the complete dataset with the standard 48-hour holdout.
+2. The smallest window is the oldest 7 days (`ml_curriculum_window_days`); each pass validates on the most recent 48 h (`ml_validation_holdout_hours`) of *that slice*.
+3. Each following window is larger by a fixed step of 5 days (`ml_curriculum_step_days`).
+4. Only the largest intermediate windows are used, at most 8 (`ml_curriculum_max_passes`), and the final pass then trains on the complete dataset with the same 48-hour holdout.
    With less than 7 days of history there are no intermediate passes and the model is trained in a single pass.
 
 **Why curriculum training?**
@@ -155,10 +162,10 @@ Training directly on months of mixed data can make it hard for the network to sp
 - Progressively refines those patterns as newer data is added
 - Arrives at the final full-data pass with a much better initialisation than random weights would provide
 
-**Fine-tuning:**
+### Fine-tuning
 
 - Runs once the model age reaches the retrain interval (default 2 hours) rather than on a fixed clock tick, so restarts do not reset the interval unnecessarily
-- Uses curriculum passes with 1-day steps (at most 4) followed by a final pass over the full dataset
+- Makes one training pass over the full dataset, without the curriculum: the model is already trained, and the curriculum's smaller windows would leave out the most recent days
 - Fetches from HA and merges with accumulated database history (up to `load_ml_database_days` total)
 - Uses 30 epochs with early stopping to quickly adapt to recent changes
 - Applies same time-weighted sampling to prioritize recent data
@@ -168,9 +175,9 @@ Training directly on months of mixed data can make it hard for the network to sp
 This lets the model slowly track long-term shifts in feature distributions (e.g. seasonal load changes, new tariff rates) without sudden jumps that could destabilise existing weights.
 - Every normalised input is held within 5 standard deviations of its training mean, in training and in prediction. A price far outside anything the model has seen, such as a saving session or an Axle VPP event on an otherwise flat tariff, therefore reaches the network as an unusually high price rather than a value tens of standard deviations out, which could turn the forecast into a flat line.
 
-**Why does fine-tuning end with the full dataset?**
+**Why does fine-tuning use the full dataset?**
 
-Although fine-tuning uses up to 30 epochs per pass (vs 100 for initial training), its final pass still uses the full dataset with time-weighted sampling. This approach:
+Although fine-tuning uses up to 30 epochs (vs 100 per pass for initial training), it still uses the full dataset with time-weighted sampling. This approach:
 
 - **Prevents catastrophic forgetting**: Using only recent data would cause the model to gradually forget older patterns
 - **Balances adaptation**: Time weighting ensures recent changes are prioritized while maintaining long-term pattern knowledge
@@ -226,7 +233,8 @@ predbat:
 - `load_ml_retrain_interval_hours`: Hours between training cycles, measured from the model's last training time
     - **Default**: 2 hours
     - **Range**: Whole hours from 1 to 48; out-of-range values are clamped to these limits because models become stale after 48 hours
-    - **Example**: Set to `24` for daily retraining to reduce how often training uses CPU
+    - **Example**: On slow hardware, set it between `6` and `24` (daily) so that training uses the CPU less often. Avoid `48`: a model older than 48 hours is stale, so it leaves no margin
+    - **Trade-off**: A longer interval only slows how quickly a lasting change in your usage is learned. Every prediction still uses your last 24 hours of load and the latest PV, temperature and rate forecasts
     - **Unchanged behaviour**: Initial training still runs after startup once enough data is available; predictions still update every 30 minutes
     - **Apply changes**: Restart Predbat after editing `apps.yaml`; no additional Home Assistant entity is created
 - `load_ml_max_days_history`: Optional maximum days of historical data to fetch from Home Assistant on each poll (every 30 minutes)
@@ -584,9 +592,9 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `ml_curriculum_window_days` | 7 | Size (days) of the initial training window in the first curriculum pass |
-| `ml_curriculum_step_days` | 1 | Days added to the training window for each subsequent curriculum pass when fine-tuning (the first training always uses 5) |
-| `ml_curriculum_max_passes` | 4 | Maximum number of intermediate curriculum passes before the final full-data pass when fine-tuning (the first training always uses 8); `0` means unlimited |
+| `ml_curriculum_window_days` | 7 | Size (days) of the smallest curriculum window in the first training |
+| `ml_curriculum_step_days` | 5 | Days added to the training window for each subsequent curriculum pass in the first training |
+| `ml_curriculum_max_passes` | 8 | Maximum number of intermediate curriculum passes before the final full-data pass in the first training; `0` means unlimited |
 | `ml_dropout_rate` | 0.1 | Fraction of hidden neurons randomly dropped during training to reduce over-fitting |
 | `ml_weight_decay` | 0.01 | L2 regularization coefficient for AdamW (larger = more regularization) |
 | `ml_learning_rate` | 0.001 | Adam optimiser learning rate |
