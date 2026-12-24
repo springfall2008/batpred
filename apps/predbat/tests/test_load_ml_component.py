@@ -439,15 +439,38 @@ def _test_run_gates():
     base = _make_base(load_today=["sensor.load_today"])
     component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=0)
     component._fetch_load_data = AsyncMock(return_value=(big, 7, 5.0, None, None, None, None))
-    component._do_training = AsyncMock(side_effect=RuntimeError("boom"))
+    component._do_training = AsyncMock()
+    component._get_predictions = Mock(side_effect=RuntimeError("boom"))
 
     async def failing_run():
-        """Run a tick whose training step raises."""
+        """Run a tick whose prediction step raises."""
         return await component.run(seconds=30, first=False)
 
     assert _run_async(failing_run()) is True
     assert component.load_ml_calculating is False
     assert any("Failed during ML work" in message for message in base.log_messages)
+
+    # Training raises: run() only launches it as a background task, so the failure cannot reach
+    # run()'s own handler; _collect_training reports it once the task has finished
+    base = _make_base(load_today=["sensor.load_today"])
+    component = LoadMLComponent(base, load_ml_enable=True, load_ml_database_days=0)
+    component._fetch_load_data = AsyncMock(return_value=(big, 7, 5.0, None, None, None, None))
+    component._do_training = AsyncMock(side_effect=RuntimeError("boom"))
+
+    async def failing_training_run():
+        """Run a tick whose background training task raises, then collect the finished task."""
+        result = await component.run(seconds=30, first=False)
+        task = component.training_task
+        assert task is not None, "run() should have launched training as a background task"
+        await asyncio.wait([task])
+        return result, component._collect_training()
+
+    run_result, collected = _run_async(failing_training_run())
+    assert run_result is True
+    assert collected is True
+    assert component.training_task is None
+    assert component.load_ml_calculating is False
+    assert any("Training task failed: boom" in message for message in base.log_messages)
 
 
 def _test_do_training_outcomes():
@@ -515,6 +538,13 @@ def _test_do_training_outcomes():
     component.predictor.weights = [np.zeros((1, 1))]
     component.predictor.training_timestamp = None
     component.predictor.validation_mae = None
+    # Initialised weights alone may still be the random initialisation, so never "active"
+    component.predictor.model_trained = False
+    component._update_model_status()
+    assert component.model_status != "active"
+    assert component.model_valid is False
+
+    component.predictor.model_trained = True
     component._update_model_status()
     assert component.model_status == "active"
     assert component.model_valid is True
