@@ -374,7 +374,7 @@ def build_apps_json_schema():
                 "mode": {
                     "type": "string",
                     "enum": ["gas", "pump"],
-                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview ASHP card.",
+                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview heat-pump card.",
                 },
                 "weather": {
                     "type": "string",
@@ -384,7 +384,7 @@ def build_apps_json_schema():
                 "heating_energy": {
                     "type": "string",
                     "x-ha-entity": True,
-                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's ASHP energy for Overview.",
+                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's heat-pump energy for Overview.",
                 },
             },
             "additionalProperties": True,

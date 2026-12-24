@@ -3261,7 +3261,7 @@ APPS_SCHEMA = {
     },
     "ashp_enable": {
         "type": "boolean",
-        "description": "Optional Overview ASHP-card override. PredHeat in pump mode shows the card automatically; set false to hide it or true when PredHeat is not configured.",
+        "description": "Optional override for the Overview heat-pump card. PredHeat in pump mode shows the card automatically; set false to hide it or true when PredHeat is not configured.",
     },
     "ashp_power": {
         "type": "sensor",
@@ -3279,7 +3279,7 @@ APPS_SCHEMA = {
         "type": "sensor",
         "sensor_type": "float",
         "transient_ok": True,
-        "description": "Home Assistant indoor-temperature entity shown on the Overview ASHP card when PredHeat is not configured.",
+        "description": "Home Assistant indoor-temperature entity shown on the Overview heat-pump card when PredHeat is not configured.",
     },
     "heat_energy": {
         "type": "sensor",

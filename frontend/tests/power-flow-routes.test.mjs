@@ -137,7 +137,7 @@ test('battery node shows a charge bolt instead of an arrow, grid keeps its arrow
 test('configured devices stay visible below 100 W and their dots stop', () => {
   const html = renderDiagram({ ...data, car: { ...data.car, power: 99 }, ashp: { power: 99 } })
   assert.match(html, /Car:  Idle/)
-  assert.match(html, /ASHP:  Idle/)
+  assert.match(html, /Heat pump:  Idle/)
   assert.match(html, /flow-car"><path[^>]+is-idle/)
   assert.match(html, /flow-heat-pump"><path[^>]+is-idle/)
   assert.doesNotMatch(html, /type="checkbox"[^>]*checked/)
@@ -147,7 +147,7 @@ test('configured devices stay visible below 100 W and their dots stop', () => {
 })
 test('optional nodes disappear and saved subtraction changes the home reading', () => {
   const minimal = renderDiagram({ ...data, car: { ...data.car, configured: false }, ashp: null })
-  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="ASHP:|Subtract heat pump/)
+  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="Heat pump:|Subtract heat pump/)
   const html = renderDiagram(data, 'on')
   assert.match(html, /Home:  900 W/)
   assert.match(html, /type="checkbox" role="switch" checked/)
