@@ -758,7 +758,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
               className={`overview-card-ashp ${heatPumpRunning ? 'is-running' : ''}`}
               connector="heatPump"
               icon={faFan}
-              title="Heat pump"
+              title="ASHP"
               main={powerFlow.ashp.power === null ? 'Enabled' : formatPower(powerFlow.ashp.power)}
               mainTone={powerFlow.ashp.power === null ? '' : getOverviewPowerTone(powerFlow.ashp.power, powerFlow.ashp.power >= 10 ? 'is-home' : '')}
             >
