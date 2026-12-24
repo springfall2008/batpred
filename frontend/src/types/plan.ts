@@ -17,6 +17,10 @@ export type PlanRow = {
   rate_event_type?: 'octopus_power_down' | 'octopus_power_up' | 'octopus_happy_hour' | 'octopus_free_electricity' | 'axle_import' | 'axle_export' | 'axle_event' | 'energy_event'
   rate_color_import?: string
   rate_color_export?: string
+  // Set when the car pays a different import rate from the house in this slot
+  rate_split?: boolean
+  car_rate?: number | null
+  car_rate_color?: string | null
 
   state: string
   /**

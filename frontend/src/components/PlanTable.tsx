@@ -362,6 +362,8 @@ type RateCellProps = {
   row: PlanRow
   timezone?: string
   type: RateType
+  /** Show the car's own import rate where it differs from the house's */
+  showCarRate?: boolean
   overrides: PlanOverrides
   isPast: boolean
   /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
@@ -378,6 +380,7 @@ function RateCell({
   row,
   timezone,
   type,
+  showCarRate = false,
   overrides,
   isPast,
   batching,
@@ -401,7 +404,9 @@ function RateCell({
 
   const isPredicted = adjustType === 'future'
 
-  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
+  const carRate = showCarRate && type === 'import' && row.rate_split && typeof row.car_rate === 'number' ? row.car_rate : null
+
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh${carRate === null ? '' : `, car rate ${formatTwoDecimals(carRate)} ${currencyMinor} per kWh`}`
 
   const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
@@ -516,6 +521,14 @@ function RateCell({
             {debugEnabled && Number.isFinite(adjustedRate) && (
               <small title="Rate adjusted for conversion losses and battery cycling">
                 {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
+              </small>
+            )}
+
+            {carRate !== null && (
+              <small className="plan-rate-car" title="Car rate (differs from the house rate above)">
+                {row.car_rate_color && <span className="plan-value-indicator" style={{ backgroundColor: row.car_rate_color }} aria-hidden="true" />}
+                <FontAwesomeIcon icon={faCar} aria-hidden="true" />
+                <span>{formatTwoDecimals(carRate)}{currencyMinor}</span>
               </small>
             )}
           </span>
@@ -2093,6 +2106,7 @@ export default function PlanTable({
                       row={row}
                       timezone={plan.timezone}
                       type="import"
+                      showCarRate={readOnly}
                       overrides={overrides}
                       isPast={isPast}
                       batching={batching}

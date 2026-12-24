@@ -206,6 +206,13 @@
   align-items: flex-start;
 }
 
+.plan-rate-values .plan-rate-car {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--color-car);
+}
+
 .plan-soc {
   font-weight: 700;
   color: var(--color-text);

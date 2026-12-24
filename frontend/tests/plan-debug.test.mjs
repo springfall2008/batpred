@@ -567,6 +567,22 @@ test('scenario totals restart each day when the plan shows daily costs', () => {
   assert.match(renderPlanTable(false, same), /Expected €0\.25\nPessimistic €2\.50</)
 })
 
+test('history shows the car rate beside the house rate where they differ', () => {
+  const PlanTable = loadPlanTable().default
+  const split = { ...row, rate_split: true, car_rate: 28, car_rate_color: '#F18261' }
+  const render = (rows, readOnly) => renderToStaticMarkup(React.createElement(PlanTable, { plan: { ...plan, rows }, overrides, debugEnabled: false, readOnly, onOverrideSubmitted() {} }))
+  const cells = html => [...html.matchAll(/<td class="[^"]*plan-rate-cell.*?<\/td>/g)].map(match => match[0])
+
+  const [importCell, exportCell] = cells(render([split], true))
+  assert.match(importCell, /aria-label="import rate 10\.00 c per kWh, car rate 28\.00 c per kWh"/)
+  assert.match(importCell, /plan-rate-car.*background-color:#F18261.*data-icon="car".*28\.00c/)
+  assert.doesNotMatch(exportCell, /plan-rate-car|car rate/)
+
+  // The same rate for both, or the live plan, where the cell is an editor for the house rate
+  assert.doesNotMatch(render([{ ...split, rate_split: false }], true), /plan-rate-car/)
+  assert.doesNotMatch(render([split], false), /plan-rate-car/)
+})
+
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
   const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)
