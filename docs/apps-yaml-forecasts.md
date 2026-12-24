@@ -434,7 +434,7 @@ With a 30-minute plan interval this redistributes 1.2kWh as 0.4kWh, 0.4kWh, 0.2k
 
 Fixed YAML entries need a **start_time** and repeat every day, so a load is added on each day the plan covers. A fixed API request may omit it to use the plan slot at which the request is received.
 
-Set **mode** to `flexible` when the load can run at any time before a deadline. For flexible loads, **start_time** is the earliest allowed start and **end_time** bounds the first suggested run, which must finish by that time. If **start_time** is omitted in `apps.yaml`, Predbat uses the current plan slot each time the forecast is refreshed; if **end_time** is omitted, Predbat uses the remaining forecast horizon.
+Set **mode** to `flexible` when the load can run at any time before a deadline. For a repeating YAML load, **start_time** is the earliest allowed start and **end_time** bounds each daily suggested run, which must finish by that time. A one-shot API request uses the same bounds for its first and only suggestion, as described below. If **start_time** is omitted in `apps.yaml`, Predbat uses the current plan slot when a new window is selected; if **end_time** is omitted, Predbat uses the remaining forecast horizon.
 
 Predbat scores flexible candidates with the same prediction metric as the optimiser, not just the import rate. The suggested time therefore considers the nominal, PV10 and PV90 solar scenarios, battery state, import/export rates and losses, car-slot cancellation, and other predicted load.
 
@@ -457,7 +457,7 @@ Each candidate start time needs a prediction pass. A flexible load without an **
 
 If this is enabled at 16:00, the example may start from 22:00 and must finish by 07:00. If **start_time** is omitted, it may start from now. If only **start_time** is given, that is the earliest allowed start today and the window ends at the remaining forecast horizon.
 
-While Predbat is running, a selected YAML window is retained across forecast refreshes, including fast updates that do not recompute the plan. A full replan may move it before its suggested start; once that start is reached, the remaining part of the same run is kept. Changing, disabling, or removing the YAML profile clears its saved selection.
+While Predbat is running, a selected YAML window is retained across forecast refreshes, including fast updates that do not recompute the plan. A full replan may move it before its suggested start; once that start is reached, the remaining part of the same run is kept. After the run finishes, that daily window occurrence remains served until its **end_time**, so it cannot be selected or triggered again inside the same window. The next daily occurrence then becomes eligible. Changing, disabling, or removing the YAML profile clears its saved selection.
 
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**. Its **target_times** attribute shows the generated slots and **total_energy** their sum; fixed repeating loads include every day covered by the plan. Other attributes are **enabled**, **mode**, **energy**, **slot_energy**, **duration**, **weighting**, **load_mode**, **plan_interval_minutes**, **slots**, **source**, **auto_expire**, **expires_at**, **requested_start**, **requested_end**, **suggested_start**, **suggested_end**, **selection_reason**, **candidate_count**, **selected_metric**, **baseline_metric**, and **selection_locked**.
 

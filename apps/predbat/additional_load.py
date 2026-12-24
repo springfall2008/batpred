@@ -808,13 +808,23 @@ class AdditionalLoad:
         if saved is None:
             return {}
         selected_end = self.additional_load_stamp_to_minutes(saved["selected_end"])
-        if saved["profile"] != profile or selected_end is None or selected_end <= minutes_now_slot:
+        requested_end = self.additional_load_stamp_to_minutes(saved["requested_end"])
+        if saved["profile"] != profile or selected_end is None or requested_end is None:
+            selections.pop(name)
+            return {}
+        if selected_end <= minutes_now_slot:
+            if minutes_now_slot < requested_end:
+                return {
+                    "_requested_start_minutes": self.additional_load_stamp_to_minutes(saved["requested_start"]),
+                    "_requested_end_minutes": requested_end,
+                    "_selection_served": True,
+                }
             selections.pop(name)
             return {}
         return {
             **saved["metadata"],
             "_requested_start_minutes": self.additional_load_stamp_to_minutes(saved["requested_start"]),
-            "_requested_end_minutes": self.additional_load_stamp_to_minutes(saved["requested_end"]),
+            "_requested_end_minutes": requested_end,
             "_selected_start_minutes": self.additional_load_stamp_to_minutes(saved["selected_start"]),
         }
 
@@ -928,6 +938,10 @@ class AdditionalLoad:
                 "auto_expire": auto_expire,
                 "expires_minutes": expires_minutes,
             }
+            if mode == "flexible" and load_item.get("_selection_served", False):
+                forecasts[name] = self.additional_load_forecast_record(**record_args, selection_reason="completed_window", state="off")
+                forecasts[name]["_selection_served"] = True
+                continue
             if not enabled or start_minutes is None or (energy_total is None and slot_energy == 0) or (energy_total == 0) or duration == 0 or end_minutes is None:
                 forecasts[name] = self.additional_load_forecast_record(**record_args, selection_locked=selection_locked, state="off")
                 continue
@@ -1113,7 +1127,9 @@ class AdditionalLoad:
 
         With persist=False the selected profile is returned for a modelling pass without changing live forecast state.
         """
-        flexible_forecasts = {name: forecast for name, forecast in self.house_load_additional_forecasts.items() if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False)}
+        flexible_forecasts = {
+            name: forecast for name, forecast in self.house_load_additional_forecasts.items() if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False) and not forecast.get("_selection_served", False)
+        }
         if not flexible_forecasts:
             return False, load_minutes_step, load_minutes_step10, {}
 

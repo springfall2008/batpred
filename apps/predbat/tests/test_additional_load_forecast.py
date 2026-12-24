@@ -2079,7 +2079,7 @@ def test_flexible_selection_survives_fast_cycles(my_predbat):
 
 
 def test_flexible_yaml_running_selection_keeps_energy(my_predbat):
-    """A running YAML selection keeps its original start and total energy across rebuilds and midnight."""
+    """A YAML selection runs once per window occurrence and keeps its energy across midnight."""
     configure_additional_load_test(my_predbat)
     my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "mode": "flexible", "start_time": "10:00", "end_time": "18:00", "duration": 2.0, "energy": 1.2}]
     adjust, forecasts = my_predbat.fetch_additional_load_forecast(selected_flexible={"dishwasher": {"_selected_start_minutes": 600}})
@@ -2095,7 +2095,16 @@ def test_flexible_yaml_running_selection_keeps_energy(my_predbat):
         assert my_predbat.select_flexible_additional_loads({}, {}, {}, {})[0] is False
     set_additional_load_test_clock(my_predbat, 720)
     my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["dishwasher"]
+    assert my_predbat.house_load_additional_flexible_selections
+    assert forecast["selection_reason"] == "completed_window" and forecast["suggested_start"] is None, forecast
+    assert not any(minute >= 720 for minute in my_predbat.house_load_additional_forecast_adjust)
+    assert my_predbat.select_flexible_additional_loads({}, {}, {}, {})[0] is False
+    set_additional_load_test_clock(my_predbat, 1080)
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["dishwasher"]
     assert not my_predbat.house_load_additional_flexible_selections
+    assert forecast["selection_reason"] == "pending_prediction_metric", forecast
 
     configure_additional_load_test(my_predbat)
     original_midnight = my_predbat.midnight_utc
@@ -2111,7 +2120,35 @@ def test_flexible_yaml_running_selection_keeps_energy(my_predbat):
     forecast = my_predbat.house_load_additional_forecasts["night"]
     assert forecast["selection_locked"] and forecast["suggested_start"] == original_start, forecast
     assert "T02:00:00" in forecast["suggested_end"] and forecast["total_energy"] == 0.75
+    set_additional_load_test_clock(my_predbat, 120)
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["night"]
+    assert forecast["selection_reason"] == "completed_window" and forecast["suggested_start"] is None, forecast
+    assert my_predbat.house_load_additional_flexible_selections
+    assert my_predbat.select_flexible_additional_loads({}, {}, {}, {})[0] is False
+    set_additional_load_test_clock(my_predbat, 420)
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["night"]
+    assert not my_predbat.house_load_additional_flexible_selections
+    assert forecast["selection_reason"] == "pending_prediction_metric", forecast
     my_predbat.midnight_utc = original_midnight
+
+    configure_additional_load_test(my_predbat)
+    my_predbat.forecast_minutes = 48 * 60
+    set_additional_load_test_clock(my_predbat, 8 * 60)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dryer", "mode": "flexible", "start_time": "10:00", "duration": 2.0, "energy": 1.2}]
+    my_predbat.fetch_additional_load_forecast(selected_flexible={"dryer": {"_selected_start_minutes": 10 * 60}})
+    requested_end = my_predbat.house_load_additional_flexible_selections["dryer"]["requested_end"]
+    set_additional_load_test_clock(my_predbat, 12 * 60)
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["dryer"]
+    assert forecast["selection_reason"] == "completed_window" and my_predbat.house_load_additional_flexible_selections, forecast
+    assert my_predbat.select_flexible_additional_loads({}, {}, {}, {})[0] is False
+    set_additional_load_test_clock(my_predbat, my_predbat.additional_load_stamp_to_minutes(requested_end))
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts["dryer"]
+    assert not my_predbat.house_load_additional_flexible_selections
+    assert forecast["selection_reason"] == "pending_prediction_metric", forecast
     return 0
 
 
