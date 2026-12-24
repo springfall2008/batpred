@@ -25,7 +25,7 @@ The same curve fitted on total house load gives a temperature adjustment for hou
 (temperature_adjustment).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 import numpy as np
@@ -82,6 +82,20 @@ SEASON_MIN_AGE = 180
 # meter whatever the temperature: a heat pump's standby alone uses more than that
 STUCK_EXPECTED = 2.0
 
+# Days when the heating was switched off for the season are left out of the fit while the heating is on: a house living
+# off autumn sun and stored warmth says nothing about what 12 C takes once the heating runs. A day has heating when it
+# uses more than HEATING_ENERGY above the warm-weather level (hot water and standby); a day cooler than OFF_SEASON_TEMP
+# with no heating day within OFF_SEASON_GAP days either side is off-season. The heating counts as on when one of the
+# last HEATING_ON_DAYS days had heating, so in autumn before it is switched on the curve still learns from every day
+OFF_SEASON_TEMP = 16.0
+OFF_SEASON_GAP = 3
+HEATING_ENERGY = 1.5
+HEATING_ON_DAYS = 4
+WARM_DAYS_MIN = 5  # fewer days than this at OFF_SEASON_TEMP or above: take a low percentile of all days instead
+
+# A building holds heat, so part of each day's temperature for the curve is the day before's
+YESTERDAY_WEIGHT = 0.15
+
 OUTLIER_SIGMAS = 4.0
 OUTLIER_MIN_KWH = 3.0
 OUTLIER_FRACTION = 0.5
@@ -133,6 +147,7 @@ class HeatingCurve:
     rmse: float
     bias: float = 1.0
     outliers: tuple = ()
+    off_season: tuple = ()
 
     def raw(self, temp):
         """The curve's value at a daily mean temperature, without the cold limit, never below zero."""
@@ -145,10 +160,60 @@ class HeatingCurve:
         return self.raw(max(temp, self.temp_min - COLD_EXTRAPOLATION))
 
 
+def outage_days(days):
+    """The dates lost to a meter outage: every zero day in a run that includes a stuck day, and the part-recorded day at each end.
+
+    A run may step over a single missing day. On its own a zero on a mild day could be genuine, but next to a stuck day
+    it is the same outage, and it would teach the curve that mild days need no heating.
+    """
+    by_day = {d.day: d for d in days if d.valid()}
+    zero = {day for day, d in by_day.items() if d.energy < STUCK_ENERGY}
+    lost = set()
+    for day in zero:
+        if by_day[day].plausible() or day in lost:
+            continue
+        run = {day}
+        for direction in (-1, 1):
+            step = timedelta(days=direction)
+            following = day + step
+            while following in zero or (following not in by_day and following + step in zero):
+                run.add(following)
+                following += step
+        lost |= run | {min(run) - timedelta(days=1), max(run) + timedelta(days=1)}
+    return lost
+
+
 def usable_days(days, today, window_days=WINDOW_DAYS):
-    """The plausible days (valid, and not a stuck meter) before today and inside the window, oldest first."""
+    """The plausible days (valid, and not lost to a stuck meter or an outage) before today and inside the window, oldest first."""
     start = today - timedelta(days=window_days)
-    return sorted((d for d in days if d.plausible() and start <= d.day < today), key=lambda d: d.day)
+    lost = outage_days(days)
+    return sorted((d for d in days if d.plausible() and d.day not in lost and start <= d.day < today), key=lambda d: d.day)
+
+
+def off_season_days(usable, today):
+    """The dates the heating was switched off for the season, or an empty set while it is off now (see OFF_SEASON_TEMP)."""
+    if not usable:
+        return set()
+    warm = [d.energy for d in usable if d.mean_temp >= OFF_SEASON_TEMP]
+    idle = float(np.median(warm)) if len(warm) >= WARM_DAYS_MIN else float(np.percentile([d.energy for d in usable], 10))
+    heating = {d.day for d in usable if d.energy > idle + HEATING_ENERGY}
+    if not any(today - timedelta(days=ago) in heating for ago in range(1, HEATING_ON_DAYS + 1)):
+        return set()
+    return {d.day for d in usable if d.mean_temp < OFF_SEASON_TEMP and not any(d.day + timedelta(days=gap) in heating for gap in range(-OFF_SEASON_GAP, OFF_SEASON_GAP + 1))}
+
+
+def with_yesterday(temps_by_day, day, temp, weight=YESTERDAY_WEIGHT):
+    """A day's temperature for the curve: mostly its own, partly the day before's (or only its own when that is not known)."""
+    before = temps_by_day.get(day - timedelta(days=1))
+    if temp is None or before is None or not np.isfinite(before):
+        return temp
+    return (1.0 - weight) * temp + weight * before
+
+
+def lagged_days(days):
+    """The same days with each mean temperature mixed with the day before's (with_yesterday)."""
+    temps = {d.day: d.mean_temp for d in days if d.mean_temp is not None}
+    return [replace(d, mean_temp=with_yesterday(temps, d.day, d.mean_temp)) for d in days]
 
 
 def curve_ready(days, today, min_days=MIN_DAYS, min_temp_span=MIN_TEMP_SPAN):
@@ -172,10 +237,17 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
     Weighted least squares, recent days counting more (weight exp(-age/decay_days)). The balance point is the grid
     value with the smallest weighted error. A negative squared term is refitted without it, so the curve never bends
     down in the cold. Stuck-meter days are left out, and days far from a first fit are left out of a second (outliers).
+    While the heating is on, days it was switched off for the season are left out too, if enough others remain.
     """
     if not curve_ready(days, today, min_days, min_temp_span):
         return None
     usable = usable_days(days, today, window_days)
+    off_season = off_season_days(usable, today)
+    in_season = [d for d in usable if d.day not in off_season]
+    if off_season and curve_ready(in_season, today, min_days, min_temp_span):
+        usable = in_season
+    else:
+        off_season = set()
     temps = np.array([d.mean_temp for d in usable], dtype=float)
     energy = np.array([d.energy for d in usable], dtype=float)
     ages = np.array([(today - d.day).days for d in usable], dtype=float)
@@ -215,6 +287,7 @@ def fit_heating_curve(days, today, decay_days=DECAY_DAYS, window_days=WINDOW_DAY
         energy_max=float(energy.max()),
         rmse=rmse,
         outliers=outliers,
+        off_season=tuple(sorted(off_season)),
     )
 
 
@@ -300,7 +373,7 @@ def recent_bias(curve, days, today, bias_days=BIAS_DAYS):
     if curve is None:
         return 1.0
     start = today - timedelta(days=bias_days)
-    recent = [d for d in days if start <= d.day < today and d.plausible() and d.day not in curve.outliers]
+    recent = [d for d in usable_days(days, today) if d.day >= start and d.day not in curve.outliers and d.day not in curve.off_season]
     if len(recent) < BIAS_MIN_DAYS:
         return 1.0
     predicted = sum(curve.predict_day(d.mean_temp) for d in recent)
@@ -316,15 +389,18 @@ def forecast_days(days, today, targets):
     Returns (forecast dict keyed by date, curve or None). With a fitted curve each day is the curve's daily energy, scaled
     by the recent bias (kept on the curve as curve.bias), spread by the similar-temperature shape, and with hourly
     temperatures partly by each hour's heating need (temperature_spread); before the curve is ready each day is the
-    recent average profile, or zero with no hourly history at all.
+    recent average profile, or zero with no hourly history at all. Every temperature is mixed with the day before's.
     """
+    temps = {d.day: d.mean_temp for d in days if d.mean_temp is not None}
+    temps.update({target[0]: target[1] for target in targets})
+    days = lagged_days(days)
     curve = fit_heating_curve(days, today)
     if curve:
         curve.bias = recent_bias(curve, days, today)
     out = {}
     fallback = None if curve else recent_profile(days, today)
     for target in targets:
-        target_day, target_temp = target[0], target[1]
+        target_day, target_temp = target[0], with_yesterday(temps, target[0], target[1])
         hourly_temps = target[2] if len(target) > 2 else None
         if curve:
             shape = temperature_spread(similar_day_shape(days, today, target_temp), curve.base, hourly_temps)

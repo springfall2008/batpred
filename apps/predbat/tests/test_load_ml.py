@@ -73,6 +73,7 @@ def test_load_ml(my_predbat=None):
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
         ("nan_inf_robustness", _test_nan_inf_robustness, "LoadPredictor handles NaN, Inf, and None across input channels without NaN loss"),
         ("database_zero_preservation", _test_database_zero_preservation, "Database save/load preserves 0.0 values across roundtrip"),
+        ("database_exclude_mismatch", _test_database_exclude_mismatch, "Database and model are discarded when the loads taken out of the history change"),
         ("database_iboost_prep_mismatch", _test_database_iboost_prep_mismatch, "Database is discarded when its iBoost subtraction differs from the current config"),
         ("curriculum_90day_intermediate_passes", _test_curriculum_90day_intermediate_passes, "Curriculum training across 90-day window with 8 intermediate passes"),
         # ("real_data_training", _test_real_data_training, "Train on real data with chart"),
@@ -4039,6 +4040,88 @@ def _test_database_iboost_prep_mismatch():
 
             component, base = await save_and_reload(tmpdir, True, False, drop_flag=True)
             assert component.load_data and len(component.load_data) == 288, "A pre-fix database must still reload when no iBoost subtraction applies"
+
+    asyncio.run(run_test())
+
+
+def _test_database_exclude_mismatch():
+    """A saved database and model are dropped when a load starts or stops being excluded, as old rows would still hold (or lack) it (#6157)."""
+    import asyncio
+    import json
+    from load_ml_component import LoadMLComponent
+
+    HP, CAR = "sensor.heat_pump_energy", "sensor.car_energy"
+    HP_ON = {"heat_pump_energy": HP, "heat_pump_forecast_enable": True, "heat_pump_forecast_shadow": False}
+    HP_SHADOW = {"heat_pump_energy": HP, "heat_pump_forecast_enable": True}
+
+    class MockBase:
+        """Minimal base for LoadMLComponent with the given apps.yaml settings."""
+
+        def __init__(self, config_root, settings):
+            """Initialize MockBase."""
+            self.prefix = "predbat"
+            self.config_root = config_root
+            self.now_utc = datetime.now(timezone.utc)
+            self.midnight_utc = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            self.minutes_now = (self.now_utc - self.midnight_utc).seconds // 60
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.settings = settings
+
+        def log(self, msg):
+            """Record log message."""
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Mock get_arg over the settings."""
+            return {"load_today": ["sensor.load_today"], **self.settings}.get(key, default)
+
+    async def reload(before, after, old_file=False):
+        """Save under one set of settings and reload under another; returns (history kept, model kept)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            filepath = os.path.join(tmpdir, "predbat_ml_history.npz")
+            component = LoadMLComponent(MockBase(tmpdir, before), load_ml_enable=True)
+            component.database_filepath = filepath
+            component.load_ml_database_days = 1
+            component.load_data = {m: 0.25 for m in range(0, 1440, 5)}
+            component.load_data_age_days = 1.0
+            await component.save_database_history()
+            if old_file:
+                with np.load(filepath, allow_pickle=False) as saved:
+                    arrays = {key: saved[key] for key in saved.files}
+                metadata = json.loads(str(arrays["metadata_json"]))
+                metadata.pop("load_excluded")
+                metadata.pop("load_car_subtracted")
+                arrays["metadata_json"] = np.array(json.dumps(metadata))
+                np.savez_compressed(filepath, **arrays)
+            component2 = LoadMLComponent(MockBase(tmpdir, after), load_ml_enable=True)
+            component2.database_filepath = filepath
+            component2.initial_training_done = True
+            component2.model_valid = True
+            await component2.load_database_history()
+            assert component2.initial_training_done == component2.model_valid, "The model should be kept or dropped as a whole"
+            return bool(component2.load_data), component2.model_valid
+
+    async def run_test():
+        """Each change of settings, and whether the history and model should survive it."""
+        cases = [
+            ("nothing changed", HP_ON, HP_ON, False, True),
+            ("the heat pump forecast is switched on", {}, HP_ON, False, False),
+            ("read-only mode is switched off", HP_SHADOW, HP_ON, False, False),
+            ("read-only mode is switched on", HP_ON, HP_SHADOW, False, False),
+            ("read-only mode excludes nothing", {}, HP_SHADOW, False, True),
+            ("the heat pump moves from a pretend car", {"car_charging_energy": [CAR, HP]}, {"car_charging_energy": [CAR], **HP_ON}, False, True),
+            ("the pretend car was not being subtracted", {"car_charging_energy": [CAR, HP], "car_charging_hold": False}, HP_ON, False, False),
+            ("a load is excluded", {}, {"load_exclude_energy": {"hot_water": "sensor.immersion"}}, False, False),
+            ("the heat pump moves from load_exclude_energy", {"load_exclude_energy": {"heat_pump": HP}}, HP_ON, False, True),
+            ("an old file with the forecast on", {}, HP_ON, True, False),
+            ("an old file, already in load_exclude_energy", {}, {"load_exclude_energy": {"heat_pump": HP}, **HP_ON}, True, True),
+            ("an old file without the forecast", {}, {"load_exclude_energy": {"hot_water": "sensor.immersion"}}, True, True),
+        ]
+        for name, before, after, old_file, keep in cases:
+            history, model = await reload(before, after, old_file)
+            assert history == keep and model == keep, "When {}: expected history and model kept={}, got {} and {}".format(name, keep, history, model)
 
     asyncio.run(run_test())
 

@@ -322,6 +322,52 @@ class LoadMLComponent(ComponentBase):
         """True when iBoost/diverter energy is to be subtracted from load history, re-read so a switch change is picked up without a restart."""
         return bool(self.get_arg("iboost_energy_subtract", True) and self.get_arg("iboost_energy_today", default=None, indirect=False))
 
+    def load_exclude_ids(self):
+        """
+        The entity ids taken out of the load history: load_exclude_energy's, and heat_pump_energy too while the heat-pump
+        forecast adds it back on top (#6157), as Fetch.load_exclude_entities() does. Fetch warns about a badly formed
+        setting, so it is read quietly here.
+        """
+        load_exclude = self.get_arg("load_exclude_energy", None, indirect=False)
+        exclude_entities, _ = load_exclude_entity_ids(load_exclude)
+        heat_pump_applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", True))
+        heat_pump_ids = heat_pump_meters(self.get_arg("heat_pump_energy", None, indirect=False), load_exclude)
+        return exclude_entities + heat_pump_exclude_ids(heat_pump_applied, heat_pump_ids, exclude_entities)
+
+    def car_subtract_ids(self):
+        """The car_charging_energy entity ids taken out of the load history, empty while car energy is not being subtracted."""
+        if not self.get_arg("car_charging_hold", True) or not self.get_arg("car_energy_reported_load", True):
+            return []
+        value = self.get_arg("car_charging_energy", None, indirect=False)
+        values = [value] if isinstance(value, str) else (value if isinstance(value, list) else [])
+        return [entity for entity in values if isinstance(entity, str)]
+
+    def load_exclude_changed(self, metadata):
+        """
+        The entity ids whose energy is in the saved load history but not in fresh fetches, or the other way round.
+
+        A sensor moved between car_charging_energy and load_exclude_energy or heat_pump_energy is removed either way, so
+        it is not a change. A file saved before this was recorded is only compared on the heat pump: that forecast is
+        added back on top, so history that still holds the heat pump would count it twice.
+        """
+        current = set(self.load_exclude_ids())
+        current_all = current | set(self.car_subtract_ids())
+        if "load_excluded" not in metadata:
+            applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", True))
+            already, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
+            return sorted(current - set(already)) if applied else []
+        saved = set(metadata["load_excluded"])
+        saved_all = saved | set(metadata.get("load_car_subtracted", []))
+        return sorted((current - saved_all) | (saved - current_all))
+
+    def discard_model(self):
+        """Forget the trained model, so the next training starts afresh rather than fine-tuning weights learnt from other data."""
+        self.predictor = LoadPredictor(log_func=self.log, learning_rate=self.ml_learning_rate, max_load_kw=self.ml_max_load_kw, weight_decay=self.ml_weight_decay, dropout_rate=self.ml_dropout_rate)
+        self.initial_training_done = False
+        self.model_valid = False
+        self.model_status = "not_initialized"
+        self.last_train_time = None
+
     async def _fetch_load_data(self):
         """
         Fetch and process load data from configured sensors.
@@ -388,12 +434,7 @@ class LoadMLComponent(ComponentBase):
 
             # Other loads the user takes out of the load history (load_exclude_energy), whatever car_charging_hold
             # is set to, as get_filtered_load_window does. iboost_subtraction() takes any incrementing series.
-            # Fetch warns about a badly formed setting, so it is read quietly here
-            exclude_entities, _ = load_exclude_entity_ids(self.get_arg("load_exclude_energy", None, indirect=False))
-            # heat_pump_energy too while the heat-pump forecast adds it back on top (#6157), as Fetch.load_exclude_entities() does
-            heat_pump_applied = heat_pump_forecast_applied(self.get_arg("heat_pump_forecast_enable", False), self.get_arg("heat_pump_forecast_shadow", True))
-            heat_pump_ids = heat_pump_meters(self.get_arg("heat_pump_energy", None, indirect=False), self.get_arg("load_exclude_energy", None, indirect=False))
-            exclude_entities = exclude_entities + heat_pump_exclude_ids(heat_pump_applied, heat_pump_ids, exclude_entities)
+            exclude_entities = self.load_exclude_ids()
             # A sensor also subtracted as car or iBoost energy is left to that, so it is removed once (Fetch logs it).
             # Decided on the history actually loaded: a car or iBoost list with none is not subtracted, so must not take the sensor
             exclude_entities, _ = load_exclude_split(
@@ -812,6 +853,7 @@ class LoadMLComponent(ComponentBase):
         if not self.database_history_loaded and self.load_ml_database_days:
             async with self.data_lock:
                 await self.load_database_history()
+            is_initial = not self.initial_training_done  # loading can discard the model with the history
             should_fetch = True
             # A saved history that already spans the whole window needs only the days since it was saved, plus one of overlap
             if self.data_ready and self.last_data_fetch and self.load_data_age_days >= max(self.ml_max_days_history, self.ml_min_days):
@@ -947,6 +989,8 @@ class LoadMLComponent(ComponentBase):
                 "age_days": float(self.load_data_age_days),
                 "nan_sentinel": True,
                 "iboost_subtracted": self.iboost_subtract_active(),
+                "load_excluded": self.load_exclude_ids(),
+                "load_car_subtracted": self.car_subtract_ids(),
             }
         )
 
@@ -997,6 +1041,14 @@ class LoadMLComponent(ComponentBase):
                 iboost_subtracted = self.iboost_subtract_active()
                 if saved_iboost_subtracted != iboost_subtracted:
                     self.log("Warn: ML Component: Database iBoost subtraction mismatch (saved={}, current={}), discarding".format(saved_iboost_subtracted, iboost_subtracted))
+                    return
+
+                # The same for loads taken out of the history: rows saved before a sensor was excluded still hold its energy.
+                # The model learnt from those rows, so it starts again too rather than forecasting that load until it unlearns it
+                changed = self.load_exclude_changed(metadata)
+                if changed:
+                    self.log("Warn: ML Component: The loads taken out of the history have changed ({}), discarding the saved history and model".format(", ".join(changed)))
+                    self.discard_model()
                     return
 
                 saved_utc = datetime.fromisoformat(metadata["saved_utc"])

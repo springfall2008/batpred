@@ -22,11 +22,16 @@ from heat_pump_forecast import (
     fit_heating_curve,
     forecast_days,
     hourly_to_steps,
+    lagged_days,
+    off_season_days,
+    outage_days,
     recent_bias,
     recent_profile,
     similar_day_shape,
     temperature_adjustment,
     temperature_spread,
+    usable_days,
+    with_yesterday,
 )
 
 TODAY = date(2026, 12, 20)
@@ -81,7 +86,9 @@ def _test_stuck_meter_days_left_out():
     stuck_days = sum(1 for d in stuck if d.energy == 0.0 and d.mean_temp < 10.0)
     assert stuck_days >= 3, "the synthetic week should have some cold stuck days"
     curve = fit_heating_curve(stuck, TODAY)
-    assert curve.days == clean.days - stuck_days, "stuck days should not be fitted ({} vs {} - {})".format(curve.days, clean.days, stuck_days)
+    lost = sum(1 for d in stuck if d.day in outage_days(stuck))
+    assert lost >= stuck_days, "every stuck day should be lost, with the part-recorded days beside them"
+    assert curve.days == clean.days - lost, "stuck days should not be fitted ({} vs {} - {})".format(curve.days, clean.days, lost)
     assert abs(curve.predict_day(0.0) - clean.predict_day(0.0)) < 0.5
     assert abs(recent_bias(curve, stuck, TODAY) - 1.0) < 0.05, "stuck days should not pull the bias down"
     # A genuinely idle warm day (summer, hot water every few days) is kept
@@ -233,7 +240,8 @@ def _test_forecast_follows_recent_change():
     changed = [DayRecord(day=d.day, mean_temp=d.mean_temp, energy=d.energy * (1.3 if d.day >= TODAY - timedelta(days=7) else 1.0), hourly=d.hourly) for d in days]
     forecast, curve = forecast_days(changed, TODAY, [(TODAY, 4.0)])
     assert curve.bias > 1.05, "the bias should pick up the change, got {}".format(curve.bias)
-    assert abs(forecast[TODAY].sum() - curve.predict_day(4.0) * curve.bias) < 1e-6
+    felt = with_yesterday({d.day: d.mean_temp for d in days}, TODAY, 4.0)
+    assert abs(forecast[TODAY].sum() - curve.predict_day(felt) * curve.bias) < 1e-6
 
 
 def _test_recent_days_weigh_more():
@@ -283,7 +291,7 @@ def _test_forecast_follows_temperature():
     assert curve is not None
     mild, cold = forecast[TODAY], forecast[TODAY + timedelta(days=1)]
     assert cold.sum() > mild.sum() + 10.0
-    assert abs(cold.sum() - curve.predict_day(0.0) * curve.bias) < 1e-6
+    assert abs(cold.sum() - curve.predict_day(0.85 * 0.0 + 0.15 * 10.0) * curve.bias) < 1e-6, "part of the temperature is the day before's"
     assert mild[3] < 1e-6, "no heating at 03:00 in the synthetic house"
 
 
@@ -311,6 +319,53 @@ def _test_forecast_spreads_by_hourly_temperature():
     assert curve is not None
     assert abs(plain[TODAY].sum() - spread[TODAY].sum()) < 1e-6
     assert spread[TODAY][16:22].sum() > plain[TODAY][16:22].sum() + 0.5
+
+
+def _test_outage_drops_mild_zero_and_part_days():
+    """In an outage the zero on a mild day and the part-recorded days either side go too; a lone zero on a mild day stays."""
+    day = date(2026, 12, 9)
+    energies = [(9.0, 10.0), (10.6, 1.8), (10.5, 0.0), (3.2, 0.0), None, (12.3, 0.0), (6.5, 6.4), (8.5, 12.9)]
+    days = [DayRecord(day + timedelta(days=n), *value) for n, value in enumerate(energies) if value]
+    assert outage_days(days) == {day + timedelta(days=n) for n in range(1, 7)}, "got {}".format(sorted(outage_days(days)))
+    assert [d.day for d in usable_days(days, TODAY)] == [day, day + timedelta(days=7)]
+    lone = [DayRecord(day, 13.0, 2.0), DayRecord(day + timedelta(days=1), 14.0, 0.0), DayRecord(day + timedelta(days=2), 13.0, 2.0)]
+    assert not outage_days(lone), "a zero on a mild day with no stuck day beside it may be genuine"
+
+
+def _season_days(heating_on_from):
+    """A year-end house that uses 1 kWh a day until its heating goes on, then 1 + 1.5 kWh a degree below 16 C."""
+    days = []
+    for ago in range(110, 0, -1):
+        temp = 6.0 + 12.0 * ago / 110 + 3.0 * np.sin(ago * 1.3)
+        energy = 1.0 + (1.5 * max(0.0, 16.0 - temp) if ago <= heating_on_from else 0.0)
+        days.append(DayRecord(TODAY - timedelta(days=ago), float(temp), float(energy)))
+    return days
+
+
+def _test_off_season_days_left_out_once_heating_is_on():
+    """Days before the heating went on don't drag the mild end down, and still count while it is off."""
+    days = _season_days(heating_on_from=60)
+    off = off_season_days(usable_days(days, TODAY), TODAY)
+    assert off and all(day < TODAY - timedelta(days=60) for day in off), "only days before the heating went on are off-season"
+    curve = fit_heating_curve(days, TODAY)
+    assert set(curve.off_season) == off
+    assert abs(curve.predict_day(12.0) - 7.0) < 0.7, "12 C should take about 7 kWh with the heating on, got {:.1f}".format(curve.predict_day(12.0))
+    still_off = _season_days(heating_on_from=0)
+    assert not off_season_days(usable_days(still_off, TODAY), TODAY), "while the heating is off every day counts"
+
+
+def _test_yesterdays_temperature_counts():
+    """The same day is forecast higher after a cold day than after a mild one, and a missing day before leaves it alone."""
+    days = _synthetic_days()
+    yesterday = TODAY - timedelta(days=1)
+    totals = {}
+    for before in (0.0, 12.0):
+        history = [DayRecord(d.day, before, _synthetic_energy(before), d.hourly) if d.day == yesterday else d for d in days]
+        forecast, _ = forecast_days(history, TODAY, [(TODAY, 5.0), (TODAY + timedelta(days=1), 5.0)])
+        totals[before] = [float(forecast[day].sum()) for day in sorted(forecast)]
+    assert totals[0.0][0] > totals[12.0][0] + 1.0, "a cold day before should raise the forecast, got {}".format(totals)
+    mixed = lagged_days([DayRecord(TODAY, 10.0, 5.0), DayRecord(TODAY + timedelta(days=1), 0.0, 5.0), DayRecord(TODAY + timedelta(days=3), 4.0, 5.0)])
+    assert [round(d.mean_temp, 2) for d in mixed] == [10.0, 1.5, 4.0], "got {}".format([d.mean_temp for d in mixed])
 
 
 def _test_hourly_to_steps_skips_elapsed():
@@ -362,6 +417,9 @@ def run_heat_pump_forecast_tests(my_predbat=None):
         _test_shape_flat_without_hourly,
         _test_fallback_before_ready,
         _test_forecast_follows_temperature,
+        _test_outage_drops_mild_zero_and_part_days,
+        _test_off_season_days_left_out_once_heating_is_on,
+        _test_yesterdays_temperature_counts,
         _test_temperature_spread,
         _test_forecast_spreads_by_hourly_temperature,
         _test_hourly_to_steps_skips_elapsed,

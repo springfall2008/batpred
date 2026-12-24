@@ -218,7 +218,10 @@ def _test_run_with_history(my_predbat):
         failed = _check(failed, attributes["applied"] is True, "the forecast should be applied when not read-only")
         points = attributes["points"]
         failed = _check(failed, len(points) == 60 and len(points[0]) == 5, "60 days of chart points should be published, got {}".format(len(points)))
-        failed = _check(failed, all(point[3] == "used" and point[4] is not None for point in points), "clean synthetic days should all be used, with the curve's value")
+        failed = _check(failed, all(point[4] is not None for point in points), "each point should have the curve's value")
+        unheated = [point for point in points if point[3] == "off"]
+        failed = _check(failed, all(point[3] in ("used", "off") for point in points) and len(unheated) < 10, "clean synthetic days should be used, or off in a long spell with no heating, got {}".format([point for point in points if point[3] != "used"]))
+        failed = _check(failed, all(point[2] <= 2.01 and point[1] >= 12.0 for point in unheated), "only days with no heating should be off, got {}".format(unheated))
         curve_points = attributes["curve_points"]
         failed = _check(failed, curve_points and curve_points[-1][1] <= curve_points[0][1], "the curve points should fall towards the mild end")
         days_kwh = attributes["forecast_days_kwh"]
@@ -372,8 +375,12 @@ def _test_point_status():
     points = {point[0]: point for point in component.chart_points(today, curve)}
     failed = _check(failed, points[stuck_day.isoformat()][3] == "stuck", "the 0 kWh cold day should be marked stuck, got {}".format(points[stuck_day.isoformat()]))
     failed = _check(failed, points[spike_day.isoformat()][3] == "outlier", "the 120 kWh day should be marked an outlier, got {}".format(points[spike_day.isoformat()]))
+    for beside in (today - timedelta(days=1), today - timedelta(days=3)):
+        failed = _check(failed, points[beside.isoformat()][3] == "stuck", "the part-recorded day beside the outage should be marked stuck, got {}".format(points[beside.isoformat()]))
+    off = [point for point in points.values() if point[3] == "off"]
+    failed = _check(failed, off and all(point[2] <= 2.01 for point in off), "the middle of the long mild spell with no heating should be marked off, got {}".format(off))
     used = [point for point in points.values() if point[3] == "used"]
-    failed = _check(failed, len(used) == 38, "the other 38 days should be used, got {}".format(len(used)))
+    failed = _check(failed, len(used) == 40 - 4 - len(off), "every other day should be used, got {}".format(len(used)))
     return failed
 
 

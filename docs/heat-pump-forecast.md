@@ -88,7 +88,14 @@ Above the balance point the forecast is the baseline a, which is mostly hot wate
 The last 365 days are used, with recent days counting more (weighting halves about every 60 days), so the curve follows changes to your heat pump's settings or your house.
 Days from around the same time last year count too: in December the house needs more heat at a given temperature than in April, with less sun and longer nights, so last winter's days help this winter's forecast.
 
+**Yesterday's temperature.** A house holds heat, so a mild day after a cold one needs more heating than a mild day after another mild one. The temperature used for each day is 85% that day's and 15% the day before's, both when the curve is fitted and when it is used for the forecast.
+
+**Heating switched off for the season.** While your heating is on, days when it was switched off are left out of the fit. Otherwise an autumn day at 12 °C, when the house was still warm from the summer, would teach the curve that 12 °C needs no heating.
+A day counts as switched off if it was cooler than 16 °C and there was no heating within 3 days either side. Heating means more than 1.5 kWh above what the heat pump uses in warm weather.
+If there has been no heating in the last 4 days, all days are used, so the forecast stays low until you switch the heating on, and then follows within a day.
+
 **Meter faults and unusual days.** A day with next to no energy while it was cold enough to heat (below 10 °C), or on which the curve expects at least 2 kWh, is taken as a meter that stopped counting, and left out. A heat pump's standby alone normally uses more than that, so genuine quiet days are kept.
+The other days of the same outage are left out too, including milder ones and the part-recorded day at each end.
 Days far from the curve (more than 3 kWh, four times the typical spread and half the curve's value), such as a catch-up spike when a meter comes back or a day away, are left out of a second fit. They are listed in `curve_outliers`.
 
 **The daily shape.** Each forecast day's energy is spread across the hours the way your heat pump actually used it on days in the last 28 that had a similar temperature.
@@ -136,7 +143,10 @@ In testing, a heat pump's own sensor improved the 48-hour forecast a little over
 
 While the heat pump forecast is on (and not read-only), the heat pump meter is taken out of the load history that both ML load prediction and `days_previous` use.
 ML load prediction then learns and forecasts the rest of the house, and its forecast will be lower than before; this is expected, as the heat pump is added back by this forecast.
-Give ML load prediction a day or two to retrain.
+When you turn read-only mode off (or back on), ML load prediction discards its saved history and model and trains again, because the saved history still includes (or lacks) the heat pump and it would be counted twice. It starts again from the history Home Assistant has, usually about 10 days, so its forecast may be less accurate for a while. The log has a line starting `ML Component: The loads taken out of the history have changed`.
+This doesn't happen if the same heat pump sensor was already being taken out through `load_exclude_energy` or `car_charging_energy`.
+
+In the plan, this forecast is part of the **Load kWh** column. It isn't in the debug column **XLoad kWh**, which with ML load prediction shows its forecast for the rest of the house.
 
 The heat pump forecast is added on top of the plan's load in the same way as [additional house loads](apps-yaml-forecasts.md#additional-house-load-forecast), after `load_scaling` and the in-day adjustment, so the rest of the house running high or low doesn't scale the heat pump's forecast.
 
@@ -165,7 +175,7 @@ If one meter covers both, that's fine: the hot water becomes part of the curve's
 | `curve_days`, `curve_rmse`, `curve_temp_min` | Days used, the fit's typical daily error (kWh) and the coldest day seen |
 | `curve_bias` | The recent-change scaling |
 | `curve_outliers` | Days left out of the fit as unusual |
-| `points` | The last 120 days as [date, temperature, kWh, status, curve kWh]; status is `used`, `stuck` or `outlier` |
+| `points` | The last 120 days as [date, temperature, kWh, status, curve kWh]; status is `used`, or one of those left out of the fit: `stuck` (a meter outage), `outlier` or `off` (heating switched off for the season) |
 | `curve_points` | The curve as [temperature, kWh], for charting |
 | `forecast_hourly` | Yesterday's and today's day-ahead forecast, kWh in each hour from midnight |
 | `days_in_table` | Days of history kept |

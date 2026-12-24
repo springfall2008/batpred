@@ -582,6 +582,8 @@ This file is created when `load_ml_database_days` is set (default: 90). It conta
 
 On startup the history database is loaded, time-shifted to align with the current time, then merged with a fresh fetch from HA. This means the training dataset immediately benefits from all accumulated history even before any new data arrives.
 
+The saved load has any loads you take out of the history (`load_exclude_energy`, and `heat_pump_energy` while the [heat pump forecast](heat-pump-forecast.md) is on) already removed. If you change which loads are taken out, the saved history and the model are discarded and training starts again, because the older days would no longer match the new ones.
+
 Future PV forecast values (negative keys) are never persisted — they are always re-fetched fresh.
 
 **Resetting the database**: Delete `predbat_ml_history.npz` to discard all accumulated history and start fresh. The model file is independent and does not need to be deleted at the same time.

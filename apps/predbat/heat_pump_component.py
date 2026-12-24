@@ -29,7 +29,7 @@ import aiohttp
 import numpy as np
 
 from component_base import ComponentBase
-from heat_pump_forecast import HOURS_PER_DAY, DayRecord, forecast_days, hourly_to_steps, recent_profile
+from heat_pump_forecast import HOURS_PER_DAY, DayRecord, forecast_days, hourly_to_steps, outage_days, recent_profile, with_yesterday
 from utils import dp2, heat_pump_meters
 
 STORAGE_MODULE = "heat_pump"
@@ -307,17 +307,27 @@ class HeatPumpForecast(ComponentBase):
     def chart_points(self, today, curve=None):
         """
         The last POINT_DAYS days as [date, temperature, kWh, status, curve kWh] for a chart against the curve. status is
-        used, stuck (a meter that stopped counting) or outlier (far from the curve), the last two being left out of the fit;
-        curve kWh is the curve's value for the day's temperature, or None without a curve.
+        used, or one of those left out of the fit: stuck (a meter outage), outlier (far from the curve) or off (heating switched
+        off for the season); curve kWh is the curve's value for the day, or None without a curve.
         """
         start = (today - timedelta(days=POINT_DAYS)).isoformat()
         outliers = set(curve.outliers) if curve else set()
+        off_season = set(curve.off_season) if curve else set()
+        records = self.records()
+        lost = outage_days(records)
+        temps = {record.day: record.mean_temp for record in records}
         points = []
-        for record in self.records():
+        for record in records:
             if not record.valid() or not start <= record.day.isoformat() < today.isoformat():
                 continue
-            status = "stuck" if not record.plausible() else ("outlier" if record.day in outliers else "used")
-            points.append([record.day.isoformat(), dp2(record.mean_temp), dp2(record.energy), status, dp2(curve.predict_day(record.mean_temp)) if curve else None])
+            if record.day in lost or not record.plausible():
+                status = "stuck"
+            elif record.day in outliers:
+                status = "outlier"
+            else:
+                status = "off" if record.day in off_season else "used"
+            curve_temp = with_yesterday(temps, record.day, record.mean_temp)
+            points.append([record.day.isoformat(), dp2(record.mean_temp), dp2(record.energy), status, dp2(curve.predict_day(curve_temp)) if curve else None])
         return points
 
     @staticmethod
