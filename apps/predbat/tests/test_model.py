@@ -1921,6 +1921,55 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     )
     if failed:
         return failed
+    # #6310 (simple_scenario sizes the diverter to the export limit): PV 6 kW, house 1 kW, export limit 3 kW, 3 kW diverter. The diverter sits before the meter, so it takes 3 of the
+    # 5 kW surplus and 2 kW is exported under the limit; nothing is clipped. Before the fix the model clipped 2 kW and then
+    # took the diversion out of export as well, exporting nothing
+    failed |= simple_scenario(
+        "iboost_pv_excess_export_limited",
+        my_predbat,
+        1,
+        6,
+        assert_final_metric=-export_rate * 2 * 24,
+        assert_final_soc=100,
+        battery_soc=100,
+        battery_size=100,
+        with_battery=True,
+        export_limit=3.0,
+        inverter_limit=10.0,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_solar_excess=True,
+        assert_final_iboost=3 * 24,
+        assert_iboost_running=True,
+        assert_iboost_running_solar=True,
+        assert_clipped=0,
+    )
+    if failed:
+        return failed
+    # #6310: PV 8 kW, house 1 kW, export limit and diverter 2 kW. The diverter takes 2 of the 7 kW surplus, 2 kW is exported at
+    # the limit and the other 3 kW is still clipped
+    failed |= simple_scenario(
+        "iboost_pv_excess_export_limited_small_diverter",
+        my_predbat,
+        1,
+        8,
+        assert_final_metric=-export_rate * 2 * 24,
+        assert_final_soc=100,
+        battery_soc=100,
+        battery_size=100,
+        with_battery=True,
+        export_limit=2.0,
+        inverter_limit=10.0,
+        iboost_enable=True,
+        iboost_solar=True,
+        iboost_solar_excess=True,
+        assert_final_iboost=2 * 24,
+        assert_iboost_running=True,
+        assert_iboost_running_solar=True,
+        assert_clipped=3 * 24,
+    )
+    if failed:
+        return failed
     # #4473: each mode is gated only by the rates of the energy it uses. Gas at 6p sits between export (5p) and import (10p)
     failed |= simple_scenario(
         "iboost_pv_excess_ignores_import_gas",
