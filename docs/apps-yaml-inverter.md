@@ -1296,7 +1296,7 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
   inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
   GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead unless the EMS's own GivTCP
-  endpoint is in `givtcp_rest` (see below); the log says so.
+  endpoint is in `givtcp_rest` (see below); the log then says `givtcp does not report the EMS itself`.
 - A GivEnergy Gateway in front of two or more AIOs is configured as one inverter, through the Gateway, and an AIO endpoint behind it
   is left alone. A Gateway in front of a single AIO cannot control it: the AIO's own endpoint is used, and if you have not listed one
   in `givtcp_rest` Predbat warns you to add it.
@@ -1313,10 +1313,13 @@ EMS shares the work between the batteries.
   They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`
   and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
 - **reserve** is the target of the EMS's discharge slot 1, the level the EMS discharges the batteries down to, published as
-  `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Leave discharge slot 1's times covering the whole day
-  (00:00 to 23:59), so the battery can always cover the house. Writing it needs GivTCP 3.6.12 or later: with an older
+  `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Writing it needs GivTCP 3.6.12 or later: with an older
   GivTCP Predbat logs a warning and keeps the reserve in that entity without sending it, so reserve hold and Freeze Charge
   have no effect until you upgrade.
+- The EMS only lets the batteries cover the house inside its discharge slot 1, so Predbat keeps that slot's times at 00:00 to
+  23:59. It checks them each time it reads the EMS (every minute) and puts them back if they have changed, while it is
+  controlling the charge or export windows and is not read only. If the EMS does not take the change, Predbat logs a warning
+  and tries again after an hour, then less often, up to once a day; set the slot by hand if the warning keeps coming back.
 - Predbat uses only slot 1, so turn off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end
   times to 00:00, as for GivEnergy Cloud. Left set, the EMS charges and discharges in them on its own schedule, whatever the plan.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,

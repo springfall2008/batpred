@@ -160,6 +160,8 @@ These settings are documented in the appropriate place in the documentation, but
 - If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml-inverter.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
 - If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
+- If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in **givtcp_rest**: Predbat then configures the plant through it
+  and keeps its discharge slot 1 right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
 - If you have a GivEnergy EMS and configure its GivTCP entities in `apps.yaml` yourself (**inverter_type** `GEE`), set **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1.
   The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
   Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too; Predbat does not check those through GivTCP

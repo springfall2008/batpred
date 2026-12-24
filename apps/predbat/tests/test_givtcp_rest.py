@@ -156,6 +156,8 @@ WRITE_CASES = {
     # A GivEnergy EMS (#6497): GivTCP routes the slot 1 writes to the EMS's own slots, which it reports under these keys
     "set_ems_charge_slot1": (lambda c: c.set_ems_charge_slot1("01:00:00", "02:00:00"), "/setChargeSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"EMS_Charge_start_time_slot_1": "01:00:00", "EMS_Charge_end_time_slot_1": "02:00:00"}}, 0),
     "set_ems_export_slot1": (lambda c: c.set_ems_export_slot1("01:00:00", "02:00:00"), "/setExportSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Export_start_time_slot_1": "01:00:00", "Export_end_time_slot_1": "02:00:00"}}, 0),
+    # Sent without a dischargeToPercent, which would change the slot's target, the EMS's reserve
+    "set_ems_discharge_slot1": (lambda c: c.set_ems_discharge_slot1("00:00:00", "23:59:00"), "/setDischargeSlot1", {"start": "00:00", "finish": "23:59"}, {"timeslots": {"EMS_Discharge_start_time_slot_1": "00:00:00", "EMS_Discharge_end_time_slot_1": "23:59:00"}}, 0),
     # The EMS's reserve is its discharge slot 1 target, which /setDischargeTarget writes and GivTCP caches under this key
     "set_ems_discharge_target": (lambda c: c.set_ems_discharge_target(20), "/setDischargeTarget", {"dischargeToPercent": 20, "slot": 1}, {"control": {"EMS_Discharge_Target_SOC_1": 20}}, 1),
 }
@@ -492,6 +494,29 @@ def test_export_target_prefers_control_over_a_stale_raw(my_predbat=None):
 
     if not failed:
         print("PASS: the export target prefers Control, falls back to raw, and coerces strings")
+    return 1 if failed else 0
+
+
+def test_ems_recognised_by_type_or_by_its_slots(my_predbat=None):
+    """
+    An endpoint is an EMS by its Invertor_Type or, should GivTCP label it otherwise, by the EMS charge slots it reports (#6497).
+
+    Taken for an inverter, its slots and controls would be published and written as an inverter's.
+    """
+    failed = False
+    print("**** Testing an EMS is recognised by its type or by its slots ****")
+    ems_slots = {"EMS_Charge_start_time_slot_1": "04:00:00"}
+    for name, invertor_type, timeslots, expected in (("type", "Ems", None, True), ("slots", "Gen 3", ems_slots, True), ("slots, no type", None, ems_slots, True), ("inverter", "Gen 3", None, False)):
+        blob = _blob(timeslots=timeslots)
+        if invertor_type is not None:
+            blob["Invertor_Details"]["Invertor_Type"] = invertor_type
+        _, _, _, client = _client([blob], rest_data=blob)
+        if client.is_ems() is not expected:
+            print("ERROR: {}: is_ems() is {}, expected {} (type {!r})".format(name, client.is_ems(), expected, client.inverter_type()))
+            failed = True
+
+    if not failed:
+        print("PASS: an EMS is recognised by its type or by its slots")
     return 1 if failed else 0
 
 
@@ -969,6 +994,7 @@ def run_givtcp_rest_tests(my_predbat):
     failed += test_transport_failures_are_contained(my_predbat)
     failed += test_window_times_need_a_snapshot(my_predbat)
     failed += test_export_target_prefers_control_over_a_stale_raw(my_predbat)
+    failed += test_ems_recognised_by_type_or_by_its_slots(my_predbat)
     failed += test_readers_return_nothing_without_a_snapshot(my_predbat)
     failed += test_reader_edge_cases(my_predbat)
     failed += test_transport_success_paths(my_predbat)

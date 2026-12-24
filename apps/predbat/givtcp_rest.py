@@ -590,6 +590,12 @@ class GivTCPRest:
         """The EMS's charge slot 1 target percent (Control.EMS_Charge_Target_SOC_1), or None when not reported."""
         return self._ems_control_percent("EMS_Charge_Target_SOC_1")
 
+    def ems_discharge_slot1(self):
+        """The EMS's discharge slot 1 window as reported, (start, end) in HH:MM:SS, or None when either end is not reported as a time."""
+        timeslots = (self.inverter.rest_data or {}).get("Timeslots") or {}
+        window = (timeslots.get("EMS_Discharge_start_time_slot_1"), timeslots.get("EMS_Discharge_end_time_slot_1"))
+        return window if all(isinstance(value, str) and ":" in value for value in window) else None
+
     def ems_reserve(self):
         """The EMS's discharge slot 1 target percent, the floor it discharges to (Control.EMS_Discharge_Target_SOC_1), or None when not reported."""
         return self._ems_control_percent("EMS_Discharge_Target_SOC_1")
@@ -1178,8 +1184,8 @@ class GivTCPRest:
         """
         Program one EMS slot window through GivTCP and verify it against the Timeslots keys GivTCP updates for it.
 
-        On an EMS, GivTCP's write handlers route /setChargeSlot1 to the EMS charge slot (EMS_Charge_*) and /setExportSlot1
-        to the export slot (Export_*), and update those
+        On an EMS, GivTCP's write handlers route /setChargeSlot1 to the EMS charge slot (EMS_Charge_*), /setDischargeSlot1 to
+        the EMS discharge slot (EMS_Discharge_*) and /setExportSlot1 to the export slot (Export_*), and update those
         cached times when the write is made, so the read-back follows the same retry ladder as an inverter's slot writes.
         """
         inverter = self.inverter
@@ -1203,6 +1209,14 @@ class GivTCPRest:
     async def set_ems_charge_slot1(self, start, finish):
         """Program the EMS's charge slot 1 window via REST."""
         return await self._set_ems_slot("setChargeSlot1", "EMS_Charge_start_time_slot_1", "EMS_Charge_end_time_slot_1", start, finish, "charge slot 1")
+
+    async def set_ems_discharge_slot1(self, start, finish):
+        """
+        Program the EMS's discharge slot 1 window via REST - when the batteries may cover the house, not a Predbat window.
+
+        Only the times are sent: GivTCP leaves the slot's target, the EMS's reserve, alone without a dischargeToPercent.
+        """
+        return await self._set_ems_slot("setDischargeSlot1", "EMS_Discharge_start_time_slot_1", "EMS_Discharge_end_time_slot_1", start, finish, "discharge slot 1")
 
     async def set_ems_export_slot1(self, start, finish):
         """Program the EMS's export slot 1 window via REST - forced export, Predbat's export window."""

@@ -31,7 +31,7 @@ from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SE
 from coordinator import ONLINE_MAX_AGE, charger_with_stub_car, inverter_record
 from mock_base import CoordinatorHarness, MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin
-from givenergy_ems import GEE_CAPABILITIES, EMSLoadReset
+from givenergy_ems import EMS_REPAIR_BACKOFF_MAX_SECONDS, EMS_REPAIR_BACKOFF_SECONDS, EMS_SLOT_FULL_DAY_END, EMS_SLOT_FULL_DAY_START, GEE_CAPABILITIES, EMSLoadReset
 
 """
 GE Cloud data download
@@ -141,8 +141,6 @@ INVERTER_ERROR_UNHEALTHY_AFTER_SECONDS = 30 * 60
 
 # An inverter under EMS control is expected to leave its own slot 1 windows spanning the whole day so
 # that they never override a command from the EMS (see #3781). Anything else is reported.
-EMS_SLOT_FULL_DAY_START = "00:00"
-EMS_SLOT_FULL_DAY_END = "23:59"
 EMS_SLOT_FAMILIES = ("ac_charge_1", "dc_discharge_1")
 # The EMS's own discharge slot 1, which must span the whole day as well: Predbat does not use it as an idle window
 EMS_DISCHARGE_SLOT_1 = {"discharge_start_time_slot_1": EMS_SLOT_FULL_DAY_START, "discharge_end_time_slot_1": EMS_SLOT_FULL_DAY_END}
@@ -158,10 +156,6 @@ EMS_LEAF_SETTINGS = {
 # The sensors publish_meter() makes from a device's meter-data/latest read: under an EMS a device behind it is read
 # for its meter only while something in apps.yaml names one of its own (see meter_read_wanted(), #6702)
 GE_CLOUD_METER_ENTITY_SUFFIXES = tuple("_{}_{}".format(name, period) for period in ("today", "total") for name in ("solar", "consumption", "battery_charge", "battery_discharge", "grid_import", "grid_export"))
-# A slot 1 repair write that failed is not tried again for this long, doubling on each further failure up
-# to the maximum, so a register GivEnergy keeps refusing does not cost RETRIES API calls on every settings cycle
-EMS_REPAIR_BACKOFF_SECONDS = 60 * 60
-EMS_REPAIR_BACKOFF_MAX_SECONDS = 24 * 60 * 60
 
 # 0	Current.Export	Instantaneous current flow from EV
 # 1	Current.Import	Instantaneous current flow to EV

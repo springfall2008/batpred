@@ -11,7 +11,7 @@ import json
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
@@ -4403,6 +4403,132 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     return 0
 
 
+def _ems_slot_component(automatic=True, control=True, blob=None):
+    """An EMS endpoint at the capture's discharge slot 1 (07:00-12:59), with Predbat in control unless control is False; its slot write is recorded and lands."""
+    base, component = _make_component(coordinator=True, automatic=automatic)
+    rest = component.rest[0]
+    rest.read_data = AsyncMock(return_value=blob or _ems_blob())
+    if control:
+        base.set_read_only, base.set_charge_window, base.set_export_window = False, True, True
+
+    async def land(start, finish):
+        """The write as GivTCP makes it: the slot times it reports become the ones asked for."""
+        rest.inverter.rest_data["Timeslots"].update({"EMS_Discharge_start_time_slot_1": start, "EMS_Discharge_end_time_slot_1": finish})
+        return True
+
+    rest.set_ems_discharge_slot1 = AsyncMock(side_effect=land)
+    return base, component, rest
+
+
+def test_ems_discharge_slot_put_back_to_the_whole_day(my_predbat=None):
+    """
+    The EMS's discharge slot 1 is put back to 00:00-23:59, as GE Cloud does, as the plant cannot discharge outside it (#6497).
+
+    The capture's own slot is 07:00-12:59. It is written once, then left alone while it reads the whole day.
+    """
+    base, component, rest = _ems_slot_component()
+    assert run_async(component.run(seconds=0, first=True)) is True
+    rest.set_ems_discharge_slot1.assert_called_once_with("00:00:00", "23:59:00")
+    run_async(component.run(seconds=GIVTCP_POLL_SECONDS, first=False))
+    assert rest.set_ems_discharge_slot1.call_count == 1, "a slot at the whole day is left alone"
+
+    # Moved again, by hand or by another controller: put back on the next poll, but only on a poll
+    for key, value in (("EMS_Discharge_start_time_slot_1", "01:00:00"), ("EMS_Discharge_end_time_slot_1", "22:00:00")):
+        rest.set_ems_discharge_slot1.reset_mock()
+        rest.inverter.rest_data["Timeslots"][key] = value
+        run_async(component.run(seconds=GIVTCP_POLL_SECONDS + 1, first=False))
+        assert not rest.set_ems_discharge_slot1.called, "nothing is written between polls"
+        run_async(component.run(seconds=GIVTCP_POLL_SECONDS * 2, first=False))
+        rest.set_ems_discharge_slot1.assert_called_once_with("00:00:00", "23:59:00")
+
+    # Entities named by hand with givtcp_automatic off drive the EMS just the same, one of them being enough
+    base, component, rest = _ems_slot_component(automatic=False)
+    base.args["charge_start_time"] = ["select.predbat_givtcp_0_charge_start_time"]
+    run_async(component.run(seconds=0, first=True))
+    rest.set_ems_discharge_slot1.assert_called_once_with("00:00:00", "23:59:00")
+    print("PASS: the EMS discharge slot 1 is put back to the whole day")
+    return 0
+
+
+def test_ems_discharge_slot_left_alone_when_not_in_control(my_predbat=None):
+    """The EMS's discharge slot 1 is not written unless Predbat controls that EMS and has just read a slot 1 from it (#6497)."""
+
+    def written(component, rest):
+        """Whether a first poll writes the slot."""
+        run_async(component.run(seconds=0, first=True))
+        return rest.set_ems_discharge_slot1.called
+
+    # Nothing is known about control until Predbat has read its settings: read only may be on
+    base, component, rest = _ems_slot_component(control=False)
+    assert not written(component, rest), "written before Predbat's settings were read"
+
+    for read_only, charge, export, expected in ((True, True, True, False), (False, False, False, False), (False, True, False, True)):
+        base, component, rest = _ems_slot_component()
+        base.set_read_only, base.set_charge_window, base.set_export_window = read_only, charge, export
+        assert written(component, rest) is expected, "read only {} charge {} export {}".format(read_only, charge, export)
+
+    # Not driven through this component: its entities are published, but no setting names one
+    base, component, rest = _ems_slot_component(automatic=False)
+    base.args["charge_start_time"] = ["select.givtcp_ce0000g001_charge_start_time_slot_1"]
+    assert not written(component, rest), "written to an EMS Predbat does not drive"
+
+    # A slot GivTCP does not report, or cannot read, is not guessed at
+    for value in (None, "unknown"):
+        blob = _ems_blob()
+        blob["Timeslots"]["EMS_Discharge_end_time_slot_1"] = value
+        base, component, rest = _ems_slot_component(blob=blob)
+        assert not written(component, rest), "written over a slot reported as {}".format(value)
+
+    # A poll the EMS does not answer leaves the last snapshot in place, which is not a reading to act on
+    base, component, rest = _ems_slot_component()
+    run_async(component.run(seconds=0, first=True))
+    rest.set_ems_discharge_slot1.reset_mock()
+    rest.inverter.rest_data["Timeslots"]["EMS_Discharge_end_time_slot_1"] = "22:00:00"
+    rest.read_data = AsyncMock(return_value=None)
+    run_async(component.run(seconds=GIVTCP_POLL_SECONDS, first=False))
+    assert not rest.set_ems_discharge_slot1.called, "written from a stale snapshot"
+
+    # An ordinary inverter's discharge slot 1 is Predbat's export window
+    base, component, rest = _ems_slot_component(blob=_rest_data_blob(version="3.7.0"))
+    assert not written(component, rest), "written to an inverter"
+    print("PASS: the EMS discharge slot 1 is left alone when Predbat is not in control of it")
+    return 0
+
+
+def test_ems_discharge_slot_failed_write_is_held_off(my_predbat=None):
+    """A discharge slot 1 write that does not land is retried after an hour, doubling to a day, and says so each time (#6497)."""
+    base, component, rest = _ems_slot_component()
+    rest.set_ems_discharge_slot1 = AsyncMock(return_value=False)
+    logged = []
+    component.log = logged.append
+    clock = {"now": datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)}
+
+    def poll(advance):
+        """Move the clock on and poll once; whether the slot was written."""
+        clock["now"] += advance
+        rest.set_ems_discharge_slot1.reset_mock()
+        run_async(component.run(seconds=0, first=False))
+        return rest.set_ems_discharge_slot1.called
+
+    with patch.object(GivTCPComponent, "now_utc_exact", new_callable=PropertyMock, side_effect=lambda: clock["now"]):
+        assert poll(timedelta(0)), "the first poll writes"
+        for hours in (1, 2, 4, 8, 16, 24, 24):
+            assert "again in {} hour".format(hours) in [line for line in logged if line.startswith("Warn:") and "discharge slot 1" in line][-1], (hours, logged)
+            assert not poll(timedelta(hours=hours) - timedelta(minutes=1)), "held off for {} hours".format(hours)
+            assert poll(timedelta(minutes=1)), "tried again after {} hours".format(hours)
+
+        # Put right by hand, the hold is forgotten: a later change is written at once, and a failure starts again at an hour
+        timeslots = rest.read_data.return_value["Timeslots"]
+        timeslots.update({"EMS_Discharge_start_time_slot_1": "00:00:00", "EMS_Discharge_end_time_slot_1": "23:59:00"})
+        assert not poll(timedelta(minutes=1))
+        timeslots["EMS_Discharge_end_time_slot_1"] = "22:00:00"
+        assert poll(timedelta(minutes=1)), "the old hold must not outlive a slot put right"
+        assert not poll(timedelta(minutes=59))
+        assert poll(timedelta(minutes=1))
+    print("PASS: a failed EMS discharge slot 1 write is held off")
+    return 0
+
+
 def test_ems_is_not_compared_with_the_previous_configuration(my_predbat=None):
     """The checker leaves an EMS out: the previous automatic configuration drove it as a GE inverter (#6497). Other endpoints are still compared."""
     base, component = _rest_from_fixture(EMS_FIXTURE)
@@ -4603,6 +4729,9 @@ def test_givtcp_component(my_predbat=None):
         ("ems_load_reset", test_ems_load_today_holds_through_a_split_midnight_reset, "EMS load_today holds through a split midnight reset"),
         ("ems_coordinator", test_ems_drives_the_plant_as_one_gee_inverter, "EMS drives the plant as one GEE inverter, AC3s on standby"),
         ("ems_writes", test_ems_writes_reach_the_ems_slots, "EMS writes reach the EMS slots and target"),
+        ("ems_discharge_slot", test_ems_discharge_slot_put_back_to_the_whole_day, "EMS discharge slot 1 put back to 00:00-23:59"),
+        ("ems_discharge_slot_control", test_ems_discharge_slot_left_alone_when_not_in_control, "EMS discharge slot 1 only written while Predbat controls that EMS"),
+        ("ems_discharge_slot_hold", test_ems_discharge_slot_failed_write_is_held_off, "failed EMS discharge slot 1 write held off, doubling to a day"),
         ("ems_checker", test_ems_is_not_compared_with_the_previous_configuration, "EMS not compared with the previous configuration"),
     ]
 

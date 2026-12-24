@@ -27,6 +27,16 @@ GEE_CAPABILITIES = {
     "target_soc_used_for_discharge": False,
 }
 
+# The whole day, as an EMS site's slot 1 windows are held: a battery inverter's own, so they never override a command from
+# the EMS (#3781), and the EMS's discharge slot 1, as the plant cannot discharge outside it (#6693)
+EMS_SLOT_FULL_DAY_START = "00:00"
+EMS_SLOT_FULL_DAY_END = "23:59"
+
+# A write putting an EMS site back to its baseline that failed is not tried again for this long, doubling on each further
+# failure up to the maximum, so a register the EMS keeps refusing does not cost a set of retries on every poll
+EMS_REPAIR_BACKOFF_SECONDS = 60 * 60
+EMS_REPAIR_BACKOFF_MAX_SECONDS = 24 * 60 * 60
+
 # The daily counters an EMS's house load is balanced from
 EMS_COUNTER_NAMES = ("import", "export", "solar", "discharge", "charge")
 

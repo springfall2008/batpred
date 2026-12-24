@@ -36,6 +36,7 @@ that owns it now rather than Inverter.
 import asyncio
 import copy
 import re
+from datetime import timedelta
 
 from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
@@ -43,7 +44,7 @@ from const import EXPORT_LIMIT_DEFAULT_W
 from coordinator import ONLINE_MAX_AGE, inverter_record
 from utils import dp4, givenergy_model_is_hybrid
 from givtcp_rest import GivTCPRest, InverterRestState
-from givenergy_ems import GEE_CAPABILITIES, EMSLoadReset
+from givenergy_ems import EMS_REPAIR_BACKOFF_MAX_SECONDS, EMS_REPAIR_BACKOFF_SECONDS, EMS_SLOT_FULL_DAY_END, EMS_SLOT_FULL_DAY_START, GEE_CAPABILITIES, EMSLoadReset
 
 # Every minute of the day, matching GivTCP's own slot resolution. This has to be the full 1440
 # entries rather than a coarser step: adjust_charge_window()/adjust_force_export() write whatever
@@ -558,9 +559,10 @@ GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
 # The control an EMS endpoint publishes for each Predbat setting, and where GivTCP reports its value. The charge window
 # and target are the EMS charge slot 1 and the export window the export slot 1 - as GE Cloud binds an EMS. The EMS
-# discharge slot 1's window is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
-# named for what it drives (discharge_* -> export_*) keeps the entity's name true to the slot it writes. The reserve is
-# the EMS discharge slot 1's target, the floor the EMS discharges the batteries to, as GE Cloud binds it (#6694).
+# discharge slot 1's window is not Predbat's: as on GE Cloud (#6693) it is held at the whole day, by
+# _reset_ems_discharge_slot(). A setting whose control is named for what it drives (discharge_* -> export_*) keeps the
+# entity's name true to the slot it writes. The reserve is the EMS discharge slot 1's target, the floor the EMS discharges
+# the batteries to, as GE Cloud binds it (#6694).
 GIVTCP_EMS_CONTROL_SETTINGS = {
     "charge_start_time": "charge_start_time",
     "charge_end_time": "charge_end_time",
@@ -701,6 +703,8 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         self.ems_held = {}
         # EMS endpoints already warned that their GivTCP cannot write the reserve
         self.ems_reserve_held_warned = set()
+        # Per EMS endpoint, a discharge slot 1 reset that failed: when to try again, and the wait that was (_reset_ems_discharge_slot())
+        self.ems_discharge_slot_hold = {}
         # Inverters whose 0 export limit (read as no limit, #6819) has already been explained in the log
         self.export_limit_zero_noted = set()
 
@@ -736,7 +740,8 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         # immediately re-probe. Only worth doing while something is still unaccounted for.
         rediscover = self.discovery_done and len(self.discovered) < len(self.rest) and (seconds % GIVTCP_REDISCOVER_SECONDS) == 0
 
-        if first or (seconds % GIVTCP_POLL_SECONDS) == 0:
+        polled = first or (seconds % GIVTCP_POLL_SECONDS) == 0
+        if polled:
             # Probe every configured URL until discovery settles, then only the ones that answered:
             # read_data() retries with 20s then 40s sleeps, so re-probing a placeholder URL every
             # cycle would spend longer failing than the poll interval it runs on.
@@ -822,6 +827,12 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
             await self.automatic_config()
             self.configured_for = list(self.discovered)
             self.automatic_config_done = True
+
+        # After automatic_config(), so an EMS it has just bound is seen as driven. Only on a poll, and only for an endpoint
+        # that answered it: an older snapshot may no longer be what the EMS holds.
+        if polled:
+            for n in sorted(self.last_answered):
+                await self._reset_ems_discharge_slot(n)
 
         # Deliberately still True: a failed poll should not tear the component down and restart it
         # over a transient blip. Withholding the timestamp lets ComponentManager's staleness check
@@ -1717,6 +1728,58 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
                 descriptor["format"] = GIVTCP_INVERTER_TIME_FORMAT
             entities[setting] = descriptor
         return entities
+
+    def _ems_driven(self, n):
+        """
+        Whether Predbat is controlling the plant through EMS endpoint n: in charge of the charge or export window, not read
+        only, and with a setting bound to one of the EMS's own controls, by discovery or by hand.
+
+        The base's attributes are read rather than the settings, as an Axle event forces read only through the attribute.
+        Before Predbat has read its settings they say read only, or are not there, so nothing is written.
+        """
+        if getattr(self.base, "set_read_only", True) or not (getattr(self.base, "set_charge_window", False) or getattr(self.base, "set_export_window", False)):
+            return False
+        for setting, control in GIVTCP_EMS_CONTROL_SETTINGS.items():
+            configured = self._configured_value(setting)
+            if self._entity_id(GIVTCP_CONTROLS[control][0], n, control) in (configured if isinstance(configured, list) else [configured]):
+                return True
+        return False
+
+    async def _reset_ems_discharge_slot(self, n):
+        """
+        Put EMS endpoint n's discharge slot 1 back to 00:00-23:59 while Predbat is controlling it, as GE Cloud does (repair_ems_baseline()).
+
+        The plant cannot discharge outside that slot, so a shorter one - set by hand, or left by a Predbat before v10.0.1
+        that wrote it as an idle window - leaves the house on the grid. Predbat never uses it as a window, only its target
+        as the reserve. A slot GivTCP does not report is left alone. A write that does not land is held off for
+        EMS_REPAIR_BACKOFF_SECONDS, doubling to EMS_REPAIR_BACKOFF_MAX_SECONDS; the hold goes once the slot reads whole day.
+        """
+        rest = self.rest[n]
+        if not rest.is_ems() or not self._ems_driven(n):
+            return
+        window = rest.ems_discharge_slot1()
+        if window is None:
+            return
+        # Compared to the minute, the slot's resolution
+        if (window[0][:5], window[1][:5]) == (EMS_SLOT_FULL_DAY_START, EMS_SLOT_FULL_DAY_END):
+            self.ems_discharge_slot_hold.pop(n, None)
+            return
+        now = self.now_utc_exact
+        hold = self.ems_discharge_slot_hold.get(n)
+        if hold and now < hold["until"]:
+            return
+        self.log("GivTCP: Setting the GivEnergy EMS's discharge slot 1 (endpoint {}) to {}-{}, previous value was {}-{}".format(n, EMS_SLOT_FULL_DAY_START, EMS_SLOT_FULL_DAY_END, window[0][:5], window[1][:5]))
+        if await rest.set_ems_discharge_slot1(EMS_SLOT_FULL_DAY_START + ":00", EMS_SLOT_FULL_DAY_END + ":00"):
+            self.ems_discharge_slot_hold.pop(n, None)
+            return
+        seconds = min(hold["seconds"] * 2, EMS_REPAIR_BACKOFF_MAX_SECONDS) if hold else EMS_REPAIR_BACKOFF_SECONDS
+        # From now, not from before the write, which spends its whole retry ladder finding out it failed
+        self.ems_discharge_slot_hold[n] = {"until": self.now_utc_exact + timedelta(seconds=seconds), "seconds": seconds}
+        self.log(
+            "Warn: GivTCP: could not set the GivEnergy EMS's discharge slot 1 (endpoint {}) to {}-{}, will try again in {} hour(s) - set it by hand, as the battery cannot discharge outside this slot".format(
+                n, EMS_SLOT_FULL_DAY_START, EMS_SLOT_FULL_DAY_END, seconds // 3600
+            )
+        )
 
     def _site_total_source(self, key):
         """
