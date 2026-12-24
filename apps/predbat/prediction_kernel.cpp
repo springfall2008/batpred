@@ -87,7 +87,7 @@
 // dispatch is kept and the non-car import pays PK_RUN_EVERY minutes of each half hour at the worst-case rate.
 // Parity 19 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted.
 // Parity 20 (car cancel branch): a cancelled step is charged the buy-back penalty on at least the car's full charge rate (cancel_floor_kw).
-// Parity 21 (car cancel branch): both of the above together; a cancelled step is not a confirmed run's dispatch, so it carries no dispatch_risk.
+// Parity 21 (car cancel branch): both of the above together; a cancelled step is not a confirmed run's dispatch, so it carried none of the confirmed-run dispatch risk (withdrawn at parity 30).
 // Parity 20 (main): below a manual_soc or alert floor the keep penalty's import rate, and above a manual_soc_max
 // ceiling its export rate, is at least PK_KEEP_TARGET_MIN_RATE, so a target in a free or negative-price
 // slot still costs something to miss (#5162).
