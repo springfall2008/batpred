@@ -1,16 +1,16 @@
 import type { MouseEvent } from 'react'
 
 
-/** Resolve the active page consistently for path and query URLs. */
-export function resolvePage(pathname: string, search: string): string {
+/** Resolve the active page consistently for path and query URLs; a bare /ui/ URL shows the fallback (the default page). */
+export function resolvePage(pathname: string, search: string, fallback = 'dash'): string {
   const pathPage = pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  return pathPage === 'plugin' ? 'plugin' : new URLSearchParams(search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  return pathPage === 'plugin' ? 'plugin' : new URLSearchParams(search).get('page') ?? (pathPage === 'ui' || !pathPage ? fallback : pathPage)
 }
 
 const fastPages = new Set(['dash', 'plan', 'charts'])
 
 /** Keep navigation between the read-only plan pages in the client, leaving editors to normal navigation. */
-export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
+export function navigatePlanPage(event: MouseEvent<HTMLElement>, shownPage?: string) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = (event.target as Element).closest('a')
   if (!link || link.target || link.hasAttribute('download')) return
@@ -18,7 +18,7 @@ export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
   const target = new URL(link.href, current)
   const base = current.pathname.match(/^(.*\/ui)(?:\/|$)/)?.[1]
   if (!base || target.origin !== current.origin || !target.pathname.startsWith(`${base}/`) || target.hash) return
-  const currentPage = resolvePage(current.pathname, current.search)
+  const currentPage = shownPage ?? resolvePage(current.pathname, current.search)
   const targetPage = resolvePage(target.pathname, target.search)
   if (!fastPages.has(currentPage) || !fastPages.has(targetPage)) return
   event.preventDefault()
@@ -34,7 +34,7 @@ export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
 const chunkReloadKey = 'predbat-chunk-reload'
 
 /** Run a sessionStorage access; browsers may disable storage, and the window.sessionStorage getter itself can throw. */
-function withSessionStorage<T>(access: (storage: Storage) => T, fallback: T): T {
+export function withSessionStorage<T>(access: (storage: Storage) => T, fallback: T): T {
   try {
     return access(window.sessionStorage)
   } catch {

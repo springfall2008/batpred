@@ -1,4 +1,4 @@
-import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type CSSProperties, type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
@@ -18,6 +18,10 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
+import RainCanvas from '../components/RainCanvas'
+import cat from '../assets/house/cat.webp'
+import ChristmasDecorations from '../components/ChristmasDecorations'
+import { getDecorationSeason } from '../utils/decorations'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
@@ -28,7 +32,7 @@ import type { PowerFlowData } from '../types/powerFlow'
 import { useOverviewOptions } from '../hooks/useOverviewOptions'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
 import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
-import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
+import { applyOverviewPreview, OVERVIEW_PREVIEW_CONDITIONS, type OverviewPreview, formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewCloudCover, getOverviewForecast, getOverviewPowerTone, getOverviewRainAngle, getOverviewRainSpeed, getOverviewWind, getOverviewSceneKey, getOverviewSkyBodies, getOverviewSkyPoint, getOverviewWeatherEffect, mapOverviewImagePoint, isCatOnCar, pickCarScene, rainSpread, type ForecastItem, type OverviewCloudCover, type OverviewMoon, type OverviewSkyBody, type OverviewWeatherEffect, type WeatherForecast } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
 
@@ -177,9 +181,9 @@ const placeholderSlots = (count: number): ForecastItem[] => Array.from({ length:
 const PLACEHOLDER_DAYS = placeholderSlots(4)
 const FORECAST_PLACEHOLDER = { hours: placeholderSlots(6), days: PLACEHOLDER_DAYS, today: PLACEHOLDER_DAYS[0] }
 
-function ForecastLists({ hours, days, today }: { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null }) {
-  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
-  const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false })
+function ForecastLists({ hours, days, today, timezone }: { timezone?: string; hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null }) {
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: resolvePlanTimeZone(timezone) })
+  const hour = new Intl.DateTimeFormat(undefined, { hour: '2-digit', hour12: false, timeZone: resolvePlanTimeZone(timezone) })
   return (
     <>
       {hours.length > 0 && (
@@ -303,40 +307,6 @@ function OverviewCard({ className, icon, title, main, mainTone = '', mainAside, 
   )
 }
 
-const RAIN_DROP_COUNT = 500
-// Fixed pseudo-random spread (no Math.random) so the drops don't reshuffle on every render
-function rainSpread(index: number, salt: number): number {
-  let hash = Math.imul(index ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b)
-  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
-  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296
-}
-
-/** Streaks that fall along --rain-angle (90deg is straight down), each with its own length, speed and opacity. */
-function RainDrops({ angle, speed }: { angle: number; speed: number }) {
-  const slowdown = 1 / speed
-  return (
-    <div className="overview-rain" style={{ '--rain-angle': `${angle.toFixed(1)}deg` } as CSSProperties}>
-      {Array.from({ length: RAIN_DROP_COUNT }, (_, index) => {
-        // The referenced CodePen's spreads (opacity 1-90%, 0.15-2.25s per fall), at half its drop size
-        const step = (salt: number, steps: number) => 1 + Math.floor(rainSpread(index, salt) * steps)
-        return (
-          <i
-            key={index}
-            className="overview-rain-drop"
-            style={{
-              left: `${(step(2, 1200) / 10 - 10).toFixed(1)}%`,
-              opacity: step(3, 90) / 100,
-              width: `${step(4, 80) / 20}vmin`,
-              animationDuration: `${(step(1, 15) * 0.15 * slowdown).toFixed(2)}s`,
-              animationDelay: `${-step(5, 25) * 0.5}s`,
-            }}
-          />
-        )
-      })}
-    </div>
-  )
-}
-
 function SkyBody({ body, latitude, moon }: { body: OverviewSkyBody; latitude: number; moon?: OverviewMoon }) {
   const point = getOverviewSkyPoint(body, latitude)
   // Moon terminator: an outer half circle and a half ellipse whose width follows the lit fraction
@@ -408,7 +378,7 @@ function WeatherEffect({ effect, cloudCover, rainAngle, rainSpeed, sleet }: { ef
     <div className={`overview-weather-effect is-${effect}`} aria-hidden="true">
       {effect === 'clouds' && cloudCover && <CloudComposite cover={cloudCover} />}
       {effect === 'snow' && <span className="overview-snow-layer" />}
-      {raining && <RainDrops angle={rainAngle} speed={rainSpeed} />}
+      {raining && <RainCanvas angle={rainAngle} speed={rainSpeed} />}
     </div>
   )
 }
@@ -479,14 +449,17 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const sleet = weatherEffect === 'snow' && weather?.state === 'snowy-rainy'
   // Rain also needs the forecast: its speed follows this hour's forecast rainfall
   const forecast = useWeatherForecast(detailedWeather || weatherEffect === 'rain' || weatherEffect === 'storm')
-  const forecastSlots = forecast ? getOverviewForecast(forecast) : FORECAST_PLACEHOLDER
+  const forecastSlots = forecast ? getOverviewForecast(forecast, undefined, plan.timezone) : FORECAST_PLACEHOLDER
   const forecastToday = forecastSlots.today
-  const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
+  const [carScene, noCarScene] = [hasCar, false].map((car) => getOverviewSceneKey(powerFlow.sun_state, car, hasHeatPump, weatherEffect === 'snow'))
+  const sceneKey = pickCarScene(carScene, noCarScene, options.carWhenPluggedIn.enabled, powerFlow.car, houseSettings.images)
   const customImage = houseSettings.images.includes(sceneKey)
   const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
   const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
   const now = useCurrentTime(60_000)
+  // Drawn to fit the built-in art, so a custom picture gets none
+  const season = options.decorations.enabled && !customImage ? getDecorationSeason(now) : null
   const location = powerFlow.location
   // Rain shows the wind by leaning, so the gusts only appear when it's dry
   const windData = options.weatherEffects.enabled && !sleet && weatherEffect !== 'rain' && weatherEffect !== 'storm' ? getOverviewWind(weather, location?.latitude ?? 0) : null
@@ -649,7 +622,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
             )}
             <Detail label="Generated today" value={formatEnergy(powerFlow.totals.pv_today)} />
             <Detail label="Forecast today" value={formatEnergy(powerFlow.pv_forecast_today)} />
-            {detailedWeather && <ForecastLists hours={forecastSlots.hours} days={options.dailyForecast.enabled ? forecastSlots.days : []} today={forecastSlots.today} />}
+            {detailedWeather && <ForecastLists hours={forecastSlots.hours} days={options.dailyForecast.enabled ? forecastSlots.days : []} today={forecastSlots.today} timezone={plan.timezone} />}
           </OverviewCard>
 
           <OverviewCard className="overview-card-home" connector="home" icon={faHouse} title="Home" main={formatPower(powerFlow.house_power)} mainTone={getOverviewPowerTone(powerFlow.house_power, 'is-home')}>
@@ -689,6 +662,8 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
           {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
+          {season === 'christmas' && <ChristmasDecorations night={isNight} />}
+          {!customImage && isCatOnCar(sceneKey, weather, now) && <img className="overview-cat" src={cat} alt="" />}
           <svg className="overview-flow-lines" viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <marker id="overview-arrow-solar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker>

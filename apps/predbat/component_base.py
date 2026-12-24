@@ -675,6 +675,25 @@ class ComponentBase(ABC):
         now_utc = self.base.now_utc
         return minutes_since_midnight(now_utc, now_utc.replace(hour=0, minute=0, second=0, microsecond=0)) - clock_change_minutes(now_utc, self.base.local_tz)
 
+    def _window_controlled(self, flag):
+        """
+        Whether the base's window flag (set_charge_window or set_export_window) is on and Predbat is not read only
+
+        Read from the base's attributes rather than the settings, as an Axle event forces read only through the attribute.
+        fetch_config() creates the window flags, so until the first update they are absent and nothing is controlled.
+        """
+        return not getattr(self.base, "set_read_only", True) and bool(getattr(self.base, flag, False))
+
+    @property
+    def charge_window_controlled(self):
+        """Whether Predbat is driving the charge window: a Control charge mode, and not read only"""
+        return self._window_controlled("set_charge_window")
+
+    @property
+    def export_window_controlled(self):
+        """Whether Predbat is driving the export window: the Control charge & discharge mode, and not read only"""
+        return self._window_controlled("set_export_window")
+
     @property
     def plan_interval_minutes(self):
         """Get the plan interval in minutes"""

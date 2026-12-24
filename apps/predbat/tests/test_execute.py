@@ -55,6 +55,7 @@ class ActiveTestInverter:
         self.current_hold_cycle_calls = []
         self.current_holds_released_directions = []
         self.battery_target_calls = []
+        self.ems_discharge_slot_resets = 0
         self.inv_reserve_above_soc_charges_from_grid = False
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
@@ -169,6 +170,10 @@ class ActiveTestInverter:
         self.idle_charge_end = charge_end
         self.idle_discharge_start = discharge_start
         self.idle_discharge_end = discharge_end
+
+    def ems_discharge_slot_reset(self):
+        """Count the calls, so a test can see when execute_plan() asks for the EMS discharge slot to be put back."""
+        self.ems_discharge_slot_resets += 1
 
     def adjust_inverter_mode(self, force_export, changed_start_end=False):
         self.force_export = force_export
@@ -468,6 +473,7 @@ def run_execute_test(
     for inverter in my_predbat.inverters:
         inverter.current_hold_cycle_calls = []
         inverter.battery_target_calls = []
+        inverter.ems_discharge_slot_resets = 0
     status, status_extra = my_predbat.execute_plan()
 
     if assert_status_extra is not None and assert_status_extra != status_extra:
@@ -501,6 +507,12 @@ def run_execute_test(
             if rate_pass_writes != expect_writes:
                 print("ERROR: Inverter {} end_current_hold_cycle rate_pass_writes should be {} got {}".format(inverter.id, expect_writes, rate_pass_writes))
                 failed = True
+        # An EMS's discharge slot is put back every cycle Predbat controls the windows, and never when read only,
+        # calibrating or only monitoring
+        in_control = not my_predbat.set_read_only and not any(inv.in_calibration for inv in my_predbat.inverters) and (my_predbat.set_charge_window or my_predbat.set_export_window)
+        if inverter.ems_discharge_slot_resets != (1 if in_control else 0):
+            print("ERROR: Inverter {} EMS discharge slot resets should be {} got {}".format(inverter.id, 1 if in_control else 0, inverter.ems_discharge_slot_resets))
+            failed = True
         # Calibration runs at full rate, so it releases every inverter's holds before writing (#5972)
         calibrating_now = any(inv.in_calibration for inv in my_predbat.inverters) and not my_predbat.set_read_only
         calls = inverter.current_hold_cycle_calls

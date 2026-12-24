@@ -352,7 +352,7 @@ source configuring that inverter instead and the slot it uses. The log says so o
 
 ```text
 Coordinator: inverter slot 0: ce1234g567 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp
-Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, as givtcp does not report the EMS itself
 ```
 
 An inverter keeps its slot when the source configuring it changes. GivTCP records carry their endpoint URL as
