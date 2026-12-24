@@ -338,6 +338,14 @@ class ComponentBase(ABC):
         """
         return self.base.set_arg(arg, value)
 
+    def expose_config(self, name, value, **kwargs):
+        """
+        Write a setting the user can change in Home Assistant, as PredBat.expose_config() does.
+
+        get_arg() reads these from the UI before apps.yaml, so set_arg() would not change them.
+        """
+        return self.base.expose_config(name, value, **kwargs)
+
     def set_arg_auto(self, arg, value, overwrite=True):
         """
         Like set_arg(), but for auto-discovery code (typically automatic_config()) binding an
@@ -372,17 +380,6 @@ class ComponentBase(ABC):
         keeps), so the user sees the same line and it shares set_arg_auto()'s once-per-key record. Writes nothing.
         """
         return note_apps_yaml_override(self.base, self.log, arg, value, overwrite)
-
-    def forget_apps_yaml_override(self, arg):
-        """Record that auto-discovery no longer replaces the user's apps.yaml value of arg, as note_apps_yaml_override() records that it does.
-
-        For a component that puts the user's own value back.
-        """
-        self.base.apps_yaml_overridden.discard(arg)
-
-    def resolve_arg_re(self, arg, arg_value, state_keys):
-        """Resolve the re: patterns in arg_value against the entity ids in state_keys, as auto_config() does; returns (matched, value)."""
-        return self.base.resolve_arg_re(arg, arg_value, state_keys)
 
     def apps_yaml_value(self, arg):
         """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.
@@ -540,6 +537,11 @@ class ComponentBase(ABC):
             return None
         return coordinator.charger_car(self.component_name, device_id)
 
+    def discovery_car_pass_failed(self):
+        """Whether the coordinator's last car pass was undone, so the car settings are not yet what they will be (see Coordinator.car_pass_failed())."""
+        coordinator = self._coordinator()
+        return bool(coordinator) and coordinator.car_pass_failed()
+
     def held_skip_settings(self):
         """The skip_settings the coordinator holds for this component, None when it has not opted in or there is no coordinator (see Coordinator.automatic_skip_settings()).
 
@@ -558,7 +560,7 @@ class ComponentBase(ABC):
         describe yet (no serial, no account) - a component with no build_discovery() is a no-op.
 
         This is the whole reporting loop, so that a reporter only has to write the part that is
-        actually its own. Three rules the reporters are otherwise each expected to remember are
+        actually its own. Four rules the reporters are otherwise each expected to remember are
         structural here instead:
 
         - The report is rebuilt and compared IN FULL on every call, never keyed on a hand-maintained
@@ -575,6 +577,8 @@ class ComponentBase(ABC):
           call belongs OUTSIDE any one-shot "if first:" gate: "first" is a start()-local that flips
           to False forever the instant run() returns True, so a single failed cycle inside it can
           never be retried.
+        - A car pass of the coordinator's that failed is run again by the next cycle of any component with
+          chargers in it (Coordinator.retry_car_pass()), as an unchanged report would not bring another.
         - A failure is caught and logged here, never raised. An observer must not be able to degrade
           the health of the component it observes: an exception escaping run() withholds
           update_success_timestamp() and eventually pushes a healthy component toward unhealthy.
@@ -588,7 +592,12 @@ class ComponentBase(ABC):
             return
         try:
             report = build()
-            if report is None or report == self._discovery_report:
+            if report is None:
+                return
+            if report == self._discovery_report:
+                coordinator = self._coordinator()
+                if coordinator:
+                    coordinator.retry_car_pass(self.component_name)
                 return
             self.report_discovery(report)
             self._discovery_report = report

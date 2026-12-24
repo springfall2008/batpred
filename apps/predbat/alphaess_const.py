@@ -138,7 +138,7 @@ ALPHAESS_ENERGY = {
     "battery_charge_today": "eCharge",
     "battery_discharge_today": "eDischarge",
     "grid_charge_today": "eGridCharge",
-    # EV charger energy. Mapped to Predbat's car_charging_energy in _bind_car_charging(),
+    # EV charger energy. Mapped to Predbat's car_charging_energy by its charger record,
     # but only for serials that actually have a charger fitted - see ALPHAESS_EV_DETAIL.
     "ev_energy_today": "eChargingPile",
 }

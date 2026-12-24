@@ -11,7 +11,7 @@ A component describes what it found by implementing `build_discovery()`, returni
 def build_discovery(self):
     return {
         "automatic": self.automatic,   # whether THIS component wired apps.yaml to what it found
-        "automatic_chargers": self.automatic_evc,   # the same for its car chargers - only if they have a switch of their own
+        "automatic_chargers": False,   # only with car chargers: False when discovery sets them up - see below
         "inverters": [...],            # any section keys you have records for - omit the rest
     }
 ```
@@ -27,6 +27,13 @@ safe no-op otherwise (the standalone CLI harnesses have no registry at all). The
 validates the report - see the container model below - keyed on `component_name`
 (`ComponentBase` sets this to your registry key automatically), and a later `report()` call for the
 same component fully replaces its previous one; there is no need to compute a diff yourself.
+
+`automatic_chargers` says whether your component writes the car settings (`car_charging_planned` and the rest) for its
+chargers *itself*. A new integration should not: it hands its chargers to the coordinator with
+`allow_automatic_charger_config()`, and then always reports `False`, whether its automatic setting is on or off. The
+report can reach the coordinator before the opt-in does, and any other value would have the coordinator warn the user
+that the charger "sets up its car charger itself and is not yet handled by discovery". Only an integration that still
+writes those settings itself gives its own switch here. Left out, `automatic` is used in its place.
 
 A record needs a `device_id` (a string, unique within your component - anything else is dropped
 with a warning) plus whichever *structural* fields that section defines (`inverter_type`,
@@ -121,8 +128,8 @@ Two rules remain yours to follow:
    this particular install with this particular firmware version. Pass your descriptors through
    `self.discovery_entities(descriptors)`, which keeps only those Home Assistant has actually seen -
    claiming an entity exists that Home Assistant has never seen is worse than omitting it.
-   The exception is the car settings of a charger handed to the coordinator (GivEnergy Cloud, Hypervolt, myenergi and Wallbox): their
-   names are fixed by the charger id, and a charger missing one is not given a car, so they are all reported.
+   The exception is the car settings of a charger handed to the coordinator (GivEnergy Cloud, Hypervolt, myenergi, Ohme, the PredBat Hub and Wallbox): their
+   names are fixed before they are published, and a charger missing one is not given a car, so they are all reported.
 
 2. **Never invent a record to resolve a cross-link - a dangling one is fine.** A device can point at
    another with a cross-link field (`measures_meter`, `charged_by`, ...) without the thing on the
@@ -141,4 +148,6 @@ call site rather than a key silently dropped from a user's dump.
 
 For `chargers` and `cars`, use `charger_record()` and `car_record()` the same way. A charger with
 no vehicle data at all can use `charger_with_stub_car()`, which returns the charger and its stub
-car already cross-linked (`serves_cars` / `charged_by`).
+car already cross-linked (`serves_cars` / `charged_by`). A charger that cannot say whether a car is
+plugged in (AlphaESS, Sigenergy) is a `charger_record()` with no `serves_cars`: the coordinator adds
+its energy and power sensors after the cars and does not count it in `num_cars`.

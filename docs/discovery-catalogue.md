@@ -134,20 +134,28 @@ Discovery is more than an observer for the components that hand their inverter c
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
 (unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
-has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`), **AlphaESS** (`alphaess_automatic`, which still sets the EV charger settings itself) and **Hanchu** (`hanchu_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+has a battery and both charge and export scheduling), **Growatt** (`growatt_automatic`), **Teslemetry** (`teslemetry_automatic`), **Sigenergy** (`sigenergy_automatic`), **Sunsynk** (`sunsynk_automatic`), **Deye** (`deye_automatic`), **AlphaESS** (`alphaess_automatic`) and **Hanchu** (`hanchu_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
 
 ### Chargers
 
-The **GivEnergy Cloud** (`ge_cloud_automatic_evc`), **Hypervolt** (`hypervolt_automatic`), **myenergi** (`myenergi_automatic` and
-`myenergi_automatic_zappi`) and **Wallbox** (`wallbox_automatic`) integrations hand their chargers over too. The coordinator
+The **PredBat Hub** (`gateway_evc_automatic`), **GivEnergy Cloud** (`ge_cloud_automatic_evc`), **Hypervolt** (`hypervolt_automatic`),
+**myenergi** (`myenergi_automatic` and `myenergi_automatic_zappi`), **Ohme** (`ohme_automatic`) and **Wallbox** (`wallbox_automatic`) integrations hand their
+chargers over too, the Hub one of those it reports. The coordinator
 writes `car_charging_planned`, `car_charging_plugged`, `car_charging_now`, `car_charging_energy`, `car_charging_power` and `num_cars` from
-every charger they report: integrations in name order, each one's chargers in its own order. A `num_cars` in `apps.yaml` is a minimum, the
-entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept. Each placed charger's catalogue
-entry names its `car`. The other charger integrations still write these settings themselves, so running one of them alongside a charger
-handed over here is not supported: only one of them is planned, and Predbat logs a warning naming both.
+every charger handed over: the Ohme first, then the other integrations in name order (the Hub is `gateway`), each one's chargers in its own order. A charger that both the Hub and
+GivEnergy Cloud report under one serial is one car, configured through the Hub. A `num_cars` in `apps.yaml` is a minimum, the
+entries of a car wired by hand are kept after the chargers, and a `car_charging_now` you wrote is kept, except by the Hub.
+A `car_charging_energy` you wrote is kept while an Ohme is the only charger, and `car_charging_power` is then left as you have it too. Each placed charger's catalogue
+entry names its `car`.
+
+**AlphaESS** (`alphaess_automatic`) and **Sigenergy** (`sigenergy_automatic`) hand over chargers that measure energy but cannot say whether a car is plugged in.
+These serve no car, so they do not count towards `num_cars` and Predbat does not plan them. Their sensors are added to `car_charging_energy` (and
+`car_charging_power` for AlphaESS) after every car, hand-wired ones included, so their charging is taken out of the house load. AlphaESS replaces a
+`car_charging_energy` you wrote; Sigenergy, like the Ohme, keeps it unless another integration replaces it. When the last of these chargers goes,
+the settings go back to what `apps.yaml` gives.
 
 ### Slots
 
@@ -575,8 +583,8 @@ whose entities name an inverter's serial is taken over; it warns about any other
 
 AlphaESS does the same, logging `AlphaESS: discovery configuration matches the previous automatic configuration` or a
 `Warn: AlphaESS: discovery ...` line per difference. An energy total is bound only when every inverter reports it and a
-rating per inverter, and only what the previous configuration bound is compared. The EV charger settings
-(`car_charging_energy` and `car_charging_power`) are not handed over: AlphaESS sets them itself and keeps them in step with the systems whose load is counted. A
+rating per inverter, and only what the previous configuration bound is compared. Its EV chargers are
+handed over too, for the systems whose load is counted (see [Chargers](#chargers)). A
 hand-written slot whose entities name an inverter's serial is taken over; it warns about any other inverter you
 configured by hand as `AlphaESSCloud`. A system you unbind leaves the report, so its slot is released while other
 systems remain, unless `apps.yaml` itself configures the system (see the

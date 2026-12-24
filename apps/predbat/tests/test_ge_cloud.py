@@ -14293,11 +14293,12 @@ def _test_build_discovery_evc_skips_unread_charger(my_predbat):
     report = ge.build_discovery()
     assert [charger["device_id"] for charger in report["chargers"]] == ["gecloud:EV2244G123"], report["chargers"]
     assert "chargers" in report and len(report["cars"]) == 1
-    # Whether GE Cloud sets the chargers up itself has its own switch, apart from the inverters'
+    # Never that GE Cloud writes the car settings itself: discovery does, whatever the switches say
+    ge.inverter_control = True
     for switch in (True, False):
-        ge.automatic_evc = switch
+        ge.automatic = ge.automatic_evc = switch
         report = ge.build_discovery()
-        assert report["automatic_chargers"] is switch and report["automatic"] is False, report
+        assert report["automatic_chargers"] is False and report["automatic"] is switch, report
     return 0
 
 

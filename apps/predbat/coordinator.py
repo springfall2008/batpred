@@ -52,6 +52,9 @@ BASELINE_OVER_SNAPSHOT = SUMMED_SETTINGS + tuple(LIMITED_SETTINGS)
 # The args the first pass keeps a copy of: every binding and limited setting, and inverter_type (see Coordinator._configure())
 BASELINE_SETTINGS = BINDING_SETTINGS | set(LIMITED_SETTINGS) | {"inverter_type"}
 
+# The car pass's name in pass_failures and in the log
+CAR_PASS = "automatic car configuration"
+
 # Marks a setting that was absent from args before a pass wrote it, so a failed pass can delete it again
 _ABSENT = object()
 
@@ -534,6 +537,9 @@ class Coordinator:
         self.car_notes_ready = False
         self.car_answers = {}
         self.warned = set()
+        # The error each configuration pass last failed with, by pass name, until it next works: an integration that has
+        # not been told its charger's car opts in again every cycle, and each one runs a pass
+        self.pass_failures = {}
         # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
         self.noted = set()
         # The inverter_hybrid value apply_hybrid() last scheduled a write of, until the setting holds it (None: nothing pending)
@@ -630,6 +636,20 @@ class Coordinator:
                 return None
             return self.car_answers.get((component_name, device_id))
 
+    def car_pass_failed(self):
+        """Whether the last car pass failed and was undone, so the car settings may still name a charger that has gone (see retry_car_pass())."""
+        return CAR_PASS in self.pass_failures
+
+    def retry_car_pass(self, component_name):
+        """Run another pass if the last car pass failed and this component has opted its chargers in.
+
+        ComponentBase.refresh_discovery() calls this each cycle its report has not changed, as nothing else would then run one.
+        """
+        with self.lock:
+            opted_in = component_name in self.chargers
+        if opted_in and self.car_pass_failed():
+            self._configure()
+
     def automatic_skip_settings(self, component_name):
         """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""
         with self.lock:
@@ -671,16 +691,19 @@ class Coordinator:
                 if inverters:
                     self._run_pass(self._configure_pass, "automatic configuration")
                 if chargers:
-                    self._run_pass(self._car_pass, "automatic car configuration")
+                    self._run_pass(self._car_pass, CAR_PASS)
         self.apply_hybrid()
 
     def _run_pass(self, configure_pass, name):
-        """Run one configuration pass, undoing its writes if it raises. Never raises."""
+        """Run one configuration pass, undoing its writes if it raises. Never raises. The same failure over and over is logged once."""
         before = {}
         try:
             configure_pass(before)
+            self.pass_failures.pop(name, None)
         except Exception as e:
-            self.log("Warn: Coordinator: {} failed: {}".format(name, e))
+            if self.pass_failures.get(name) != str(e):
+                self.pass_failures[name] = str(e)
+                self.log("Warn: Coordinator: {} failed: {}".format(name, e))
             self._undo(before)
 
     def inverter_records(self, source):
@@ -688,6 +711,12 @@ class Coordinator:
         with self.lock:
             report = self.reports.get(source) or {}
             return copy.deepcopy(report.get("inverters", []))
+
+    def charger_records(self, source):
+        """A deep copy of one source's validated charger records, in report order; [] when it has not reported."""
+        with self.lock:
+            report = self.reports.get(source) or {}
+            return copy.deepcopy(report.get("chargers", []))
 
     def hybrid_override(self):
         """inverter_hybrid_override from apps.yaml: None when unset, True or False, or a list by inverter slot of True, False or None.
@@ -912,8 +941,8 @@ class Coordinator:
     def _car_pass(self, before):
         """Write the car settings and num_cars from the opted-in chargers. `before` collects each written setting's prior value.
 
-        Only what differs is written, so a pass with nothing new writes and logs nothing. With no chargers left the last
-        values stay, except that what chargers with no car wrote is put back as apps.yaml had it.
+        Only what differs is written, so a pass with nothing new writes and logs nothing. A last charger with a car leaves its
+        values when it goes. With only chargers with no car, a setting none of them binds any more is put back as apps.yaml has it.
         """
         base = self.base
         args = base.args
@@ -934,13 +963,14 @@ class Coordinator:
         written = dict(self.car_written)
         restored = []
         previous = self.car_placement or {}
-        if not placement["cars"] and not placement["energy_only"] and previous.get("energy_only") and not previous.get("cars"):
-            restored = list(ENERGY_SETTINGS)
+        if not placement["cars"] and not previous.get("cars"):
+            bound = {setting for entry in previous.get("energy_only", []) for setting in entry["entities"]}
+            restored = [setting for setting in ENERGY_SETTINGS if setting in bound and setting not in desired]
         # A setting now left to the user goes back too, if a charger that has since gone had it written
         restored += [setting for setting in kept if setting not in restored]
         restored = [setting for setting in restored if setting in written and same_setting(args.get(setting), written[setting])]
         for setting in restored:
-            set_arg(setting, baseline.get(setting))
+            set_arg(setting, self._apps_yaml_setting(setting))
             del written[setting]
         for setting, value in desired.items():
             if setting not in kept and not same_setting(args.get(setting), value):
@@ -955,6 +985,8 @@ class Coordinator:
         # Every write has succeeded: commit, then say what was decided
         before.clear()
         self.car_written = written
+        if restored:
+            self.log("Coordinator: {} {} back to what apps.yaml gives".format(" and ".join(restored), "is" if len(restored) == 1 else "are"))
         hand_wired = [entry for entry in hand_wired_entries(placement, desired) if entry[0] not in kept] if self.car_notes_ready else []
         if self.car_notes_ready:
             self._note_car_overrides(raw, desired, kept, restored, {setting for setting, _, _ in hand_wired}, len(placement["cars"]))
@@ -965,6 +997,16 @@ class Coordinator:
         # Every pass, as for the inverters: a component not opted in never triggers one itself
         self._warn_unconverted_chargers(reports, options, placement)
         self._commit_car_answers(sources, placement)
+
+    def _apps_yaml_setting(self, setting):
+        """The value apps.yaml gives a setting, to put back: re: patterns resolved as auto_config() would now, templates as written, None when it gives none.
+
+        Not the baseline's, which has lost a pattern whose entity was not there yet at the first pass.
+        """
+        base = self.base
+        # The entity ids are listed first, as other threads publish new ones meanwhile
+        matched, value = base.resolve_arg_re(setting, copy.deepcopy(base.args_from_apps_yaml.get(setting)), list(base.get_state_wrapper()))
+        return value if matched else None
 
     def _note_car_overrides(self, raw, desired, kept, restored, hand_wired, chargers):
         """Record and log which apps.yaml car settings discovery replaced, once each.
@@ -1143,7 +1185,8 @@ class Coordinator:
     def _warn_unconverted_chargers(self, reports, opted_in, placement):
         """Warn about a component that sets up its own car charger alongside the opted-in ones that have a car, as both write the same settings.
 
-        A report's automatic_chargers says whether its component does, and automatic where it has no separate switch for them.
+        A report's automatic_chargers says whether its component writes them itself, and automatic where it does not say. One that
+        hands its chargers over always says False: its report can be here before its opt-in (allow_automatic_chargers()).
         """
         placed = ", ".join(sorted({entry["source"] for entry in placement["cars"]}))
         if not placed:
@@ -1783,8 +1826,8 @@ def validate_report(report, component_name, log):
     "automatic" is carried through only when the raw report actually provided one - a component
     with no such concept (Solcast) omits the key entirely rather than have it default to True, so
     the catalogue never claims an auto-config relationship for a component that has none. See
-    _component_status(). "automatic_chargers" is the same for a component whose car chargers have
-    a switch of their own - see _warn_unconverted_chargers().
+    _component_status(). "automatic_chargers" is carried through in the same way: whether the
+    component writes the car settings for its chargers itself - see _warn_unconverted_chargers().
 
     A section whose value is not a list is dropped whole rather than iterated. "Never raises" has
     to hold for a malformed section exactly as it already does for a malformed report: a scalar

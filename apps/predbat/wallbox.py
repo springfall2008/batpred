@@ -628,7 +628,7 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             cars.append(car)
         if not chargers:
             return None
-        return {"automatic": self.automatic, "chargers": chargers, "cars": cars}
+        return {"automatic": self.automatic, "automatic_chargers": False, "chargers": chargers, "cars": cars}
 
     def warn_refused_once(self, exc):
         """Log a refusal from the plan-led loop once: it would otherwise repeat on every poll."""
