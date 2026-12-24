@@ -38,7 +38,8 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 # ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
-# ABI 19: curtail_mode follows has_iboost_plan in PkContext (#3986). ABI 18 is taken on another open branch.
+# ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
+# ABI 19: curtail_mode follows export_charge_slot_minutes in PkContext (#3986).
 KERNEL_ABI_VERSION = 19
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
@@ -47,8 +48,9 @@ KERNEL_ABI_VERSION = 19
 # Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
+# Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
 # Parity 32: curtailment on a negative export price (#3986) - the export limit is 0 in a step with a negative export price, and
-# negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging. Parity 30 and 31 are taken on other open branches.
+# negative-buy curtailment keeps the PV a hybrid's DC charge headroom takes while charging. Parity 31 is taken on another open branch.
 KERNEL_PARITY_REVISION = 32
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
@@ -166,6 +168,7 @@ class PkContext(ctypes.Structure):
         ("iboost_on_export", ctypes.c_int32),
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
+        ("export_charge_slot_minutes", ctypes.c_int32),
         ("curtail_mode", ctypes.c_int32),
     ]
 
@@ -940,6 +943,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
+        ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
         ctx.curtail_mode = pred.curtail_mode
 
         handle = lib.pk_context_create(ctypes.byref(ctx))

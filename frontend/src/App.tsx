@@ -17,24 +17,24 @@ import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, readPageSetting, 
 import { planDataQuery, resolvePlanData, type PlanDataResponse } from './utils/planData'
 import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
-const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
+const AppsEditorPage = lazy(reloadOnChunkError(() => import('./pages/AppsEditorPage')))
 const ChartsPage = lazy(reloadOnChunkError(() => import('./pages/ChartsPage')))
-const DocsPage = lazy(() => import('./pages/DocsPage'))
-const LogPage = lazy(() => import('./pages/LogPage'))
-const ComponentsPage = lazy(() => import('./pages/ComponentsPage'))
-const BrowsePage = lazy(() => import('./pages/BrowsePage'))
-const KrakenKeyPage = lazy(() => import('./pages/KrakenKeyPage'))
-const InternalsPage = lazy(() => import('./pages/InternalsPage'))
-const ConfigPage = lazy(() => import('./pages/ConfigPage'))
-const ComparePage = lazy(() => import('./pages/ComparePage'))
-const AnnualPage = lazy(() => import('./pages/AnnualPage'))
-const ChatPage = lazy(() => import('./pages/ChatPage'))
-const AppsPage = lazy(() => import('./pages/AppsPage'))
-const EntitiesPage = lazy(() => import('./pages/EntitiesPage'))
-const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage'))
-const CardsPage = lazy(() => import('./pages/CardsPage'))
-const OverviewPage = lazy(() => import('./pages/OverviewPage'))
-const PluginPage = lazy(() => import('./pages/PluginPage'))
+const DocsPage = lazy(reloadOnChunkError(() => import('./pages/DocsPage')))
+const LogPage = lazy(reloadOnChunkError(() => import('./pages/LogPage')))
+const ComponentsPage = lazy(reloadOnChunkError(() => import('./pages/ComponentsPage')))
+const BrowsePage = lazy(reloadOnChunkError(() => import('./pages/BrowsePage')))
+const KrakenKeyPage = lazy(reloadOnChunkError(() => import('./pages/KrakenKeyPage')))
+const InternalsPage = lazy(reloadOnChunkError(() => import('./pages/InternalsPage')))
+const ConfigPage = lazy(reloadOnChunkError(() => import('./pages/ConfigPage')))
+const ComparePage = lazy(reloadOnChunkError(() => import('./pages/ComparePage')))
+const AnnualPage = lazy(reloadOnChunkError(() => import('./pages/AnnualPage')))
+const ChatPage = lazy(reloadOnChunkError(() => import('./pages/ChatPage')))
+const AppsPage = lazy(reloadOnChunkError(() => import('./pages/AppsPage')))
+const EntitiesPage = lazy(reloadOnChunkError(() => import('./pages/EntitiesPage')))
+const DiscoveryPage = lazy(reloadOnChunkError(() => import('./pages/DiscoveryPage')))
+const CardsPage = lazy(reloadOnChunkError(() => import('./pages/CardsPage')))
+const OverviewPage = lazy(reloadOnChunkError(() => import('./pages/OverviewPage')))
+const PluginPage = lazy(reloadOnChunkError(() => import('./pages/PluginPage')))
 
 import type { PlanData } from './types/plan'
 import type { PredbatStatus } from './types/status'
@@ -60,16 +60,22 @@ const defaultPages = defaultPageOptions.map(option => option.value)
 const startPageOptions = [{ value: LAST_PAGE, label: 'Last opened page' }, ...defaultPageOptions]
 const startPages = startPageOptions.map(option => option.value)
 
-/** Show a message, not a blank app, when a lazy page still fails after reloadOnChunkError. */
-class PageLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
+type PageLoadBoundaryState = { failed: boolean; page: string }
+
+/** Show a message in place of a page that fails to load or render, until another page is opened. */
+class PageLoadBoundary extends Component<{ page: string; children: ReactNode }, PageLoadBoundaryState> {
+  state: PageLoadBoundaryState = { failed: false, page: this.props.page }
+
+  static getDerivedStateFromProps(props: { page: string }, state: PageLoadBoundaryState) {
+    return props.page === state.page ? null : { failed: false, page: props.page }
+  }
 
   static getDerivedStateFromError() {
     return { failed: true }
   }
 
   render() {
-    return this.state.failed ? <div className="page-loading" role="alert">This page could not be loaded. Reload to try again.</div> : this.props.children
+    return this.state.failed ? <main id="main-content" tabIndex={-1}><div className="page-loading" role="alert">This page could not be loaded. Reload to try again.</div></main> : this.props.children
   }
 }
 
@@ -98,6 +104,7 @@ function App() {
   }
 
   const API_FAILURE_THRESHOLD = 2
+  const REQUEST_TIMEOUT_MS = 30_000
 
   const API_SOURCE_NAMES: Record<ApiSource, string> = {
     plan: 'Plan data',
@@ -201,6 +208,13 @@ function App() {
     powerFlow: 0
   })
 
+  // Requests under way for each endpoint, so a slow server isn't sent another poll on top of them.
+  const inFlightRef = useRef<Record<ApiSource, number>>({
+    plan: 0,
+    status: 0,
+    powerFlow: 0
+  })
+
   /*
    * Record a successful request.
    *
@@ -265,9 +279,13 @@ function App() {
    * JSON parsing errors are also caught here.
    */
   async function fetchJson<T>(source: ApiSource, url: string): Promise<T> {
+    inFlightRef.current[source] += 1
+
     try {
       const response = await fetch(url, {
-        cache: 'no-store'
+        cache: 'no-store',
+        // Safari 15 and Chrome before 103 have no AbortSignal.timeout; there a request just has no limit
+        signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS)
       })
 
       if (!response.ok) {
@@ -283,6 +301,8 @@ function App() {
       recordFetchFailure(source, error)
 
       throw error
+    } finally {
+      inFlightRef.current[source] -= 1
     }
   }
 
@@ -462,7 +482,7 @@ function App() {
      * Status is live operational data.
      */
     const statusTimer = window.setInterval(() => {
-      if (document.hidden) return
+      if (document.hidden || inFlightRef.current.status) return
 
       fetchStatus().catch(() => {
         /*
@@ -475,7 +495,7 @@ function App() {
      * The plan changes less frequently.
      */
     const planTimer = window.setInterval(() => {
-      if (document.hidden) return
+      if (document.hidden || inFlightRef.current.plan) return
 
       fetchPlan().catch(() => {
         /*
@@ -488,7 +508,7 @@ function App() {
      * Power Flow is live data.
      */
     const powerFlowTimer = window.setInterval(() => {
-      if (document.hidden) return
+      if (document.hidden || inFlightRef.current.powerFlow) return
 
       fetchPowerFlow().catch(() => {
         /*
@@ -531,6 +551,15 @@ function App() {
 
   const updating = statusData?.updating === true || configUpdatePending
   const calculating = statusData?.calculating === true && !apiErrors.status
+
+  // A modal dialog ignores the inert shell around it, so it is blocked by itself during an update
+  useEffect(() => {
+    if (!updating) return
+    const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+    dialogs.forEach((dialog) => { dialog.inert = true })
+    return () => dialogs.forEach((dialog) => { dialog.inert = false })
+  }, [updating])
+
   const active = updating || calculating
   const planTimestamp = planData?.plan?.timestamp ? Date.parse(planData.plan.timestamp) : null
   const planFreshness = snapshotState(planTimestamp, freshnessNow, 30 * 60_000, Boolean(apiErrors.plan))
@@ -602,19 +631,48 @@ function App() {
             pluginPages={pluginPages}
             version={statusData?.version ?? ''}
           />
-          <div className="app-content">{content}</div>
+          <div className="app-content"><PageLoadBoundary page={currentPage}>{content}</PageLoadBoundary></div>
         </div>
         {activityOverlay}
       </>
     )
   }
 
-  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+  // Pages that don't wait for the dashboard's data. Object.hasOwn below, as currentPage comes from the address bar.
+  const standalonePages: Record<string, ReactNode> = {
+    theme: (
+      <ThemePage
+        {...themeSettings}
+        defaultPage={defaultPage}
+        onDefaultPageChange={changeDefaultPage}
+        defaultPageOptions={startPageOptions}
+        appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }}
+        hasCar={planData ? planData.plan.num_cars > 0 : undefined}
+        hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined}
+      />
+    ),
+    apps_editor: <AppsEditorPage />,
+    docs: <DocsPage />,
+    log: <LogPage />,
+    components: <ComponentsPage />,
+    discovery: <DiscoveryPage />,
+    cards: <CardsPage />,
+    browse: <BrowsePage />,
+    kraken_key: <KrakenKeyPage />,
+    internals: <InternalsPage />,
+    config: <ConfigPage onUpdatePendingChange={setConfigUpdatePending} />,
+    compare: <ComparePage socBoundaries={themeSettings.draft.socBoundaries} />,
+    annual: <AnnualPage />,
+    chat: <ChatPage />,
+    apps: <AppsPage />,
+    entity: <EntitiesPage />,
+    plugin: <PluginPage pages={pluginPages} />
+  }
+
+  if (Object.hasOwn(standalonePages, currentPage)) {
     return renderShell(
       <main id="main-content" tabIndex={-1} onClick={navigate}>
-        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-          {currentPage === 'theme' ? <ThemePage {...themeSettings} defaultPage={defaultPage} onDefaultPageChange={changeDefaultPage} defaultPageOptions={startPageOptions} appearance={{ theme: themePreference, setTheme: setThemePreference, layout: navigationLayout, setLayout: setNavigationLayout, textSize, setTextSize }} hasCar={planData ? planData.plan.num_cars > 0 : undefined} hasHeatPump={powerFlowData ? powerFlowData.ashp !== null : undefined} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
-        </Suspense>
+        <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>{standalonePages[currentPage]}</Suspense>
       </main>
     )
   }
@@ -675,6 +733,8 @@ function App() {
                * fetchStatus() already handles its API error.
                */
             })
+            // The plan carries the overrides, so the slot is marked straight away, not at the next poll
+            fetchPlan().catch(() => {})
           }}
         />
       ) : currentPage === 'overview' ? (
@@ -686,11 +746,9 @@ function App() {
           <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
         )
       ) : currentPage === 'charts' ? (
-        <PageLoadBoundary>
-          <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
-            <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
-          </Suspense>
-        </PageLoadBoundary>
+        <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
+          <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+        </Suspense>
       ) : (
         <>
           {apiWarning && (

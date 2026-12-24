@@ -75,6 +75,8 @@ class MockBase:
         # As reset() leaves it: curtail_on_negative_export_price off, so no curtailment is modelled (read by solcast.py)
         self.curtail_mode = CURTAIL_MODE_OFF
         self.curtail_mode_known = True
+        # As reset() leaves it: no car plan published yet, which charger control waits for under discovery
+        self.car_plan_published = None
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)
@@ -87,6 +89,7 @@ class MockBase:
         # discovery coordinator and set_arg_auto() decide by it
         self.args_from_apps_yaml = copy.deepcopy(self.args)
         self.apps_yaml_override_warned = set()
+        self.apps_yaml_overridden = set()
         self.ha_interface = MockHAInterface()
 
     def get_currency_code(self):
@@ -103,13 +106,22 @@ class MockBase:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
-        """Return a stored entity state, one of its attributes, or the whole record when raw is set."""
+        """Return a stored entity state, one of its attributes, or the whole record when raw is set; every record with no entity id, as PredBat does."""
+        if entity_id is None:
+            return self.entities
         entity = self.entities.get(entity_id, {})
         if raw:
             return entity
         if attribute is not None:
             return entity.get("attributes", {}).get(attribute, default)
         return entity.get("state", default)
+
+    def resolve_arg_re(self, arg, arg_value, state_keys):
+        """Resolve re: patterns with PredBat's own method; returns (matched, value)."""
+        # Imported here so the command-line runs that never resolve a pattern do not load it
+        from userinterface import UserInterface
+
+        return UserInterface.resolve_arg_re(self, arg, arg_value, state_keys)
 
     def set_state_wrapper(self, entity_id, state, attributes=None, app=None, required_unit=None):
         """Store an entity's state and attributes in memory.
@@ -171,8 +183,8 @@ class MockBase:
         print(f"Set arg {key}{'' if index is None else f'[{index}]'} = {value} (state={state})")
 
     def get_ha_config(self, name, default):
-        """Return the caller's default - a standalone run has no Home Assistant config."""
-        return default
+        """Return (None, default) - a standalone run has no Home Assistant config, so as PredBat does for a name it does not know."""
+        return None, default
 
     def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
         """Return None - a standalone run has no Home Assistant recorder, matching PredBat's no-interface path."""

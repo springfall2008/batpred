@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
-const compiled = ts.transpileModule(read('../src/utils/embeddedPage.ts'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-}).outputText
 function fakeElement() {
   const classes = new Set()
   const properties = new Map()
@@ -36,14 +32,10 @@ function fakeFrameDocument() {
 }
 
 const host = { documentElement: { dataset: { theme: 'dark' } } }
-const module = { exports: {} }
-vm.runInNewContext(compiled, {
-  module,
-  exports: module.exports,
+const { APPS_CONTROL_IDS, styleEmbeddedDocument } = runTs(read('../src/utils/embeddedPage.ts'), {
   document: host,
-  getComputedStyle: () => ({ getPropertyValue: (name) => `value-of${name}` }),
+  getComputedStyle: () => ({ getPropertyValue: (name) => `value-of${name}` })
 })
-const { APPS_CONTROL_IDS, styleEmbeddedDocument } = module.exports
 
 const webSource = read('../../apps/predbat/web.py')
 const helperSource = read('../../apps/predbat/web_helper.py')

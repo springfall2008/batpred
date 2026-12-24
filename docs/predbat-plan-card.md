@@ -145,7 +145,7 @@ If the amount of solar clipping predicted to occur in that slot is more than 0.1
 - **Xload kWh** - (Only shown if **switch.predbat_plan_debug** is turned on), shows the load that was added externally to Predbat with **load_forecast** settings, this might come from
 PredAI, PredHeat or other sources depending on your configuration.
 
-- **Car kWh** - The total predicted car charging for the half-hour slot. This column will only be shown if *num_cars* in `apps.yaml` is 1 or more.<BR>
+- **Car kWh** - The total predicted car charging for the half-hour slot. This column will only be shown if *num_cars* is 1 or more.<BR>
 If the car is planned to be charged in that slot then the kWh will be coloured Yellow, otherwise, it will be White.
 
 - **iBoost kWh** - The energy planned for solar diverter immersion heating such as iBoost or MyEnergi Eddi.

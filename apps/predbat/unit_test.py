@@ -22,6 +22,10 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+# The environment as the caller gave it. Importing predbat sets default BLAS thread counts, which worker_environment()
+# would otherwise take for the caller's own and give every --jobs worker instead of its share of the cores
+CALLER_ENVIRONMENT = dict(os.environ)
+
 from predbat import PredBat
 from tests.test_infra import FIXTURE_MINUTES_NOW, TestHAInterface, set_plot_enabled
 from tests.test_compute_metric import run_compute_metric_tests
@@ -63,6 +67,7 @@ from tests.test_octopus_smart_control import run_octopus_smart_control_tests
 from tests.test_octopus_smart_control_switch import test_octopus_smart_control_switch
 from tests.test_car_manual_soc import run_car_manual_soc_tests
 from tests.test_car_max_rate import run_car_max_rate_tests
+from tests.test_car_soc import run_car_soc_tests
 from tests.test_fetch_config_options import test_fetch_config_options, test_save_restore_options_are_per_engine
 from tests.test_multi_inverter import run_inverter_multi_tests
 from tests.test_heterogeneous_fleet import test_heterogeneous_fleet
@@ -135,6 +140,7 @@ from tests.test_export_commitment import run_export_commitment_tests
 from tests.test_export_threshold_per_step import run_export_threshold_per_step_tests
 from tests.test_export_gate_nominal import run_export_gate_nominal_tests
 from tests.test_min_export_length import run_min_export_length_tests
+from tests.test_export_oncharge_slot import run_export_oncharge_slot_tests
 from tests.test_band_hold_penalty import run_band_hold_penalty_tests
 from tests.test_optimise_export_copy import run_optimise_export_copy_tests
 from tests.test_energydataservice import run_energydataservice_tests
@@ -176,6 +182,7 @@ from tests.test_secrets import run_secrets_tests
 from tests.test_env_config import run_env_config_tests
 from tests.test_ge_cloud import test_ge_cloud
 from tests.test_teslemetry import test_teslemetry
+from tests.test_teslemetry_car_hold import run_teslemetry_car_hold_tests
 from tests.test_teslemetry_sim import run_teslemetry_sim_tests
 from tests.test_teslemetry_soc_estimate import run_teslemetry_soc_estimate_tests
 from tests.test_compare import test_compare
@@ -282,6 +289,7 @@ from tests.test_units import run_test_units
 from tests.test_previous_days_modal import test_previous_days_modal_filter
 from tests.test_load_forecast_history import test_load_forecast_history
 from tests.test_holiday_mode import test_holiday_mode
+from tests.test_heating_load import test_heating_load
 from tests.test_inday_adjustment_carry import test_inday_adjustment_carry
 from tests.test_filtered_load_minute import test_filtered_load_minute
 from tests.test_load_exclude_energy import test_load_exclude_energy
@@ -438,6 +446,7 @@ from tests.test_network_guard import test_network_guard
 from tests.test_debug_yaml_cache import test_debug_yaml_cache
 from tests.test_debug_yaml_safe_load import run_debug_yaml_safe_load_tests
 from tests.test_gecloud_budget import run_gecloud_budget_harness_tests, run_gecloud_api_budget
+from tests.test_gecloud_restart import run_gecloud_restart_tests
 from tests.test_carbon import test_carbon
 from tests.test_storage import test_storage
 from tests.test_plan_persistence import test_plan_persistence
@@ -462,6 +471,8 @@ from tests.test_components import test_components_all
 from tests.test_openblas_env import test_openblas_env
 from tests.test_coordinator import test_coordinator_all
 from tests.test_bindings import test_bindings_all
+from tests.test_car_bindings import run_car_bindings_tests
+from tests.test_discovery_cars import run_discovery_cars_tests
 from tests.test_discovery_contract import run_discovery_contract_tests
 from tests.test_discovery_catalogue import test_discovery_catalogue_all
 from tests.test_discovery_automatic import test_discovery_automatic_all
@@ -841,6 +852,7 @@ def main():
         ("previous_days_modal", test_previous_days_modal_filter, "Previous days modal filter tests", False),
         ("load_forecast_history", test_load_forecast_history, "Weighted historical load forecast tests", False),
         ("holiday_mode", test_holiday_mode, "Holiday mode load forecast tests", False),
+        ("heating_load", test_heating_load, "Temperature-aware load forecast: heating need, learnt share, storage and correction", False),
         ("inday_adjustment_carry", test_inday_adjustment_carry, "In-day adjustment midnight carry-over tests", False),
         ("filtered_load_minute", test_filtered_load_minute, "Filtered load minute / window tests", False),
         ("load_exclude_energy", test_load_exclude_energy, "load_exclude_energy: other loads removed from the load history (#6769)", False),
@@ -996,6 +1008,7 @@ def main():
         ("octopus_smart_control_switch", test_octopus_smart_control_switch, "Built-in Octopus component Smart Control switch: state, SUSPEND/UNSUSPEND commands, rollback, wiring", False),
         ("octopus_smart_control", run_octopus_smart_control_tests, "Planned Octopus dispatches are ignored while Smart Control is off", False),
         ("car_manual_soc", run_car_manual_soc_tests, "Manual car SoC: automatic enable, reset on unplug, energy-sensor tracking", False),
+        ("car_soc", run_car_soc_tests, "Which car each car_charging_soc entry is for, with more cars than entries", False),
         ("car_max_rate", run_car_max_rate_tests, "car_charging_max_rate caps each car's charge rate, per car, held through sensor drop-outs, and against the Octopus raise", False),
         ("rate_add_io_slots", run_rate_add_io_slots_tests, "Rate add IO slots tests", False),
         ("iog_car_need_gate", run_iog_car_need_gate_tests, "IOG car-need gate: no cheap rate for dispatch minutes no car needs", False),
@@ -1127,8 +1140,10 @@ def main():
         ("utils_nested_yaml", run_update_nested_yaml_tests, "update_nested_yaml_value dot-path writer tests (#4768)", False),
         # GE Cloud unit tests
         ("ge_cloud", test_ge_cloud, "GE Cloud comprehensive tests (API, devices, EVC, inverter ops, events, publishing, config, downloads, cache)", False),
+        ("gecloud_restart", run_gecloud_restart_tests, "GE Cloud restarts from its saved device list, status and HTTP 429 hold (#6924)", False),
         ("teslemetry", test_teslemetry, "Teslemetry Tesla Powerwall component tests (data path, control, tariff)", False),
         ("teslemetry_sim", run_teslemetry_sim_tests, "Teslemetry simulated Powerwall: execute to device over a freeze charge (GH#6046)", False),
+        ("teslemetry_car_hold", run_teslemetry_car_hold_tests, "Teslemetry does not discharge into the car after a restart or when a charge ends (GH#6925)", False),
         ("teslemetry_soc_estimate", run_teslemetry_soc_estimate_tests, "Teslemetry SoC estimated between Tesla's ~5 minute percentage_charged updates", False),
         ("integer_config", test_integer_config_entities, "Integer config entities tests", False),
         ("validate_config", test_validate_config, "APPS_SCHEMA validator tests (string types, sensor boolean states)", False),
@@ -1207,9 +1222,11 @@ def main():
         # ComponentBase lifecycle tests
         ("component_base", test_component_base_all, "ComponentBase tests (all)", False),
         ("components", test_components_all, "Components registry tests (all)", False),
-        ("openblas_env", test_openblas_env, "OPENBLAS_THREAD_TIMEOUT set before NumPy loads", False),
+        ("openblas_env", test_openblas_env, "OpenBLAS spin timeout and BLAS thread limit set before NumPy loads", False),
         ("coordinator", test_coordinator_all, "Discovery catalogue coordinator tests", False),
         ("bindings", test_bindings_all, "Discovery bindings: manual slots, allocation and replay", False),
+        ("car_bindings", run_car_bindings_tests, "Discovery car bindings: charger order and car settings", False),
+        ("discovery_cars", run_discovery_cars_tests, "Discovery car pass: chargers opting in and the car settings written", False),
         ("discovery_contract", run_discovery_contract_tests, "Discovery reporter contract checks", False),
         ("discovery_catalogue", test_discovery_catalogue_all, "End-to-end discovery catalogue assembly and the observe-only invariant", False),
         ("discovery_automatic", test_discovery_automatic_all, "Discovery automatic inverter configuration: triggers and GE Cloud acceptance", False),
@@ -1275,6 +1292,7 @@ def main():
         ("export_threshold_per_step", run_export_threshold_per_step_tests, "metric_min_improvement_export charged per 5 minutes of export", False),
         ("export_gate_nominal", run_export_gate_nominal_tests, "An export must earn its keep on the nominal metric", False),
         ("min_export_length", run_min_export_length_tests, "Minimum export window length per inverter type (#6434)", False),
+        ("export_oncharge_slot", run_export_oncharge_slot_tests, "No slot both charges and exports with export-on-charge off (#6553)", False),
         ("band_hold_penalty", run_band_hold_penalty_tests, "Powerwall 81-96% hold costs its grid top-up losses in metric_keep (#6423)", False),
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),
@@ -1471,7 +1489,7 @@ def main():
         # PREDBAT_COVERAGE makes each worker measure itself (see worker_commands) and gate the run on the
         # module coverage floor below, as the nightly coverage-floor job does for the whole suite
         commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [], coverage=os.environ.get("PREDBAT_COVERAGE") == "1")
-        env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
+        env = worker_environment(CALLER_ENVIRONMENT, args.jobs, usable_cpus(available_cpu_count()))
         print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
         start = time.time()
         results, never_run = run_workers(commands, [entry[0] for entry in tests_to_run], log_dir, run_dir=os.getcwd(), env=env, timings=timings)
