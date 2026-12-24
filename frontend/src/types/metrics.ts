@@ -21,9 +21,8 @@ export type ControlFailureEvent = {
   mode: string
   slot_start: number
   slot_end: number
-  // None is asked for in a freeze mode
-  requested_w: number | null
-  // Missing from a record restored after a restart if the stored one had none
+  // Either power can be missing from a record restored after a restart, and none is requested in a freeze mode
+  requested_w?: number | null
   measured_w?: number | null
   failed_minutes: number
 }
