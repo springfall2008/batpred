@@ -360,6 +360,32 @@ This can be used to ignore a single low usage day in your average calculation. B
 
 **switch.predbat_predheat_enable** when turned On, uses the Predheat model to predict your home heating system. Outputs include predicted temperature and energy usage and costs.  See [Predheat documentation](predheat.md) for details. Off by default.
 
+### Electric heating
+
+**select.predbat_heat_pump** lets the load forecast follow the outside temperature in a home heated by electricity, such as with a heat pump.
+Without it, the first cold days after a mild spell are forecast from the milder days before them, so the forecast is too low.
+
+- **auto** (the default) - Predbat works out from your past load whether it rises on cold days. In this release it only reports what it finds, and does not change the forecast.
+- **yes** - Your home is heated by electricity. Each day of the forecast is moved up or down with its forecast temperature, starting from a typical heat pump home and then learning how your own home behaves.
+- **no** - Never change the forecast for temperature.
+
+Change it in Home Assistant. A value in `apps.yaml`, such as `heat_pump: "yes"` (keep the quotes), only sets where it starts on a new install.
+
+It needs all of these:
+
+- The outside temperature, from the [Temperature API](components-energy.md#temperature-api-temperature). Choosing **yes** switches this on for you, unless `apps.yaml` has `temperature_enable: false`.
+  For **auto** to find anything you must set `temperature_enable: true` in `apps.yaml`. Your home location is sent to Open-Meteo to get the forecast.
+- The automatic load forecast (**days_previous_auto**, which is on by default). [LoadML](load-ml.md) and [Predheat](predheat.md) allow for the temperature themselves, so this is not used with them.
+- **days_previous** reaching back at least 5 days. The default is 7.
+
+Learning takes time: expect a few weeks of cold weather before **auto** can tell, and it learns nothing in weather too warm for heating.
+Days in holiday mode are not changed and not learnt from.
+
+If you already take your heat pump out of the load with **car_charging_energy** or **load_exclude_energy**, choose **no**, as the load that is left does not follow the temperature.
+
+You can see what it is doing in [predbat.load_heating_adjustment](output-data.md).
+If you choose **yes** and no temperatures arrive within 15 minutes, a warning with what to check is written to the Predbat log, and repeated once a day until they do.
+
 ## Car Charging
 
 There are a number of configuration items in Home Assistant for Predbat to control your car charging.

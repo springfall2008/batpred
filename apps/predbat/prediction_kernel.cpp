@@ -69,8 +69,9 @@
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 // ABI 17: calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
-// ABI 18 (after main's 17): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
-#define PK_ABI_VERSION 18
+// ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
+// ABI 20 (after main's 18; 19 is claimed by another open branch): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext, shifting every field after it.
+#define PK_ABI_VERSION 20
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -100,7 +101,9 @@
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 // Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
-// Parity 31 (after main's 29; 30 is claimed by another open branch): metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
+// Parity 30: with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
+// slot both charges and exports (#6553).
+// Parity 31: metric_battery_grid_charge_cost adds a cost per kWh of grid import that covers the battery's AC
 // charge demand (lost generation subsidy and the like), after a gone car's share of the import, in forced-charge steps only.
 #define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
@@ -381,7 +384,7 @@ struct PkContext {
     double iboost_min_soc;
     double iboost_rate_threshold;
     double iboost_rate_threshold_export;
-    double battery_grid_charge_cost; // prediction.py metric_battery_grid_charge_cost (ABI 18)
+    double battery_grid_charge_cost; // prediction.py metric_battery_grid_charge_cost (ABI 20)
 
     int32_t n_steps;
     int32_t minutes_now;
@@ -412,6 +415,7 @@ struct PkContext {
     int32_t iboost_on_export;
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
+    int32_t export_charge_slot_minutes; // > 0: a charge never shares a plan slot this long with an active export (#6553)
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -659,13 +663,33 @@ inline double rate_curve(double soc_key, double rate_setting, double rate_max, c
 // arithmetically but remove nothing, so they must not count as clipped.
 //
 // PARITY: any change here must be mirrored in utils.remove_intersecting_windows and vice versa.
-static void build_export_active(std::vector<std::pair<int32_t, int32_t>> &export_active, int32_t n_export, const int32_t *export_start, const int32_t *export_end, const PkExportLimit *export_limits)
+//
+// pk_floor_div rounds towards minus infinity, as Python's // does, so the two engines agree on any minute.
+//
+// slot_minutes > 0 (export-on-charge off) widens each active export out to whole plan slots before it clips, so a
+// charge cut to the front of a slot whose back half exports is cut back to the slot start instead (#6553).
+static inline int32_t pk_floor_div(int32_t a, int32_t b)
+{
+    int32_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) {
+        q--;
+    }
+    return q;
+}
+
+static void build_export_active(std::vector<std::pair<int32_t, int32_t>> &export_active, int32_t n_export, const int32_t *export_start, const int32_t *export_end, const PkExportLimit *export_limits, int32_t slot_minutes)
 {
     export_active.clear();
     export_active.reserve(n_export);
     for (int32_t n = 0; n < n_export; n++) {
         if (!pk_export_is_idle(export_limits[n].mode)) {
-            export_active.emplace_back(export_start[n], export_end[n]);
+            int32_t start = export_start[n];
+            int32_t end = export_end[n];
+            if (slot_minutes > 0) {
+                start = pk_floor_div(start, slot_minutes) * slot_minutes;
+                end = -pk_floor_div(-end, slot_minutes) * slot_minutes;
+            }
+            export_active.emplace_back(start, end);
         }
     }
     std::sort(export_active.begin(), export_active.end());
@@ -945,7 +969,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     }
     const bool export_hit = use_setup_cache && scratch.export_setup_valid && scratch.export_key_start == s->export_start && scratch.export_key_end == s->export_end && scratch.export_key_limits == s->export_limits && scratch.export_key_n == s->n_export;
     if (!export_hit) {
-        build_export_active(scratch.export_active, s->n_export, s->export_start, s->export_end, s->export_limits);
+        build_export_active(scratch.export_active, s->n_export, s->export_start, s->export_end, s->export_limits, c->export_charge_slot_minutes);
         build_window_membership(export_window_optimised, s->n_export, s->export_start, s->export_end, nullptr, s->export_limits, true, c->minutes_now, n_steps);
         scratch.export_setup_valid = use_setup_cache;
         scratch.export_key_start = s->export_start;

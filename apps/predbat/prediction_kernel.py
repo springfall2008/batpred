@@ -38,8 +38,9 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 # ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
 # ABI 17: calculate_export_on_pv is removed from PkContext (GH#6841).
-# ABI 18 (after main's 17): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext.
-KERNEL_ABI_VERSION = 18
+# ABI 18: export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
+# ABI 20 (after main's 18; 19 is claimed by another open branch): battery_grid_charge_cost follows iboost_rate_threshold_export in PkContext.
+KERNEL_ABI_VERSION = 20
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
@@ -47,7 +48,8 @@ KERNEL_ABI_VERSION = 18
 # Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 # Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
-# Parity 31 (after main's 29; 30 is claimed by another open branch): metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
+# Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
+# Parity 31: metric_battery_grid_charge_cost, a cost per kWh of grid energy into the battery in forced-charge steps.
 KERNEL_PARITY_REVISION = 31
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
@@ -166,6 +168,7 @@ class PkContext(ctypes.Structure):
         ("iboost_on_export", ctypes.c_int32),
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
+        ("export_charge_slot_minutes", ctypes.c_int32),
     ]
 
 
@@ -940,6 +943,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
+        ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
 
         handle = lib.pk_context_create(ctypes.byref(ctx))
         if handle:

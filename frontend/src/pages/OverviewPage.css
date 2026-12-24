@@ -507,6 +507,16 @@
   filter: drop-shadow(0 24px 20px rgb(28 39 49 / 24%));
 }
 
+/* On the bonnet of the built-in art's car */
+.overview-scene > .overview-cat {
+  position: absolute;
+  top: 70.3%;
+  left: 42.5%;
+  width: 4.2%;
+  filter: none;
+  pointer-events: none;
+}
+
 /* Sun and moon sit behind the house render, so the roof covers them if they meet it. */
 .overview-sky-body {
   position: absolute;
@@ -658,22 +668,12 @@
   animation-direction: reverse;
 }
 
-/* Thin wedge-shaped streaks, each rotated to the fall angle and slid along it. The wedge is a clip path
-   matching the CodePen's border-corner wedge, which some browsers draw as a dot. */
 .overview-rain {
   position: absolute;
   inset: 0;
-  overflow: hidden;
-  container-type: size;
-}
-
-.overview-rain-drop {
-  position: absolute;
-  top: -5vmin;
-  height: 0.125vmin;
-  background: #abc2e9;
-  clip-path: polygon(0 100%, 100% 0, 100% 100%);
-  animation: overview-rain-fall ease-in infinite;
+  width: 100%;
+  height: 100%;
+  color: #abc2e9;
 }
 
 /* Wind: each gust draws in, sweeps across and fades; a leftward wind mirrors the whole layer. */
@@ -705,16 +705,9 @@
   stroke: rgb(100 116 139 / 13.75%);
 }
 
-/* Fewer drops on small or slow screens */
-@media (max-width: 900px), (update: slow) {
-  .overview-rain-drop:nth-child(n + 201) {
-    display: none;
-  }
-}
-
 /* The pale streaks vanish on the light daytime sky, so day scenes in light mode use a deeper blue */
-:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain-drop {
-  background: #6f8fbf;
+:root[data-theme='light'] .overview-page:not(.is-night) .overview-rain {
+  color: #6f8fbf;
 }
 
 .overview-weather-effect.is-storm {
@@ -798,6 +791,8 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+  /* Its own layer, or each step of the dashes repaints the house and its shadow too */
+  will-change: transform;
 }
 
 .overview-flow {
@@ -812,7 +807,8 @@
 
 .overview-flow.is-active {
   opacity: 0.96;
-  animation: overview-flow 1.2s linear infinite;
+  /* 20 steps a second, each under a pixel or so, so it looks smooth at a third of the repaints */
+  animation: overview-flow 1.2s steps(24) infinite;
 }
 
 .overview-flow-solar {
@@ -1208,11 +1204,6 @@
   100% { stroke-dashoffset: -100; opacity: 0; }
 }
 
-@keyframes overview-rain-fall {
-  from { transform: rotate(var(--rain-angle, 90deg)) translateX(0); }
-  to { transform: rotate(var(--rain-angle, 90deg)) translateX(calc(115cqh + 10vmin)); }
-}
-
 @keyframes overview-snow-fall {
   to { transform: translateY(600px); }
 }
@@ -1230,7 +1221,6 @@
   .overview-snow-layer,
   .overview-snow-layer::before,
   .overview-snow-layer::after,
-  .overview-rain-drop,
   .overview-wind-wisp,
   .overview-wind-wisp path,
   .overview-card-ashp.is-running .overview-card-icon > svg,
@@ -1238,6 +1228,8 @@
   .overview-battery-soc.is-charging .overview-battery-track span::after {
     animation: none;
   }
+
+  .overview-rain { display: none; }
 }
 
 @media (pointer: coarse) {
