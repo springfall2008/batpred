@@ -1901,7 +1901,7 @@ export default function PlanTable({
 
                         {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. While batch selecting it would cover the slots above. */}
                         {!menuOpen && !pickable && (
-                          <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                          <Popup passive placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
                             {actionTooltip}
                           </Popup>
                         )}

@@ -20,6 +20,8 @@ import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
 import RainCanvas from '../components/RainCanvas'
 import cat from '../assets/house/cat.webp'
+import ChristmasDecorations from '../components/ChristmasDecorations'
+import { getDecorationSeason } from '../utils/decorations'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
 import { activeHousePositions, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
@@ -456,6 +458,8 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
   const customPositions = activeHousePositions(houseSettings.positions, customImage, houseSettings.images.length > 0)
   const isNight = sceneKey.startsWith('night-')
   const now = useCurrentTime(60_000)
+  // Drawn to fit the built-in art, so a custom picture gets none
+  const season = options.decorations.enabled && !customImage ? getDecorationSeason(now) : null
   const location = powerFlow.location
   // Rain shows the wind by leaning, so the gusts only appear when it's dry
   const windData = options.weatherEffects.enabled && !sleet && weatherEffect !== 'rain' && weatherEffect !== 'storm' ? getOverviewWind(weather, location?.latitude ?? 0) : null
@@ -658,6 +662,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
           {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
+          {season === 'christmas' && <ChristmasDecorations night={isNight} />}
           {!customImage && isCatOnCar(sceneKey, weather, now) && <img className="overview-cat" src={cat} alt="" />}
           <svg className="overview-flow-lines" viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-hidden="true">
             <defs>

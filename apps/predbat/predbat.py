@@ -30,7 +30,7 @@ import threading
 from utils import default_blas_threads  # utils must not import NumPy: see OPENBLAS_THREAD_TIMEOUT below
 
 # Master version, must be updated for a release
-THIS_VERSION = "v10.0.6"
+THIS_VERSION = "v10.1.0"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
