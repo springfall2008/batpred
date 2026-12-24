@@ -126,6 +126,7 @@ class MockGECloudDirect(GECloudDirect):
         self.gateway_device = None
         self.ems_slot_warned = set()
         self.ems_repair_backoff = {}
+        self.ems_spare_slot_hold = {}
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
         self.inverter_error_since = {}
@@ -396,6 +397,7 @@ def test_ge_cloud(my_predbat=None):
         ("run_method", _test_run_method, "Run method execution"),
         ("ems_slot_overrides", _test_ems_slot_overrides, "EMS slot 1 override detection"),
         ("ems_settings_reread", _test_run_ems_rereads_inverter_settings, "EMS battery inverter settings re-read and slot warning"),
+        ("ems_spare_slots", _test_ems_spare_slots, "EMS slots 2-4 turned off, as Predbat only uses slot 1"),
         ("ems_slot_repair", _test_ems_slot_repair, "EMS battery inverter slot 1 put back to the whole day"),
         ("ems_leaf_left_alone", _test_ems_leaf_left_alone, "Under an EMS the defaults pass and full power eco never write a battery inverter"),
         ("rediscover_added_inverter", _test_run_rediscovers_added_inverter, "Inverter added after startup is picked up without a restart"),
@@ -4927,6 +4929,140 @@ def _test_ems_slot_repair(my_predbat):
             print("ERROR: GEE must not have an idle window - it is the EMS's discharge slot 1, which stays 00:00-23:59")
             return 1
         return 0
+
+    return run_async(test())
+
+
+def _test_ems_spare_slots(my_predbat):
+    """The EMS's charge, discharge and export slots 2-4 are turned off, as the EMS would run them whatever Predbat's plan"""
+
+    def registers(windows, slot1=("00:00", "23:59")):
+        """The EMS's slot registers: windows is {(kind, slot): (start, end)}; a register's key is its HA name."""
+        regs = {}
+        for (kind, slot), window in {("Discharge", 1): slot1, ("Charge", 1): ("02:30", "05:30"), ("Export", 1): ("16:00", "19:00"), **windows}.items():
+            for end, value in zip(("Start", "End"), window):
+                regs["{}_{}_{}".format(kind, slot, end).lower()] = _ems_time_register("{} {} Time Slot {}".format(kind, end, slot), value)
+        return regs
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.ems_device = "ems001"
+        ge_cloud.devices_dict = {"battery": ["inv001"], "ems": "ems001", "gateway": None, "pv": []}
+
+        def mode(charge, export):
+            """Predbat in control of the charge and/or export window."""
+            ge_cloud.base.set_read_only, ge_cloud.base.set_charge_window, ge_cloud.base.set_export_window = False, charge, export
+
+        failed = 0
+        noon = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+        ge_cloud._now_utc_exact = noon
+        writes = []
+        refused = set()
+
+        async def mock_write(device, key, value):
+            writes.append((key, value))
+            return None if key in refused else {"value": value}
+
+        async def mock_publish(device, regs, select_key=None):
+            return None
+
+        ge_cloud.async_write_inverter_setting = mock_write
+        ge_cloud.publish_registers = mock_publish
+
+        async def repair(regs):
+            """One settings cycle's writes to the EMS."""
+            writes.clear()
+            await ge_cloud.repair_ems_baseline("ems001", regs)
+            return list(writes)
+
+        def expect(name, got, expected):
+            """Report a result that is not as expected; whether it failed."""
+            if got != expected:
+                print("ERROR: {}: expected {}, got {}".format(name, expected, got))
+            return got != expected
+
+        # Nothing until Predbat has read its settings
+        failed += expect("mode not known yet", await repair(registers({("Charge", 2): ("13:00", "15:00")})), [])
+        mode(True, True)
+        # Slots 2-4 of every kind go to 00:00-00:00 and stay there; slot 1 is Predbat's. The start and end are two
+        # writes, so the one that keeps noon outside the half-written window goes first, whichever side of it the slot is
+        regs = registers({("Charge", 2): ("13:00", "15:00"), ("Charge", 3): ("00:00", "00:00"), ("Discharge", 2): ("07:00", "09:00"), ("Export", 4): ("22:00", "00:00")})
+        expected = [("charge_2_end", "00:00"), ("charge_2_start", "00:00"), ("discharge_2_start", "00:00"), ("discharge_2_end", "00:00"), ("export_4_start", "00:00")]
+        failed += expect("slots 2-4 turned off", await repair(regs), expected)
+        failed += expect("the previous window is logged", len([m for m in ge_cloud.log_messages if "charge slot 2" in m and "13:00-15:00" in m]), 1)
+        failed += expect("slots already off", await repair(regs), [])
+
+        # Discharge slot 1 must span the day first, or turning the others off would leave the plant no slot to discharge in
+        refused = {"discharge_1_end"}
+        regs = registers({("Discharge", 2): ("16:00", "21:59"), ("Charge", 2): ("13:00", "00:00")}, slot1=("00:00", "12:59"))
+        failed += expect("discharge slot 1 refused", await repair(regs), [("discharge_1_end", "23:59"), ("charge_2_start", "00:00")])
+        refused = set()
+        ge_cloud.ems_repair_backoff = {}
+        failed += expect("discharge slot 1 put right", await repair(regs), [("discharge_1_end", "23:59"), ("discharge_2_end", "00:00"), ("discharge_2_start", "00:00")])
+        regs = {key: register for key, register in registers({("Discharge", 2): ("16:00", "21:59")}).items() if not key.startswith("discharge_1")}
+        failed += expect("discharge slot 1 not reported", await repair(regs), [])
+
+        # A second write that is refused would leave a longer window than the owner's, so the first is put back; the slot
+        # is then held off for an hour, doubling to a day
+        refused = {"charge_2_start"}
+        regs = registers({("Charge", 2): ("13:00", "15:00")})
+        failed += expect("half refused", await repair(regs), [("charge_2_end", "00:00"), ("charge_2_start", "00:00"), ("charge_2_end", "15:00")])
+        failed += expect("window as it was", (regs["charge_2_start"]["value"], regs["charge_2_end"]["value"]), ("13:00", "15:00"))
+        refused = {"charge_2_end", "charge_2_start"}
+        elapsed = timedelta(0)
+        for hours in (1, 2, 4, 8, 16, 24, 24):
+            ge_cloud._now_utc_exact = noon + elapsed + timedelta(hours=hours) - timedelta(minutes=1)
+            failed += expect("held off for {} hours".format(hours), await repair(regs), [])
+            elapsed += timedelta(hours=hours)
+            ge_cloud._now_utc_exact = noon + elapsed
+            failed += expect("tried again after {} hours".format(hours), len(await repair(regs)), 1)
+        # Turned off by hand, the hold is forgotten
+        failed += expect("off by hand", await repair(registers({("Charge", 2): ("00:00", "00:00")})), [])
+        failed += expect("no hold left", ge_cloud.ems_spare_slot_hold, {})
+        ge_cloud._now_utc_exact = noon
+        refused = set()
+
+        # Only the kinds Predbat controls: in Control charge mode the export slots are the owner's, and in Monitor or Control
+        # SoC only mode the EMS's own schedule is what runs. The discharge slots go with either, as the reserve does
+        windows = {("Charge", 2): ("13:00", "00:00"), ("Discharge", 2): ("16:00", "00:00"), ("Export", 2): ("17:00", "00:00")}
+        for charge, export, expected in ((True, False, ["charge", "discharge"]), (False, True, ["discharge", "export"]), (False, False, [])):
+            mode(charge, export)
+            failed += expect("charge {} export {}".format(charge, export), await repair(registers(windows)), [(kind + "_2_start", "00:00") for kind in expected])
+        mode(True, True)
+        failed += expect("a time not read", await repair(registers({("Charge", 2): ("13:00", None)})), [])
+
+        # A slot already over has its start written first, though the other half-written window would be shorter. With now
+        # inside the slot either one is running, so the shorter is left: 13:00-00:00, not 00:00-15:00, but 00:00-15:00, not 07:00-00:00
+        end_first, start_first = [("charge_2_end", "00:00"), ("charge_2_start", "00:00")], [("charge_2_start", "00:00"), ("charge_2_end", "00:00")]
+        for hour, window, expected in ((16, ("13:00", "15:00"), start_first), (14, ("13:00", "15:00"), end_first), (14, ("07:00", "15:00"), start_first)):
+            ge_cloud._now_utc_exact = noon.replace(hour=hour)
+            failed += expect("{}:00 with slot {}".format(hour, window), await repair(registers({("Charge", 2): window})), expected)
+        # The registers are in the account's timezone: 10:30 here is 09:30 there, before the slot and not inside it
+        ge_cloud._now_utc_exact = noon.replace(hour=10, minute=30)
+        ge_cloud.get_timezone_offset_minutes = lambda: -60
+        failed += expect("account an hour behind", await repair(registers({("Charge", 2): ("10:00", "12:00")})), end_first)
+        ge_cloud.get_timezone_offset_minutes = lambda: 0
+        ge_cloud._now_utc_exact = noon
+
+        # A refusal that has the device held off stops there, as nothing more can be sent, not even to put a time back. The
+        # slot is not held off as well: a half-written one is finished as soon as the device's own hold is over
+        async def hold(device, key, value):
+            writes.append((key, value))
+            if key != "charge_2_start":
+                return {"value": value}
+            ge_cloud.device_hold[device] = {"until": noon + timedelta(minutes=5), "seconds": 300, "code": -2}
+            return None
+
+        ge_cloud.async_write_inverter_setting = hold
+        ge_cloud.log_messages.clear()
+        regs = registers({("Charge", 2): ("13:00", "15:00"), ("Charge", 3): ("00:00", "19:00")})
+        failed += expect("held off part way", await repair(regs), [("charge_2_end", "00:00"), ("charge_2_start", "00:00")])
+        failed += expect("half-written slot reported", len([m for m in ge_cloud.log_messages if "Warn" in m and "13:00-00:00" in m]), 1)
+        failed += expect("device still held", await repair(regs), [])
+        ge_cloud.async_write_inverter_setting = mock_write
+        ge_cloud._now_utc_exact = noon + timedelta(minutes=5)
+        failed += expect("finished after the device's hold", await repair(regs), [("charge_2_start", "00:00"), ("charge_3_end", "00:00")])
+        return 1 if failed else 0
 
     return run_async(test())
 
