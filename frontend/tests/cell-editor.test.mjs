@@ -23,7 +23,7 @@ function cell(isPast = false) {
     flushSync: callback => callback(),
     document,
     buildOverrideForm: () => new FormData(),
-    fetch: () => new Promise(resolve => { reply = () => resolve({ ok: true, json: async () => ({ success: true }) }) })
+    fetch: () => new Promise(resolve => { reply = (success = true) => resolve({ ok: success, json: async () => ({ success }) }) })
   })
   return {
     calls,
@@ -35,7 +35,7 @@ function cell(isPast = false) {
       hooks.flush()
       return editor
     },
-    async reply() { reply(); await settle() }
+    async reply(success) { reply(success); await settle() }
   }
 }
 
@@ -83,4 +83,17 @@ test('closing a box returns focus to the button that opened it, unless focus has
   void saved.editor.sendOverride('Set Import', 5)
   await saved.reply()
   assert.deepEqual(saved.calls, ['focus', 'close', 'submitted'])
+})
+
+test('a failed save returns to the input, which names the error', async () => {
+  const box = cell()
+  const editor = box.render(true)
+  editor.inputRef.current = { focus: () => box.calls.push('input') }
+  assert.deepEqual({ ...editor.inputErrorProps }, {})
+  void editor.sendOverride('Set Import', 5)
+  await box.reply(false)
+  const failed = box.render(true)
+  assert.match(failed.error, /Unable to update rate/)
+  assert.deepEqual({ ...failed.inputErrorProps }, { 'aria-invalid': true, 'aria-describedby': failed.errorId })
+  assert.deepEqual(box.calls, ['input'])
 })

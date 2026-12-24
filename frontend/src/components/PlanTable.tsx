@@ -263,6 +263,12 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const openRef = useRef(open)
+  const errorId = useId()
+
+  // A failed save disabled the input, which dropped keyboard focus to the page
+  useEffect(() => {
+    if (error && document.activeElement === document.body) inputRef.current?.focus()
+  }, [error])
 
   useEffect(() => {
     openRef.current = open
@@ -352,7 +358,10 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
     }
   }
 
-  return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
+  // Ties the message to the input it is about
+  const inputErrorProps = error ? { 'aria-invalid': true, 'aria-describedby': errorId } : {}
+
+  return { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride }
 }
 
 type RateCellProps = {
@@ -400,7 +409,7 @@ function RateCell({
 
   const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
 
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
   })
   const predictedPointerType = useRef('')
@@ -543,6 +552,7 @@ function RateCell({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   ref={inputRef}
+                  {...inputErrorProps}
                   disabled={saving}
                 />
 
@@ -568,7 +578,7 @@ function RateCell({
             )}
 
             {error && (
-              <div className="plan-rate-error" role="alert">
+              <div id={errorId} className="plan-rate-error" role="alert">
                 {error}
               </div>
             )}
@@ -606,7 +616,7 @@ function LoadCell({
   onOverrideSubmitted
 }: LoadCellProps) {
   const override = (overrides.manual_load_adjust ?? []).find((item) => item.minutes === row.slot_minute) ?? null
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'load forecast'
   })
 
@@ -665,6 +675,7 @@ function LoadCell({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   ref={inputRef}
+                  {...inputErrorProps}
                   disabled={saving}
                 />
 
@@ -680,7 +691,7 @@ function LoadCell({
               </button>
             )}
 
-            {error && <div className="plan-rate-error" role="alert">{error}</div>}
+            {error && <div id={errorId} className="plan-rate-error" role="alert">{error}</div>}
           </form>
         )}
       </div>
@@ -714,7 +725,7 @@ function TargetCell({
   onClose,
   onOverrideSubmitted
 }: TargetCellProps) {
-  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+  const { value, setValue, saving, error, setError, errorId, inputErrorProps, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
     row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'target SOC'
   })
 
@@ -807,6 +818,7 @@ function TargetCell({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   ref={inputRef}
+                  {...inputErrorProps}
                   disabled={saving}
                 />
 
@@ -832,7 +844,7 @@ function TargetCell({
             )}
 
             {error && (
-              <div className="plan-target-error" role="alert">
+              <div id={errorId} className="plan-target-error" role="alert">
                 {error}
               </div>
             )}
@@ -1427,6 +1439,7 @@ export default function PlanTable({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
 
+      returnFocus(document.querySelector('.plan-action-menu')?.parentElement)
       setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
     } finally {
       // Another save may have started since
