@@ -1,0 +1,1625 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Inverter setup overview - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Inverter setup overview";
+        var mkdocs_page_input_path = "inverter-setup.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1 current"><a class="reference internal current" >Inverters</a>
+    <ul class="current">
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Inverter setup overview</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#inverter-configurations">Inverter Configurations</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#givenergy-with-givtcp">GivEnergy with GivTCP</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#givenergy-with-ge-cloud">GivEnergy with GE Cloud</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#givenergy-with-ge-cloud-ems">GivEnergy with GE Cloud EMS</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#givenergy-octopus-cloud-direct-no-home-assistant">GivEnergy Octopus Cloud Direct - No Home Assistant</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#alphaess-cloud">AlphaESS Cloud</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#verifying-with-the-alphaess-diagnostics-cli">Verifying with the AlphaESS diagnostics CLI</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#anker-solix-x1">Anker SOLIX X1</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#anker-solix-x1-prerequisites">Anker SOLIX X1 Prerequisites</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#anker-step-1-install-the-home-assistant-package">Anker Step 1 — Install the Home Assistant package</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#anker-step-2-configure-appsyaml">Anker Step 2 — Configure apps.yaml</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#anker-step-3-test-control-before-handing-it-to-predbat">Anker Step 3 — Test control before handing it to Predbat</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#anker-solix-x1-notes">Anker SOLIX X1 Notes</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#canadian-solar-ep-cube">Canadian Solar EP Cube</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#deye-cloud">DEYE Cloud</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-you-need-self-hosted-home-assistant-add-on">What you need (self-hosted Home Assistant add-on)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#predbatcom-saas">Predbat.com (SaaS)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#automatic-configuration">Automatic configuration</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#enphase-cloud">Enphase Cloud</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#fox">Fox</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#fox-cloud">Fox Cloud</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#fronius-gen24">Fronius GEN24</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#growatt-cloud-openapi">Growatt Cloud OpenAPI</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#growatt-with-solar-assistant">Growatt with Solar Assistant</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#hanchu-ess-cloud">Hanchu ESS Cloud</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#hanchu-ess-cloud-inverter-control">Hanchu ESS Cloud inverter control</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#hanchu-ess-cloud-power-ratings">Hanchu ESS Cloud power ratings</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#verifying-with-the-hanchu-diagnostics-cli">Verifying with the Hanchu diagnostics CLI</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#huawei">Huawei</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#indra-v2h-v2g">Indra V2H / V2G</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#indra-notes">Indra notes</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#kostal-plenticore">Kostal Plenticore</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#luxpower">LuxPower</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#predbat-gateway">Predbat Gateway</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#sigenergy">Sigenergy</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#sofar-inverters">Sofar Inverters</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#sofar-hyd-with-solarman-modbus">Sofar HYD with Solarman Modbus</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solaredge-inverters">SolarEdge Inverters</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solax">SolaX</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solis-cloud">Solis Cloud</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solis-inverters-before-fb00">Solis Inverters before FB00</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solis-inverters-fb00-or-later">Solis Inverters FB00 or later</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#solis-local">Solis local</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#sunsynk-inverters">Sunsynk inverters</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#tesla-powerwall">Tesla Powerwall</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#victron">Victron</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#custom-inverter-definitions">Custom inverter definitions</a>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Inverters</li>
+      <li class="breadcrumb-item active">Inverter setup overview</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="inverter-setup">Inverter setup</h1>
+<p>PredBat was originally written for GivEnergy inverters using the GivTCP integration but has now been extended to <a href="#inverter-configurations">many inverter models</a>.</p>
+<p>Follow the <a href="../install/">Predbat installation guide</a> for full instructions to setup and configure Predbat. This document covers only the steps that are specific to different inverter types.</p>
+<p>To setup the inverter with Predbat you will need to:</p>
+<ol>
+<li>
+<p>Install the appropriate Home Assistant integration for your inverter</p>
+</li>
+<li>
+<p>Configure the integration according to its documentation</p>
+</li>
+<li>
+<p>Confirm that the integration is working.  Are you receiving data from the various sensors (grid energy, charge limit, solar PV generated, etc)?<BR>
+   Can you control the inverter using its Home Assistant controls?</p>
+</li>
+<li>
+<p>For most inverters there is a custom <code>apps.yaml</code> template configuration file that must be used in place of the GivTCP template file installed by default with Predbat:</p>
+</li>
+</ol>
+<ul>
+<li>Open the inverter-specific template file with a browser</li>
+<li>Using a <a href="../install/#editing-configuration-files-in-home-assistant">file editor in Home Assistant</a>, edit the default <code>apps.yaml</code> configuration file</li>
+<li>Select-all in the default <code>apps.yaml</code>, and delete the entire template contents</li>
+<li>Select-all in the inverter-specific template file opened earlier, and copy and paste the contents into the Home Assistant file editor - if
+     you copy but don't replace the standard <code>apps.yaml</code> template then Predbat will not function correctly.</li>
+</ul>
+<ol start="5">
+<li>
+<p>Follow the inverter-specific setup steps detailed below for each inverter (click on the inverter name in the table).<BR>
+   Steps vary for each inverter, for some there are no additional steps, but for other inverters there are additional controls, scripts and automations that have to be created for Predbat to work with that inverter type.</p>
+</li>
+<li>
+<p>Follow the rest of the <a href="../install/">Predbat install instructions</a>, in particular review that <code>apps.yaml</code> is configured correctly for your inverter.</p>
+</li>
+</ol>
+<h2 id="inverter-configurations">Inverter Configurations</h2>
+<p>The table below lists the inverters and required Home Assistant integrations that have had Predbat configurations developed.</p>
+<p>Additionally, if your inverter type is not listed, you can create a <a href="../inverter-custom/#i-want-to-add-an-unsupported-inverter-to-predbat">custom inverter definition for Predbat</a>.
+Once you get everything working please share the configuration as a GitHub issue so it can be incorporated into the Predbat documentation.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Name</th>
+<th style="text-align: left;">Integration</th>
+<th style="text-align: left;">Template</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="#givenergy-with-givtcp">GivEnergy with GivTCP</a></td>
+<td style="text-align: left;"><a href="https://github.com/britkat1980/ha-addons">GivTCP</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_givtcp.yaml">givenergy_givtcp.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#givenergy-with-ge-cloud">Givenergy with GE Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_cloud.yaml">givenergy_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#givenergy-with-ge-cloud-ems">Givenergy with GE Cloud EMS</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_ems.yaml">givenergy_ems.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#givenergy-octopus-cloud-direct-no-home-assistant">Givenergy/Octopus No Home Assistant</a></td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ge_cloud_octopus_standalone.yaml">ge_cloud_octopus_standalone.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#alphaess-cloud">AlphaESS Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/alphaess_cloud.yaml">alphaess_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#anker-solix-x1">Anker SOLIX X1</a></td>
+<td style="text-align: left;"><a href="https://github.com/afewyards/anker-x1-ha">anker-x1-ha</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml">anker_x1.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#canadian-solar-ep-cube">Canadian Solar EP Cube</a></td>
+<td style="text-align: left;"><a href="https://github.com/SkiLtY/ha-ep-cube">ha-ep-cube</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml">ep_cube_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#deye-cloud">DEYE Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;">See <a href="../apps-yaml-inverter/#deye-cloud-api">apps.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#enphase-cloud">Enphase Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/enphase_cloud.yaml">enphase_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#fox">Fox</a></td>
+<td style="text-align: left;"><a href="https://github.com/nathanmarlor/foxess_modbus/">Foxess</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/fox.yaml">fox.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#fox-cloud">Fox Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/fox_cloud.yaml">fox_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-fronius/#fronius-gen24">Fronius GEN24</a></td>
+<td style="text-align: left;"><a href="https://www.home-assistant.io/integrations/fronius/">Fronius</a> + <a href="https://github.com/knackerbrot/fronius-modbus-control">fronius-modbus-control</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/fronius.yaml">fronius.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#growatt-cloud-openapi">Growatt Cloud OpenAPI</a></td>
+<td style="text-align: left;">Predbat built-in</td>
+<td style="text-align: left;">Configured by Predbat.com OAuth setup</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#growatt-with-solar-assistant">Growatt with Solar Assistant</a></td>
+<td style="text-align: left;"><a href="https://solar-assistant.io/help/home-assistant/setup">Solar Assistant</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solar_assistant_growatt_spa.yaml">spa.yaml</a> or <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solar_assistant_growatt_sph.yaml">sph.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#hanchu-ess-cloud">Hanchu ESS Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml">hanchu.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#huawei">Huawei</a></td>
+<td style="text-align: left;"><a href="https://github.com/wlcrs/huawei_solar">Huawei Solar</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/huawei.yaml">huawei.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#indra-v2h-v2g">Indra V2H / V2G</a></td>
+<td style="text-align: left;"><a href="https://github.com/creatingwake/ha-indrav2h">ha-indrav2h</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/indra_v2h.yaml">indra_v2h.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-kostal/#kostal-plenticore">Kostal Plenticore</a></td>
+<td style="text-align: left;"><a href="https://www.home-assistant.io/integrations/kostal_plenticore">Kostal Plenticore</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/kostal.yaml">kostal.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-luxpower/#luxpower">LuxPower</a></td>
+<td style="text-align: left;"><a href="https://github.com/guybw/LuxPython_DEV">LuxPython</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/luxpower.yaml">luxpower.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#predbat-gateway">Predbat Gateway</a></td>
+<td style="text-align: left;">Predbat built-in</td>
+<td style="text-align: left;">Configured when the Gateway is paired through Predbat.com</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-sigenergy/#sigenergy-sigenstor">SigEnergy</a></td>
+<td style="text-align: left;"><a href="https://github.com/TypQxQ/Sigenergy-Local-Modbus">SigEnergy</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml">sigenergy_sigenstor.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-sigenergy/#sigenergy-cloud">SigEnergy Cloud</a></td>
+<td style="text-align: left;">Predbat built-in</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_cloud.yaml">sigenergy_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#sofar-inverters">Sofar inverters</a></td>
+<td style="text-align: left;"><a href="https://github.com/cmcgerty/Sofar2mqtt">Sofar MQTT integration</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar.yaml">sofar.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#sofar-hyd-with-solarman-modbus">Sofar HYD with Solarman Modbus</a></td>
+<td style="text-align: left;"><a href="https://github.com/davidrapan/ha-solarman">Solarman</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml">sofar_modbus.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#solaredge-inverters">SolarEdge inverters</a></td>
+<td style="text-align: left;"><a href="https://github.com/WillCodeForCats/solaredge-modbus-multi">Solaredge Modbus Multi</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solaredge.yaml">solaredge.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-solax/#solax-cloud">Solax Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solax_cloud.yaml">solax_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-solax/#solax-gen4-inverters">Solax Gen4 inverters</a></td>
+<td style="text-align: left;"><a href="https://github.com/wills106/homeassistant-solax-modbus">Solax Modbus integration</a><BR>in Modbus Power Control Mode</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solax_sx4.yaml">solax_sx4.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#solis-cloud">Solis Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solis_cloud.yaml">solis_cloud.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#solis-inverters-before-fb00">Solis Hybrid inverters (Firmware before FB00)</a></td>
+<td style="text-align: left;"><a href="https://github.com/wills106/homeassistant-solax-modbus">Solax Modbus integration</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis.yaml">ginlong_solis.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#solis-inverters-fb00-or-later">Solis Hybrid inverters (Firmware FB00 and later)</a></td>
+<td style="text-align: left;"><a href="https://github.com/wills106/homeassistant-solax-modbus">Solax Modbus integration</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis_fb00.yaml">ginlong_solis_fb00.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="#solis-local">Solis Local</a></td>
+<td style="text-align: left;"><a href="https://github.com/Pho3niX90/solis_modbus">Pho3niX90's Modbus integration</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solis_local.yaml">solis_local.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-sunsynk/#sunsynk-cloud">Sunsynk Cloud</a></td>
+<td style="text-align: left;">Predbat</td>
+<td style="text-align: left;">See <a href="../apps-yaml-inverter/#sunsynk-cloud-api">apps.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-sunsynk/#sunsynk">SunSynk</a></td>
+<td style="text-align: left;"><a href="https://github.com/kellerza/sunsynk">Sunsynk</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sunsynk.yaml">sunsynk.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-tesla/#tesla-powerwall">Tesla Powerwall</a></td>
+<td style="text-align: left;"><a href="https://www.home-assistant.io/integrations/tesla_fleet">Tesla Fleet</a> or <a href="https://www.home-assistant.io/integrations/teslemetry">Teslemetry</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/tesla_powerwall.yaml">tesla_powerwall.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-tesla/#teslemetry-component-beta">Tesla Powerwall via Teslemetry component (beta)</a></td>
+<td style="text-align: left;">Predbat built-in</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry.yaml">teslemetry.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-tesla/#teslemetry-local-control">Tesla Powerwall via Teslemetry local control</a></td>
+<td style="text-align: left;"><a href="https://www.home-assistant.io/integrations/teslemetry">Teslemetry</a> paired with the local Powerwall gateway</td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry_local.yaml">teslemetry_local.yaml</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="../inverter-victron/#victron">Victron</a></td>
+<td style="text-align: left;"><a href="https://www.home-assistant.io/integrations/victron_gx/">Victron GX</a></td>
+<td style="text-align: left;"><a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/victron.yaml">victron.yaml</a></td>
+</tr>
+</tbody>
+</table>
+<p>Note that support for all these inverters is in various stages of development. Please expect things to fail and report them as Issues on GitHub.</p>
+<h2 id="givenergy-with-givtcp">GivEnergy with GivTCP</h2>
+<p>It's recommended that you first watch the <a href="https://www.youtube.com/watch?v=d06Mqeplvns">Installing GivTCP and Mosquitto Apps video from Speak to the Geek</a>.</p>
+<ol>
+<li>Install Mosquitto Broker app:</li>
+</ol>
+<ul>
+<li>Go to Settings / Apps / Install app (bottom right)</li>
+<li>Scroll down the apps list, to find 'Mosquitto broker', click on the app, then click 'INSTALL'</li>
+<li>Once the Mosquitto broker has been installed, ensure that the 'Start on boot' and 'Watchdog' options are turned on, and click 'START' to start the app</li>
+<li>Next, configure Mosquitto broker by going to Settings / Devices and Services / Integrations.
+  Mosquitto broker should appear as a Discovered integration so click the blue 'CONFIGURE' button, then SUBMIT to complete configuring Mosquitto broker</li>
+</ul>
+<ol start="2">
+<li>Install the GivTCP app:</li>
+</ol>
+<ul>
+<li>Go to Settings / Apps / Install app</li>
+<li>
+<p>Click the three dots in the top right corner, then Repositories</p>
+</li>
+<li>
+<p>You'll need to add the GivTCP repository as an additional custom repository so paste/type
+'<a href="https://github.com/britkat1980/ha-addons'">https://github.com/britkat1980/ha-addons</a>' into the text box and click 'Add' then 'Close'<BR>
+NB: this URL is for GivTCP v3, not v2 as covered in the video.</p>
+</li>
+<li>Click the back button and then re-navigate to Settings / Apps / Install app so Home Assistant picks up the GivTCP app from the custom repository</li>
+<li>Scroll down the app list, to find 'GivTCP-V3', you should see the three apps; the production version, the latest beta and the latest dev versions.
+Click on the 'GivTCP' app, then click 'INSTALL'</li>
+<li>Once GivTCP has been installed, ensure that the 'Start on boot' and 'Watchdog' options are turned on</li>
+</ul>
+<ol start="3">
+<li>Configure GivTCP:</li>
+</ol>
+<ul>
+<li>All configuration for GivTCP is done via the app Web interface</li>
+<li>On the GivTCP app, click 'START' to start the app</li>
+<li>Once the app has started, click 'Open Web UI' or go to <a href="http://homeassistant.local:8099/">http://homeassistant.local:8099/</a>, then click 'Go to Config Page' to configure GivTCP</li>
+<li>
+<p>GivTCP will auto-discover your inverters and batteries so you shouldn't need to manually enter these, but check the IP address(s) it finds are correct</p>
+</li>
+<li>
+<p>If you have a single AIO then for Predbat to be able to communicate via REST to the AIO, it MUST be the first device configured in GivTCP.  Conversely if you have a gateway and multiple AIO's then the gateway MUST be the first device in GivTCP</p>
+</li>
+<li>
+<p>If you have multiple inverters you may wish to change the default device prefixes that GivTCP assigns ('givtcp', 'givtcp2', 'givtcp3', etc)
+  to make it easier to identify your devices within Home Assistant.<BR>
+  For example, if you have a gateway and two AIOs you could use the prefixes 'GW', 'AIO-1' and 'AIO-2'.
+  The prefixes should be set before you start using GivTCP in anger
+  as changing the prefixes later on will result in both the old and new sensor names appearing in Home Assistant with the 'old' sensors being "unavailable".<BR>
+  Note that if you do change the givtcp prefixes then you will also have to edit the <code>apps.yaml</code> configuration file to match,
+  and change the sensor names that Predbat is looking for (by default prefixed 'givtcp_xxx') to your new sensor naming structure</p>
+</li>
+<li>
+<p>Click Next and Next to get to the Selfrun page, and turn on Self Run so that GivTCP automatically retrieves data from your inverter. The Self Run Loop Timer is how often GivTCP will retrieve data - it's
+  recommended that set this to a value between 20 and 60, but not less than 15 seconds as otherwise the inverter will then spend all its time talking to GivTCP
+  and won't communicate with the GivEnergy portal and app</p>
+</li>
+<li>
+<p>GivTCP auto-populates the MQTT page so as long as you're using Mosquitto broker within Home Assistant;
+  you won't need to create a dedicated MQTT user or enter the details on the MQTT page</p>
+</li>
+<li>
+<p>You don't need to configure the Influx page. Tariff and Palm pages can also be skipped as these functions are done by Predbat</p>
+</li>
+<li>
+<p>(Optional) On the Web page, you can turn the Dashboard on to see a simple power flow diagram for your inverters (similar to the GivEnergy mobile app)</p>
+</li>
+<li>
+<p>On the 'Misc' page check that 'Print Raw' is set to on for added monitoring</p>
+</li>
+<li>
+<p>Finally, click 'Save and Restart' and GivTCP should start communicating with your inverters
+  and will automatically create a set of 'givtcp_xxx' entities in Home Assistant for your inverter data, inverter controls and battery data</p>
+</li>
+<li>
+<p>Check the GivTCP Log tab that there aren't any errors; it should end with 'Publishing Home Assistant Discovery messages'</p>
+</li>
+</ul>
+<ol start="4">
+<li>Before you start using GivTCP to control your inverter</li>
+</ol>
+<p>Verify in the GivEnergy portal settings the following inverter settings are set correctly as these are settings that Predbat doesn't control, and if not set correctly could affect your battery activity:</p>
+<ul>
+<li>
+<p>"Inverter Charge Power Percentage" is set to 100 (Predbat has its own low-rate charge control you can use if you wish)</p>
+</li>
+<li>
+<p>"Inverter Discharge Power Percentage" is set to 100. If you do wish to set a lower discharge rate then its recommended that instead you set <a href="../apps-yaml-inverter/#inverter-control-configurations">inverter_limit_discharge in apps.yaml</a> to the rate</p>
+</li>
+<li>
+<p>"Battery Cutoff % Limit" is set to 4</p>
+</li>
+<li>
+<p>"Enable AC Charge Upper Limit' is enabled (if you have this option)</p>
+</li>
+<li>
+<p>That charge slot 2 (or more) are disabled (as Predbat only uses slot1)</p>
+</li>
+<li>
+<p>That discharge slot 2 (or more) are disabled  (as Predbat only uses slot1)</p>
+</li>
+</ul>
+<ol start="5">
+<li>Specific Predbat configuration requirements for certain GivEnergy equipment</li>
+</ol>
+<p>The rest of the <a href="../install/">Predbat installation instructions</a> should now be followed,
+but its worth highlighting that there are a few specific settings that should be set for certain GivEnergy equipment.
+These settings are documented in the appropriate place in the documentation, but for ease of identification, are repeated here:</p>
+<ul>
+<li>If you have a single AIO then control is directly to the AIO, so make sure <a href="../apps-yaml-inverter/#rest-interface-inverter-control">givtcp_rest</a> lists the AIO's own GivTCP endpoint</li>
+<li>If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter</li>
+<li>If you configure the GivTCP entities in <code>apps.yaml</code> yourself (<code>givtcp_automatic: false</code>), see <a href="../apps-yaml-inverter/#geserial">geserial in apps.yaml</a> for AIO, Gateway and 3-phase setups</li>
+<li>If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in <strong>givtcp_rest</strong>: Predbat then configures the plant through it
+  and keeps the slots it does not use right by itself, see <a href="../apps-yaml-inverter/#givenergy-ems-through-givtcp">GivEnergy EMS through GivTCP</a></li>
+<li>If you have a GivEnergy EMS and configure its GivTCP entities in <code>apps.yaml</code> yourself (<strong>inverter_type</strong> <code>GEE</code>), set <strong>idle_start_time</strong> and <strong>idle_end_time</strong> to the EMS's discharge slot 1.
+  The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
+  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too, and turn off the EMS's charge, export and discharge slots 2 and above by setting them to 00:00-00:00;
+  Predbat does not check those through GivTCP entities you configure yourself</li>
+<li>If you have multiple AIOs you might want to consider setting <a href="../apps-yaml-inverter/#inverter-control-configurations">inverter charge and discharge limits</a>
+  unless you want to charge and discharge at the full 12kWh!</li>
+<li>Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
+  can be reported incorrectly to GivTCP) then set <a href="../apps-yaml-advanced/#battery-size-scaling">battery_scaling in apps.yaml</a>, which takes priority</li>
+<li>Predbat only uses the battery pause controls your inverter reports through GivTCP. If you configure the inverter yourself (<code>givtcp_automatic: false</code>) and have an older inverter
+  (AC3 or Gen 1 hybrid) with firmware that has battery pause support you may need to <a href="../apps-yaml-inverter/#schedule">comment out pause start and end time controls in apps.yaml</a></li>
+<li>If you have a Gen 2, Gen 3 or AIO then you may need to set <a href="../apps-yaml-advanced/#inverter-reserve-maximum">inverter_reserve_max in apps.yaml</a> to 98.
+  If you have a Gen 1 or a firmware version that allows the reserve being set to 100 then you can change the default from 98 to 100</li>
+<li>If your inverter has been wired as an EPS (Emergency Power Supply) or AIO 'whole home backup', consider setting
+  <a href="../customisation/#inverter-control-options">input_number.predbat_set_reserve_min</a> to reserve some battery power for use in emergencies.</li>
+</ul>
+<p><strong>NB: GivTCP and Predbat do not currently yet work together for 3-phase inverters</strong>.
+This is being worked on by the author of GivTCP, e.g. see <a href="https://github.com/britkat1980/giv_tcp/issues/218">GivTCP issue: unable to charge or discharge 3 phase inverters with Predbat</a></p>
+<h2 id="givenergy-with-ge-cloud">GivEnergy with GE Cloud</h2>
+<ul>
+<li>Firstly <a href="../apps-yaml/#givenergy-cloud-data">create a GivEnergy API key</a> so that Predbat can control your inverters</li>
+<li>Now copy the template <code>givenergy_cloud.yaml</code> from templates over the top of your <code>apps.yaml</code> and edit<ul>
+<li>Set <strong>ge_cloud_key</strong> to your API key (ideally as <code>!secret ge_cloud_key</code>, see <a href="../apps-yaml/#storing-secrets">Storing secrets</a>)</li>
+</ul>
+</li>
+<li>The template sets <strong>ge_cloud_automatic</strong> to <code>true</code>, so Predbat finds your inverters and batteries in the GE Cloud and configures itself to use the appropriate GE Cloud controls; you don't need to set serial numbers or controls in <code>apps.yaml</code>, and any inverter and battery controls you add there are ignored</li>
+<li>Predbat talks to GE Cloud itself, so no GivEnergy Home Assistant integration is needed.
+  If you set Predbat up with an older copy of this template, which pointed at the <code>sensor.ge_inverter_...</code> entities of the old <code>ge_cloud</code> Home Assistant integration, replace your <code>apps.yaml</code> with the new template and then remove that integration</li>
+<li>Make sure that the 'discharge down to' registers are set to 4% and charge and discharge slots 2, 3 and 4 are disabled in the portal by setting the start and end times to 00:00 (if you have them).</li>
+<li>Predbat does not use Freeze Export on GivEnergy 3-phase inverters, whether controlled through GE Cloud or through the Predbat hub.
+  On the 3-phase hybrid there is no battery pause setting and the charge rate only limits charging from the grid, so solar carries on charging the battery during a Freeze Export slot.
+  The AC-coupled 3-phase model is treated the same way as a precaution; it has not been checked and may in fact be able to hold.
+  Predbat detects these inverters, logs that Freeze Export is not supported and stops planning it; forced export is not affected.
+  If any inverter in a multi-inverter system does not support Freeze Export then it is turned off for all of them.</li>
+<li>If you have set <strong>ge_cloud_automatic</strong> to <code>true</code> and the GE Cloud does not return accurate <strong>load_today</strong> energy information, you can <a href="../apps-yaml-inverter/#givenergy-cloud-direct">override the GE Cloud load data</a> by creating a custom template sensor and setting <strong>ge_cloud_load_today_ignore</strong> to true in <code>apps.yaml</code>.</li>
+<li>The charge/export slot start and end times are stored by GivEnergy in the timezone set on your GivEnergy account. Predbat reads this timezone from the GivEnergy account details and translates the slot times into
+  the Predbat <strong>timezone</strong> setting, so the times shown on the Predbat select entities may differ from those shown in the GivEnergy portal if the two timezones do not match.</li>
+</ul>
+<h2 id="givenergy-with-ge-cloud-ems">GivEnergy with GE Cloud EMS</h2>
+<ul>
+<li>First, <a href="../apps-yaml/#givenergy-cloud-data">create a GivEnergy API key</a> so that Predbat can control your inverters</li>
+<li>Now copy the template <code>givenergy_ems.yaml</code> from templates over the top of your <code>apps.yaml</code> and edit<ul>
+<li>Set <strong>ge_cloud_key</strong> to your API key (ideally as <code>!secret ge_cloud_key</code>, see <a href="../apps-yaml/#storing-secrets">Storing secrets</a>)</li>
+<li>The template already sets <strong>ge_cloud_direct</strong> and <strong>ge_cloud_automatic</strong> to <code>true</code>, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself</li>
+</ul>
+</li>
+<li>Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to <code>apps.yaml</code>, these will be ignored</li>
+<li>Predbat only uses slot 1, and the EMS would run any other slot that is set on its own schedule, so Predbat turns off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end times to 00:00.
+  It does this while it is not read only: all three kinds in Control charge &amp; discharge mode, and only the charge and discharge slots in Control charge mode, where export is left to you.
+  Predbat logs the times each slot had, so note them if you may want them back. Check once in the GivEnergy portal that the slots are off, and set them to 00:00 by hand if they are not or if the log warns that one could not be turned off.
+  Predbat re-reads these slots only every 7 days (every 10 minutes with <strong>ge_cloud_poll_settings</strong>), so if you set one again in the portal, turn it off there too</li>
+<li>On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.</li>
+<li>Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:<ul>
+<li>the charge slot 1 window and its <strong>Charge SOC % Limit 1</strong> (the charge target),</li>
+<li>the export slot 1 window and its <strong>Export SOC % Limit 1</strong> (the export target: the EMS exports down to it, then carries on as normal),</li>
+<li>the discharge slot 1 <strong>Discharge SOC % Limit 1</strong> as the reserve (in eco the EMS does not discharge below it).</li>
+</ul>
+</li>
+<li>On the battery inverters Predbat writes only the charge and discharge rates, to modulate power. It holds each one's eco off and its AC charge upper limit at 100% with the limit switched off, keeps any charge or discharge rate percentage, charge up to % and maximum output % at 100% so they cannot cap the rates it writes, and never writes their reserve or lower limits, slots 2-10, AC charge switch or real-time control.</li>
+<li>Predbat works out <strong>load_today</strong> for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see <a href="../components-inverters/#ems-house-load-gecloud">EMS house load</a>. If you would still rather use your own sensor, you can <a href="../apps-yaml-inverter/#givenergy-cloud-direct">override the GE Cloud load data</a> by creating a custom template sensor and setting <strong>ge_cloud_load_today_ignore</strong> to <code>true</code> in <code>apps.yaml</code>.</li>
+</ul>
+<h2 id="givenergy-octopus-cloud-direct-no-home-assistant">GivEnergy Octopus Cloud Direct - No Home Assistant</h2>
+<ul>
+<li>Take the template and enter your GivEnergy API key directly into <code>apps.yaml</code></li>
+<li>Set your Octopus API key in <code>apps.yaml</code></li>
+<li>Set your Solcast API key in <code>apps.yaml</code></li>
+<li>Review any other configuration settings</li>
+</ul>
+<p>Launch Predbat with hass.py (from the Predbat-addon repository) either via a Docker or just on a Linux/MAC/WSL command line shell.</p>
+<h2 id="alphaess-cloud">AlphaESS Cloud</h2>
+<p><strong>Experimental</strong></p>
+<p>Predbat has a built-in AlphaESS Cloud integration for AlphaESS hybrid inverters via the AlphaESS Open API, providing monitoring and timed charge control - no local Modbus/RS485 Home Assistant integration is required.</p>
+<p><strong>It cannot control export.</strong> The AlphaESS Open API has no forced-export, working-mode or dispatch endpoint, and its discharge window turns out to be a <em>permission</em> window rather than a forced export, so neither Force Export nor Freeze Export reaches the grid - see <a href="../apps-yaml-inverter/#alphaess-cannot-be-used-to-control-export">AlphaESS cannot be used to control export</a> for the detail and for why you should set <code>select.predbat_mode</code> to <code>Control charge</code> on these systems. Forced export is available on the hardware over local Modbus, just not over the cloud API.</p>
+<p>Nobody on the Predbat project has AlphaESS hardware, so this integration's wire behaviour is inferred from AlphaESS's published Open API documentation and the Home Assistant AlphaESS integration rather than confirmed against real inverters - every request and response is traced to the log by default so you can capture evidence for an issue report. A standalone diagnostics CLI (<code>apps/predbat/alphaess.py</code>) is included specifically so you can verify it against your own system, using the <a href="#verifying-with-the-alphaess-diagnostics-cli">diagnostics CLI</a> below, before trusting Predbat with control.</p>
+<h3 id="verifying-with-the-alphaess-diagnostics-cli">Verifying with the AlphaESS diagnostics CLI</h3>
+<p>Before turning on control, run the standalone CLI from the <code>apps/predbat</code> directory to confirm your AppID/AppSecret work and that the readings match the AlphaESS app:</p>
+<pre><code class="language-bash">cd apps/predbat
+python3 alphaess.py --app-id YOUR_APP_ID --app-secret YOUR_APP_SECRET
+</code></pre>
+<p>This is read-only: it discovers every battery system on the account, polls each one's config and telemetry once, and prints what it found - it never writes anything. Useful flags for narrowing it down:</p>
+<ul>
+<li><code>--serial &lt;sn&gt;</code> - restrict to one system instead of every system on the account</li>
+<li><code>--dump-settings</code> - also print the full charge/discharge config object for each system, useful for confirming the current schedule against the app</li>
+<li><code>--api-delay &lt;seconds&gt;</code> - override the default 2-second pacing between API calls</li>
+</ul>
+<p>For each system, the output ends with a <code>Derived:</code> line (the capacity/inverter_limit/battery_rate_max Predbat computed) and a <code>Telemetry source:</code> line that tells you two things worth checking before you rely on the system:</p>
+<ul>
+<li>Whether it's on <code>live (getLastPowerData)</code> or has fallen back to <code>history (getOneDayPowerBySn, 5 minute)</code> - the second is expected for some models and Predbat re-probes for live data automatically, but it's worth knowing which one you're on</li>
+<li>Whether the periodic schedule API is entitled (<code>yes</code>, <code>no (6017)</code> or <code>unknown</code>) - entitled systems get up to six windows and a real power setpoint; everyone else uses the older two-window endpoints, which have no rate field at all</li>
+</ul>
+<p>Check the dumped <code>soc</code>, <code>battery_power</code>, <code>grid_power</code>, <code>load_power</code> and <code>pv_power</code> readings against the AlphaESS app, and in particular note the sign of <code>battery_power</code> while charging versus discharging - this convention is inferred from the API docs rather than confirmed on real hardware, and getting it wrong would invert Predbat's whole model of the battery. Please report your findings via a GitHub issue so the assumption can be confirmed or corrected.</p>
+<h4 id="binding-and-unbinding-a-system">Binding and unbinding a system</h4>
+<p>Binding and unbinding are account-management actions, separate from the read-only run above, and every one of them prompts <code>Send the ... request? [y/N]</code> before doing anything - answer anything other than <code>y</code> (or run with stdin closed, e.g. under <code>cron</code> or CI) and nothing is sent.</p>
+<p>To bind a new system to your AppID, first trigger AlphaESS to email a verification code to the system's registered owner:</p>
+<pre><code class="language-bash">python3 alphaess.py --app-id YOUR_APP_ID --app-secret YOUR_APP_SECRET --verify --serial AL70110230306xx --check-code YOUR_CHECK_CODE
+</code></pre>
+<p><code>--check-code</code> is the system's CheckCode, found on the device label or from your installer - it is not the emailed verification code. Once the email arrives, complete the bind with the code from it:</p>
+<pre><code class="language-bash">python3 alphaess.py --app-id YOUR_APP_ID --app-secret YOUR_APP_SECRET --bind --serial AL70110230306xx --code CODE_FROM_EMAIL
+</code></pre>
+<p>To unbind a system from your AppID:</p>
+<pre><code class="language-bash">python3 alphaess.py --app-id YOUR_APP_ID --app-secret YOUR_APP_SECRET --unbind --serial AL70110230306xx
+</code></pre>
+<p><strong><code>--unbind</code> is one-way from Home Assistant/the CLI.</strong> Once unbound, Predbat can no longer read or control that system, and there is no <code>--bind</code>-from-nothing shortcut back - re-binding needs a fresh verification code emailed to the owner, via <code>--verify</code> then <code>--bind</code> as above, or via the AlphaESS portal.</p>
+<p>See <a href="../apps-yaml-inverter/#alphaess-cloud-api">AlphaESS Cloud API</a> in <code>apps.yaml</code> for the full list of <code>alphaess_*</code> settings, defaults and important behaviour to be aware of - including the export-control limitation above, and the write-timing, freeze-signalling, <code>export_limit</code> and <code>battery_rate_max</code> notes that apply to every AlphaESS install.</p>
+<h2 id="anker-solix-x1">Anker SOLIX X1</h2>
+<p>The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the <a href="https://github.com/afewyards/anker-x1-ha">anker-x1-ha</a> integration, and Predbat drives it through its generic <a href="../inverter-custom/#service-api">Service API</a>.</p>
+<p>Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, <code>script.predbat_anker_x1_control</code>, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached, except at a 100% charge target, where it keeps charging and leaves the battery to stop accepting charge when full.</p>
+<p>Copy the template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml">anker_x1.yaml</a> over your <code>apps.yaml</code>, install the Home Assistant package <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1_package.yaml">anker_x1_package.yaml</a>, and follow the steps below.</p>
+<h3 id="anker-solix-x1-prerequisites">Anker SOLIX X1 Prerequisites</h3>
+<ul>
+<li>Install the <a href="https://github.com/afewyards/anker-x1-ha">anker-x1-ha</a> integration (it isn't in the default catalogue: on Home Assistant 2026.11 or newer use <strong>Add from link</strong> in the <a href="../install/#hacs-and-the-marketplace">Marketplace</a>, or on 2026.10 or older add it to HACS as a custom repository) and configure it with your X1's IP address. <strong>Version 0.7.0 or later is required</strong>: earlier versions took the setpoint's range from the X1's live limits, which collapse to almost nothing in VPP mode after a hold and can cap a charge to a few watts.</li>
+<li>Confirm the integration's "Anker X1" device shows battery SoC, battery power, PV power and the external meter's power (<code>sensor.anker_x1_meter_total_power</code>), and that <code>number.anker_x1_battery_setpoint_charge_discharge</code> and <code>switch.anker_x1_modbus_control_hand_battery_to_ha_vpp</code> exist.</li>
+<li>Make sure Home Assistant packages are enabled. <code>configuration.yaml</code> needs:</li>
+</ul>
+<pre><code class="language-yaml">homeassistant:
+  packages: !include_dir_named packages
+</code></pre>
+<h3 id="anker-step-1-install-the-home-assistant-package">Anker Step 1 — Install the Home Assistant package</h3>
+<p>Save <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1_package.yaml">anker_x1_package.yaml</a> as <code>&lt;config&gt;/packages/anker_x1_package.yaml</code> and restart Home Assistant. It creates:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>script.predbat_anker_x1_control</code></td>
+<td>Every <code>*_service</code> entry in <code>apps.yaml</code></td>
+</tr>
+<tr>
+<td><code>input_number.predbat_anker_x1_charge_rate</code></td>
+<td><code>charge_rate</code></td>
+</tr>
+<tr>
+<td><code>input_number.predbat_anker_x1_discharge_rate</code></td>
+<td><code>discharge_rate</code></td>
+</tr>
+<tr>
+<td><code>sensor.anker_x1_house_load_today</code></td>
+<td><code>load_today</code></td>
+</tr>
+<tr>
+<td><code>sensor.anker_x1_house_load_power</code></td>
+<td><code>load_power</code></td>
+</tr>
+<tr>
+<td><code>sensor.anker_x1_battery_soc_for_predbat</code></td>
+<td><code>soc_percent</code></td>
+</tr>
+<tr>
+<td><code>automation.predbat_anker_x1_follow_the_charge_limit_near_full</code></td>
+<td>Lowers a charge near 100% (see the notes)</td>
+</tr>
+<tr>
+<td><code>input_text.predbat_anker_x1_last_command</code>, <code>input_number.predbat_anker_x1_setpoint_written</code>, <code>sensor.anker_x1_house_load_today_raw</code></td>
+<td>Internal to the package</td>
+</tr>
+</tbody>
+</table>
+<p>The package uses the entity IDs the integration creates for its "Anker X1" device. If yours differ, replace them throughout the package and <code>apps.yaml</code>. If your inverter is not 5 kW, change <code>battery_limit</code> in the script and the <code>max</code> of the two rate helpers.</p>
+<h3 id="anker-step-2-configure-appsyaml">Anker Step 2 — Configure apps.yaml</h3>
+<ul>
+<li>Set <code>soc_max</code> to your battery size in kWh: 5 per battery module</li>
+<li>Check <code>inverter_limit</code> and <code>battery_rate_max</code> against your inverter model (<code>sensor.anker_x1_model</code>). The template's 5000 is for the X1-H5K-S. Don't take the limit from <code>sensor.anker_x1_dischargeable_power</code>: that is the battery pack's DC capability (3300 W per module), not the inverter's AC output</li>
+<li>Set <code>reserve</code> and <code>battery_min_soc</code> to the minimum SoC set in the Anker app. The X1 has no reserve setting over Modbus, so Predbat's reserve is only used for planning and the X1 stops discharging at the app's minimum</li>
+<li>Delete the <code>template: True</code> line to allow Predbat to start</li>
+<li>Configure your energy rates - see <a href="../energy-rates/">Energy Rates</a></li>
+</ul>
+<h3 id="anker-step-3-test-control-before-handing-it-to-predbat">Anker Step 3 — Test control before handing it to Predbat</h3>
+<p>With Predbat in read-only mode, run the script from Developer Tools → Actions:</p>
+<pre><code class="language-yaml">action: script.predbat_anker_x1_control
+data:
+  command: discharge
+  power: 1000
+</code></pre>
+<p>The battery should ramp to about 1000 W of discharge within around ten seconds, and the X1's Work Mode should show VPP. Then run it with <code>command: auto</code> to hand control back: the Modbus Control switch turns off and the Work Mode returns to Self-consumption. Once that works, turn off read-only mode and let Predbat take control.</p>
+<h3 id="anker-solix-x1-notes">Anker SOLIX X1 Notes</h3>
+<ul>
+<li><strong>Skipping repeated writes:</strong> the start and hold services use <code>repeat: True</code>, so Predbat re-sends them on every run and takes control back if the X1 drops out of VPP mode. Every setpoint write also rewrites the X1's work-mode register, so the script skips a write when the X1 is already doing what was asked.</li>
+<li><strong>Stopping:</strong> turning Modbus Control off clears the setpoint but leaves the X1 in App-managed mode rather than Self-consumption, so the script sets the work mode explicitly afterwards.</li>
+<li><strong>Holds at the reserve:</strong> Predbat sends <code>charge_freeze_service</code> whenever a charge window's target is the reserve, even with <code>support_charge_freeze: False</code>. Holding at 0 W at the bottom of the battery achieves nothing that Self-consumption doesn't, so the script treats a hold at or within 1% of the reserve as <code>auto</code>. A hold higher up still holds the battery at 0 W, which also stops it charging from solar during the hold.</li>
+<li><strong>Charging near full:</strong> asked to charge harder than the battery will take, which happens above about 95%, the X1 overshoots into discharge for a few seconds at a time, at up to several kW. Predbat only updates every five minutes, so the package's automation keeps a running charge at 90% of the X1's live charge limit (<code>sensor.anker_x1_rechargeable_power</code>) from 95% up, never more than Predbat asked for.</li>
+<li><strong>Grid energy sensors:</strong> anker-x1-ha 0.7.0 renamed "Grid Bought Today" / "Grid Fed-in Today" to "Grid Bought" / "Grid Fed-in". Older installs keep the <code>_today</code> entity IDs, and both the template and the package accept either name. These counters are lifetime totals on X1 firmware 1.0.19.16 and reset at midnight on 1.0.16.1. Predbat only uses how much they rise each day, so both work.</li>
+<li><strong>House load:</strong> the X1 reports no house load energy, so the package works it out as PV + grid import + battery discharge - grid export - battery charge, from how far each counter moved every minute. Inverter conversion losses end up counted as house load.</li>
+<li><strong>Battery SoC filter:</strong> the X1 occasionally reports an unavailable SoC or a momentary 0%. <code>sensor.anker_x1_battery_soc_for_predbat</code> holds the last good reading for up to 15 minutes so a single bad read doesn't make Predbat plan from an empty battery.</li>
+<li><strong>Measured behaviour:</strong> on a 3-module (15 kWh) pack, a forced charge holds 5 kW from the reserve to 95% and a forced export holds about 4.8 kW from the battery. Usable capacity measured 5.2-5.3 kWh per module, and grid-to-battery efficiency about 93%, which matches Predbat's default <code>inverter_loss</code> and <code>battery_loss</code>.</li>
+</ul>
+<h2 id="canadian-solar-ep-cube">Canadian Solar EP Cube</h2>
+<p>The EP Cube has no local Modbus; the only published control interface is the vendor cloud REST API. The <a href="https://github.com/SkiLtY/ha-ep-cube">ha-ep-cube</a> custom integration (in the default Marketplace/HACS catalogue, MIT-licensed) bridges this to a Predbat-shaped set of entities and services:</p>
+<ul>
+<li>Install from the <a href="../install/#hacs-and-the-marketplace">Marketplace</a> (or HACS on Home Assistant 2026.10 or older) - search "Canadian Solar EP Cube", Install (Download in HACS), then restart Home Assistant. Configure the integration with your EP Cube cloud account email + password (captcha is handled automatically).</li>
+<li>Copy the template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml">ep_cube_cloud.yaml</a> over your <code>apps.yaml</code>. No additional helpers or template sensors are needed - entity IDs are stable (no per-account devId substitution).</li>
+<li>Predbat calls six of the integration's services (<code>charge_start</code>, <code>charge_stop</code>, <code>discharge_start</code>, <code>discharge_stop</code>, <code>charge_freeze</code>, <code>discharge_freeze</code>), and the integration translates each rate + window into a TOU-schedule rewrite on the cube. The template also lists an <code>idle_service</code>, which Predbat does not use.</li>
+<li>Writes are idempotent (no cloud call if the requested state is already active) and budgeted to a low number of writes per day. The integration snapshots your normal mode + TOU schedule on the first override and auto-reverts at the slot end.</li>
+<li>Restart Predbat after saving <code>apps.yaml</code> and check its log to confirm it sees the <code>sensor.ep_cube_*</code> entities and successfully calls the <code>ep_cube.*</code> services.</li>
+</ul>
+<h2 id="deye-cloud">DEYE Cloud</h2>
+<p><strong>Experimental</strong></p>
+<p>Predbat has a built-in DEYE Cloud integration for DEYE (Sunsynk-family) hybrid inverters via the DeyeCloud OpenAPI, providing monitoring and battery control - no local Modbus/RS485 Home Assistant integration is required.</p>
+<h3 id="what-you-need-self-hosted-home-assistant-add-on">What you need (self-hosted Home Assistant add-on)</h3>
+<p>DeyeCloud authentication needs <strong>two separate credential pairs</strong> - it is easy to confuse them:</p>
+<ol>
+<li><strong>Developer application</strong> - an <em>App ID</em> and <em>App Secret</em> that identify the API integration itself. Create a developer app once at <a href="https://developer.deyecloud.com/app">developer.deyecloud.com/app</a>; these become <code>deye_app_id</code> and <code>deye_app_secret</code>. This is <strong>not</strong> your normal login.</li>
+<li><strong>DeyeCloud account login</strong> - the email/username and password you use in the Deye/Sunsynk mobile app. These become <code>deye_username</code> and <code>deye_password</code>, and are what scope the connection to <em>your</em> stations and inverters.</li>
+</ol>
+<p>Both pairs are required together - the token endpoint authenticates the <em>application</em> and the <em>account</em> in one call, so neither pair works on its own. Your account password is stored in <code>apps.yaml</code> and sent SHA-256 hashed by Predbat (never in plain text over the wire).</p>
+<p>Also set the <strong>data centre</strong> your DeyeCloud account is registered in - <code>eu</code>, <code>am</code> or <code>india</code> - via <code>deye_data_center</code>.</p>
+<p>Add the following to <code>apps.yaml</code> (all four credentials plus the data centre are required; <code>deye_company_id</code> is only needed for installer/business accounts):</p>
+<pre><code class="language-yaml">  deye_app_id: !secret deye_app_id          # developer App ID (developer.deyecloud.com/app)
+  deye_app_secret: !secret deye_app_secret  # developer App Secret
+  deye_username: !secret deye_username      # your DeyeCloud account email/username
+  deye_password: !secret deye_password      # your DeyeCloud account password
+  deye_data_center: 'eu'                    # eu | am | india
+  deye_automatic: True
+</code></pre>
+<h3 id="predbatcom-saas">Predbat.com (SaaS)</h3>
+<p>None of the above credentials are needed - connect your DeyeCloud account through Predbat.com and the token is injected and refreshed by the platform (<code>deye_auth_method: 'oauth'</code>).</p>
+<h3 id="automatic-configuration">Automatic configuration</h3>
+<p>Set <code>deye_automatic: True</code> to have Predbat discover every battery inverter on your DeyeCloud account and wire up all the sensor and schedule control entities automatically - no manual <code>apps.yaml</code> sensor configuration is required.</p>
+<p>See the components documentation for details <a href="../components-inverters/#deye-cloud-api-deye">Components - DEYE Cloud API</a></p>
+<h2 id="enphase-cloud">Enphase Cloud</h2>
+<p><strong>Experimental</strong></p>
+<p>Predbat has a built-in Enphase Cloud integration that logs in to the Enphase Enlighten cloud (the same unofficial web endpoints used by the Enlighten app/web site) for monitoring and battery control of Enphase IQ Battery systems - no local Home Assistant integration is required.</p>
+<p><strong>Important</strong>: there is no official Enphase API with battery control, so this relies on the unofficial Enlighten web-app API which Enphase may change without notice. Accounts with multi-factor authentication (MFA) enabled are <strong>not supported</strong> - disable MFA on the Enphase account before use.</p>
+<ul>
+<li>Copy the <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/enphase_cloud.yaml">enphase_cloud.yaml</a> template over the top of the supplied <code>apps.yaml</code> and set <code>enphase_username</code> and <code>enphase_password</code> to your Enlighten account credentials.</li>
+<li>Set <code>enphase_automatic: True</code> to have Predbat wire up all the sensor and control entities automatically - no manual <code>apps.yaml</code> sensor configuration is required.</li>
+<li>Predbat controls the battery by writing Enphase schedules: charge windows become charge-from-grid (CFG) schedules, export windows become discharge-to-grid (DTG) schedules, and freeze-export windows use restrict-battery-discharge (RBD) schedules, with the reserve set through the battery profile. <code>automatic_config</code> requires the site to support both CFG and DTG and fails configuration otherwise. Writes are cached optimistically and corrected by the next periodic re-read if they didn't land.</li>
+<li>When the plan holds the battery (Freeze charging, Hold charging, Hold for car, Hold for iBoost) Predbat sets the reserve to the battery's current charge level rounded down, not 1% above it, so the battery is never asked to charge up to a reserve above its charge level - see <a href="../inverter-tesla/#how-predbat-holds-a-powerwall">How Predbat holds a Powerwall</a>, which works the same way.</li>
+</ul>
+<p>See the components documentation for details <a href="../components-inverters/#enphase-api-enphase">Components - Enphase API</a></p>
+<h2 id="fox">Fox</h2>
+<p>Thanks to the work of @PeterHaban, for this Predbat configuration for Fox ESS inverters which Peter has working with a ECS4100h7 and UK Octopus Cosy.  It runs off the work modes and charge/discharge rates.</p>
+<ul>
+<li>
+<p>Copy the Fox template over the top of the supplied <code>apps.yaml</code>, and edit for your system.</p>
+</li>
+<li>
+<p>Create an input_number helper using the HA to hold the minimum battery soc level %, and set it to 10%:</p>
+</li>
+</ul>
+<pre><code class="language-yaml">  name: Battery Min SoC
+  Min value: 0
+  Max value: 100
+</code></pre>
+<ul>
+<li>Create a template sensor in <code>configuration.yaml</code> (or the equivalent template helper in the HA UI) to hold the SoC remaining percentage converted to kWh</li>
+</ul>
+<pre><code class="language-yaml">template:
+  - sensor:
+      - name: &quot;FoxESS SoC kWh remaining&quot;
+        unit_of_measurement: &quot;kWh&quot;
+        device_class: energy
+        state_class: total
+        state: &gt;
+          {{ ((float(states.sensor.foxess_battery_soc.state)/100) *float(states.sensor.foxess_bms_kwh_remaining.state)) }}
+</code></pre>
+<ul>
+<li>Create a template sensor in <code>configuration.yaml</code> (or the equivalent template helper in the HA UI) to hold the net grid power, combining the separate FoxESS integration import and export power sensors</li>
+</ul>
+<pre><code class="language-yaml">template:
+  - sensor:
+      - name: &quot;FoxESS Grid Power&quot;
+        unit_of_measurement: &quot;kW&quot;
+        device_class: power
+        state_class: measurement
+        state: &gt;
+          {% set import_p = states('sensor.foxess_grid_consumption') | float(0) %}
+          {% set export_p = states('sensor.foxess_feed_in') | float(0) %}
+          {{ import_p - export_p }}
+</code></pre>
+<ul>
+<li>For an AC-coupled FoxESS inverter you will need a method to measure Solar Generation power and energy today for Predbat to use. The author of this configuration used an ESPHome flashed Emporia Vue 2, or you can use a Shelly EM or similar energy monitor.
+  Replace the <strong>pv_today</strong> and <strong>pv_power</strong> entries in <code>apps.yaml</code> with the appropriate sensor names.</li>
+</ul>
+<h2 id="fox-cloud">Fox Cloud</h2>
+<ul>
+<li>Predbat now has a built-in Fox cloud integration. Today it requires a battery that supports the scheduler mode to function.</li>
+</ul>
+<p>See the components documentation for details <a href="../components-inverters/#fox-ess-api-fox">Components - Fox cloud</a></p>
+<h2 id="fronius-gen24">Fronius GEN24</h2>
+<p><a id="prerequisites"></a>
+<a id="step-1-create-ha-helpers"></a>
+<a id="step-2-create-a-template-sensor-for-battery-soc-in-kwh"></a>
+<a id="step-3-configure-shell_command-and-create-utility-meters"></a>
+<a id="step-4-create-bridge-automations"></a>
+<a id="step-5-configure-appsyaml"></a>
+<a id="fronius-notes"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-fronius/">Fronius GEN24</a>:</p>
+<ul>
+<li><a href="../inverter-fronius/#fronius-gen24">Fronius GEN24</a></li>
+</ul>
+<h2 id="growatt-cloud-openapi">Growatt Cloud OpenAPI</h2>
+<p><strong>Experimental</strong></p>
+<p>Predbat's built-in Growatt component uses Growatt's public OAuth OpenAPI. On Predbat.com, connect the Growatt account in inverter setup, approve access in Growatt, then select the authorised inverter. The service stores and refreshes the OAuth credential and supplies the selected serial and regional API base to the engine. Do not paste a Growatt account password into Predbat.</p>
+<p>The component publishes live SoC, battery, grid, PV and load power, device ratings and the available daily energy counters. With automatic setup enabled, it also creates Predbat's standard schedule controls and registers the inverter as <code>GrowattCloud</code>.</p>
+<p>To check an installation from the command line, run the component once from <code>apps/predbat</code>. It runs one read-only cycle with automatic configuration on: it discovers the inverter, reads its telemetry and its slot table, prints the <code>Set arg</code> lines automatic setup would apply and a summary per inverter, and writes nothing to the inverter.</p>
+<pre><code class="language-bash">python3 growatt.py --config /path/to/apps.yaml
+python3 growatt.py --key &lt;access token&gt; --serial SPH123456
+</code></pre>
+<p><code>--config</code> reads the <code>growatt_</code> settings, <code>user_id</code>, <code>supabase_url</code> and <code>supabase_key</code> from an apps.yaml, resolving <code>!secret</code> as Predbat does, and any option given alongside it overrides the file. The access token can also come from the <code>GROWATT_KEY</code> environment variable. An expired token can only be refreshed through Predbat.com, which needs the token hash, the instance's user id and the Supabase URL and key, all present in a Predbat.com-generated apps.yaml. Run <code>python3 growatt.py --help</code> for every option.</p>
+<p><code>--write-test charge</code>, <code>export</code>, <code>hold</code> or <code>all</code> then tests control on the real inverter. It first reads what the inverter holds (<code>enable_control</code> and the slot table) and saves it to a <code>growatt_snapshot_&lt;serial&gt;_&lt;time&gt;.json</code> file. It then, for each test in turn, writes a slot starting now, reads it back, watches the battery and puts the saved slot table back. Growatt uploads telemetry only about every five minutes, so a test judges only readings taken after its write: it watches for up to <code>--minutes</code> (default 12) and stops early once it has two. Every write, including each restore, is confirmed by reading it back and retried if it does not read back as written. Charge and export run at <code>--power</code> watts (default 1000) and hold uses a 0% charge slot. At the end <code>enable_control</code> goes back to what it was. The restore also runs if the test fails or is interrupted. If the process is killed outright, <code>--restore &lt;snapshot file&gt;</code> writes the saved settings back. Make sure no running Predbat instance is controlling the inverter during a write test, as it would overwrite the test slots.</p>
+<pre><code class="language-bash">python3 growatt.py --config /path/to/apps.yaml --write-test all
+</code></pre>
+<p>Before enabling control for a first tester:</p>
+<ol>
+<li>Start with <code>growatt_control_enable: false</code> and confirm the five power-flow values and their signs against the Growatt app. Predbat should show battery power negative while charging and positive while discharging, and grid power negative while importing</li>
+<li>Confirm the reported battery capacity, battery maximum power and inverter rating</li>
+<li>Set the customer's real <code>export_limit</code> manually if it is below the inverter rating</li>
+<li>Enable control and test one future charge window at a modest rate. Growatt receives UTC slots, so confirm the Growatt app shows the intended local time after conversion. The Predbat log records each slot table sent, as an <code>Info: Growatt API request /oauth2/deviceDispatch</code> line</li>
+<li>Let that charge reach its target inside the window. The log shows <code>holding the charge slot at 0% power</code>; confirm the battery then neither charges nor discharges (the house runs from the grid) for the rest of the window. If the battery discharges instead, a 0% slot does not hold on that model: report it</li>
+<li>Within 10 minutes <code>sensor.predbat_growatt_&lt;serial&gt;_dispatch_slots</code> should show the same table, read back from the device. A <code>slot table read-back was not understood</code> warning means the read answer has a shape Predbat does not know yet: report the logged answer</li>
+<li>Let the charge slot end and confirm the empty table Predbat then writes actually clears it in the Growatt app and in the read-back sensor</li>
+<li>Test an export window above the inverter's own minimum SoC. The log shows <code>export command sent: discharge at N%</code>; confirm the battery exports at that power, that the command is renewed every few minutes, and that it stops (<code>export command stopped</code>) at Predbat's software floor or the window's end</li>
+<li>Turn on <code>switch.predbat_set_read_only</code> and confirm the log shows <code>OpenAPI control released</code> and the inverter returns to the mode set in the Growatt app</li>
+</ol>
+<p>The important limitation is that Growatt's public dispatch has no writable SoC target or reserve. Predbat watches telemetry, which Growatt updates about every five minutes: at the charge target it keeps the charge slot at 0% power so the battery holds, and at the greater of the planned export floor and the inverter's reported <code>dischargeCutOffSOC</code> it stops the export command. This can react up to one upload (about five minutes) late, and ordinary self-consumption after a slot is removed may still use the battery down to its local inverter minimum. For that reason Predbat's reserve functions are off for this inverter. Treat the first live run as a hardware test, not as confirmation that every Growatt model behaves identically.</p>
+<p>If the customer cannot use the OpenAPI route, the existing Solar Assistant setup below remains available.</p>
+<h2 id="growatt-with-solar-assistant">Growatt with Solar Assistant</h2>
+<p>You need to have a Solar Assistant installation <a href="https://solar-assistant.io">https://solar-assistant.io</a></p>
+<p>Growatt has two popular series of inverters, SPA and SPH. Copy the template that matches your model from templates over the top of your <code>apps.yaml</code>, and edit inverter and battery settings as required. Yours may have different entity IDs on Home Assistant.</p>
+<h2 id="hanchu-ess-cloud">Hanchu ESS Cloud</h2>
+<p><strong>Experimental</strong></p>
+<p>Predbat has a built-in Hanchu ESS Cloud integration that talks to the Hanchu cloud directly, using the e-mail address and password you sign into the Hanchu phone app with. It needs no Home Assistant integration and no bridge script. It replaces the older setup that drove Predbat through the <a href="https://github.com/upton68/hanchu-ess-ha">hanchu-ess-ha</a> integration and a bridge script; if you still run that, its guide is now kept in <a href="https://github.com/upton68/hanchu-ess-ha/blob/main/docs/predbat-bridge.md">that integration's own docs</a>. Use one or the other, not both.</p>
+<p>Hanchu publish no API specification, so this integration was built by reading open-source Home Assistant integrations and has so far been tested on only a couple of units. Please report what you see. Every request and response is traced to the log by default, which is what an issue report needs; once everything works you can set <code>hanchu_api_debug: False</code> to quieten the log, and turn it back on before reporting a problem.</p>
+<p>Copy the template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml">hanchu.yaml</a> over your <code>apps.yaml</code> and set <code>hanchu_account</code> and <code>hanchu_password</code> (keep them in <code>secrets.yaml</code> - see <a href="../apps-yaml/#storing-secrets">Storing secrets</a>). With <code>hanchu_automatic: True</code> Predbat finds your inverter and wires up its sensors and controls for you. Set <code>hanchu_control_enable: False</code> to monitor only.</p>
+<p>With <code>hanchu_automatic: True</code> Predbat's discovery also sets <strong>switch.predbat_inverter_hybrid</strong> from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see <a href="../discovery-catalogue/#the-hybrid-setting">The hybrid setting</a>). A value you set by hand is put back on the next changed report (including after every restart); set <a href="../apps-yaml-inverter/#inverter_hybrid_override"><code>inverter_hybrid_override</code></a> to manage the switch yourself.</p>
+<p>If you set <code>load_today</code>, <code>import_today</code>, <code>export_today</code> or <code>pv_today</code> in <code>apps.yaml</code> yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.</p>
+<p>If your EV charger is wired outside the Hanchu meter, leave <code>import_today</code> to the automatic setup: turn <strong>switch.predbat_car_energy_reported_load</strong> off and configure your car's energy sensor (<code>car_charging_energy</code>), and Predbat adds the car's charging to today's cost itself - see <a href="../car-charging/">Car charging</a>. Pointing <code>import_today</code> at a smart meter sensor that already includes the car as well would count the car twice.</p>
+<h3 id="hanchu-ess-cloud-inverter-control">Hanchu ESS Cloud inverter control</h3>
+<ul>
+<li><strong>Timed slots in User-defined mode.</strong> Predbat drives the inverter through its three charge and three discharge time slots, and sets the User-defined work mode (3) whenever it writes a window. If your inverter accepts the windows but ignores them, set <code>hanchu_work_mode_control: False</code>, choose the mode that does honour them yourself, and please report it.</li>
+<li><strong>Your Hanchu app schedule is cleared.</strong> At its first write Predbat writes all six slots, and sets the ones its plan does not use to 00:00-00:00. In User-defined mode every enabled slot runs, so a slot left over from the app would run alongside Predbat's plan and fight it. Nothing is cleared while Predbat is only monitoring.</li>
+<li><strong>No Freeze Export.</strong> The charge power limit only limits charging from the grid, so a zero charge rate cannot stop solar charging the battery. Predbat turns Freeze Export off and does not plan it, logging <em>Inverter 0 does not support discharge freeze - disabled</em>; forced export is not affected. If any inverter in a multi-inverter system does not support Freeze Export then it is turned off for all of them.</li>
+<li><strong>Holds.</strong> Freeze charge and other holds are written as a charge slot at zero power. During a hold the grid-charge limit is also capped at the current SoC, so the battery cannot charge from the grid even if the zero-power setting does not take.</li>
+<li><strong>Hold charging above the target.</strong> This inverter will not discharge at all while a charge slot is running, even when the battery is above the slot's target. When a charge slot is due but the battery is more than 1% above its target, and <code>switch.predbat_set_discharge_during_charge</code> is on, Predbat leaves the slot out so the battery covers the house down to the target. The slot is written again once the battery is within 1% of the target, and holds it there. A target below 20% is treated as 20%, the lowest charge target this hardware accepts.</li>
+<li><strong>SoC limits.</strong> This hardware accepts a charge target of only 20-100% and a discharge floor of only 5-45%. Predbat clamps anything outside those ranges and says so in the log. The app's "Maximum Charge SOC" is never changed, because it limits solar charging too.</li>
+<li><strong>Write pacing.</strong> All of Predbat's settings changes go to the cloud in one call per cycle, at most once per <code>hanchu_min_write_interval</code> seconds (default 60). Predbat sets a new window in stages (times, then target, then rates), so after each change it waits <code>hanchu_write_debounce</code> seconds (default 10) for the stages to finish and sends only the finished settings - otherwise a hold starting with a new window could briefly go out as a full-power charge from the grid. Set it to 0 to write on every change. A setting changed in the Hanchu app is noticed when Predbat next reads the settings back (every 30 minutes) and is put back.</li>
+</ul>
+<h3 id="hanchu-ess-cloud-power-ratings">Hanchu ESS Cloud power ratings</h3>
+<p>Predbat looks your model up from the model code the inverter reports, and logs what it found, for example <code>Hanchu ... is a HESS-HY-S-5.0K (devModel 4): battery limit 5000 W, AC rating 5000 W</code>. The battery limit becomes <code>battery_rate_max</code> and the AC rating becomes <code>inverter_limit</code>, which is what Predbat plans with. What Predbat <em>writes</em> as a charge or discharge power limit stays within what the inverter is known to accept - the settings menu's maximum (0-5000 W on every unit seen so far), or a higher limit the inverter has been seen holding - and never above the model's battery limit, since a higher setting moves no more power (a HESS-HY-S-6.0K set to 6000 W still exports at 5000 W). On a larger unit Predbat logs that gap once, and forced charge and export windows run at that lower limit until the inverter is seen holding more. For a model Predbat does not know, it logs the code and falls back to the power limits the settings menu reports and the device holds - please report the code and your model so it can be added. Set <code>hanchu_battery_rate_max</code> or <code>hanchu_inverter_limit</code> to override either figure.</p>
+<p>The API does not report a grid export limit, so if your connection is capped below the inverter rating (G98/G99) set <code>export_limit</code> yourself.</p>
+<h3 id="verifying-with-the-hanchu-diagnostics-cli">Verifying with the Hanchu diagnostics CLI</h3>
+<p>A standalone CLI is included so you can check the integration against your own system before giving it control. Run it from the <code>apps/predbat</code> directory; with no mode option it is read-only:</p>
+<pre><code class="language-bash">cd apps/predbat
+python3 hanchu.py --account you@example.com
+</code></pre>
+<p>You are prompted for the password (or set <code>HANCHU_PASSWORD</code>, or use <code>--config apps.yaml</code>). Useful options:</p>
+<ul>
+<li><code>--serial &lt;sn&gt;</code> - pick one inverter when the account has several</li>
+<li><code>--dump-menu FILE</code> - save the device's full settings menu as JSON</li>
+<li><code>--write-test</code> - write a charge window three hours ahead, read it back and restore it; no energy moves</li>
+<li><code>--live-window charge|export|freeze-charge|freeze-export|hold</code> - run that Predbat state on the inverter now, watch the battery, then restore the previous settings</li>
+<li><code>--restore SNAPSHOT</code> - write back a snapshot that a test saved</li>
+</ul>
+<h2 id="huawei">Huawei</h2>
+<p>Copy the Huawei template over your existing <code>apps.yaml</code> and modify all entity IDs, battery capacity and power limits for your own system:</p>
+<p><a href="https://github.com/springfall2008/batpred/blob/main/templates/huawei.yaml">https://github.com/springfall2008/batpred/blob/main/templates/huawei.yaml</a></p>
+<p>Configure the Huawei inverter operating mode according to your installation. The example setup linked below has been tested using <strong>Maximise self-consumption</strong>.</p>
+<p>Set <code>input_number.predbat_set_reserve_min</code> to a suitable minimum value for your battery system. This may be 12%, but some installations use a lower reserve.</p>
+<p>Huawei systems may have different limits for AC grid charging, DC solar charging and battery discharge. Predbat can model these separately:</p>
+<pre><code class="language-yaml">  inverter_limit:
+  - 11000
+
+  battery_rate_max:
+  - 5000
+
+  inverter_limit_charge:
+  - 5000
+
+  inverter_limit_discharge:
+  - 5000
+
+  inverter_limit_charge_dc:
+  - 5000
+</code></pre>
+<p>All values are in watts.</p>
+<p>The tested Huawei Solar setup uses:</p>
+<pre><code class="language-yaml">  charge_start_service:
+    service: huawei_solar.forcible_charge_soc
+    device_id: YOUR_HUAWEI_DEVICE_ID
+    target_soc: &quot;{target_soc}&quot;
+    power: &quot;{power}&quot;
+
+  charge_stop_service:
+    service: huawei_solar.stop_forcible_charge
+    device_id: YOUR_HUAWEI_DEVICE_ID
+
+  discharge_start_service:
+    service: huawei_solar.forcible_discharge_soc
+    device_id: YOUR_HUAWEI_DEVICE_ID
+    target_soc: &quot;{target_soc}&quot;
+    power: &quot;{power}&quot;
+
+  discharge_stop_service:
+    service: huawei_solar.stop_forcible_charge
+    device_id: YOUR_HUAWEI_DEVICE_ID
+</code></pre>
+<p>Start in Monitor or Read Only mode and test all Huawei service calls manually before enabling active control.</p>
+<p>A more complete working example, including Home Assistant package sensors, EV charging and Manual API automations, is available here:</p>
+<p><a href="https://github.com/JohanAlvedal/Predbat-setup">https://github.com/JohanAlvedal/Predbat-setup</a></p>
+<h2 id="indra-v2h-v2g">Indra V2H / V2G</h2>
+<p>The Indra V2H is a bi-directional EV charger: the car plugged into it is the home battery. Predbat drives it through the <a href="https://github.com/creatingwake/ha-indrav2h">ha-indrav2h</a> integration by changing one control, <code>select.indra_v2h_operating_mode</code>.
+No helpers, scripts or automations are needed.</p>
+<ul>
+<li>Install the ha-indrav2h integration (copy <code>custom_components/indrav2h</code> into your Home Assistant config folder and restart) and log in with your Indra account.
+ Check that <code>select.indra_v2h_operating_mode</code> and the <code>sensor.indra_v2h_*</code> entities appear.</li>
+<li>Copy the template <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/indra_v2h.yaml">indra_v2h.yaml</a> over your <code>apps.yaml</code>.</li>
+<li>The Indra has no daily energy totals or solar data, so set <strong>import_today</strong>, <strong>export_today</strong>, <strong>pv_today</strong> and <strong>pv_power</strong> to your own energy meter and solar inverter sensors.</li>
+<li>Set <strong>load_today</strong> to the house's own consumption, leaving out the car's charging and discharging. Don't use your smart meter's consumption or import sensor: it counts the car's charging as house load, so Predbat would forecast yesterday's car charge as load again on top of the charge it plans.
+ Build it as solar + car discharge - car charge + import - export, as in <a href="../apps-yaml/#data-from-home-assistant">Data from Home Assistant</a>, with the car's charge and discharge energy integrated from <code>sensor.indra_v2h_power_to_ev</code> (positive is charging).</li>
+<li>Set <strong>soc_max</strong> to the usable size of the car battery in kWh (allow for battery degradation on older cars).</li>
+<li>Set <strong>inverter_limit</strong>, <strong>inverter_limit_charge</strong>, <strong>inverter_limit_discharge</strong> and <strong>battery_rate_max</strong> to your Indra's rating in watts.</li>
+<li>Set <strong>battery_min_soc</strong> to the lowest car SoC % you want Predbat to plan to discharge to.
+ Predbat can't enforce it: the Indra has no reserve or discharge rate control, so in Demand (<code>LOAD_MATCH</code>) the car keeps covering the house load down to the Indra's or the car's own limit. Set the minimum charge level in the Indra app or the car to protect your driving range.</li>
+<li>Delete the <code>template: True</code> line and restart Predbat.</li>
+</ul>
+<p>Predbat maps each of its actions to one Indra operating mode:</p>
+<table>
+<thead>
+<tr>
+<th>Predbat action</th>
+<th>Indra mode</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Charge</td>
+<td><code>CHARGE</code></td>
+<td>The car charges from the grid at full rate</td>
+</tr>
+<tr>
+<td>Freeze charge / hold</td>
+<td><code>EXPORT_MATCH</code></td>
+<td>Intended to stop the car discharging while surplus solar still goes into the car (still being verified on real hardware, see below)</td>
+</tr>
+<tr>
+<td>Demand (normal running)</td>
+<td><code>LOAD_MATCH</code></td>
+<td>The car discharges to cover the house load</td>
+</tr>
+<tr>
+<td>Force export</td>
+<td><code>DISCHARGE</code></td>
+<td>The car discharges at full rate and exports to the grid</td>
+</tr>
+</tbody>
+</table>
+<h3 id="indra-notes">Indra notes</h3>
+<ul>
+<li>The Indra has no target SoC, reserve or charge rate controls. Predbat starts and stops charging itself, and holds the car at its target SoC with the freeze charge service.</li>
+<li><code>EXPORT_MATCH</code> as the hold mode is still being verified on real hardware. If you see the car discharge during a hold, change the <code>charge_freeze_service</code> option in your <code>apps.yaml</code> to <code>IDLE</code> and <a href="https://github.com/springfall2008/batpred/issues">report it</a>.</li>
+<li><code>sensor.indra_v2h_house_load</code> is the Indra's grid CT reading (positive for import, negative for export), so it is used as <strong>grid_power</strong> with <strong>grid_power_invert</strong> set.
+ <code>sensor.indra_v2h_power_to_ev</code> is positive when charging the car, so <strong>battery_power_invert</strong> is set.</li>
+<li>When the car is unplugged the Indra sensors go <code>unavailable</code> and Predbat will log warnings. If you drive the car during the day, consider an automation that turns on <code>switch.predbat_set_read_only</code> while the car is unplugged and off again a minute after it is plugged back in, so Predbat does not plan on a stale SoC.</li>
+<li>The integration uses the Indra cloud API, so a mode change can take a minute or so to show on the charger.</li>
+<li>If you have a second EV on a separate charger, configure it in the car charging section as normal. Do not add the car on the Indra there; it is already the home battery.</li>
+</ul>
+<h2 id="kostal-plenticore">Kostal Plenticore</h2>
+<p>These sections have moved to their own page, <a href="../inverter-kostal/">Kostal Plenticore</a>:</p>
+<ul>
+<li><a href="../inverter-kostal/#kostal-plenticore">Kostal Plenticore</a></li>
+</ul>
+<h2 id="luxpower">LuxPower</h2>
+<p><a id="freeze-charging"></a>
+<a id="freeze-exporting"></a>
+<a id="home-assistant-restart-recovery"></a>
+<a id="notes"></a>
+<a id="troubleshooting"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-luxpower/">LuxPower</a>:</p>
+<ul>
+<li><a href="../inverter-luxpower/#luxpower">LuxPower</a></li>
+</ul>
+<h2 id="predbat-gateway">Predbat Gateway</h2>
+<p>The Predbat Gateway (also called the Predbat Hub) is a small device that connects to your inverter locally and talks to Predbat over MQTT, so Predbat can read and control the inverter without a Home Assistant integration in between. Predbat uses inverter type <code>GWMQTT</code> for it.</p>
+<p>The Gateway is for Predbat.com users: when you pair a Gateway there, its device ID and the MQTT connection settings are supplied for you.</p>
+<p>Once paired, Predbat configures the inverters the Gateway reports for you. Per-inverter and site settings you give in <code>apps.yaml</code> are kept, except <code>inverter_type</code> and <code>num_inverters</code>, and Predbat also clears <code>givtcp_rest</code> and turns off <code>ge_cloud_data</code> and <code>ge_cloud_direct</code>. With <code>gateway_display_only</code> on, Predbat configures nothing, and all these settings stay as you set them.
+See <a href="../components-inverters/#predbat-gateway-gateway">Predbat Gateway (gateway)</a> for the options and what they do.</p>
+<h2 id="sigenergy">Sigenergy</h2>
+<p><a id="sigenergy-sigenstor"></a>
+<a id="sigenergy-cloud"></a>
+<a id="obtaining-sigenergy-cloud-api-credentials"></a>
+<a id="storing-credentials-in-secretsyaml"></a>
+<a id="configuring-appsyaml"></a>
+<a id="first-run-onboarding-approval"></a>
+<a id="temporarily-returning-control-to-the-sigenergy-app"></a>
+<a id="offboarding-leaving-predbat-vpp-entirely"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-sigenergy/">Sigenergy</a>:</p>
+<ul>
+<li><a href="../inverter-sigenergy/#sigenergy-sigenstor">SigEnergy Sigenstor</a></li>
+<li><a href="../inverter-sigenergy/#sigenergy-cloud">Sigenergy Cloud</a></li>
+</ul>
+<h2 id="sofar-inverters">Sofar Inverters</h2>
+<ul>
+<li>
+<p>Hardware - <a href="https://www.instructables.com/Sofar2mqtt-Remote-Control-for-Sofar-Solar-Inverter/">sofar2mqtt EPS board</a> - Relatively easy to solder and flash, or can be bought pre-made.</p>
+</li>
+<li>
+<p>Software - <a href="https://github.com/cmcgerty/Sofar2mqtt">Sofar MQTT integration</a> - MQTT integration</p>
+</li>
+<li>
+<p>Home Assistant configuration - <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_inverter.yaml">sofar_inverter.yaml</a> (in templates directory),
+  defines the custom HA entities and should be added to HA's <code>configuration.yaml</code>. This is the default Sofar HA configuration with a couple of additional inputs to support battery capacity.</p>
+</li>
+<li>
+<p>Predbat configuration - <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar.yaml">sofar.yaml</a> template for Predbat (in templates directory).
+  This file should be copied over the top of your <code>apps.yaml</code> and edited for your installation</p>
+</li>
+<li>
+<p>Please note that the inverter needs to be put into "Passive Mode" for the sofar2mqtt to control the inverter.</p>
+</li>
+<li>
+<p>This integration has various limitations, it can charge and discharge the battery but does not have finer control over reserve and target SoC%</p>
+</li>
+<li>
+<p>Note: You will need to change the min reserve in Home Assistant to match your minimum battery level (<strong>input_number.predbat_set_reserve_min</strong>).</p>
+</li>
+</ul>
+<p>Please see this ticket in Github for ongoing discussions: <a href="https://github.com/springfall2008/batpred/issues/395">https://github.com/springfall2008/batpred/issues/395</a></p>
+<h3 id="sofar-hyd-with-solarman-modbus">Sofar HYD with Solarman Modbus</h3>
+<p>A Sofar HYD inverter can also be read and controlled locally over Modbus with the <a href="https://github.com/davidrapan/ha-solarman">Solarman integration</a>, using inverter type <code>SFMB</code>.</p>
+<ul>
+<li>Predbat configuration - <a href="https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml">sofar_modbus.yaml</a> template for Predbat (in templates directory).
+  Copy it over the top of your <code>apps.yaml</code> and change the sensor names to match your installation</li>
+<li>Predbat starts and stops charges and discharges by triggering three Home Assistant automations that switch the inverter's passive mode:
+  <code>automation.sofar_passive_force_charge</code>, <code>automation.sofar_passive_force_discharge</code> and <code>automation.sofar_passive_self_use</code> (used to stop both).
+  You need to create these automations yourself; the Solarman integration's Sofar HYD definition file, linked from the template, has examples</li>
+<li>As with the MQTT route, Predbat cannot set a target or reserve SoC on the inverter, so it turns charging and discharging on and off itself, and <code>charge_limit</code> and <code>reserve</code> are fixed values in the template</li>
+</ul>
+<h2 id="solaredge-inverters">SolarEdge Inverters</h2>
+<ul>
+<li>
+<p>Please copy the template <a href="https://github.com/springfall2008/batpred/blob/main/templates/solaredge.yaml">https://github.com/springfall2008/batpred/blob/main/templates/solaredge.yaml</a> over the top of your <code>apps.yaml</code> and modify it for your system</p>
+</li>
+<li>
+<p>The default entity name prefix for the integration is 'solaredge' but if you have changed this on installation then you will need to amend the <code>apps.yaml</code> template and the template sensors to match your new prefix</p>
+</li>
+<li>
+<p>Ensure that <strong>number.solaredge_i1_storage_command_timeout</strong> is set to a reasonably high value e.g. 3600 seconds to avoid the commands issued being cancelled</p>
+</li>
+<li>
+<p>Power Control Options, as well as Enable Battery Control, must be enabled in the Solaredge Modbus Multi integration configuration,
+  and <strong>switch.solaredge_i1_advanced_power_control</strong> must be on.</p>
+</li>
+<li>
+<p>For <strong>pv_today</strong>, <strong>pv_power</strong> and <strong>load_power</strong> sensors to work you need to create these as a template entities within your Home Assistant <code>configuration.yaml</code>.
+  These sensors are not critical so you can just comment them out in <code>apps.yaml</code> if you can't get them to work:</p>
+</li>
+</ul>
+<pre><code class="language-yaml">template:
+  - sensor:
+    - name: &quot;Solar Panel Production W&quot;
+      unique_id: solar_panel_production_w
+      unit_of_measurement: &quot;W&quot;
+      icon: mdi:solar-power
+      state: &gt;
+        {% set i1_dc_power = states('sensor.solaredge_i1_dc_power') | float(0) %}
+        {% set b1_dc_power = states('sensor.solaredge_b1_dc_power') | float(0) %}
+        {% if (i1_dc_power + b1_dc_power &lt;= 0) %}
+          0
+        {% else %}
+          {{ (i1_dc_power + b1_dc_power) }}
+        {% endif %}
+      availability: &gt;
+        {{ states('sensor.solaredge_i1_dc_power') | is_number and states('sensor.solaredge_b1_dc_power') | is_number }}
+
+    - name: &quot;Solar House Consumption W&quot;
+      unique_id: solar_house_consumption_w
+      unit_of_measurement: &quot;W&quot;
+      icon: mdi:home
+      state: &gt;
+        {% set i1_ac_power = states('sensor.solaredge_i1_ac_power') | float(0) %}
+        {% set m1_ac_power = states('sensor.solaredge_m1_ac_power') | float(0) %}
+        {% if (i1_ac_power - m1_ac_power &lt;= 0) %}
+          0
+        {% else %}
+          {{ (i1_ac_power - m1_ac_power) }}
+        {% endif %}
+      availability: &gt;
+        {{ states('sensor.solaredge_i1_ac_power') | is_number and states('sensor.solaredge_m1_ac_power') | is_number }}
+
+  - sensor:
+    - platform: integration
+      source: sensor.solar_panel_production_w
+      method: left
+      unit_prefix: k
+      name: solar_panel_production_kwh
+
+  - sensor:
+    - platform: integration
+      source: sensor.solar_house_consumption_w
+      method: left
+      unit_prefix: k
+      name: solar_house_consumption_kwh
+```text
+
+If you have multiple batteries connected to your SolarEdge inverter and are using the SolarEdge Modbus Multi integration, this enumerates the multiple batteries as b1, b2, b3, etc with separate entities per battery.
+
+You will need to make a number of changes to the solaredge `apps.yaml`, replacing the following entries:
+
+```yaml
+  battery_rate_max:
+    - sensor.calc_power_batteries_max_charge_power # maximum charge power of all the batteries
+  battery_power:
+    - sensor.calc_power_batteries_dc_power
+  soc_percent:
+    - sensor.calc_battery_all_state # average SoC of the batteries
+  soc_max:
+    - sensor.calc_battery_total_capacity # combined kWh maximum value of all the batteries
+  soc_kw:
+    - sensor.calc_battery_current_capacity
+</code></pre>
+<ul>
+<li>
+<p>Set charge_rate and discharge_rate to the SolarEdge inverter values, e.g. 5000</p>
+</li>
+<li>
+<p>And add the following additional template sensors to <code>configuration.yaml</code> after the existing 'template:' line (from the earlier template sensor definitions):</p>
+</li>
+</ul>
+<pre><code class="language-yaml">  - sensor:
+    # Template sensor for Max Battery Charge rate
+    # This is the sum of all three batteries charge rate as the max charge rate can be higher than inverter capacity (e.g. 8k) when charging from AC+Solar
+    # Returns 5000W as the minimum max value, the single battery charge/discharge limit to ensure at least one battery can always be charged if one or more batteries have 'gone offline' to modbus
+    # Remove all 'B3' entries if you only have two batteries, or follow the same pattern for adding 'B4', etc if you have more than 3 batteries
+    - name: &quot;Calc Power - Batteries Max Charge Power&quot;
+      unique_id: calc_power_batteries_max_charge_power
+      unit_of_measurement: &quot;W&quot;
+      device_class: &quot;power&quot;
+      state_class: &quot;measurement&quot;
+      state: &gt;
+        {% set myB1 = float(states('sensor.solaredge_b1_max_charge_power'),0) %}
+        {% set myB2 = float(states('sensor.solaredge_b2_max_charge_power'),0) %}
+        {% set myB3 = float(states('sensor.solaredge_b3_max_charge_power'),0) %}
+        {% set myValue = ((myB1 + myB2 + myB3)) | int %}
+        {{ (myValue if (myValue) &gt; 5000 else 5000) }}
+
+    # Calculate Total Battery Power Value
+    - name: &quot;Calc Power - Batteries DC Power&quot;
+      unique_id: calc_power_batteries_dc_power
+      unit_of_measurement: &quot;W&quot;
+      device_class: &quot;power&quot;
+      state_class: &quot;measurement&quot;
+      state: &gt;
+        {% set myB1 = float(states('sensor.solaredge_b1_dc_power'),0) %}
+        {% set myB2 = float(states('sensor.solaredge_b2_dc_power'),0) %}
+        {% set myB3 = float(states('sensor.solaredge_b3_dc_power'),0) %}
+        {% set myValue = ((myB1 + myB2 + myB3)) %}
+        {{ myValue }}
+
+    # Average state of charge across the batteries
+    - name: &quot;Calc Battery All State&quot;
+      unique_id: calc_battery_all_state
+      unit_of_measurement: &quot;%&quot;
+      state: &gt;
+        {% set myB1 = float(states('sensor.solaredge_b1_state_of_energy'),0) %}
+        {% set myB2 = float(states('sensor.solaredge_b2_state_of_energy'),0) %}
+        {% set myB3 = float(states('sensor.solaredge_b3_state_of_energy'),0) %}
+        {% set myValue = ((myB1 + myB2 + myB3) / 3) | round(0) %}
+        {{ myValue }}
+
+    # Total Energy Stored in the Batteries
+    - name: &quot;Calc Battery Total Capacity&quot;
+      unique_id: calc_battery_total_capacity
+      unit_of_measurement: kWh
+      state: &gt;
+        {% set myB1 = float(states('sensor.solaredge_b1_maximum_energy'),0) %}
+        {% set myB2 = float(states('sensor.solaredge_b2_maximum_energy'),0) %}
+        {% set myB3 = float(states('sensor.solaredge_b3_maximum_energy'),0) %}
+        {% set myValue = ((myB1 + myB2 + myB3)) %}
+        {{ myValue }}
+
+    # Current Energy Stored in the Batteries
+    - name: &quot;Calc Battery Current Capacity&quot;
+      unique_id: calc_battery_current_capacity
+      unit_of_measurement: kWh
+      state: &gt;
+        {% set myValue = (float(states('sensor.calc_battery_all_state'),0) / 100) * float(states('sensor.calc_battery_total_capacity'),0) %}
+        {{ myValue }}
+</code></pre>
+<h2 id="solax">SolaX</h2>
+<p><a id="solax-cloud"></a>
+<a id="solax-gen4-inverters"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-solax/">SolaX</a>:</p>
+<ul>
+<li><a href="../inverter-solax/#solax-cloud">Solax Cloud</a></li>
+<li><a href="../inverter-solax/#solax-gen4-inverters">Solax Gen4+ Inverters</a></li>
+</ul>
+<h2 id="solis-cloud">Solis Cloud</h2>
+<p><strong>Experimental</strong></p>
+<ul>
+<li>Predbat now has a built-in Solis cloud integration.</li>
+</ul>
+<p>See the components documentation for details <a href="../components-inverters/#solis-cloud-api-solis">Components - Solis cloud</a></p>
+<h2 id="solis-inverters-before-fb00">Solis Inverters before FB00</h2>
+<p>To run PredBat with Solis hybrid inverters with firmware level prior to FB00 (you can recognise these by having fewer than 6 slots for charging times), follow the following steps:</p>
+<ol>
+<li>
+<p>Install PredBat as per the <a href="../installation-summary/">Installation Summary</a></p>
+</li>
+<li>
+<p>Ensure that you have the Solax Modbus integration running and select the inverter type solis.
+   There are a number of entities which this integration disables by default that you will need to enable via the Home Assistant GUI:</p>
+</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Name</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>sensor.solis_rtc</code></td>
+<td style="text-align: left;">Real Time Clock</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>sensor.solis_battery_power</code></td>
+<td style="text-align: left;">Battery Power</td>
+</tr>
+</tbody>
+</table>
+<ol start="3">
+<li>
+<p>Copy the template <a href="https://github.com/springfall2008/batpred/blob/main/templates/ginlong_solis.yaml">https://github.com/springfall2008/batpred/blob/main/templates/ginlong_solis.yaml</a> over the top of your <code>apps.yaml</code>, and modify it for your system</p>
+</li>
+<li>
+<p>Set <strong>solax_modbus_new</strong> in <code>apps.yaml</code> to True if you have integration version 2024.03.2 or greater</p>
+</li>
+<li>
+<p>Ensure that the inverter is set to Control Mode 35 - on the Solax integration this is <code>Timed Charge/Discharge</code>.
+   If you want to use the <code>Reserve</code> functionality within PredBat you will need to select <code>Backup/Reserve</code> (code 51) instead but be aware that this is not fully tested.
+   In due course, these mode settings will be incorporated into the code.
+   With <strong>energy_control_switch</strong> set in <code>apps.yaml</code> Predbat switches the Timed Charge/Discharge mode on and off itself. Without it, Predbat warns, at most once an hour for each warning (as Info in between), when it cannot make sure of grid charging, or cannot set timed discharge for a forced export or an export hold.</p>
+</li>
+<li>
+<p>Your inverter will require a "button press" triggered by Predbat to update the schedules. Some Solis inverter integrations feature a combined charge/discharge update button, in which case a single <code>apps.yaml</code> entry of:</p>
+</li>
+</ol>
+<pre><code class="language-yaml">  charge_discharge_update_button:
+    - button.solis_update_charge_discharge_times
+</code></pre>
+<ol start="7">
+<li>Ensure the correct entity IDs are used for your specific inverter setup. These entries should correspond to the buttons exposed by your Home Assistant Solis integration.</li>
+</ol>
+<h2 id="solis-inverters-fb00-or-later">Solis Inverters FB00 or later</h2>
+<p>To run PredBat with Solis hybrid inverters with firmware level FB00 or later (you can recognise these by having 6 slots for charging times), follow the following steps:</p>
+<ol>
+<li>
+<p>Install PredBat as per the <a href="../installation-summary/">Installation Summary</a></p>
+</li>
+<li>
+<p>Install wills106's <a href="https://github.com/wills106/homeassistant-solax-modbus">Solax Modbus integration</a> and select the inverter type <strong>Solis FB00</strong> (not <strong>Solis</strong>).
+   This is the integration the <code>GS_fb00</code> inverter type and its template are written and tested for: Predbat's freeze, hold and export control relies on the entities it creates, in particular the Energy Storage Control Switch (see step 5).
+   There are a number of entities which this integration disables by default that you will need to enable via the Home Assistant GUI:</p>
+</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Name</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>sensor.solis_rtc</code></td>
+<td style="text-align: left;">Real Time Clock</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>sensor.solis_battery_power</code></td>
+<td style="text-align: left;">Battery Power</td>
+</tr>
+</tbody>
+</table>
+<ol start="3">
+<li>Copy the template <a href="https://github.com/springfall2008/batpred/blob/main/templates/ginlong_solis_fb00.yaml">https://github.com/springfall2008/batpred/blob/main/templates/ginlong_solis_fb00.yaml</a> over the top of your <code>apps.yaml</code>, and modify it for your system:</li>
+</ol>
+<ul>
+<li>
+<p>Set <strong>battery_rate_max</strong>, <strong>soc_max</strong> and <strong>inverter_limit</strong> to match your inverter and battery</p>
+</li>
+<li>
+<p>Check that each entity name matches the ones your Solax Modbus integration created, as the prefixes depend on the name you gave the integration</p>
+</li>
+<li>
+<p><strong>grid_power</strong> uses the Solis meter (<code>sensor.solis_meter_active_power</code>), which already reports import as negative so no invert is needed. If your Solis meter is not at the grid connection, point it at another grid sensor instead (see the comments in the template)</p>
+</li>
+<li>
+<p>Lastly you will need to comment out or delete the <strong>template</strong> line to enable the configuration</p>
+</li>
+</ul>
+<ol start="4">
+<li>
+<p>Save the file as <code>apps.yaml</code> to the appropriate <a href="../apps-yaml/#appsyaml-settings">Predbat software directory</a>.</p>
+</li>
+<li>
+<p>Predbat keeps the inverter's Energy Storage Control Switch (<strong>energy_control_switch</strong> in <code>apps.yaml</code>) on <code>Backup/Reserve</code>: Self-Use with the inverter's Battery Reserve switched on and grid charging allowed.
+   This firmware has no separate <code>Timed Charge/Discharge</code> control mode - timed charging and exporting are turned on and off for each slot instead, and Predbat does this using the slot 1 enable switches (<strong>scheduled_charge_enable</strong> and <strong>scheduled_discharge_enable</strong> in <code>apps.yaml</code>).
+   The Battery Reserve makes the Reserved SOC (<strong>reserve</strong> in <code>apps.yaml</code>, <code>number.solis_inverter_backup_mode_soc</code>) a real discharge floor, so Predbat can hold the battery on it - for <strong>freeze charging</strong>, while a car or iBoost charges, and when it holds a charge at its target. Turn on <strong>switch.predbat_set_reserve_enable</strong> for these holds.
+   Grid charging matters too: in any of the <code>No Grid Charging</code> modes a charge slot cannot charge from the grid, so Predbat puts the switch back to <code>Backup/Reserve</code> if it finds it there (for example after a period controlled by SolisCloud).
+   During a freeze or hold Predbat switches to <code>Backup/Reserve - No Grid Charging</code>, so the inverter does not import from the grid to reach the raised reserve, and back to <code>Backup/Reserve</code> afterwards.
+   For <strong>freeze exporting</strong> it switches to <code>Feed-in priority - No Grid Charging</code>, so solar goes to the house and then the grid rather than into the battery, while the battery still covers the house load down to the inverter's own minimum SoC.
+   If <strong>energy_control_switch</strong> is missing from your <code>apps.yaml</code>, Predbat cannot change the switch, and no single setting covers both charge slots and holds: charge slots need <code>Backup/Reserve</code>, while freeze charging and holds need <code>Backup/Reserve - No Grid Charging</code>. On <code>Backup/Reserve</code>, which allows grid charging, the inverter imports from the grid to reach a reserve Predbat raises for a hold; on a <code>No Grid Charging</code> mode a charge slot cannot charge from the grid; and on a mode without the Battery Reserve the battery keeps discharging. Either move the switch by hand between the two settings, or add <strong>energy_control_switch</strong> so Predbat does it. Predbat warns about this during charge slots and during freeze charging and holds, each warning at most once an hour (as Info in between).
+   If you use the pre-FB00 setup (<code>inverter_type: "GS"</code>) on this firmware, charging can appear to work but exports will not, and Predbat will repeatedly report control interference on the Energy Storage Control Switch.</p>
+</li>
+<li>
+<p>Note: Predbat will read the minimum SoC level set on the inverter via <strong>number.solis_inverter_battery_minimum_soc</strong> configured in <code>apps.yaml</code>.
+   You must set the minimum SoC level that Predbat will set in <strong>input_number.predbat_set_reserve_min</strong> to at least 1% more than the inverter minimum SoC.<BR>
+   So for example, if the inverter minimum SoC is set to 20%, predbat_set_reserve_min must be set to at least 21%. If this is not done then when Predbat sets the reserve SoC, the instruction will be rejected by the inverter and Predbat will error.</p>
+</li>
+<li>
+<p>Ensure the correct entity IDs are used for your specific inverter setup. These entries should correspond to the buttons exposed by your Home Assistant Solis integration.</p>
+</li>
+</ol>
+<h2 id="solis-local">Solis local</h2>
+<p>Uses a custom inverter definition to integrate locally via <a href="https://github.com/Pho3niX90/solis_modbus">Pho3niX90's modbus integration</a>.</p>
+<p>The integration's <strong>RC Force Charge/Discharge</strong> select has no hold option, and with it on <code>None</code> the inverter runs in self-use and ignores the RC force powers.
+So Predbat holds the battery (Hold for car, Hold for iBoost, and holding at a charge target) by selecting <code>Solis RC Force Battery Discharge</code> with the RC force discharge power at 0W.
+This has been confirmed to hold the battery during car charging on a Solis RAI-3K-48ES-5G (<a href="https://github.com/springfall2008/batpred/issues/6772">#6772</a>).
+It is expected to stop the battery charging from solar for the length of the hold, the same trade-off as on Sigenergy; that part has not yet been checked on Solis hardware.</p>
+<p>If your <code>apps.yaml</code> came from an earlier copy of the template, add its <code>charge_freeze_service</code> and set <code>charge_discharge_with_rate: true</code> in the <code>inverter:</code> block.
+Without them, the battery keeps discharging while Predbat reports a hold.
+Always add both together: <code>charge_discharge_with_rate: true</code> is what sets the discharge power to 0W when SoC is just above a charge target (within 1%).
+With only <code>charge_freeze_service</code>, the inverter is put into force discharge at full power in that band and exports, which is worse than adding neither.</p>
+<h2 id="sunsynk-inverters">Sunsynk inverters</h2>
+<p><a id="sunsynk-cloud"></a>
+<a id="sunsynk-connect-account-and-region"></a>
+<a id="sunsynk-cloud-on-predbatcom-saas"></a>
+<a id="verifying-with-the-sunsynk-diagnostics-cli"></a>
+<a id="sunsynk-cloud-automatic-configuration"></a>
+<a id="sunsynk-cloud-inverter-control"></a>
+<a id="sunsynk"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-sunsynk/">Sunsynk inverters</a>:</p>
+<ul>
+<li><a href="../inverter-sunsynk/#sunsynk-cloud">Sunsynk Cloud</a></li>
+<li><a href="../inverter-sunsynk/#sunsynk">Sunsynk</a></li>
+</ul>
+<h2 id="tesla-powerwall">Tesla Powerwall</h2>
+<p><a id="teslemetry-component-beta"></a>
+<a id="teslemetry-local-control"></a>
+<a id="how-predbat-reads-a-powerwalls-battery-level"></a>
+<a id="how-predbat-holds-a-powerwall"></a>
+<a id="manual-configuration-via-home-assistant-integrations"></a>
+<a id="option-1-tesla-fleet-integration"></a>
+<a id="option-2-another-integration"></a>
+<a id="automations"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-tesla/">Tesla Powerwall</a>:</p>
+<ul>
+<li><a href="../inverter-tesla/#tesla-powerwall">Tesla Powerwall</a></li>
+</ul>
+<h2 id="victron">Victron</h2>
+<p><a id="victron-before-you-start-all-routes"></a>
+<a id="victron-route-a-target-soc"></a>
+<a id="victron-route-a-appsyaml"></a>
+<a id="victron-route-a-is-predbat-running"></a>
+<a id="victron-route-a-target-soc-to-ess-minimum-soc"></a>
+<a id="victron-route-a-freeze-export-through-the-charge-current"></a>
+<a id="victron-route-a-predbat-settings"></a>
+<a id="victron-route-a-known-limitations"></a>
+<a id="victron-route-b-grid-setpoint-and-ess-limits"></a>
+<a id="victron-route-c-follow-predbatstatus"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-victron/">Victron</a>:</p>
+<ul>
+<li><a href="../inverter-victron/#victron">Victron</a></li>
+</ul>
+<h2 id="custom-inverter-definitions">Custom inverter definitions</h2>
+<p><a id="i-want-to-add-an-unsupported-inverter-to-predbat"></a>
+<a id="inverter-control-options"></a>
+<a id="has_mqtt_api"></a>
+<a id="service-api"></a>
+<a id="charge_start_service"></a>
+<a id="charge_freeze_service"></a>
+<a id="charge_stop_service"></a>
+<a id="discharge_start_service"></a>
+<a id="discharge_freeze_service"></a>
+<a id="discharge_stop_service"></a>
+<a id="output_charge_control"></a>
+<a id="charge_control_immediate"></a>
+<a id="current_dp"></a>
+<a id="charge_discharge_with_rate"></a>
+<a id="has_charge_enable_time"></a>
+<a id="has_discharge_enable_time"></a>
+<a id="has_target_soc"></a>
+<a id="target_soc_used_for_discharge"></a>
+<a id="has_reserve_soc"></a>
+<a id="has_timed_pause"></a>
+<a id="time_button_press"></a>
+<a id="support_charge_freeze"></a>
+<a id="support_discharge_freeze"></a>
+<a id="support_feedin_first"></a>
+<a id="has_ge_inverter_mode"></a>
+<a id="has_ge_eco_toggle"></a>
+<a id="has_idle_time"></a>
+<a id="has_time_window"></a>
+<a id="charge_time_format"></a>
+<a id="charge_time_entity_is_option"></a>
+<a id="can_span_midnight"></a>
+<a id="clock_time_format"></a>
+<a id="num_load_entities"></a>
+<a id="soc_units"></a>
+<a id="write_and_poll_sleep"></a>
+<a id="rate_step_percent_of_capacity"></a>
+<a id="reserve_above_soc_charges_from_grid"></a>
+<a id="reserve_full_only_above_80"></a>
+<a id="reserve_via_discharge_rate"></a>
+<a id="min_export_minutes"></a></p>
+<p>These sections have moved to their own page, <a href="../inverter-custom/">Custom inverter definitions</a>:</p>
+<ul>
+<li><a href="../inverter-custom/#i-want-to-add-an-unsupported-inverter-to-predbat">I want to add an unsupported inverter to Predbat</a></li>
+<li><a href="../inverter-custom/#inverter-control-options">Inverter control options</a></li>
+</ul>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../video-guides/" class="btn btn-neutral float-left" title="Video guides"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../inverter-fronius/" class="btn btn-neutral float-right" title="Fronius GEN24">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../video-guides/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../inverter-fronius/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

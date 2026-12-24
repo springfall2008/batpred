@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>EV charger components - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "EV charger components";
+        var mkdocs_page_input_path = "components-chargers.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" >Inverters</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-kostal/">Kostal Plenticore</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" >Components</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">EV charger components</a>
+    <ul class="current">
+    <li class="toctree-l3"><a class="reference internal" href="#ohme-charger-ohme">Ohme Charger (ohme)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-ohme">What it does (ohme)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-ohme">When to enable (ohme)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#important-notes-ohme">Important notes (ohme)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#holding-a-charger-off-for-an-export-ohme">Holding a charger off for an export (ohme)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-ohme">Configuration Options (ohme)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#myenergi-myenergi">myenergi (myenergi)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-does-myenergi">What it does (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#when-to-enable-myenergi">When to enable (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#important-notes-myenergi">Important notes (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-myenergi">Configuration Options (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#how-to-get-your-api-key-myenergi">How to get your API key (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#published-entities-myenergi">Published entities (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#controls-myenergi">Controls (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#zappi-charge-control-myenergi">Zappi charge control (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#holding-a-charger-off-for-an-export-myenergi">Holding a charger off for an export (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#known-limitation-myenergi">Known limitation (myenergi)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#testing-your-configuration-myenergi">Testing your configuration (myenergi)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#wallbox-charger-wallbox">Wallbox Charger (wallbox)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#setting-it-up-wallbox">Setting it up (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#trying-it-from-the-command-line-wallbox">Trying it from the command line (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-publishes-wallbox">What it publishes (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#automatic-configuration-wallbox">Automatic configuration (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#predbat-led-charging-wallbox">Predbat-led charging (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#holding-a-charger-off-for-an-export-wallbox">Holding a charger off for an export (wallbox)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-wallbox">Configuration Options (wallbox)</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#hypervolt-charger-hypervolt">Hypervolt Charger (hypervolt)</a>
+        <ul>
+    <li class="toctree-l4"><a class="reference internal" href="#setting-it-up-hypervolt">Setting it up (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#trying-it-from-the-command-line-hypervolt">Trying it from the command line (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#what-it-publishes-hypervolt">What it publishes (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#automatic-configuration-hypervolt">Automatic configuration (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#predbat-led-charging-hypervolt">Predbat-led charging (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#holding-a-charger-off-for-an-export-hypervolt">Holding a charger off for an export (hypervolt)</a>
+    </li>
+    <li class="toctree-l4"><a class="reference internal" href="#configuration-options-hypervolt">Configuration Options (hypervolt)</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Components</li>
+      <li class="breadcrumb-item active">EV charger components</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="ev-charger-components">EV charger components</h1>
+<p>The components that connect Predbat directly to an EV charger. For setting each charger up for car charging, see <a href="../ev-chargers/">EV chargers</a>; for what components are and how to manage them, see <a href="../components/">Predbat Components</a>.</p>
+<h2 id="ohme-charger-ohme">Ohme Charger (ohme)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-ohme">What it does (ohme)</h3>
+<p>Integrates with Ohme EV chargers to monitor charging sessions and coordinate charging with your energy tariff. Works particularly well with Intelligent Octopus to optimise charging times and costs.</p>
+<h3 id="when-to-enable-ohme">When to enable (ohme)</h3>
+<ul>
+<li>You have an Ohme EV charger</li>
+<li>You want Predbat to factor in the charging plan within Ohme. On Octopus Intelligent GO the Ohme slots also bring the off-peak rate; on any other tariff they are used as car load only.</li>
+</ul>
+<h3 id="important-notes-ohme">Important notes (ohme)</h3>
+<ul>
+<li>Requires your Ohme account credentials</li>
+<li>Can automatically manage Intelligent Octopus charging slots</li>
+<li>Monitors real-time charging status and energy consumption</li>
+<li>Publishes <code>sensor.predbat_ohme_energy_today</code>, the energy delivered to the car today, and wires it to <code>car_charging_energy</code> when <code>ohme_automatic</code> is set.
+  See <a href="../ev-chargers/#ohme-charge-energy">Ohme charge energy</a></li>
+</ul>
+<h3 id="holding-a-charger-off-for-an-export-ohme">Holding a charger off for an export (ohme)</h3>
+<p>With <strong>car_charging_cancel_for_export</strong> on, Predbat holds the Ohme off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with <code>ohme_control</code> off. It needs <code>ohme_automatic</code>, which registers the Ohme as car 0. It pauses the charger from 5 minutes before the slot, and resumes it at the end only if Predbat paused it. This has not been tested with Octopus Intelligent on real hardware; see <a href="../car-charging/#holding-the-charger-off">Holding the charger off</a>.</p>
+<h3 id="configuration-options-ohme">Configuration Options (ohme)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>email</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>ohme_login</code></td>
+<td>Your Ohme account email address</td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>ohme_password</code></td>
+<td>Your Ohme account password</td>
+</tr>
+<tr>
+<td><code>ohme_automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>False</code></td>
+<td><code>ohme_automatic</code></td>
+<td>Set to <code>true</code> to register the Ohme charger with Predbat as a car. Unless Predbat controls the charger (<code>ohme_control</code>), the car charging plan is taken from Ohme's own schedule</td>
+</tr>
+<tr>
+<td><code>ohme_control</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>False</code></td>
+<td><code>ohme_control</code></td>
+<td>Set to <code>true</code> to let Predbat start and stop the charger from its own plan. Requires <code>ohme_automatic</code>; released by read only mode</td>
+</tr>
+<tr>
+<td><code>ohme_automatic_octopus_intelligent</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>unset (auto-detect)</td>
+<td><code>ohme_automatic_octopus_intelligent</code></td>
+<td>Take the Intelligent car slots from Ohme. Omit the setting entirely to auto-detect it when <code>ohme_automatic</code> is on (it is used when the Octopus Intelligent device is the Ohme charger, not when it is the car), or give it <code>true</code>/<code>false</code> to override. Do not write <code>auto</code> - any value other than <code>true</code>/<code>false</code> is read as true</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="myenergi-myenergi">myenergi (myenergi)</h2>
+<p><strong>Can be restarted:</strong> Yes</p>
+<h3 id="what-it-does-myenergi">What it does (myenergi)</h3>
+<p>Monitors myenergi Zappi EV chargers and Eddi hot water diverters, publishing their status, power and session energy as Predbat entities, and provides send-boost and cancel-boost controls.</p>
+<p>Predbat supports both of myenergi's APIs:</p>
+<ul>
+<li><strong>Direct</strong> (default) — HTTP digest authentication against <code>director.myenergi.net</code>, using your hub serial number and an API key you generate yourself. This is the same API the <code>ha-myenergi</code> Home Assistant integration uses, and any myenergi owner can set it up today.</li>
+<li><strong>Cloud OAuth</strong> — the official 3rd party API at <code>api.s18.myenergi.net</code>. This needs credentials issued by myenergi through their partner registration process.</li>
+</ul>
+<h3 id="when-to-enable-myenergi">When to enable (myenergi)</h3>
+<ul>
+<li>You have a Zappi or an Eddi and want Predbat to account for their energy use when planning</li>
+<li>You want Predbat to publish sensors for their status, power and session energy</li>
+<li>You want to trigger or cancel a boost from Home Assistant</li>
+</ul>
+<h3 id="important-notes-myenergi">Important notes (myenergi)</h3>
+<ul>
+<li>With <code>myenergi_automatic</code> on (the default), Predbat sets these <code>apps.yaml</code> values for you:<ul>
+<li><code>car_charging_energy</code> — every Zappi's session energy, so charging is subtracted from your house load rather than being learnt as base load. Ensure <code>switch.predbat_car_charging_hold</code> is on (it is by default) for that subtraction to take effect</li>
+<li><code>car_charging_planned</code> — every Zappi's plug status sensor, one entry per car, so Predbat knows when the car is plugged in and due to charge. The regex the <code>apps.yaml</code> templates ship for this key matches the third-party <code>ha-myenergi</code> integration's entity names, not the ones Predbat publishes, so without this Predbat would fall back to the <code>car_charging_threshold</code> heuristic</li>
+<li><code>car_charging_plugged</code> — every Zappi's <code>_plugged</code> binary sensor, one entry per car. It resets the <a href="../car-charging/#predbat-led-charging">manual car SoC</a> when the car is unplugged, and lets Predbat track the SoC of a car with no <code>car_charging_soc</code>. It reads <code>unavailable</code> rather than <code>off</code> when the plug state is not known or is a fault, so a dropout does not reset the car</li>
+<li><code>car_charging_now</code> — every Zappi's power sensor, one entry per car, so a car counts as charging (or boosting) while its Zappi draws 500W or more. Predbat uses it to hold the house battery while the car charges and to check that Octopus Intelligent dispatches are really charging the car. If you have set <code>car_charging_now</code> yourself in <code>apps.yaml</code>, Predbat keeps yours</li>
+<li><code>iboost_energy_today</code> — the first Eddi's session energy (first by serial number). This feeds the iboost model, and it is also subtracted from your historical house load whenever <code>switch.predbat_iboost_energy_subtract</code> is on (the default), which happens whether or not iboost itself is enabled</li>
+</ul>
+</li>
+<li>If you have an Eddi but charge your car with a different make of charger, set <code>myenergi_automatic_zappi</code> to <code>false</code>. It gates only the Zappi half, so <code>iboost_energy_today</code> is still wired from your Eddi while your Zappi contributes no car inputs and does not compete with the charger you actually use. The mirror case — a Zappi owner whose hot water diversion is handled elsewhere — is <code>myenergi_automatic_eddi: false</code>, which wires the Zappis but not <code>iboost_energy_today</code>. Turning <code>myenergi_automatic</code> off instead drops both halves</li>
+<li>Only Zappis that are online get a car. A Zappi that has died or been removed but is still listed on your myenergi account is left out, with a <code>Zappi ... is offline</code> warning in the log, so it cannot take car 0 from the Zappi you actually use. On the hub serial and API key connection, a Zappi counts as offline when it reports no plug state. On the OAuth connection, myenergi's own online flag decides</li>
+<li>Auto-configuration runs after the first poll that returns devices, and again whenever the set of online Zappis or the Eddi used for <code>iboost_energy_today</code> changes, so a Zappi that dies, comes back or is added, or an Eddi added later, re-wires without a restart. A Zappi that was online keeps its car for 8 hours after it stops reporting, so a Wi-Fi dropout or a myenergi outage does not renumber your cars, and gets it back as soon as it reports again. When each Zappi was last online is saved, so a restart during a dropout does not cost it its car either. A Zappi or Eddi that briefly drops out of myenergi's replies is likewise kept, with its last reading, for up to 8 hours, so one missed reply cannot move <code>iboost_energy_today</code> to a different Eddi</li>
+<li>If you set <code>car_charging_planned</code> yourself in <code>apps.yaml</code>, Predbat logs a note and auto-discovery still wins — remove your entry to silence it</li>
+<li>Predbat's shipped <code>car_charging_planned_response</code> list covers the plug states a Zappi reports when the car is connected, including <code>ev ready to charge</code>. If you maintain your own list, add that value or Predbat will treat a car that is plugged in and waiting as not planned to charge</li>
+<li>Boosting a Zappi is only accepted by myenergi while it is in Eco or Eco+ mode</li>
+<li>Set <code>myenergi_enable_controls</code> to <code>false</code> for monitor-only operation — the boost switches are still published but stop responding</li>
+</ul>
+<h3 id="configuration-options-myenergi">Configuration Options (myenergi)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>auth_method</code></td>
+<td>String</td>
+<td>No</td>
+<td><code>direct</code></td>
+<td><code>myenergi_auth_method</code></td>
+<td><code>direct</code> (local digest API) or <code>oauth</code> (official cloud API)</td>
+</tr>
+<tr>
+<td><code>hub_serial</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>myenergi_hub_serial</code></td>
+<td>Hub serial number — required when <code>auth_method</code> is <code>direct</code>. It is the API login rather than a device filter, so it cannot default to all devices; one serial reads every device on the account. With no hub, use the serial the API key was generated against</td>
+</tr>
+<tr>
+<td><code>api_key</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>myenergi_api_key</code></td>
+<td>API key generated at myaccount.myenergi.com — required when <code>auth_method</code> is <code>direct</code></td>
+</tr>
+<tr>
+<td><code>key</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>myenergi_key</code></td>
+<td>OAuth access token, cloud transport</td>
+</tr>
+<tr>
+<td><code>token_hash</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>myenergi_token_hash</code></td>
+<td>OAuth refresh token hash, used to refresh <code>key</code> automatically. At least one of <code>key</code> or <code>token_hash</code> is required when <code>auth_method</code> is <code>oauth</code></td>
+</tr>
+<tr>
+<td><code>token_expires_at</code></td>
+<td>String</td>
+<td>No</td>
+<td>-</td>
+<td><code>myenergi_token_expires_at</code></td>
+<td>OAuth access token expiry, used to trigger a refresh</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>myenergi_automatic</code></td>
+<td>Set to <code>false</code> to stop Predbat wiring the device sensors into <code>car_charging_energy</code>, <code>car_charging_planned</code>, <code>car_charging_plugged</code>, <code>car_charging_now</code> and <code>iboost_energy_today</code> automatically</td>
+</tr>
+<tr>
+<td><code>automatic_zappi</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>myenergi_automatic_zappi</code></td>
+<td>Set to <code>false</code> to wire only the Eddi half of the automatic configuration, leaving your Zappis out of <code>car_charging_energy</code>, <code>car_charging_planned</code>, <code>car_charging_plugged</code>, <code>car_charging_now</code> and <code>car_charging_power</code>. Separate from <code>automatic</code> because the Zappi half registers a car</td>
+</tr>
+<tr>
+<td><code>automatic_eddi</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>myenergi_automatic_eddi</code></td>
+<td>Set to <code>false</code> to wire only the Zappi half of the automatic configuration, leaving your Eddi out of <code>iboost_energy_today</code>. Separate from <code>automatic</code> so either device kind can be excluded on its own</td>
+</tr>
+<tr>
+<td><code>enable_controls</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>true</td>
+<td><code>myenergi_enable_controls</code></td>
+<td>Set to <code>false</code> for monitor-only operation</td>
+</tr>
+<tr>
+<td><code>poll_seconds</code></td>
+<td>Integer</td>
+<td>No</td>
+<td>60</td>
+<td><code>myenergi_poll_seconds</code></td>
+<td>Poll interval in seconds, rounded to the nearest whole multiple of 60, minimum 60 and maximum 1800 (a longer gap would make Predbat's own health check report the component as failed)</td>
+</tr>
+<tr>
+<td><code>zappi_control</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td>false</td>
+<td><code>myenergi_zappi_control</code></td>
+<td>Set to <code>true</code> to let Predbat drive your Zappi from its car charging plan — see <a href="#zappi-charge-control-myenergi">Zappi charge control</a></td>
+</tr>
+</tbody>
+</table>
+<p>The component only starts when at least one of <code>myenergi_api_key</code>, <code>myenergi_key</code> or <code>myenergi_token_hash</code>
+is set. That test is a plain any-of and does not look at <code>myenergi_auth_method</code>, so a credential belonging
+to the transport you did not select still starts the component — it then logs which setting is missing
+rather than failing silently.</p>
+<p>Example for the direct transport:</p>
+<pre><code class="language-yaml">myenergi_hub_serial: '12345678'
+myenergi_api_key: !secret myenergi_api_key
+</code></pre>
+<h3 id="how-to-get-your-api-key-myenergi">How to get your API key (myenergi)</h3>
+<ol>
+<li>Sign in at <a href="https://myaccount.myenergi.com">https://myaccount.myenergi.com</a>.</li>
+<li>Open <strong>Advanced</strong> then <strong>API Key</strong>.</li>
+<li>Generate a key for your hub and copy it.</li>
+<li>Your hub serial number is printed on the hub and shown in the myenergi app. If you have no hub, use the serial of the device
+   acting as one — the Zappi or Eddi you generated the key against. Either way a single serial is enough, because it is the
+   login for the account rather than a choice of which device to read: Predbat discovers every Zappi and Eddi behind it.</li>
+</ol>
+<h3 id="published-entities-myenergi">Published entities (myenergi)</h3>
+<p>Per Zappi (<code>{sn}</code> is the device serial number):</p>
+<ul>
+<li><code>sensor.predbat_myenergi_zappi_{sn}_status</code>, <code>_mode</code>, <code>_plug_status</code>, <code>_power</code>, <code>_session_energy</code></li>
+<li><code>binary_sensor.predbat_myenergi_zappi_{sn}_charging</code>, <code>_plugged</code></li>
+<li><code>switch.predbat_myenergi_zappi_{sn}_boost</code>, <code>number.predbat_myenergi_zappi_{sn}_boost_energy</code></li>
+</ul>
+<p>Per Eddi:</p>
+<ul>
+<li><code>sensor.predbat_myenergi_eddi_{sn}_status</code>, <code>_power</code>, <code>_session_energy</code>, <code>_temp_1</code>, <code>_temp_2</code></li>
+<li><code>switch.predbat_myenergi_eddi_{sn}_boost</code>, <code>number.predbat_myenergi_eddi_{sn}_boost_minutes</code></li>
+</ul>
+<p>The Eddi temperature sensors are only published when a probe is connected.</p>
+<h3 id="controls-myenergi">Controls (myenergi)</h3>
+<p>Turning a boost switch on sends a boost of the amount selected on the companion number entity — kWh for a Zappi, minutes for an Eddi. Turning it off cancels the boost. The switch state is read back from the device, so a boost started or stopped in the myenergi app is reflected here too.</p>
+<p>myenergi only accepts a Zappi boost while the charger is in Eco or Eco+ mode. Predbat checks that one condition before calling, and logs a warning instead. Every other reason a boost can be refused — an Eddi already at its maximum tank temperature, for instance — is only discovered from myenergi's reply, so Predbat issues the call and logs <code>myenergi: control failed</code> when it comes back refused. The switch reverts to the device's real state on the next poll either way.</p>
+<p>Not implemented in this release: priority, minimum green level, phase setting, and charging schedules. These exist on the transport interface as reserved methods, ready for a later release, and nothing in Predbat calls them — there is no entity or service that can reach them, so there is nothing for you to try. If a future release wires one up before it is implemented, it warns once per control rather than failing silently. Super schedules, managed mode and Libbi batteries are out of scope entirely for this release; the component only supports Zappi and Eddi devices and does not expose any control surface for them.</p>
+<h3 id="zappi-charge-control-myenergi">Zappi charge control (myenergi)</h3>
+<p>With Zappi control on, Predbat drives your Zappi from the car charging plan it has already worked out, instead of you scheduling the charge on the Zappi itself. It is off unless you set <code>myenergi_zappi_control: true</code>.</p>
+<p>Inside a planned charging window Predbat puts the Zappi in <strong>Fast</strong>, and outside one it puts it in <strong>Stopped</strong>. Fast is used because the window was chosen for its electricity rate rather than for sunshine — Eco or Eco+ would only charge from surplus, and the car would not get what the plan assumed.</p>
+<p>Each Zappi follows its own car. Online Zappis are matched to cars in serial number order, the same order <code>car_charging_energy</code> and <code>car_charging_planned</code> are wired in, so your first online Zappi follows car 0's plan, your second follows car 1's, and so on. An offline Zappi is skipped, as described under "Important notes (myenergi)" above.</p>
+<p>Predbat re-checks the Zappi every minute. If the mode is changed in the myenergi app while Predbat is in control, it is put back — otherwise control would drift away silently.</p>
+<h4 id="the-control-switch">The control switch</h4>
+<p>A <code>switch.predbat_myenergi_zappi_control</code> entity appears once Zappi control is on. It starts <strong>on</strong>, and turning it off hands your Zappi back without editing <code>apps.yaml</code>. The setting is remembered across restarts, so a restart will not quietly take control back.</p>
+<h4 id="when-predbat-hands-the-zappi-back">When Predbat hands the Zappi back</h4>
+<p>Predbat releases the Zappi when the control switch is turned off, or when Predbat itself is put in read only mode. Releasing restores the mode the Zappi was in before Predbat first changed it, which is remembered across restarts, falling back to <strong>Eco+</strong> when there is nothing saved. It deliberately does not simply stop sending commands, because Predbat may have left the Zappi Stopped and walking away would leave the car unable to charge.</p>
+<h4 id="two-things-to-expect">Two things to expect</h4>
+<p>Charge control needs <code>myenergi_automatic</code> and <code>myenergi_automatic_zappi</code>, because it is that configuration which establishes which Zappi belongs to which car. It also needs <code>myenergi_enable_controls</code>. If any of them is off, Predbat logs which one and leaves the Zappi alone.</p>
+<p>While Predbat is in control the Zappi is in Fast or Stopped, and myenergi only accepts a boost in Eco or Eco+ — so the manual boost switch will refuse for as long as control is on. Turn the control switch off if you want to boost by hand.</p>
+<p>Outside a planned window the Zappi is Stopped, which means it will not divert surplus solar to the car either. If you would rather keep solar diversion, leave <code>myenergi_zappi_control</code> off and let the Zappi run its own modes.</p>
+<h3 id="holding-a-charger-off-for-an-export-myenergi">Holding a charger off for an export (myenergi)</h3>
+<p>With <strong>car_charging_cancel_for_export</strong> on, Predbat holds a Zappi off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with <code>myenergi_zappi_control</code> off. It needs <code>myenergi_automatic</code> with the Zappi and <code>myenergi_enable_controls</code>. It sets the Zappi to Stopped from 5 minutes before the slot, and puts back the mode it had at the end - Eco+ in place of Fast, which would start a grid charge outside a dispatch. A Zappi you had Stopped stays Stopped. This has not been tested with Octopus Intelligent on real hardware; see <a href="../car-charging/#holding-the-charger-off">Holding the charger off</a>.</p>
+<h3 id="known-limitation-myenergi">Known limitation (myenergi)</h3>
+<p>The session energy sensors reset to zero when a charging or heating session ends. Predbat expects that: it treats these sensors as incrementing counters and rebases the series whenever it sees one reset, so both the per-minute load subtraction and the daily <code>iboost_today</code> total come out right across any number of sessions in a day.</p>
+<p>The one case it cannot see is a small session. A drop of less than 1 kWh is smoothed over as a dip in the data rather than treated as a reset, so a session that finishes below roughly 1 kWh — a short top-up, or a brief Eddi diversion — can be missed and its energy left out of the day's figures. A reading of zero between the sessions does not help, because the dip is smoothed away before the reset is looked for. That applies equally to <code>car_charging_energy</code> and to <code>iboost_today</code>. In practice it is a fraction of a kWh, and the planner mostly cares about the larger sessions, but the daily totals can read slightly low if your Zappi or Eddi does a lot of very short sessions.</p>
+<h3 id="testing-your-configuration-myenergi">Testing your configuration (myenergi)</h3>
+<p>You can test either transport independently of Predbat:</p>
+<pre><code class="language-bash">cd /app_configs/6adb4f0d_predbat
+python3 myenergi.py --hub-serial YOUR_HUB_SERIAL --api-key YOUR_API_KEY
+</code></pre>
+<p>Add <code>--boost zappi</code> or <code>--boost eddi</code> (with <code>--amount</code>) to send a test boost, or <code>--cancel-boost zappi</code>/<code>--cancel-boost eddi</code> to cancel one. Use <code>--token</code> in place of <code>--hub-serial</code>/<code>--api-key</code> to test the cloud OAuth transport instead.</p>
+<p>To try the charge control commands against a real Zappi without enabling the feature, <code>--start-charge</code> puts it in Fast exactly as a planned window does, <code>--stop-charge</code> puts it in Stopped as being outside one does, and <code>--release</code> puts it back in Eco+ as handing it back does. Run the command again with no action to see the mode that took effect.</p>
+<p>Note <code>--stop-charge</code> leaves the Zappi stopped, so remember to <code>--release</code> it afterwards or set the mode you want in the myenergi app.</p>
+<hr />
+<h2 id="wallbox-charger-wallbox">Wallbox Charger (wallbox)</h2>
+<p>Talks directly to the Wallbox cloud, so it works with or without Home Assistant. It monitors every charger on your Wallbox account, can register them with Predbat as cars, and can pause and resume them from Predbat's car charging plan.</p>
+<h3 id="setting-it-up-wallbox">Setting it up (wallbox)</h3>
+<ol>
+<li>You need the email address and password of your Wallbox account, the ones you use in the Wallbox app or at <a href="https://my.wallbox.com">https://my.wallbox.com</a>. Predbat signs in with a password, so an account that only signs in through Google or Apple needs a password set first.</li>
+<li>
+<p>Put the two values in <code>secrets.yaml</code>:</p>
+<p><code>yaml
+wallbox_username: "you@example.com"
+wallbox_password: "your-wallbox-password"</code></p>
+</li>
+<li>
+<p>Add the component to <code>apps.yaml</code>:</p>
+<p><code>yaml
+  wallbox_username: !secret wallbox_username
+  wallbox_password: !secret wallbox_password</code></p>
+</li>
+<li>
+<p>Restart Predbat. Within a minute the entities below appear for every charger on the account, and the log shows the <strong>car_charging_</strong> settings Predbat has made for you. If sign in fails, the log says <code>wallbox: sign in failed</code> and the component shows as failed.</p>
+</li>
+<li>
+<p>Decide who controls charging:</p>
+<ul>
+<li><strong>Monitoring only</strong> (the default). Predbat sees the charger and removes car charging from its house load, but something else decides when the car charges: the Wallbox app's schedule, your car, or your energy supplier.</li>
+<li><strong>Predbat-led charging.</strong> Add <code>wallbox_control: True</code> and Predbat pauses and resumes the charger from its own car charging plan. See <a href="#predbat-led-charging-wallbox">Predbat-led charging</a> below.</li>
+<li><strong>Octopus Intelligent Go, or any other OCPP backend.</strong> A charger an OCPP backend runs is left to it whatever <code>wallbox_control</code> says. If instead Octopus drives your car (a Volkswagen or BMW linked to Octopus, say), Predbat leaves the Wallbox alone by default, and in expert mode <strong>switch.predbat_octopus_intelligent_charger_follows_car</strong> has it let the car charge only during Octopus's dispatches. See <a href="../ev-chargers/#octopus-intelligent-and-charger-control">Octopus Intelligent and charger control</a>.</li>
+</ul>
+</li>
+</ol>
+<p>If you previously pointed <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong> or <strong>car_charging_now</strong> at the Home Assistant Wallbox integration's sensors, you can remove those lines: with <code>wallbox_automatic</code> on, Predbat uses its own Wallbox entities and logs a note when it replaces a setting of yours.</p>
+<h3 id="trying-it-from-the-command-line-wallbox">Trying it from the command line (wallbox)</h3>
+<p>You can check your credentials and see exactly what Predbat would publish without changing your configuration. From the <code>apps/predbat</code> directory:</p>
+<pre><code class="language-bash">python3 wallbox.py --username you@example.com
+</code></pre>
+<p>It asks for your Wallbox password, so the password never appears in your shell history. For a script you can pass <code>--password</code> instead. It then signs in, runs one cycle and prints every entity, the <strong>car_charging_</strong> settings it would make, and a summary line per charger. Add <code>--raw</code> to print each charger's full status as Wallbox sends it, which is the most useful thing to attach to a bug report; remove serial numbers and names first.</p>
+<p>To try a control by hand, add one of <code>--pause</code>, <code>--resume</code>, <code>--resume-schedule</code>, <code>--lock</code>, <code>--unlock</code>, <code>--max-current &lt;amps&gt;</code> or <code>--eco-smart &lt;off|eco_mode|full_solar&gt;</code>, with <code>--charger &lt;id&gt;</code> to choose a charger other than the first. The charger's state is printed again a few seconds later so you can see whether it took effect.</p>
+<p><code>--ocpp &lt;on|off&gt;</code> connects the charger to its OCPP backend or hands it to the Wallbox cloud, then prints the connection type and <code>connectionStatus</code> (4 is connected); the password is never printed.</p>
+<p><code>--force-hold &lt;minutes&gt;</code> runs the force hold described under <a href="#holding-a-charger-off-for-an-export-wallbox">Holding a charger off for an export</a> by hand: it switches on <strong>car_charging_cancel_for_export</strong>, publishes one cancelled window of that length for the chosen charger and then polls every 30 seconds, printing the charger and the hold, until the charger is handed back. Press Ctrl-C once to end the window early and hand the charger back; Predbat keeps polling until the hand-back is confirmed, which can take a few minutes. A second Ctrl-C gives up, and a process that is killed cannot hand back (nothing is saved between runs), so if the charger is left off OCPP run <code>--ocpp on</code>. Try it with the car plugged in but outside an Octopus dispatch first.</p>
+<h3 id="what-it-publishes-wallbox">What it publishes (wallbox)</h3>
+<p>For each charger, with <code>&lt;id&gt;</code> being the Wallbox charger id:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sensor.predbat_wallbox_&lt;id&gt;_status</code></td>
+<td>Charger status, e.g. <code>Charging</code>, <code>Paused</code>, <code>Waiting for car demand</code>, <code>Ready</code>. Its <code>operation_mode</code> attribute reads <code>ocpp</code> when an OCPP backend, such as Octopus for Intelligent Octopus Go, is running the charger. The <code>timezone</code>, <code>country</code> and <code>zipcode</code> attributes give the charger's location as set in the Wallbox app. <code>software_version</code>, <code>software_latest_version</code> and <code>software_update_available</code> show the installed firmware and whether Wallbox has a newer one</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_wallbox_&lt;id&gt;_power</code></td>
+<td>Charging power in W</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_wallbox_&lt;id&gt;_session_energy</code></td>
+<td>Energy added in the current session in kWh; resets with each session</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_wallbox_&lt;id&gt;_connected</code></td>
+<td>On while a car is plugged in</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_wallbox_&lt;id&gt;_plugged</code></td>
+<td>On while a car is plugged in, off only when the status is <code>Ready</code> or <code>Locked</code> with no car, and <code>unavailable</code> for <code>Disconnected</code>, an error, an update or a status that is not known</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_wallbox_&lt;id&gt;_charging</code></td>
+<td>On while the car is charging</td>
+</tr>
+<tr>
+<td><code>switch.predbat_wallbox_&lt;id&gt;_charging</code></td>
+<td>Turn off to pause charging, on to resume a paused session</td>
+</tr>
+<tr>
+<td><code>switch.predbat_wallbox_&lt;id&gt;_locked</code></td>
+<td>Lock or unlock the charger</td>
+</tr>
+<tr>
+<td><code>switch.predbat_wallbox_&lt;id&gt;_ocpp</code></td>
+<td>Connect the charger to its OCPP backend (on) or hand it back to the Wallbox cloud (off)</td>
+</tr>
+<tr>
+<td><code>number.predbat_wallbox_&lt;id&gt;_max_charging_current</code></td>
+<td>Maximum charging current in A</td>
+</tr>
+<tr>
+<td><code>select.predbat_wallbox_&lt;id&gt;_eco_smart</code></td>
+<td>Eco-Smart mode: <code>off</code>, <code>eco_mode</code> or <code>full_solar</code>. Only on chargers with Eco-Smart</td>
+</tr>
+</tbody>
+</table>
+<p>Each entity's friendly name includes the name you gave the charger in the Wallbox app, for example <code>Wallbox Garage Power</code>, so two chargers are easy to tell apart. The entity ids use the charger id, which does not change if you rename the charger.</p>
+<p>Wallbox chargers cannot report the car's state of charge, so there is no battery sensor.</p>
+<p>A charger run by an OCPP backend is held locked by that backend, and unlocking it from Predbat or the Wallbox app has no effect: the controls below will not work on it, and the backend decides when the car charges.</p>
+<p>A locked charger cannot be paused or resumed: Wallbox refuses both. Predbat therefore does not send them while the charger is locked, and logs a warning asking you to unlock it with <code>switch.predbat_wallbox_&lt;id&gt;_locked</code> or in the Wallbox app. Wallbox can also refuse a control for other reasons, such as a resume with nothing paused, or an account without admin rights over the charger. When that happens Predbat logs a warning with the reason Wallbox gave, and monitoring carries on.</p>
+<h3 id="automatic-configuration-wallbox">Automatic configuration (wallbox)</h3>
+<p>With <code>wallbox_automatic</code> on (the default), Predbat sets <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong>, <strong>car_charging_plugged</strong>, <strong>car_charging_power</strong> and <strong>car_charging_now</strong> to the Wallbox entities, and raises <strong>num_cars</strong> to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A <strong>car_charging_now</strong> you have set yourself is kept.</p>
+<p>Predbat does not set <strong>car_charging_soc</strong>. If you want Predbat to plan to a target charge level, set it from your car's own integration.</p>
+<h3 id="predbat-led-charging-wallbox">Predbat-led charging (wallbox)</h3>
+<p>Set <code>wallbox_control: True</code> to let Predbat pause and resume each charger from its own car charging plan. It needs <code>wallbox_automatic</code>. While it is active Predbat publishes <code>switch.predbat_wallbox_control</code>, which you can turn off to hand the chargers back at any time; read only mode does the same.</p>
+<ul>
+<li>Inside a planned car charging slot a paused charger is resumed.</li>
+<li>Outside a slot a charging charger is paused.</li>
+<li>When control is released, any charger Predbat paused is resumed and returned to its own Wallbox schedule. This includes after a restart, and after <code>wallbox_control</code> is turned off.</li>
+<li><code>switch.predbat_wallbox_guest_charging</code> hands the chargers back so a visitor's car can charge - see <a href="../ev-chargers/#guest-charging">Guest charging</a>.</li>
+</ul>
+<p>Things to know:</p>
+<ul>
+<li>Wallbox can only pause a charger once it is charging, so a car plugged in outside a slot draws power until Predbat's next poll (two minutes by default).</li>
+<li>Clear any schedule set in the Wallbox app. A charger that Wallbox is holding in <code>Scheduled</code> will not charge in a Predbat slot.</li>
+<li>While Predbat-led charging is on, Predbat resumes a paused charger inside a planned slot even if you paused it yourself. Turn <code>switch.predbat_wallbox_control</code> off first if you want it to stay paused.</li>
+<li>Predbat-led charging is disabled for a charger run by an OCPP backend (its status sensor's <code>operation_mode</code> reads <code>ocpp</code>). The backend decides when that charger charges, so Predbat leaves it alone and logs a warning once. Other chargers on the account are still controlled.</li>
+<li>Predbat never unlocks a locked charger, and cannot pause or resume one. While a charger is locked Predbat-led charging leaves it alone and logs a warning once. A charger Predbat had paused is resumed once you unlock it.</li>
+<li>Some cars go to sleep when charging is paused and do not wake when it is resumed. If yours does, Predbat-led charging will not suit it.</li>
+</ul>
+<h3 id="holding-a-charger-off-for-an-export-wallbox">Holding a charger off for an export (wallbox)</h3>
+<p><code>switch.predbat_wallbox_&lt;id&gt;_ocpp</code> shows whether the charger is run by an OCPP backend, such as Octopus for Intelligent Octopus Go, and turning it off hands the charger to the Wallbox cloud. Predbat uses the same switch when it holds a charger off.</p>
+<p>When <strong>car_charging_cancel_for_export</strong> is on and the plan cancels a car charging slot so the battery can export, Predbat holds that car's charger off for the cancelled slot, starting 5 minutes ahead. This works whoever would otherwise charge the car, Octopus included, and it does not need <code>wallbox_control</code>, but it does need <code>wallbox_automatic</code>, which is what makes each charger its own car. Telling Octopus to suspend does not stop a Pulsar, so Predbat does what stops it:</p>
+<ul>
+<li>A charger run by an OCPP backend is switched off OCPP first, then paused once it reports it has left OCPP mode. The backend can no longer start the charge.</li>
+<li>Any other charger is paused. One you had already paused is left paused, and is not resumed when the hold ends.</li>
+<li>At the end of the hold, or if the switch is turned off, Predbat goes read only or guest charging is turned on, an OCPP charger is switched back on and its backend restarts the charge by itself; any other charger Predbat paused is resumed and handed back to its own schedule and Eco-Smart, as at the end of Predbat-led charging. The hand-back is retried until the charger confirms it. Reconnecting to OCPP took about 2.5 minutes in testing, and Wallbox can answer the first attempt with an error, which is retried.</li>
+</ul>
+<p>Things to know:</p>
+<ul>
+<li>Wallbox's cloud, and the Home Assistant Wallbox integration, can go on showing <code>Charging</code> for minutes after the charger has stopped. Predbat reads the charger afresh each cycle during a hold and tolerates this, but the sensor lags.</li>
+<li><strong>car_charging_cancel_for_export</strong> is off by default. With it on, the plan cancels a slot only when the export over it is worth more than buying the car's energy back (at least a full-rate charge for the slot) at 1.1 times the peak import rate, which in practice means events such as saving sessions, so most days nothing is held. With <strong>car_charging_cancel_export_rate</strong> set, a slot under a high enough export rate can be cancelled on an ordinary day, see <a href="../car-charging/#cancelling-for-a-high-export-rate">Cancelling for a high export rate</a>. The cancelled slots are listed in the <code>cancelled_for_export</code> attribute of the car's slot sensor; see <a href="../car-charging/#cancelling-a-car-slot-for-an-export">Cancelling a car slot for an export</a>.</li>
+<li>While Predbat is in read only mode or guest charging is on, the plan does not count the car as one a Wallbox can hold, so its slots are not cancelled unless Predbat leads its charging.</li>
+<li>A car that is unplugged is not held, and nor is one while guest charging is on.</li>
+</ul>
+<h3 id="configuration-options-wallbox">Configuration Options (wallbox)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>username</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>wallbox_username</code></td>
+<td>Your Wallbox account email address</td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>wallbox_password</code></td>
+<td>Your Wallbox account password</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>True</code></td>
+<td><code>wallbox_automatic</code></td>
+<td>Register the chargers with Predbat as cars</td>
+</tr>
+<tr>
+<td><code>wallbox_control</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>False</code></td>
+<td><code>wallbox_control</code></td>
+<td>Let Predbat pause and resume the chargers from its own plan. Requires <code>wallbox_automatic</code>; released by read only mode</td>
+</tr>
+<tr>
+<td><code>poll_seconds</code></td>
+<td>Integer</td>
+<td>No</td>
+<td><code>120</code></td>
+<td><code>wallbox_poll_seconds</code></td>
+<td>How often to poll Wallbox, 60 to 1800, in steps of 60</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="hypervolt-charger-hypervolt">Hypervolt Charger (hypervolt)</h2>
+<p>Talks directly to the Hypervolt cloud, so it works with or without Home Assistant. It monitors every charger on your Hypervolt account, can register them with Predbat as cars, and can stop and start them from Predbat's car charging plan.</p>
+<p>Hypervolt publishes no API. This component uses the one the community <a href="https://github.com/gndean/home-assistant-hypervolt-charger">Home Assistant Hypervolt integration</a> uses, so a change on Hypervolt's side can break both.</p>
+<h3 id="setting-it-up-hypervolt">Setting it up (hypervolt)</h3>
+<ol>
+<li>You need the email address and password of your Hypervolt account, the ones you use in the Hypervolt app.</li>
+<li>
+<p>Put the two values in <code>secrets.yaml</code>:</p>
+<p><code>yaml
+hypervolt_username: "you@example.com"
+hypervolt_password: "your-hypervolt-password"</code></p>
+</li>
+<li>
+<p>Add the component to <code>apps.yaml</code>:</p>
+<p><code>yaml
+  hypervolt_username: !secret hypervolt_username
+  hypervolt_password: !secret hypervolt_password</code></p>
+</li>
+<li>
+<p>Restart Predbat. Within a minute the entities below appear for every charger on the account, and the log shows the <strong>car_charging_</strong> settings Predbat has made for you. If sign in fails, the log says <code>hypervolt: sign in failed</code> and the component shows as failed.</p>
+</li>
+<li>
+<p>Decide who controls charging:</p>
+<ul>
+<li><strong>Monitoring only</strong> (the default). Predbat sees the charger and removes car charging from its house load, but the Hypervolt app's schedule, your car or your energy supplier decides when the car charges.</li>
+<li><strong>Predbat-led charging.</strong> Add <code>hypervolt_control: True</code> and Predbat stops and starts the charger from its own car charging plan. See <a href="#predbat-led-charging-hypervolt">Predbat-led charging</a> below.</li>
+<li><strong>Octopus Intelligent Go.</strong> What <code>hypervolt_control</code> does depends on whether Octopus drives your Hypervolt or your car. If the Hypervolt is your Intelligent device, Predbat leaves it to Octopus - provided Predbat can tell, which needs Predbat's own Octopus or Kraken component: with the Octopus Energy integration, or while the component is still finding your devices after a restart, <code>hypervolt_control: True</code> is taken to mean the Hypervolt is not the Octopus device, so leave it off if it is. If your car is (a Volkswagen or BMW linked to Octopus, say), Predbat leaves the Hypervolt alone by default, and in expert mode <strong>switch.predbat_octopus_intelligent_charger_follows_car</strong> has it let the car charge only during Octopus's dispatches. See <a href="../ev-chargers/#octopus-intelligent-and-charger-control">Octopus Intelligent and charger control</a>.</li>
+</ul>
+</li>
+</ol>
+<p>If you previously pointed <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong> or <strong>car_charging_now</strong> at the Home Assistant Hypervolt integration's sensors, you can remove those lines and the start/stop automation: with <code>hypervolt_automatic</code> on, Predbat uses its own Hypervolt entities and logs a note when it replaces a setting of yours.</p>
+<h3 id="trying-it-from-the-command-line-hypervolt">Trying it from the command line (hypervolt)</h3>
+<p>From the <code>apps/predbat</code> directory:</p>
+<pre><code class="language-bash">python3 hypervolt.py --username you@example.com --raw
+</code></pre>
+<p>It asks for your Hypervolt password, so the password never appears in your shell history. It signs in, connects to every charger, listens for 20 seconds (<code>--wait</code> changes this) and prints a summary line per charger. <code>--raw</code> prints every message sent and received, with your access token hidden, which is the most useful thing to attach to a bug report; remove charger ids and names first.</p>
+<p>To try a control by hand, add one of <code>--stop</code>, <code>--start</code>, <code>--max-current &lt;amps&gt;</code> or <code>--mode &lt;boost|eco|super_eco|super_eco_battery_safe&gt;</code>, with <code>--charger &lt;id&gt;</code> to choose a charger other than the first.</p>
+<h3 id="what-it-publishes-hypervolt">What it publishes (hypervolt)</h3>
+<p>For each charger, with <code>&lt;id&gt;</code> being the Hypervolt charger id:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sensor.predbat_hypervolt_&lt;id&gt;_status</code></td>
+<td><code>charging</code>, <code>connected</code> (a car is plugged in), <code>stopped</code> (charging has been stopped, by you or by Predbat), <code>disconnected</code> or <code>unknown</code>. Attributes give the model, name, firmware, charge mode details, the raw <code>release_state</code> and <code>pilot_status</code>, the lock state, and <code>stale</code>, which is true when the charger has sent nothing for four minutes</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_hypervolt_&lt;id&gt;_power</code></td>
+<td>Charging power in W</td>
+</tr>
+<tr>
+<td><code>sensor.predbat_hypervolt_&lt;id&gt;_session_energy</code></td>
+<td>Energy added in the current session in kWh. Where the charger sends a session id (V2) it keeps the last session's value until the next session starts, rather than going <code>unknown</code>. A charger on the V3 API sends no session id and reports 0 when charging stops (seen on a Home 3 Pro, firmware 4009), so on the V3 API any reading below the held value starts a new session and the sensor returns to 0 at a stop. After Predbat restarts it reads <code>unavailable</code> until the charger next reports the session's energy (on an idle charger that sends nothing, until its next charge), rather than 0, so a restart part-way through a charge doesn't count the session's energy twice</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_hypervolt_&lt;id&gt;_connected</code></td>
+<td>On while a car is plugged in. A charger that has not yet reported its cable since Predbat started shows on while charging and <code>unavailable</code> otherwise</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_hypervolt_&lt;id&gt;_plugged</code></td>
+<td>The cable alone: on or off from the charger's report, <code>unavailable</code> until it has reported</td>
+</tr>
+<tr>
+<td><code>binary_sensor.predbat_hypervolt_&lt;id&gt;_charging</code></td>
+<td>On while the car is charging</td>
+</tr>
+<tr>
+<td><code>switch.predbat_hypervolt_&lt;id&gt;_charging</code></td>
+<td>Turn off to stop charging, on to let the charger charge again. With Predbat-led charging on, Predbat sets it from its plan within a minute</td>
+</tr>
+<tr>
+<td><code>number.predbat_hypervolt_&lt;id&gt;_max_charging_current</code></td>
+<td>Maximum charging current, 6 to 32 A</td>
+</tr>
+<tr>
+<td><code>select.predbat_hypervolt_&lt;id&gt;_charge_mode</code></td>
+<td>Charge mode: <code>boost</code>, <code>eco</code> or <code>super_eco</code>, plus <code>super_eco_battery_safe</code> on chargers that offer it</td>
+</tr>
+</tbody>
+</table>
+<p>Each entity's friendly name includes the name you gave the charger, so two chargers are easy to tell apart. The entity ids use the charger id, which does not change.</p>
+<p>A Hypervolt cannot report the car's state of charge, so there is no battery sensor.</p>
+<p>Hypervolt 2.0 chargers on older firmware cannot report a car that is plugged in but not charging, so their <code>_connected</code> sensor is on only while they charge. See <a href="../ev-chargers/#hypervolt-car-charger-direct-integration">Hypervolt direct integration</a> for what to do about it.</p>
+<h3 id="automatic-configuration-hypervolt">Automatic configuration (hypervolt)</h3>
+<p>With <code>hypervolt_automatic</code> on (the default), Predbat sets <strong>car_charging_energy</strong>, <strong>car_charging_planned</strong>, <strong>car_charging_plugged</strong>, <strong>car_charging_power</strong> and <strong>car_charging_now</strong> to the Hypervolt entities, and raises <strong>num_cars</strong> to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A <strong>car_charging_now</strong> you have set yourself is kept.</p>
+<p>Predbat does not set <strong>car_charging_soc</strong>. If you want Predbat to plan to a target charge level, set it from your car's own integration.</p>
+<h3 id="predbat-led-charging-hypervolt">Predbat-led charging (hypervolt)</h3>
+<p>Set <code>hypervolt_control: True</code> to let Predbat stop and start each charger from its own car charging plan. It needs <code>hypervolt_automatic</code>. While it is active Predbat publishes <code>switch.predbat_hypervolt_control</code>, which you can turn off to hand the chargers back at any time; read only mode does the same.</p>
+<ul>
+<li>Inside a planned car charging slot, a stopped charger is let charge again.</li>
+<li>Outside a slot, a charger with a car plugged in is stopped, whether or not the car has started charging, so a car plugged in outside a slot is stopped within a minute.</li>
+<li>When control is released, every charger Predbat stopped is let charge again, which hands it back to its own charge mode and schedule. A charger Predbat stopped is also let charge again when the car is unplugged, so the next car is not held.</li>
+<li><code>switch.predbat_hypervolt_guest_charging</code> hands the chargers back so a visitor's car can charge - see <a href="../ev-chargers/#guest-charging">Guest charging</a>.</li>
+<li>Keep the Hypervolt app closed while Predbat is in control. Opening it re-applies the charger's settings and can stop or start a charge, which Predbat then puts back.</li>
+<li>A charger Predbat has stopped reads as connected until it reports otherwise, so its car keeps its plan and is started in the next slot.</li>
+</ul>
+<p>Things to know:</p>
+<ul>
+<li>Put the charger in <code>boost</code> mode and turn off any schedule in the Hypervolt app. A schedule makes the charger wait for its own times even inside a Predbat slot, and the Eco modes only charge from spare solar.</li>
+<li>While Predbat-led charging is on, Predbat follows its plan over the charge switch: it lets a stopped charger charge inside a planned slot even if you stopped it yourself, and stops a car you started outside a slot within a minute. Turn <code>switch.predbat_hypervolt_control</code> off first if you want to stop or start the charger by hand.</li>
+<li>Some cars go to sleep when charging is stopped and do not wake when it is allowed again. If yours does, Predbat-led charging will not suit it.</li>
+</ul>
+<h3 id="holding-a-charger-off-for-an-export-hypervolt">Holding a charger off for an export (hypervolt)</h3>
+<p>With <strong>car_charging_cancel_for_export</strong> on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with <code>hypervolt_control</code> off. It needs <code>hypervolt_automatic</code>, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see <a href="../car-charging/#holding-the-charger-off">Holding the charger off</a>.</p>
+<p>If Super Eco starts charging outside a planned slot, see <a href="../car-charging-solar/#solar-charging-of-an-ev-during-forced-battery-export">Solar charging of an EV during forced battery export</a>.</p>
+<h3 id="configuration-options-hypervolt">Configuration Options (hypervolt)</h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type</th>
+<th>Required</th>
+<th>Default</th>
+<th>Config Key</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>username</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>hypervolt_username</code></td>
+<td>Your Hypervolt account email address</td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>String</td>
+<td>Yes</td>
+<td>-</td>
+<td><code>hypervolt_password</code></td>
+<td>Your Hypervolt account password</td>
+</tr>
+<tr>
+<td><code>automatic</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>True</code></td>
+<td><code>hypervolt_automatic</code></td>
+<td>Register the chargers with Predbat as cars</td>
+</tr>
+<tr>
+<td><code>hypervolt_control</code></td>
+<td>Boolean</td>
+<td>No</td>
+<td><code>False</code></td>
+<td><code>hypervolt_control</code></td>
+<td>Let Predbat stop and start the chargers from its own plan. Requires <code>hypervolt_automatic</code>; released by read only mode</td>
+</tr>
+</tbody>
+</table>
+<hr />
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../components-inverters/" class="btn btn-neutral float-left" title="Inverter cloud components"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../components-energy/" class="btn btn-neutral float-right" title="Energy supplier and data components">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../components-inverters/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../components-energy/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

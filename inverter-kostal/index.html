@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Kostal Plenticore - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Kostal Plenticore";
+        var mkdocs_page_input_path = "inverter-kostal.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Getting started</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../start-here/">Start here</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../glossary/">Glossary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video guides</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Setting up</span></p>
+              <ul class="current">
+                  <li class="toctree-l1 current"><a class="reference internal current" >Inverters</a>
+    <ul class="current">
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-setup/">Inverter setup overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-fronius/">Fronius GEN24</a>
+                </li>
+                <li class="toctree-l2 current"><a class="reference internal current" href="#">Kostal Plenticore</a>
+    <ul class="current">
+    </ul>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-luxpower/">LuxPower</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sigenergy/">Sigenergy</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-solax/">SolaX</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-sunsynk/">Sunsynk inverters</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-tesla/">Tesla Powerwall</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-victron/">Victron</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../inverter-custom/">Custom inverter definitions</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >apps.yaml</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-inverter/">apps.yaml: inverter settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-forecasts/">apps.yaml: forecasts and rates</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../apps-yaml-advanced/">apps.yaml: advanced settings</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Car charging</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging/">Car charging settings</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../ev-chargers/">EV chargers</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-solar/">Charging from solar surplus</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../car-charging-examples/">Car charging examples</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Other devices and integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" >Components</a>
+    <ul>
+                <li class="toctree-l2"><a class="reference internal" href="../components/">Components overview</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-ai/">AI components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-inverters/">Inverter cloud components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-chargers/">EV charger components</a>
+                </li>
+                <li class="toctree-l2"><a class="reference internal" href="../components-energy/">Energy supplier and data components</a>
+                </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML load prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Using Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing tariffs</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If annual prediction</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random scenario benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Hub live display feed</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-reporters/">Writing a discovery reporter</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Setting up</li>
+          <li class="breadcrumb-item">Inverters</li>
+      <li class="breadcrumb-item active">Kostal Plenticore</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="kostal-plenticore">Kostal Plenticore</h1>
+<p>For the inverters Predbat supports and the steps every set-up shares, see <a href="../inverter-setup/">Inverter setup</a>.</p>
+<p>Thanks to the work of @mbuhansen for this Predbat configuration for Kostal Plenticore inverters.  It should work with both the G1/G2 and G3 inverters.</p>
+<ul>
+<li>
+<p>Copy the Kostal template over the top of your <code>apps.yaml</code>, and edit for your system.</p>
+</li>
+<li>
+<p>Create four new input_boolean and six input_number helpers using the HA UI:</p>
+</li>
+</ul>
+<pre><code class="language-yaml">input_boolean.charge_start_service
+
+input_boolean.discharge_start_service
+
+input_boolean.charge_freeze_service
+
+input_boolean.discharge_freeze_service
+
+input_number.plenticore_max_charge    # this is how fast inverter has to charge in %, is set to -100 when charge from grid
+Min value: -100
+Max value: 0
+
+input_number.plenticore_max_discharge  # this is how fast inverter has to charge in %, is set to 100 when discharge to grid
+Min value: 0
+Max value: 100
+
+input_number.predbat_charge_limit      # this is the limit % Predbat is charging the battery to, can be used if charge limit is set to true
+Min value: 0
+Max value: 100
+
+input_number.predbat_reserve           # this is used to set Min_soc in inverter, the minimum level to discharge the battery to
+Min value: 0
+Max value: 100
+
+input_number.predbat_charge_rate       # This is the rate Predbat is charging the battery at, can be used if low power charge mode is Enabled, remember to switch from &quot;write -100 charging&quot; to &quot;write power rate charging&quot; in automation
+Min value: 0
+Max value: (Inverter Battery max charge in watt)
+
+input_number.predbat_discharge_rate     # this is used to set battery discharge to zero
+Min value: 0
+Max value: (Inverter Battery max discharge in watt)
+</code></pre>
+<ul>
+<li>To control the Kostal inverter you need to use a modbus/tcp connection, this is not a part of the Kostal integration. Add the following modbus configuration to your <code>configuration.yaml</code>:</li>
+</ul>
+<pre><code class="language-yaml">modbus:
+    - name: kostalplenticore              # name on modbus connection
+      type: tcp                           # Use TCP
+      host: 192.168.xxx.xxx               # Modbus device IP-address
+      port: 1502                          # Port to Modbus-server
+</code></pre>
+<ul>
+<li>Next, create the automation that sends the modbus commands to the Kostal inverter integration, when each input_boolean is activated from Predbat.
+Inside a charge slot it chooses between charging and holding from the <code>run_state</code> attribute of <code>predbat.status</code>, which starts with <code>Charging</code> only while Predbat is actually charging the battery.
+Do not use <code>binary_sensor.predbat_charging</code> for this: it is on for the whole charge slot, including <code>Hold charging</code> and <code>Freeze charging</code>, so the automation would keep charging through a planned hold.
+<code>run_state</code> needs Predbat v9.4.3 or later:</li>
+</ul>
+<pre><code class="language-yaml">alias: Predbat Charge / Discharge Control
+description: &quot;&quot;
+triggers:
+  - trigger: state
+    entity_id:
+      - input_boolean.charge_start_service
+    to:
+      - &quot;on&quot;
+    id: charge
+    for:
+      hours: 0
+      minutes: 0
+      seconds: 5
+  - trigger: state
+    entity_id:
+      - input_boolean.discharge_start_service
+    to: &quot;on&quot;
+    id: Discharge
+  - trigger: state
+    entity_id:
+      - input_boolean.charge_freeze_service
+    to: &quot;on&quot;
+    id: Charge freeze
+  - trigger: state
+    entity_id:
+      - input_boolean.discharge_freeze_service
+    to: &quot;on&quot;
+    id: Discharge freeze
+conditions: []
+actions:
+    - choose:
+      - conditions:
+          - condition: trigger
+            id:
+              - charge
+        sequence:
+          - repeat:
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: &gt;-
+                        {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
+                      enabled: true
+                  then:
+                    - delay:
+                        hours: 0
+                        minutes: 0
+                        seconds: 45
+                        milliseconds: 0
+                    - repeat:
+                        sequence:
+                          - alias: Write -100 charging
+                            action: modbus.write_register
+                            metadata: {}
+                            data:
+                              slave: 71
+                              address: 1028
+                              hub: kostalplenticore
+                              value: &gt;
+                                [ {{ '0x%x' %
+                                unpack(pack(states('input_number.plenticore_max_charge')
+                                |float(0),
+                                    &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %
+                                    unpack(pack(states('input_number.plenticore_max_charge')|float(0), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}
+                                    ]
+                            enabled: true
+                          - alias: Write power rate charging
+                            action: modbus.write_register
+                            metadata: {}
+                            data:
+                              slave: 71
+                              address: 1034
+                              hub: kostalplenticore
+                              value: |-
+                                [
+                                  {{ '0x%x' % unpack(pack((states('input_number.predbat_charge_rate')|float(0)) * -1, &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }},
+                                  {{ '0x%04x' % unpack(pack((states('input_number.predbat_charge_rate')|float(0)) * -1, &quot;&gt;f&quot;), &quot;&gt;H&quot;) | abs }}
+                                ]
+                            enabled: false
+                          - delay:
+                              hours: 0
+                              minutes: 0
+                              seconds: 15
+                              milliseconds: 0
+                        while:
+                          - condition: state
+                            entity_id: input_boolean.charge_start_service
+                            state: &quot;on&quot;
+                          - condition: template
+                            value_template: &gt;-
+                              {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
+                            enabled: true
+                      enabled: true
+                  else:
+                    - delay:
+                        hours: 0
+                        minutes: 0
+                        seconds: 45
+                        milliseconds: 0
+                    - repeat:
+                        sequence:
+                          - alias: Write discharge rate zero
+                            action: modbus.write_register
+                            metadata: {}
+                            data:
+                              hub: kostalplenticore
+                              address: 1040
+                              slave: 71
+                              value: &gt;
+                                [ {{ '0x%x' %
+                                unpack(pack(states('input_number.predbat_discharge_rate')
+                                |float(0),
+                                    &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %    unpack(pack(states('input_number.predbat_discharge_rate') |float(0), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}
+                                    ]
+                            enabled: false
+                          - alias: Write min SOC
+                            action: modbus.write_register
+                            metadata: {}
+                            data:
+                              hub: kostalplenticore
+                              address: 1042
+                              slave: 71
+                              value: &gt;
+                                [ {{ '0x%x' %
+                                unpack(pack((states('input_number.predbat_reserve')
+                                |float(0) - 1),
+                                    &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %    unpack(pack((states('input_number.predbat_reserve') |float(0) - 1), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}
+                                    ]
+                            enabled: true
+                          - delay:
+                              hours: 0
+                              minutes: 0
+                              seconds: 15
+                              milliseconds: 0
+                        while:
+                          - condition: template
+                            value_template: &gt;-
+                              {{ states('sensor.scb_battery_soc') | float &lt;=
+                              (states('predbat.best_charge_limit') | float +
+                              1.0) }}
+                          - condition: template
+                            value_template: &gt;-
+                              {{ not (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
+                            enabled: true
+                      enabled: true
+              while:
+                - condition: state
+                  entity_id: input_boolean.charge_start_service
+                  state: &quot;on&quot;
+      - conditions:
+          - condition: trigger
+            id:
+              - Discharge
+        sequence:
+          - delay:
+              hours: 0
+              minutes: 0
+              seconds: 40
+              milliseconds: 0
+            enabled: true
+          - repeat:
+              sequence:
+                - action: modbus.write_register
+                  metadata: {}
+                  data:
+                    slave: 71
+                    address: 1028
+                    hub: kostalplenticore
+                    value: &gt;
+                      [ {{ '0x%x' %
+                      unpack(pack(states('input_number.plenticore_max_discharge')
+                      |float(0),
+                          &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %
+                          unpack(pack(states('input_number.plenticore_max_discharge')|float(0), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}
+                          ]
+                  alias: Write 100 Discharge
+                - delay:
+                    hours: 0
+                    minutes: 0
+                    seconds: 15
+                    milliseconds: 0
+              while:
+                - condition: state
+                  entity_id: input_boolean.discharge_start_service
+                  state: &quot;on&quot;
+      - conditions:
+          - condition: trigger
+            id:
+              - Charge freeze
+          - condition: template
+            value_template: |2-
+                    {% set rate = states('sensor.predbat_rates') | float(0) %}
+                    {% set high_rate = states('sensor.predbat_high_rate_export_cost_2') | float(0) %}
+                    {{ rate &lt; high_rate }}
+            enabled: false
+        sequence:
+          - delay:
+              hours: 0
+              minutes: 0
+              seconds: 45
+              milliseconds: 0
+          - repeat:
+              sequence:
+                - action: modbus.write_register
+                  data:
+                    address: 1040
+                    hub: kostalplenticore
+                    slave: 71
+                    value: &gt;
+                      [{{ '0x%04x' %
+                      unpack(pack(states('input_number.predbat_discharge_rate')
+                      |float(0),
+                          &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %
+                          unpack(pack(states('input_number.predbat_discharge_rate')|float(0), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}]
+                  metadata: {}
+                  alias: Write discharge rate
+                  enabled: false
+                - alias: Write min. SOC
+                  action: modbus.write_register
+                  data:
+                    address: 1042
+                    hub: kostalplenticore
+                    slave: 71
+                    value: &gt;
+                      [ {{ '0x%x' %
+                      unpack(pack((states('input_number.predbat_reserve')
+                      |float(0) - 1),
+                          &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %
+                          unpack(pack((states('input_number.predbat_reserve')|float(0) - 1), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}
+                          ]
+                  metadata: {}
+                  enabled: true
+                - delay:
+                    hours: 0
+                    minutes: 0
+                    seconds: 15
+                    milliseconds: 0
+              while:
+                - condition: state
+                  entity_id: input_boolean.charge_freeze_service
+                  state: &quot;on&quot;
+      - conditions:
+          - condition: trigger
+            id:
+              - Discharge freeze
+        sequence:
+          - delay:
+              hours: 0
+              minutes: 0
+              seconds: 45
+              milliseconds: 0
+          - repeat:
+              sequence:
+                - action: modbus.write_register
+                  data:
+                    address: 1038
+                    hub: kostalplenticore
+                    slave: 71
+                    value: &gt;
+                      [{{ '0x%04x' %
+                      unpack(pack(states('input_number.predbat_charge_rate')
+                      |float(0),
+                          &quot;&gt;f&quot;), &quot;&gt;H&quot;, offset=2) | abs }}, {{ '0x%04x' %
+                          unpack(pack(states('input_number.predbat_charge_rate')|float(0), &quot;&gt;f&quot;), &quot;&gt;H&quot;)|abs }}]
+                  metadata: {}
+                  alias: Write charge rate
+                - delay:
+                    hours: 0
+                    minutes: 0
+                    seconds: 15
+                    milliseconds: 0
+              while:
+                - condition: state
+                  entity_id: input_boolean.discharge_freeze_service
+                  state: &quot;on&quot;
+mode: queued
+max: 10
+</code></pre>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../inverter-fronius/" class="btn btn-neutral float-left" title="Fronius GEN24"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../inverter-luxpower/" class="btn btn-neutral float-right" title="LuxPower">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../inverter-fronius/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../inverter-luxpower/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>
