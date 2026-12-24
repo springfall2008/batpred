@@ -479,6 +479,11 @@ The Plan page's debug columns follow **HTML Plan Debug** (`switch.predbat_plan_d
 
 The **Status Notify** switch on the Dashboard status card is `switch.predbat_set_status_notify`. It turns on and off the notifications Predbat sends when it changes state, such as Charging or Exporting.
 
+### Compare tariffs in the modern interface
+
+The **Compare** page's **Last compared** column shows when each tariff's results were calculated. If an entry in `compare_list` can't be used, for example because it has no `id` or repeats another tariff's, the page lists it under **Skipped tariffs** with the reason.
+Fix the entry in `apps.yaml` and run the comparison again. See [Comparing Energy Tariffs](compare.md) for how to set up your tariffs.
+
 ### Read the Dashboard Power Flow diagram
 
 The caption under **Battery** shows whether it is **Charging**, **Discharging** or **Idle**, and a lightning bolt appears on the battery icon while it charges. **Grid** shows ↓ when importing and ↑ when exporting.
