@@ -43,6 +43,7 @@ from const import (
 from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
 from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
+from saving_baseline import SavingBaseline
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
 # A debug dump is several megabytes of deeply nested YAML and PyYAML's pure-Python parser spends
@@ -122,13 +123,15 @@ class DebugYamlLoader(DEBUG_YAML_LOADER_BASE):
 
 
 # The Predbat-owned classes a debug dump can carry as !!python/object: tags. A replay restores them as
-# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle;
+# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle, and SavingBaseline
+# (the Octopus event baseline history, #2090) in every dump from a household with Octopus events configured;
 # ControlLedger and ControlMonitor only in dumps written before they joined DEBUG_EXCLUDE_LIST. Add a
 # class here when a new one starts appearing in dumps; until then it loads as a plain dict and
 # read_debug_yaml() names it in a warning.
 DEBUG_YAML_OBJECT_CLASSES = {
     "control_ledger.ControlLedger": ControlLedger,
     "control_monitor.ControlMonitor": ControlMonitor,
+    "saving_baseline.SavingBaseline": SavingBaseline,
     "utils.MinuteArray": MinuteArray,
 }
 
@@ -2081,6 +2084,9 @@ class UserInterface:
     def manual_select(self, config_item, value):
         """
         Selection on manual times dropdown
+
+        For manual times the value can be several slots separated by commas, "[Mon 10:00,Mon 10:30]" to clear them,
+        so a batch updates each dropdown once and requests one re-plan.
         """
         item = self.config_index.get(config_item)
         if not item:
@@ -2112,9 +2118,10 @@ class UserInterface:
                 values_list = [v for v in values_list if not v.startswith(time_part + "=")]
                 if len(values_list) < old_count:
                     self.log(f"Cleared rate override for {time_part}")
-            elif value in values_list:
-                # For non-rate overrides, remove exact match
-                values_list.remove(value)
+            else:
+                # For non-rate overrides, remove exact matches
+                cleared = value.split(",")
+                values_list = [v for v in values_list if v not in cleared]
         else:
             # For manual rates, remove any existing override for the same time slot before adding new one
             if manual_rate and "=" in value:
@@ -2125,9 +2132,10 @@ class UserInterface:
                 if len(values_list) < old_count:
                     self.log(f"Removed existing rate override for {time_part} before adding new value")
 
-            if value not in values_list:
-                values_list.append(value)
-                exclude_list.append(value)
+            for slot in [value] if manual_rate else value.split(","):
+                if slot not in values_list:
+                    values_list.append(slot)
+                    exclude_list.append(slot)
         item_value = ",".join(values_list)
         if item_value:
             item_value = "+" + item_value

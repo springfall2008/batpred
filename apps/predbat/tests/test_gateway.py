@@ -2310,7 +2310,7 @@ class _RecordingCoordinator:
         self.opt_ins = []
         self.reports = []
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Record the opt-in and accept it."""
         self.opt_ins.append({"component_name": component_name, "skip_settings": skip_settings, "keep_user_settings": keep_user_settings, "include_pv_only": include_pv_only, "reset_settings": reset_settings})
         return True
@@ -4392,6 +4392,36 @@ class TestGatewayUnitControlBinding:
         assert gw._args["num_inverters"] == 1
         assert gw._args["charge_start_time"][0] == "select.predbat_gateway_14g318_charge_slot1_start"
         assert all("47g077" not in e for e in gw._args["charge_start_time"])
+
+    def _gateway_with_lost_aio_status(self):
+        """A Gateway with two AIOs where the hub has lost one: it is still listed, not connected, with no readings."""
+        status = self._gateway_plus_aios_status(["CH2414G318", "CH9999G999"])
+        lost = [inv for inv in status.inverters if inv.serial == "CH9999G999"][0]
+        lost.primary = False
+        lost.connected = False
+        lost.ClearField("battery")
+        return status
+
+    def test_gateway_stays_control_point_when_hub_loses_one_of_two_aios(self):
+        """A two-AIO plant whose hub has lost one AIO is still controlled through the Gateway, not the remaining AIO."""
+        gw = self._make_gateway()
+        gw._last_status = self._gateway_with_lost_aio_status()
+        gw.automatic_config()
+        assert gw._auto_configured
+        assert gw._args["num_inverters"] == 1
+        assert gw._args["charge_start_time"] == ["select.predbat_gateway_47g077_charge_slot1_start"]
+
+    def test_serial_list_naming_the_gateway_binds_it_when_hub_loses_one_of_two_aios(self):
+        """A list naming only the Gateway binds it when the hub has lost one of its two AIOs, instead of deferring auto-config on every status."""
+        gw = self._listed_gateway(["GW2347G077"])
+
+        gw._process_telemetry(self._gateway_with_lost_aio_status().SerializeToString())
+
+        assert gw._auto_configured
+        assert gw._args["num_inverters"] == 1
+        assert gw._args["charge_start_time"] == ["select.predbat_gateway_47g077_charge_slot1_start"]
+        assert not self._logged(gw, "Warn", "auto-config deferred")
+        assert self._errors(gw) == []
 
     # ------------------------------------------------------------------
     # Re-init trigger: a new inverter discovered later re-selects the control target

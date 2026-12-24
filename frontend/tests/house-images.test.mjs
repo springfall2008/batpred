@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 test('all house variants are supplied directly as WebP assets', async () => {
   const page = await readFile(new URL('../src/components/houseImages.ts', import.meta.url), 'utf8')
@@ -21,10 +21,8 @@ test('all house variants are supplied directly as WebP assets', async () => {
 
 test('each built-in variation resolves to its matching image', async () => {
   const source = await readFile(new URL('../src/components/houseImages.ts', import.meta.url), 'utf8')
-  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(compiled, { module, exports: module.exports, require: path => path })
-  for (const [variant, image] of Object.entries(module.exports.SCENE_IMAGES)) {
+  const loaded = runTs(source, { require: path => path })
+  for (const [variant, image] of Object.entries(loaded.SCENE_IMAGES)) {
     assert.equal(image, `../assets/house/${variant}.webp`)
   }
 })

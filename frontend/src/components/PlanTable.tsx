@@ -1,32 +1,28 @@
-import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
+import Popup from './Popup'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
 import {
-  faArrowRight,
   faArrowDown,
   faArrowUpFromBracket,
   faArrowUp,
-  faArrowTrendUp,
+  faArrowsUpDown,
   faBatteryThreeQuarters,
-  faBan,
   faBolt,
   faCar,
   faCircleInfo,
   faClock,
+  faCloudBolt,
   faCrosshairs,
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
-  faPause,
+  faListCheck,
   faPlay,
   faSolarPanel,
   faSnowflake,
-  faWater,
   faCheck,
   faChevronDown,
   faRotateLeft
@@ -35,17 +31,29 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import NordPoolIcon from './NordPoolIcon'
+import { getRateSource } from './rateSource'
 
 import type { Plan, PlanOverrides } from '../types/plan'
-import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
+import { formatMajorCurrency, formatTwoDecimals, resolveCurrencySymbols } from '../utils/currency'
+import { parseNumberInput } from '../utils/numberInput'
+import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import {
+  getActionLabel,
+  getActionType,
   getEffectivePlanState,
   hasCarHoldBeforeExport,
   DEFAULT_SOC_BOUNDARIES,
   getSocColour,
   pastSlotClickOpensExplanation,
+  fitTableToWidth,
+  pickBatchSlot,
+  slotStarts,
+  OVERRIDE_LIMIT_MS,
+  type ActionType,
+  type SlotBatch,
   type SocBoundaries
 } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
@@ -54,6 +62,7 @@ import './PlanTable.css'
  * action menu as a bottom sheet. Keep the two in step.
  */
 const ACTION_SHEET_QUERY = '(max-width: 700px)'
+const SMALL_SCREEN_QUERY = '(max-width: 1024px)'
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -134,18 +143,6 @@ function cellColour(colour?: string): CSSProperties | undefined {
   return colour ? { '--plan-cell-colour': colour } as CSSProperties : undefined
 }
 
-type ActionType =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
 
 type OverrideAction =
   | 'Manual Demand'
@@ -215,20 +212,20 @@ function getManualOverride(slotMinute: number, overrides: PlanOverrides): Overri
   return null
 }
 
-function formatOverrideTime(value: string) {
-  const date = new Date(value)
+function formatOverrideTime(value: string, timezone?: string) {
+  // Predbat parses overrides as local wall time. Preserve the row's clock when Intl cannot resolve its zone.
+  if (!resolvePlanTimeZone(timezone)) {
+    value = value.replace(/[+-]\d{2}:?\d{2}$/, 'Z')
+    timezone = 'UTC'
+  }
+  return `${formatPlanTime(value, timezone, { weekday: 'short' })} ${formatTime(value, timezone)}`
+}
 
-  const day = date.toLocaleDateString('en-GB', {
-    weekday: 'short'
-  })
-
-  const time = date.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  })
-
-  return `${day} ${time}`
+export function buildOverrideForm(time: string | string[], timezone: string | undefined, action: string) {
+  const formData = new FormData()
+  formData.append('time', [time].flat().map((item) => formatOverrideTime(item, timezone)).join(','))
+  formData.append('action', action)
+  return formData
 }
 
 type RateType = 'import' | 'export'
@@ -239,50 +236,30 @@ function getManualRateOverride(slotMinute: number, type: RateType, overrides: Pl
   return rates.find((override) => override.minutes === slotMinute) ?? null
 }
 
-type RateCellProps = {
+type CellEditorOptions = {
   row: PlanRow
-  type: RateType
-  overrides: PlanOverrides
+  timezone?: string
   isPast: boolean
-  debugEnabled: boolean
-  currencyMinor: string
-  onOverrideSubmitted: () => void
   open: boolean
   onToggle: () => void
   onClose: () => void
+  onOverrideSubmitted: () => void
+  /** What a failed save could not update, for the error message. */
+  subject: string
 }
 
-function RateCell({
-  row,
-  type,
-  overrides,
-  isPast,
-  debugEnabled,
-  currencyMinor,
-  onOverrideSubmitted,
-  open,
-  onToggle,
-  onClose
-}: RateCellProps) {
-  const override = getManualRateOverride(row.slot_minute, type, overrides)
-
-  const rate = type === 'import' ? row.import_rate : row.export_rate
-  const rateColour = type === 'import' ? row.rate_color_import : row.rate_color_export
-
-  const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
-
-  const isPredicted = (type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type) === 'future'
-
+/** Open, close and save behaviour shared by the rate, load and target boxes. */
+function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject }: CellEditorOptions) {
   const [value, setValue] = useState('')
-
   const [saving, setSaving] = useState(false)
-
   const [error, setError] = useState<string | null>(null)
-
   const controlRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const openRef = useRef(open)
 
   useEffect(() => {
+    openRef.current = open
+
     if (!open) {
       return
     }
@@ -300,73 +277,55 @@ function RateCell({
     }
 
     document.addEventListener('pointerdown', handlePointerDown)
-
     document.addEventListener('keydown', handleKeyDown)
 
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown)
-
       document.removeEventListener('keydown', handleKeyDown)
     }
   }, [open, onClose])
 
-  function openEditor() {
+  function toggleEditor(initialValue: number) {
     if (isPast) {
       return
     }
 
-    /*
-     * Only initialise the input when opening,
-     * otherwise clicking the current editor closed
-     * would unnecessarily reset its value.
-     */
-    if (!open) {
-      // The input must be focused within this tap gesture for mobile browsers
-      // to show their keyboard. Flush the sheet into the DOM first.
-      flushSync(() => {
-        setValue(String(override?.rate ?? rate))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
+    if (open) {
+      onToggle()
       return
     }
 
-    onToggle()
+    // The input must be focused within this tap gesture for mobile browsers
+    // to show their keyboard. Flush the sheet into the DOM first.
+    flushSync(() => {
+      setValue(String(initialValue))
+      setError(null)
+      onToggle()
+    })
+    inputRef.current?.focus()
   }
 
-  async function sendOverride(
-    action: 'Set Import' | 'Clear Import' | 'Set Export' | 'Clear Export',
-    overrideRate: number
-  ) {
+  /** Predbat calls the value "rate" for every kind of override. */
+  async function sendOverride(action: string, rate: number) {
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
-
-    formData.append('rate', String(overrideRate))
+    const formData = buildOverrideForm(row.time, timezone, action)
+    formData.append('rate', String(rate))
 
     try {
       const response = await fetch('../rate_override', {
         method: 'POST',
         body: formData
       })
-
-      const result = (await response.json()) as {
-        success?: boolean
-        message?: string
-      }
+      const result = (await response.json()) as { success?: boolean; message?: string }
 
       if (!response.ok || result.success === false) {
         throw new Error(result.message || `HTTP ${response.status}`)
       }
 
-      onClose()
+      // onClose() closes whichever box is open, and another may have been opened during the save
+      if (openRef.current) onClose()
 
       /*
        * App immediately refreshes status.
@@ -376,23 +335,76 @@ function RateCell({
       onOverrideSubmitted()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-
-      setError(`Unable to update rate: ${message}`)
+      setError(`Unable to update ${subject}: ${message}`)
     } finally {
       setSaving(false)
     }
   }
 
+  return { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride }
+}
+
+type RateCellProps = {
+  row: PlanRow
+  timezone?: string
+  type: RateType
+  overrides: PlanOverrides
+  isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
+  debugEnabled: boolean
+  currencyMinor: string
+  onOverrideSubmitted: () => void
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+}
+
+function RateCell({
+  row,
+  timezone,
+  type,
+  overrides,
+  isPast,
+  batching,
+  debugEnabled,
+  currencyMinor,
+  onOverrideSubmitted,
+  open,
+  onToggle,
+  onClose
+}: RateCellProps) {
+  const override = getManualRateOverride(row.slot_minute, type, overrides)
+
+  const rate = type === 'import' ? row.import_rate : row.export_rate
+  const rateColour = type === 'import' ? row.rate_color_import : row.rate_color_export
+
+  const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
+
+  const adjustType = type === 'import' ? row.import_rate_adjust_type : row.export_rate_adjust_type
+
+  const rateSource = getRateSource(adjustType)
+
+  const isPredicted = adjustType === 'future'
+
+  const rateLabel = `${type} rate ${formatTwoDecimals(rate)} ${currencyMinor} per kWh`
+
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'rate'
+  })
+  const predictedPointerType = useRef('')
+  const predictedHelpId = useId()
+
   async function setRate(event: React.FormEvent) {
     event.preventDefault()
 
-    const numericRate = Number(value)
+    const numericRate = parseNumberInput(value)
 
     /*
      * Negative electricity prices are legitimate,
      * so deliberately don't enforce min="0".
      */
-    if (!Number.isFinite(numericRate)) {
+    if (numericRate === null) {
       setError('Enter a valid rate.')
 
       return
@@ -427,13 +439,18 @@ function RateCell({
         <button
           type="button"
           className={['plan-rate-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
+          tabIndex={batching ? -1 : undefined}
+          onClick={() => toggleEditor(override?.rate ?? rate)}
           aria-disabled={isPast}
           aria-label={
             override
-              ? `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh, manually overridden`
-              : `${type} rate ${rate.toFixed(2)} ${currencyMinor} per kWh`
+              ? `${rateLabel}, manually overridden`
+              : rateSource
+                ? `${rateLabel}, ${rateSource.label.toLowerCase()}`
+                : rateLabel
           }
+          // The rate source icon or marker inside can't take focus, so the button carries its meaning for keyboard and screen-reader users.
+          aria-describedby={rateSource ? predictedHelpId : undefined}
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
@@ -444,22 +461,47 @@ function RateCell({
                   aria-hidden="true"
                 />
               )}
-              <span>{rate.toFixed(2)}{currencyMinor}</span>
+              <span className={rateSource ? `plan-rate-value is-${rateSource.kind}` : 'plan-rate-value'}>{formatTwoDecimals(rate)}{currencyMinor}</span>
 
-              {isPredicted && (
+              {isPredicted && rateSource && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
-                  data-tooltip="Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate."
-                  aria-label="Predicted rate"
+                  aria-label={rateSource.label}
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // A tap shows the explanation (Popup opens it) instead of opening the rate editor.
+                    // The type comes from pointerdown, as a click is not a PointerEvent in every browser.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
                 >
                   <NordPoolIcon />
+                  <Popup id={predictedHelpId}>{rateSource.description}</Popup>
+                </span>
+              )}
+
+              {rateSource?.marker && (
+                <span
+                  className={`plan-rate-source is-${rateSource.kind} plan-tooltip-trigger`}
+                  aria-hidden="true"
+                  onPointerDown={(event) => {
+                    predictedPointerType.current = event.pointerType
+                  }}
+                  onClick={(event) => {
+                    // As for the predicted icon: a tap shows the explanation instead of opening the rate editor.
+                    if (predictedPointerType.current !== 'mouse') event.stopPropagation()
+                  }}
+                >
+                  {rateSource.marker}
+                  <Popup id={predictedHelpId}>{`${rateSource.label}: ${rateSource.description}`}</Popup>
                 </span>
               )}
             </span>
 
             {debugEnabled && Number.isFinite(adjustedRate) && (
               <small title="Rate adjusted for conversion losses and battery cycling">
-                {adjustedRate.toFixed(2)}{currencyMinor} with loss
+                {formatTwoDecimals(adjustedRate)}{currencyMinor} with loss
               </small>
             )}
           </span>
@@ -476,7 +518,7 @@ function RateCell({
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setRate}>
             <div className="plan-cell-popover-title">
-              {formatTime(row.time)} {type} rate override
+              {formatTime(row.time, timezone)} {type} rate override
             </div>
 
             <label>
@@ -528,8 +570,11 @@ function RateCell({
 
 type LoadCellProps = {
   row: PlanRow
+  timezone?: string
   overrides: PlanOverrides
   isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
   debugEnabled: boolean
   open: boolean
   onToggle: () => void
@@ -539,8 +584,10 @@ type LoadCellProps = {
 
 function LoadCell({
   row,
+  timezone,
   overrides,
   isPast,
+  batching,
   debugEnabled,
   open,
   onToggle,
@@ -548,92 +595,15 @@ function LoadCell({
   onOverrideSubmitted
 }: LoadCellProps) {
   const override = (overrides.manual_load_adjust ?? []).find((item) => item.minutes === row.slot_minute) ?? null
-  const [value, setValue] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const controlRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
-        onClose()
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
-
-  function openEditor() {
-    if (isPast) {
-      return
-    }
-
-    if (!open) {
-      flushSync(() => {
-        setValue(String(override?.adjustment ?? row.load_forecast))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
-      return
-    }
-
-    onToggle()
-  }
-
-  async function sendOverride(action: 'Set Load' | 'Clear Load', adjustment: number) {
-    setSaving(true)
-    setError(null)
-
-    const formData = new FormData()
-    formData.append('time', formatOverrideTime(row.time))
-    formData.append('action', action)
-    formData.append('rate', String(adjustment))
-
-    try {
-      const response = await fetch('../rate_override', {
-        method: 'POST',
-        body: formData
-      })
-      const result = (await response.json()) as { success?: boolean; message?: string }
-
-      if (!response.ok || result.success === false) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      onClose()
-      onOverrideSubmitted()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      setError(`Unable to update load forecast: ${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'load forecast'
+  })
 
   async function setLoad(event: React.FormEvent) {
     event.preventDefault()
-    const adjustment = Number(value)
+    const adjustment = parseNumberInput(value)
 
-    if (!Number.isFinite(adjustment)) {
+    if (adjustment === null) {
       setError('Enter a valid load forecast.')
       return
     }
@@ -650,7 +620,8 @@ function LoadCell({
         <button
           type="button"
           className={['plan-load-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
+          tabIndex={batching ? -1 : undefined}
+          onClick={() => toggleEditor(override?.adjustment ?? row.load_forecast)}
           aria-disabled={isPast}
           aria-label={override ? `Load forecast ${row.load_forecast.toFixed(2)} kWh, manually overridden` : `Load forecast ${row.load_forecast.toFixed(2)} kWh`}
         >
@@ -670,7 +641,7 @@ function LoadCell({
 
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setLoad}>
-            <div className="plan-cell-popover-title">{formatTime(row.time)} load override</div>
+            <div className="plan-cell-popover-title">{formatTime(row.time, timezone)} load override</div>
 
             <label>
               <span>Load forecast</span>
@@ -708,9 +679,12 @@ function LoadCell({
 
 type TargetCellProps = {
   row: PlanRow
+  timezone?: string
   overrides: PlanOverrides
   debugEnabled: boolean
   isPast: boolean
+  /** While batch selecting, the row's click picks the slot, so this button leaves the Tab order */
+  batching: boolean
   open: boolean
   onToggle: () => void
   onClose: () => void
@@ -719,22 +693,19 @@ type TargetCellProps = {
 
 function TargetCell({
   row,
+  timezone,
   overrides,
   debugEnabled,
   isPast,
+  batching,
   open,
   onToggle,
   onClose,
   onOverrideSubmitted
 }: TargetCellProps) {
-  const controlRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  const [value, setValue] = useState('')
-
-  const [saving, setSaving] = useState(false)
-
-  const [error, setError] = useState<string | null>(null)
+  const { value, setValue, saving, error, setError, controlRef, inputRef, toggleEditor, sendOverride } = useCellEditor({
+    row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject: 'target SOC'
+  })
 
   const override = overrides.manual_soc.find((item) => item.minutes === row.slot_minute) ?? null
 
@@ -748,84 +719,12 @@ function TargetCell({
   const displayedTarget = override?.target ?? plannedTarget
   const debugLimit = row.show_limit?.match(/\(([^)]+)\)$/)?.[1]
 
-  function openEditor() {
-    if (isPast) {
-      return
-    }
-
-    if (!open) {
-      /*
-       * Prefer the existing manual target,
-       * then Predbat's target.
-       *
-       * If this slot doesn't currently have a
-       * target, use its predicted SOC as a useful
-       * starting point.
-       */
-      const initialValue = override?.target ?? plannedTarget ?? row.soc_percent
-
-      flushSync(() => {
-        setValue(String(initialValue))
-        setError(null)
-        onToggle()
-      })
-      inputRef.current?.focus()
-
-      return
-    }
-
-    onToggle()
-  }
-
-  async function sendOverride(action: 'Set SOC' | 'Clear SOC', target: number) {
-    setSaving(true)
-    setError(null)
-
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
-
-    /*
-     * Predbat calls this field "rate" even for
-     * SOC overrides.
-     */
-    formData.append('rate', String(target))
-
-    try {
-      const response = await fetch('../rate_override', {
-        method: 'POST',
-        body: formData
-      })
-
-      const result = (await response.json()) as {
-        success?: boolean
-        message?: string
-      }
-
-      if (!response.ok || result.success === false) {
-        throw new Error(result.message || `HTTP ${response.status}`)
-      }
-
-      onClose()
-
-      onOverrideSubmitted()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-
-      setError(`Unable to update target SOC: ${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
-
   async function setTarget(event: React.FormEvent) {
     event.preventDefault()
 
-    const target = Number(value)
+    const target = parseNumberInput(value)
 
-    if (!Number.isFinite(target) || target < 0 || target > 100) {
+    if (target === null || target < 0 || target > 100) {
       setError('Enter a target between 0 and 100%.')
 
       return
@@ -841,34 +740,6 @@ function TargetCell({
 
     await sendOverride('Clear SOC', override.target)
   }
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (controlRef.current && !controlRef.current.contains(event.target as Node)) {
-        onClose()
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open, onClose])
 
   const action = getActionType(row.state)
 
@@ -887,8 +758,11 @@ function TargetCell({
         <button
           type="button"
           className={['plan-target-button', override ? 'is-manual' : ''].filter(Boolean).join(' ')}
-          onClick={openEditor}
-          disabled={isPast}
+          tabIndex={batching ? -1 : undefined}
+          // Without a target, the slot's predicted SOC is a useful starting point.
+          onClick={() => toggleEditor(displayedTarget ?? row.soc_percent)}
+          aria-disabled={isPast}
+          aria-label={`Target SOC ${displayedTarget !== null ? `${displayedTarget}%` : 'not set'}${override ? ', manually overridden' : ''}`}
         >
           <span>{displayedTarget !== null ? `${displayedTarget}%` : '—'}</span>
 
@@ -906,7 +780,7 @@ function TargetCell({
         {open && !isPast && (
           <form className="plan-cell-popover" onSubmit={setTarget}>
             <div className="plan-cell-popover-title">
-              {formatTime(row.time)} target override
+              {formatTime(row.time, timezone)} target override
             </div>
 
             <label>
@@ -958,51 +832,6 @@ function TargetCell({
   )
 }
 
-/*
- * Convert Predbat's raw state into a UI action type.
- *
- * Keep the detailed states separate here. Unlike the dashboard
- * summary, this view should distinguish Charge from Hold Charge,
- * Freeze Charge, etc.
- */
-function getActionType(state: string): ActionType {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 /*
  * A charge and export plan can share one half-hour slot. Predbat supplies
@@ -1043,101 +872,7 @@ function getPlannedActions(row: PlanRow): ActionType[] {
   return [getActionType(getEffectivePlanState(row))]
 }
 
-/*
- * Friendly action label.
- */
-function getActionLabel(action: ActionType) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
 
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Unknown'
-  }
-}
-
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: ActionType) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 /*
  * CSS class for the action badge.
@@ -1186,43 +921,22 @@ function getTargetClass(action: ActionType) {
 /*
  * Format a plan timestamp as local time.
  */
-function formatTime(value: string) {
-  return new Date(value).toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
-
-/*
- * A stable local date key used to determine when a new day begins.
- */
-function getDateKey(value: string) {
-  const date = new Date(value)
-
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0')
-  ].join('-')
+function formatTime(value: string, timezone?: string) {
+  return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
 }
 
 /*
  * Friendly heading displayed between days.
  */
-function formatDateHeading(value: string) {
-  const date = new Date(value)
-
-  const today = new Date()
-
-  const todayKey = getDateKey(today.toISOString())
-
-  const rowKey = getDateKey(value)
+function formatDateHeading(value: string, timezone?: string) {
+  const todayKey = planDateKey(new Date(), timezone)
+  const rowKey = planDateKey(value, timezone)
 
   const prefix = rowKey === todayKey ? 'Today · ' : ''
 
   return (
     prefix +
-    date.toLocaleDateString('en-GB', {
+    formatPlanTime(value, timezone, {
       weekday: 'long',
       day: 'numeric',
       month: 'short'
@@ -1304,36 +1018,84 @@ type ColumnHeadingProps = {
   help: string
 }
 
+// A footnote mark on a billed cell: the title for mouse users, the same words for screen readers
+function BillingMark({ mark, text }: { mark: string; text: string }) {
+  return (
+    <span className="plan-billing-mark" title={text}>
+      <span aria-hidden="true">{mark}</span>
+      <span className="visually-hidden">{` (${text})`}</span>
+    </span>
+  )
+}
+
+// What the supplier billed for a slot, with the classic page's markers for slots the bill can't match Predbat's own cost
+function BilledCell({ row, money, minor }: { row: PlanRow; money: (value: number) => string; minor: string }) {
+  const billed = typeof row.billed === 'number' ? row.billed : null
+  const buckets = billed === null ? '' : Object.entries(row.billed_buckets ?? {}).map(([label, bucket]) => `${label}: ${bucket.kwh} kWh ${Math.round(bucket.cost * 100)}${minor}`).join('\n')
+  const minorAmount = (value: number) => `${Math.round(value * 100)}${minor}`
+  return (
+    <td className={['plan-number', 'plan-billed', row.billing_event ? 'has-billing-event' : ''].filter(Boolean).join(' ')} title={buckets || undefined}>
+      {billed === null ? '—' : money(billed)}
+      {billed !== null && row.billing_pending_export && (
+        <span className="plan-billing-note" title="Import only: the export for this slot hasn't been billed yet, so there is no Diff"> (import, export not billed yet)</span>
+      )}
+      {row.billing_credit && (
+        <BillingMark mark="*" text={row.billing_credit === 'pending' ? 'Weekend Happy Hour: billed at the full rate, refunded later as an account credit (not posted yet)' : 'Weekend Happy Hour: billed at the full rate and refunded as an account credit, shown in the Credits total'} />
+      )}
+      {typeof row.billing_axle === 'number' && (
+        <BillingMark mark="†" text={`Axle VPP event: Predbat priced in the event price, which isn’t on the bill; ${minorAmount(row.billing_axle)} estimated from Predbat’s recorded kWh, taken off the Diff and shown in the Axle (est.) total`} />
+      )}
+      {typeof row.billing_saving === 'number' && (
+        <BillingMark mark="§" text={`Octopus saving session: rewarded in Octopoints, not money, so the price Predbat gave the session is left out of its cost and the Diff; about ${row.billing_saving} points${typeof row.billing_saving_value === 'number' ? ` (worth about ${minorAmount(row.billing_saving_value)})` : ''} estimated from Predbat’s recorded kWh, counted in the Saving session (est.) total`} />
+      )}
+      {row.billing_event && (
+        <span className="plan-billing-note" title={`${row.billing_event} in this slot: the bill may not show it the way Predbat priced it`}> ({row.billing_event})</span>
+      )}
+    </td>
+  )
+}
+
+// Billed less Predbat's cost: more is red, less green, judged on the whole minor unit shown
+function BillingDiffCell({ diff, money }: { diff: number | null | undefined; money: (value: number) => string }) {
+  if (typeof diff !== 'number') return <td className="plan-number plan-billed-diff">—</td>
+  const minorUnits = Math.round(diff * 100)
+  const tone = minorUnits > 0 ? 'is-more' : minorUnits < 0 ? 'is-less' : ''
+  return <td className={['plan-number', 'plan-billed-diff', tone].filter(Boolean).join(' ')}>{minorUnits > 0 ? '+' : ''}{money(diff)}</td>
+}
+
 function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHeadingProps) {
   const mobileName = mobileLabel ?? label
+  const helpId = useId()
 
   return (
     <span className="plan-column-heading">
       {icon && (
         <span
           className={['plan-column-icon', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          aria-label={mobileName}
+          aria-hidden="true"
           title={mobileName}
         >
           <FontAwesomeIcon icon={icon} aria-hidden="true" />
         </span>
       )}
 
+      {/* The full label names the column for screen readers at every width; the icon and short label are visual only. */}
       <span className="plan-column-label">{label}</span>
 
       {!icon && (
         <span
           className={['plan-column-label-mobile', mobileTone ? `is-${mobileTone}` : ''].filter(Boolean).join(' ')}
-          aria-label={mobileName}
+          aria-hidden="true"
           title={mobileName}
         >
           {mobileName}
         </span>
       )}
 
-      <span className="plan-tooltip-trigger" data-tooltip={help} tabIndex={0} aria-label={help}>
+      <button type="button" className="plan-tooltip-trigger" aria-label="Help" aria-describedby={helpId}>
         <FontAwesomeIcon icon={faCircleInfo} />
-      </span>
+        <Popup id={helpId}>{help}</Popup>
+      </button>
     </span>
   )
 }
@@ -1350,7 +1112,7 @@ export default function PlanTable({
   const dailyCosts = (() => {
     let offset = 0
     return rows.map((row, index) => {
-      if (index > 0 && getDateKey(rows[index - 1].time) !== getDateKey(row.time)) offset = row.total_cost
+      if (index > 0 && planDateKey(rows[index - 1].time, plan.timezone) !== planDateKey(row.time, plan.timezone)) offset = row.total_cost
       return row.total_cost - offset
     })
   })()
@@ -1364,7 +1126,11 @@ export default function PlanTable({
 
   const showCarbon = plan.carbon_enable === true
 
-  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showCarbon ? 2 : 0)
+  // Billing columns appear on a History view only once the supplier's half-hourly bill is attached
+  const showBilling = rows.some((row) => row.billed !== undefined)
+  const billingMoney = (value: number) => formatMajorCurrency(value, currencyMajor, plan.currency_code)
+
+  const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showBilling ? 2 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
@@ -1379,6 +1145,50 @@ export default function PlanTable({
   const currentRowIndex = readOnly ? -1 : findCurrentRowIndex(rows)
 
   const [openCellEditor, setOpenCellEditor] = useState<string | null>(null)
+
+  const [slotBatch, setSlotBatch] = useState<SlotBatch | null>(null)
+  // A batch belongs to the plan, not the history views that share this component
+  const batch = readOnly ? null : slotBatch
+  const hasBatch = slotBatch !== null
+  const batching = batch !== null
+  // The server refuses a whole batch if any slot is too far ahead
+  const starts = slotStarts(rows)
+  const firstAvailable = Math.max(0, currentRowIndex)
+  const isAvailable = (index: number) => index >= firstAvailable && starts[index] - starts[firstAvailable] < OVERRIDE_LIMIT_MS
+  // Slots that have passed since they were picked drop out
+  const batchRows = batch ? rows.filter((_, index) => isAvailable(index) && batch.times.includes(starts[index])) : []
+  const batchOverrideRows = batchRows.filter((row) => getManualOverride(row.slot_minute, overrides))
+
+  const tableRef = useRef<HTMLTableElement>(null)
+  const batchStartedAt = useRef(0)
+
+  function focusSlot(start: number, options?: FocusOptions) {
+    const row = tableRef.current?.querySelectorAll('.plan-row')[starts.indexOf(start)]
+    row?.querySelector<HTMLElement>('.plan-action')?.focus(options)
+  }
+
+  /** Closing or disabling the bar drops keyboard focus to the page, so hand it to the last slot picked first. A mouse user keeps their place. */
+  function leaveBatchBar() {
+    if (batch && document.querySelector('.plan-batch-bar :focus-visible')) focusSlot(batch.anchor)
+  }
+
+  function endBatch() {
+    leaveBatchBar()
+    setSlotBatch(null)
+    setOverrideError(null)
+  }
+
+  // No dependency list: it reads the current batch
+  useEffect(() => {
+    if (!batching || savingOverrideTime !== null) return
+    function handleKeyDown(event: KeyboardEvent) {
+      // Escape closes an open tip, explanation or dialog first; the next press ends the batch
+      if (event.key === 'Escape' && !document.querySelector('.popup:not([hidden]), .plan-action-menu, .modal-dialog')) endBatch()
+    }
+    // Capture, to look before its own handler closes it
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => document.removeEventListener('keydown', handleKeyDown, true)
+  })
 
   useEffect(() => {
     const visualViewport = window.visualViewport
@@ -1441,7 +1251,7 @@ export default function PlanTable({
 
       // Measure from the unshifted position. Otherwise, a later measurement
       // treats the previous correction as the starting point and can move the
-      // tooltip back outside the viewport.
+      // menu back outside the viewport.
       element.style.removeProperty(shiftProperty)
 
       const viewport = window.visualViewport
@@ -1466,15 +1276,8 @@ export default function PlanTable({
     }
   }
 
-  function constrainActionTooltip(tooltip: HTMLSpanElement | null) {
-    constrainFloatingElement(tooltip, '--plan-action-tooltip-shift')
-  }
-
-  function constrainActionTooltipForControl(control: HTMLElement) {
-    constrainActionTooltip(control.querySelector<HTMLSpanElement>('.plan-action-tooltip'))
-  }
-
-  const [colourStyle, setColourStyle] = useState<'dots' | 'cells'>(() => {
+  // Set on the Theme & UI page (Plan section)
+  const [colourStyle] = useState<'dots' | 'cells'>(() => {
     try {
       return localStorage.getItem('predbat-plan-colour-style') === 'cells' ? 'cells' : 'dots'
     } catch {
@@ -1484,18 +1287,59 @@ export default function PlanTable({
 
   const colourCells = colourStyle === 'cells'
 
-  useEffect(() => {
+  // Phone layout, also set on the Theme & UI page: shrink the whole table to fit (default), show only the key columns, or scroll
+  const [phoneLayout] = useState<'fit' | 'compact' | 'scroll'>(() => {
     try {
-      localStorage.setItem('predbat-plan-colour-style', colourStyle)
+      const stored = localStorage.getItem('predbat-plan-phone-layout')
+      return stored === 'compact' || stored === 'scroll' ? stored : 'fit'
     } catch {
-      // Browsers may disable storage; the in-memory preference still works.
+      return 'fit'
     }
-  }, [colourStyle])
+  })
+  const smallScreen = useMediaQuery(SMALL_SCREEN_QUERY)
+  const fitToWidth = smallScreen && phoneLayout === 'fit'
+  const compact = smallScreen && phoneLayout === 'compact'
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  // Columns in table order, so Compact can hide the rest; the totals row's first cell spans Time to Export
+  const columnKeys = ['time', 'action', 'import', 'export', 'pv', 'load', ...(debugEnabled ? ['clip'] : []), ...(showExtraLoad ? ['xload'] : []), ...(showCar ? ['car'] : []), ...(showIBoost ? ['iboost'] : []), 'target', 'soc', 'cost', ...(showBilling ? ['billed', 'billing-diff'] : []), 'total', ...(showCarbon ? ['co2', 'co2-total'] : [])]
+  const compactColumns = new Set(['time', 'action', 'import', 'export', 'soc', 'cost', 'billed', 'total'])
+  const compactCss = compact
+    ? columnKeys.flatMap((key, index) => compactColumns.has(key) ? [] : [
+      `.plan-table.is-compact > :is(thead, tbody) > tr > :nth-child(${index + 1})`,
+      `.plan-table.is-compact > tfoot > tr > :nth-child(${index - 2})`,
+    ]).join(',\n') + ' { display: none; }'
+    : ''
+
+  // Fit to width: zoom the table down until its full width fits the screen, as the classic view does
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const table = tableRef.current
+    if (!scroll || !table) return
+    if (!fitToWidth) {
+      table.style.zoom = ''
+      table.style.removeProperty('--plan-fit-zoom')
+      return
+    }
+    const fit = () => fitTableToWidth(scroll, table)
+    fit()
+    let active = true
+    // A theme font that loads after the first fit changes the table's width
+    document.fonts?.ready.then(() => active && fit())
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroll)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+    // Refit on every plan or override refresh: new values and override badges can widen the table without changing the row count. So can the batch select ticks.
+  }, [fitToWidth, columnCount, plan.rows, overrides, batching])
 
   useEffect(() => {
     function closeMenu() {
       setOpenOverrideTime(null)
-      setOverrideError(null)
+      // A batch stays open, so its error does too, even from a history view
+      if (!hasBatch) setOverrideError(null)
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1513,7 +1357,7 @@ export default function PlanTable({
 
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [])
+  }, [hasBatch])
 
   // Keep hooks above this return: a later poll can populate an initially empty plan.
   if (rows.length === 0) {
@@ -1524,16 +1368,23 @@ export default function PlanTable({
     )
   }
 
-  async function setPlanOverride(row: PlanRow, action: OverrideAction | 'Clear') {
-    setSavingOverrideTime(row.time)
+  function startBatch(start: number, period: boolean) {
+    // The menu closes, so hand keyboard focus back to the slot
+    focusSlot(start, { preventScroll: true })
+    setOpenOverrideTime(null)
+    setOverrideError(null)
+    batchStartedAt.current = performance.now()
+    setSlotBatch({ times: [start], anchor: start, period })
+  }
+
+  async function setPlanOverride(targets: PlanRow[], action: OverrideAction | 'Clear') {
+    const saving = targets[0].time
+    leaveBatchBar()
+    setSavingOverrideTime(saving)
 
     setOverrideError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(targets.map((row) => row.time), plan.timezone, action)
 
     try {
       const response = await fetch('../plan_override', {
@@ -1551,6 +1402,8 @@ export default function PlanTable({
       }
 
       setOpenOverrideTime(null)
+      // Null when this save came from a slot's own menu, which must not end a batch started since
+      if (batch) setSlotBatch(null)
 
       /*
        * The override handler has now marked Predbat's plan as
@@ -1561,9 +1414,10 @@ export default function PlanTable({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
 
-      setOverrideError(`Unable to update this slot: ${message}`)
+      setOverrideError(`Unable to update ${targets.length > 1 ? 'these slots' : 'this slot'}: ${message}`)
     } finally {
-      setSavingOverrideTime(null)
+      // Another save may have started since
+      setSavingOverrideTime((current) => (current === saving ? null : current))
     }
   }
 
@@ -1574,11 +1428,6 @@ export default function PlanTable({
           <h2>Detailed Plan</h2>
 
           <p>Forecast actions and energy use for each plan slot.</p>
-        </div>
-
-        <div className="plan-colour-style" role="group" aria-label="Plan colour display">
-          <button type="button" className={colourStyle === 'dots' ? 'is-active' : ''} aria-pressed={colourStyle === 'dots'} onClick={() => setColourStyle('dots')}>Dots</button>
-          <button type="button" className={colourStyle === 'cells' ? 'is-active' : ''} aria-pressed={colourStyle === 'cells'} onClick={() => setColourStyle('cells')}>Cells</button>
         </div>
       </header>
 
@@ -1592,11 +1441,68 @@ export default function PlanTable({
         </div>
       )}
 
-      <div className="plan-table-scroll">
-        <table className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : ''].filter(Boolean).join(' ')}>
+      {batch && (
+        // Before the table so it is a short way back by keyboard; it is fixed to the foot of the screen.
+        <div className="plan-batch-bar" role="group" aria-label="Batch select">
+          {overrideError && <div className="plan-action-menu-error" role="alert">{overrideError}</div>}
+
+          <div className="plan-batch-status" role="status">
+            <strong>{batchRows.length} {batchRows.length === 1 ? 'slot' : 'slots'} selected</strong>
+            <span>
+              {savingOverrideTime !== null
+                ? 'Updating plan…'
+                : batch.period ? 'Now pick the last slot of the period.' : 'Pick slots to add or remove them, then choose an action.'}
+            </span>
+          </div>
+
+          <div
+            className="plan-batch-actions"
+            onClickCapture={(event) => {
+              // On a phone the bar appears where the menu item was just tapped, so ignore the second tap of a double tap
+              if (event.timeStamp - batchStartedAt.current < 400) event.stopPropagation()
+            }}
+          >
+            {OVERRIDE_OPTIONS.map((option) => (
+              <button
+                key={option.action}
+                type="button"
+                disabled={batchRows.length === 0 || batch.period || savingOverrideTime !== null}
+                onClick={() => void setPlanOverride(batchRows, option.action)}
+              >
+                <FontAwesomeIcon
+                  icon={option.icon}
+                  className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                />
+                {option.label}
+              </button>
+            ))}
+
+            {batchOverrideRows.length > 0 && (
+              <button type="button" disabled={batch.period || savingOverrideTime !== null} onClick={() => void setPlanOverride(batchOverrideRows, 'Clear')}>
+                <FontAwesomeIcon icon={faRotateLeft} />
+                Automatic
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="plan-batch-cancel"
+              disabled={savingOverrideTime !== null}
+              onClick={endBatch}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {compactCss && <style>{compactCss}</style>}
+      <div ref={scrollRef} className="plan-table-scroll">
+        <table ref={tableRef} className={['plan-table', debugEnabled ? 'is-debug' : '', colourCells ? 'is-cell-colours' : '', compact ? 'is-compact' : ''].filter(Boolean).join(' ')}>
           <colgroup>
             <col className="plan-time-column" />
-            {Array.from({ length: columnCount - 1 }, (_, index) => <col key={index} />)}
+            {/* Compact: one col per visible column, or fixed layout (phone landscape) shares the width with the hidden ones */}
+            {Array.from({ length: (compact ? columnKeys.filter((key) => compactColumns.has(key)).length : columnCount) - 1 }, (_, index) => <col key={index} />)}
           </colgroup>
 
           <thead>
@@ -1731,6 +1637,26 @@ export default function PlanTable({
                 />
               </th>
 
+              {showBilling && (
+                <>
+                  <th>
+                    <ColumnHeading
+                      label="Billed"
+                      mobileLabel="Billed"
+                      help="What your supplier billed for this slot (hover for the rate buckets). Blank until they publish it, usually 1-2 days later."
+                    />
+                  </th>
+
+                  <th>
+                    <ColumnHeading
+                      label="Diff"
+                      mobileLabel="Diff"
+                      help="Billed less the Cost column: red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both."
+                    />
+                  </th>
+                </>
+              )}
+
               <th>
                 <ColumnHeading
                   label="Total"
@@ -1769,7 +1695,7 @@ export default function PlanTable({
             {rows.map((row, index) => {
               const previousRow = index > 0 ? rows[index - 1] : undefined
 
-              const newDay = !previousRow || getDateKey(previousRow.time) !== getDateKey(row.time)
+              const newDay = !previousRow || planDateKey(previousRow.time, plan.timezone) !== planDateKey(row.time, plan.timezone)
 
               const actions = getPlannedActions(row)
 
@@ -1794,6 +1720,14 @@ export default function PlanTable({
 
               const saving = savingOverrideTime === row.time
 
+              const available = isAvailable(index)
+
+              const pickable = batch !== null && available
+
+              const tooFarAhead = batching && !isPast && !available
+
+              const batchSelected = pickable && batch.times.includes(starts[index])
+
               const isSavingSession =
                 row.import_rate_adjust_type === 'saving' ||
                 row.export_rate_adjust_type === 'saving'
@@ -1809,35 +1743,37 @@ export default function PlanTable({
               ].filter(Boolean).join(' ')
 
               return (
-                <Fragment key={row.time}>
+                <Fragment key={readOnly ? row.time : starts[index]}>
                   {newDay && (
                     <tr className="plan-day-row">
-                      <td colSpan={columnCount}>{formatDateHeading(row.time)}</td>
+                      <td colSpan={columnCount}>{formatDateHeading(row.time, plan.timezone)}</td>
                     </tr>
                   )}
 
                   <tr
-                    className={['plan-row', isPast ? 'is-past' : '', isCurrent ? 'is-current' : '']
+                    className={['plan-row', isPast ? 'is-past' : '', isCurrent ? 'is-current' : '', pickable ? 'is-pickable' : '', tooFarAhead ? 'is-too-far-ahead' : '', batchSelected ? 'is-batch-selected' : '']
                       .filter(Boolean)
                       .join(' ')}
+                    // While batch selecting, a click anywhere in the row picks the slot instead of opening its menu or an editor
+                    title={tooFarAhead ? 'Overrides can only be set up to 48 hours ahead' : undefined}
+                    onClickCapture={batch && !isPast ? (event) => {
+                      event.stopPropagation()
+                      // The explanation of a past slot, which covers the bar on a phone
+                      setOpenOverrideTime(null)
+                      if (!available || savingOverrideTime !== null) return
+                      setOverrideError(null)
+                      setSlotBatch(pickBatchSlot(batch, starts.filter((_, item) => isAvailable(item)), starts[index], event.shiftKey))
+                    } : undefined}
                   >
                     <td className="plan-time">
-                      {formatTime(row.time)}
+                      {formatTime(row.time, plan.timezone)}
 
                       {isCurrent && <span className="plan-now-label">Now</span>}
                     </td>
 
                     <td>
                       <div
-                        className={['plan-action-control', menuOpen ? 'is-open' : '']
-                          .filter(Boolean)
-                          .join(' ')}
-                        onPointerEnter={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
-                        onFocusCapture={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
+                        className="plan-action-control"
                         onPointerDown={(event) => {
                           event.stopPropagation()
                         }}
@@ -1859,9 +1795,11 @@ export default function PlanTable({
                            * reaches screen readers as the button's description
                            * at any width.
                            */
-                          aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
-                          aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
-                          aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          aria-pressed={pickable ? batchSelected : undefined}
+                          aria-disabled={tooFarAhead || undefined}
+                          aria-expanded={pickable || (isPast && !actionSheetLayout && !menuOpen) ? undefined : menuOpen}
+                          aria-haspopup={pickable ? undefined : isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
                           }}
@@ -1922,7 +1860,11 @@ export default function PlanTable({
                             />
                           )}
 
-                          {!isPast && (
+                          {pickable ? (
+                            <span className="plan-batch-check" aria-hidden="true">
+                              {batchSelected && <FontAwesomeIcon icon={faCheck} />}
+                            </span>
+                          ) : !isPast && (
                             <FontAwesomeIcon
                               icon={faChevronDown}
                               className="plan-action-chevron"
@@ -1931,16 +1873,19 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <span ref={constrainActionTooltip} id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip" role="tooltip">
-                          {actionTooltip}
-                        </span>
+                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. While batch selecting it would cover the slots above. */}
+                        {!menuOpen && !pickable && (
+                          <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                            {actionTooltip}
+                          </Popup>
+                        )}
 
                         {menuOpen && (
                           <div
                             ref={constrainActionMenu}
                             className="plan-action-menu"
                             role={isPast ? 'dialog' : 'menu'}
-                            aria-label={isPast ? `${formatDateHeading(row.time)}, ${formatTime(row.time)} explanation` : undefined}
+                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
                           >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
@@ -1949,7 +1894,7 @@ export default function PlanTable({
                                 <div className="plan-action-menu-divider" />
 
                                 <div className="plan-action-menu-title">
-                                  {new Date(row.time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} override
+                                  {formatTime(row.time, plan.timezone)} override
                                 </div>
 
                                 {OVERRIDE_OPTIONS.map((option) => {
@@ -1963,7 +1908,7 @@ export default function PlanTable({
                                       className={selected ? 'is-selected' : ''}
                                       disabled={saving}
                                       onClick={() => {
-                                        void setPlanOverride(row, option.action)
+                                        void setPlanOverride([row], option.action)
                                       }}
                                     >
                                       <FontAwesomeIcon
@@ -1993,7 +1938,7 @@ export default function PlanTable({
                                       className="plan-action-menu-clear"
                                       disabled={saving}
                                       onClick={() => {
-                                        void setPlanOverride(row, 'Clear')
+                                        void setPlanOverride([row], 'Clear')
                                       }}
                                     >
                                       <FontAwesomeIcon icon={faRotateLeft} />
@@ -2012,6 +1957,23 @@ export default function PlanTable({
                                     {overrideError}
                                   </div>
                                 )}
+
+                                {/* The bar can only follow one save, so a batch waits for any that is running */}
+                                {available && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
+                                      <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
+                                      <span>Batch select</span>
+                                    </button>
+
+                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
+                                      <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
+                                      <span>Select period</span>
+                                    </button>
+                                  </>
+                                )}
                               </>
                             )}
                           </div>
@@ -2021,9 +1983,11 @@ export default function PlanTable({
 
                     <RateCell
                       row={row}
+                      timezone={plan.timezone}
                       type="import"
                       overrides={overrides}
                       isPast={isPast}
+                      batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
                       onOverrideSubmitted={onOverrideSubmitted}
@@ -2040,9 +2004,11 @@ export default function PlanTable({
 
                     <RateCell
                       row={row}
+                      timezone={plan.timezone}
                       type="export"
                       overrides={overrides}
                       isPast={isPast}
+                      batching={batching}
                       debugEnabled={debugEnabled}
                       currencyMinor={currencyMinor}
                       onOverrideSubmitted={onOverrideSubmitted}
@@ -2074,8 +2040,10 @@ export default function PlanTable({
 
                     <LoadCell
                       row={row}
+                      timezone={plan.timezone}
                       overrides={overrides}
                       isPast={isPast}
+                      batching={batching}
                       debugEnabled={debugEnabled}
                       onOverrideSubmitted={onOverrideSubmitted}
                       open={openCellEditor === `load:${row.time}`}
@@ -2166,9 +2134,11 @@ export default function PlanTable({
 
                     <TargetCell
                       row={row}
+                      timezone={plan.timezone}
                       overrides={overrides}
                       debugEnabled={debugEnabled}
                       isPast={isPast}
+                      batching={batching}
                       open={openCellEditor === `target:${row.time}`}
                       onToggle={() => {
                         const key = `target:${row.time}`
@@ -2192,6 +2162,7 @@ export default function PlanTable({
                           aria-hidden="true"
                         />
                         <span>{row.soc_percent}%</span>
+                        {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
                       </span>
                     </td>
 
@@ -2209,12 +2180,19 @@ export default function PlanTable({
                         )}
                         <span>
                           {row.cost_change > 0 ? '+' : ''}
-                          {formatMajorCurrency(row.cost_change, currencyMajor)}
+                          {formatMajorCurrency(row.cost_change, currencyMajor, plan.currency_code)}
                         </span>
                       </span>
                     </td>
 
-                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor)}</td>
+                    {showBilling && (
+                      <>
+                        <BilledCell row={row} money={billingMoney} minor={currencyMinor} />
+                        <BillingDiffCell diff={row.billing_diff} money={billingMoney} />
+                      </>
+                    )}
+
+                    <td className="plan-number">{formatMajorCurrency(plan.plan_daily_cost ? dailyCosts[index] : row.total_cost, currencyMajor, plan.currency_code)}</td>
 
                     {showCarbon && (
                       <>
@@ -2272,7 +2250,13 @@ export default function PlanTable({
                 <td>—</td>
                 <td>{plan.totals.soc_percent}%</td>
                 <td>—</td>
-                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor)}</td>
+                {showBilling && (
+                  <>
+                    <td>—</td>
+                    <td>—</td>
+                  </>
+                )}
+                <td>{formatMajorCurrency(plan.totals.total_cost, currencyMajor, plan.currency_code)}</td>
                 {showCarbon && (
                   <>
                     <td>—</td>

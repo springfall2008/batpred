@@ -721,6 +721,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.slots_reset = set()  # Track which inverters had slots reset
         self.quota_exhausted_until = None  # UTC time the daily API allowance pause lifts, None when not paused
         self.datalogger_offline_until = {}  # {inverter_sn: UTC time that inverter's reads resume}
+        self.export_blocked_warned = set()  # Inverters whose "Allow export" setting has been reported as blocking export
         self.datalogger_cooldown_code = {}  # {inverter_sn: API code of its latest datalogger refusal}
         self.automatic_config_done = False  # Opted in to the discovery coordinator, so it does not need asking again
         self.automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
@@ -1090,6 +1091,11 @@ class SolisAPI(ComponentBase, OAuthMixin):
 
     def health_message(self):
         """Name the reason Solis is unhealthy so the run status says more than 'component errors: Solis'"""
+        # First, as nothing else here can be true until it is fixed: every request is refused before it
+        # is sent. Without it the status read just "component errors: Solis" while Predbat kept planning
+        # from the last readings it had, and the reason was only in the log.
+        if self.auth_method == "oauth" and self.oauth_failed:
+            return "SolisCloud connection needs reconnecting"
         if self.quota_exhausted_until:
             return "Solis Cloud daily API limit reached, paused until {}".format(self.quota_exhausted_until.strftime("%H:%M UTC"))
         # Every inverter still carrying a cooldown entry, expired or not: like the quota diagnostic it is
@@ -1105,6 +1111,32 @@ class SolisAPI(ComponentBase, OAuthMixin):
         if by_reason:
             return "; ".join("datalogger {} for inverter {}".format(reason, ", ".join(sns)) for reason, sns in by_reason.items())
         return None
+
+    def check_export_allowed(self):
+        """
+        Warn once when an inverter's "Allow export" setting (CID 6962) blocks export to the grid.
+
+        With it blocked the inverter still accepts Predbat's discharge slots, but only lets the battery
+        cover the house, so every planned export fails with nothing in the log saying why: the control
+        monitor reports a battery discharging at a few hundred watts against the rate asked for. Exports
+        from the Solis app's own schedule are not affected, which makes the setting easy to miss.
+
+        Logged on each change rather than every cycle, and only for battery inverters Predbat controls.
+        An unread value (None) leaves the last state alone, so a failed poll neither raises nor clears it.
+        """
+        for sn in self.inverter_sn:
+            if not self.is_battery_inverter(sn) or self.is_folded_parallel_slave(sn):
+                continue
+            value = self.cached_values.get(sn, {}).get(SOLIS_CID_ALLOW_EXPORT, None)
+            if value == SOLIS_ALLOW_EXPORT_OFF and sn not in self.export_blocked_warned:
+                self.export_blocked_warned.add(sn)
+                self.log(
+                    f"Warn: Solis API: Inverter {sn} has Allow Export turned off, so it will not export to the grid and Predbat's export slots will only cover the house load. "
+                    f"Turn on Allow Export in the Solis app's storage mode settings (or switch.{self.prefix}_solis_{sn.lower()}_allow_export) if you want Predbat to export"
+                )
+            elif value == SOLIS_ALLOW_EXPORT_ON and sn in self.export_blocked_warned:
+                self.export_blocked_warned.discard(sn)
+                self.log(f"Solis API: Inverter {sn} has Allow Export turned on again")
 
     async def _execute_request(self, endpoint, payload):
         """Execute HTTP POST request to Solis API"""
@@ -5689,6 +5721,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         # Publish entities after polling
         if first or (seconds % 60 == 0):
             await self.publish_entities()
+            self.check_export_allowed()
 
         # Opt in to the discovery coordinator before the cycle's report, so the coordinator configures from the first
         # report Solis files. automatic_config() never raises, and is asked again only while there is no coordinator.

@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react'
 import type { DashboardMetrics } from '../types/metrics'
 import { formatMajorCurrency } from '../utils/currency'
 import MetricsCharts from './MetricsCharts'
-import { formatMetricAge, metricVersion, sumMetricValues } from '../utils/metrics'
+import { costTone, formatMetricAge, metricVersion, savingTone, sumMetricValues } from '../utils/metrics'
+import { pollWhileVisible } from '../utils/polling'
 
 import './MetricsPanel.css'
 
@@ -53,10 +54,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
     }
 
     refresh()
-    const timer = window.setInterval(refresh, 30_000)
+    const stopPolling = pollWhileVisible(refresh, 30_000)
     return () => {
       active = false
-      window.clearInterval(timer)
+      stopPolling()
     }
   }, [])
 
@@ -116,10 +117,10 @@ export default function MetricsPanel({ lastStarted, now, socBoundaries }: { last
       <div className="metrics-section">
         <h3>Cost and savings</h3>
         <div className="metrics-grid metrics-grid-compact">
-          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol)} />
-          <MetricCard label="Solar and battery saving" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol)} tone="good" />
-          <MetricCard label="Predbat saving" value={formatMajorCurrency(metrics.savings_today_predbat / 100, metrics.currency_symbol)} tone="good" />
-          <MetricCard label="Yesterday's actual cost" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol)} />
+          <MetricCard label="Cost today" value={formatMajorCurrency(metrics.cost_today / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.cost_today)} />
+          <MetricCard label="Solar and battery saving yesterday" value={formatMajorCurrency(metrics.savings_today_pvbat / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_pvbat)} />
+          <MetricCard label="Predbat saving yesterday" value={formatMajorCurrency(metrics.savings_today_predbat_adjusted / 100, metrics.currency_symbol, metrics.currency_code)} tone={savingTone(metrics.savings_today_predbat_adjusted)} />
+          <MetricCard label="Actual cost yesterday" value={formatMajorCurrency(metrics.savings_today_actual / 100, metrics.currency_symbol, metrics.currency_code)} tone={costTone(metrics.savings_today_actual)} />
         </div>
       </div>
 

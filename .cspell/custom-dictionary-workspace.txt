@@ -133,6 +133,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -144,6 +145,7 @@ corruptplans
 cprofile
 cpuset
 CREAT
+creatingwake
 creds
 crosscharge
 ctrdis
@@ -214,6 +216,7 @@ dwindow
 Dykstra
 Dykstra's
 eauth
+EBUSY
 echargingpile
 ECONNRESET
 ecosmart
@@ -256,6 +259,7 @@ entrez
 eonnext
 epod
 epvtoday
+EROFS
 errno
 esac
 ESSAPI
@@ -402,6 +406,7 @@ importtime
 inday
 Indevolt
 indra
+indrav2h
 initfail
 inteless
 INTELLI
@@ -832,6 +837,7 @@ TCWORLD
 tdata
 tdiff
 temperation
+templow
 Teslemetry
 testname
 thirdparty
@@ -901,6 +907,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted

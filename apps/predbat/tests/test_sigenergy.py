@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sigenergy import (
     SigenergyAPI,
     SIGENERGY_ACTIVE_MODE_CHARGE,
+    SIGENERGY_HOLD_DURATION_MIN,
     SIGENERGY_ACTIVE_MODE_DISCHARGE,
     SIGENERGY_ACTIVE_MODE_SELF,
     SIGENERGY_ACTIVE_MODE_SELF_GRID,
@@ -2764,7 +2765,7 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
         commands_sent = []
 
         async def mock_send_battery_command(sid, active_mode, duration_min, charging_power_kw=None, **kwargs):
-            commands_sent.append(("battery_cmd", sid, active_mode, duration_min, charging_power_kw))
+            commands_sent.append(("battery_cmd", sid, active_mode, duration_min, charging_power_kw, kwargs.get("charge_priority_type")))
             return True
 
         api.send_battery_command = mock_send_battery_command
@@ -2780,25 +2781,29 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     # chargingPower is bidirectional on this API, so a freeze export must not cap it — that
     # would also stop the battery serving the house, which is a freeze charge not a freeze export
     assert bat_cmds[0][4] is None, "no charging power cap sent for freeze export, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == 720, "a plain freeze export keeps the 720 minute duration, got {}".format(bat_cmds[0][3])
 
     # Both rates zero — a freeze export with a car-charging or iBoost discharge hold on top.
     # selfConsumption-grid would let the battery discharge to serve the house, which the hold
-    # forbids, so this is plain self-consumption with the bidirectional power pinned to zero
+    # forbids, so this is the hold command: a charge command at 0kW
     bat_cmds = run_case(0, 0)
     assert len(bat_cmds) >= 1, "send_battery_command called for freeze export with a discharge hold"
-    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
+    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for freeze export with a discharge hold, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][5] == "PV", "PV charge priority for freeze export with a discharge hold, got {}".format(bat_cmds[0][5])
+    # A hold left behind if Predbat stops sending must lapse quickly, not hold the battery idle for 12 hours
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "freeze export with a discharge hold lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
 
     # A discharge hold on its own - the state execute.py leaves for "Hold for car" or an iBoost
     # hold in demand: export rate 0, charge rate still at maximum. Plain self-consumption would
     # let the battery discharge into the car, which is what the hold exists to stop, so the
-    # bidirectional power is pinned to 0. That also stops surplus PV charging the battery for
-    # the length of the hold, which the power cannot avoid ("charge allowed, discharge blocked"
-    # has no expression on this API) and is the lesser cost.
+    # hold command is sent: a charge command at 0kW, which neither charges nor discharges.
     bat_cmds = run_case(3000, 0)
     assert len(bat_cmds) >= 1, "send_battery_command called for a discharge hold alone"
-    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
+    assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_CHARGE, "charge sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for a discharge hold alone, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][3] == SIGENERGY_HOLD_DURATION_MIN, "a discharge hold alone lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, bat_cmds[0][3])
+    assert bat_cmds[0][5] == "PV", "PV charge priority for a discharge hold alone, got {}".format(bat_cmds[0][5])
 
     # A normal demand period with both rates live stays in demand
     bat_cmds = run_case(3000, 3000)
@@ -6333,7 +6338,7 @@ def test_sigenergy_catalogue_none_before_discovery(my_predbat):
 
 
 def test_sigenergy_record_shape(my_predbat):
-    """One record per system: inverter serial, readable system id, read-only reserve, third-party PV flag, reported ratings."""
+    """One record per system: inverter serial, readable system id, its entity slug as the account id, read-only reserve, third-party PV flag, reported ratings."""
     report = _discovery_sigenergy().build_discovery()
     record = report["inverters"][0]
     sid = DISCOVERY_SYSTEM[:-1] + "0"
@@ -6341,7 +6346,8 @@ def test_sigenergy_record_shape(my_predbat):
     assert record["device_id"] == "sigenergy:110A00010", record
     assert record["inverter_type"] == "SIGCLOUD" and record["composition"] == "direct"
     assert record["hardware_ids"] == {"serial": "110A00010", "system_id": sid}, record["hardware_ids"]
-    assert "account_ids" not in record
+    # The slug every predbat_sigenergy_<system>_* entity carries (the last 12 characters, lowercased), so a hand-written slot naming it is taken over
+    assert record["account_ids"] == {"system": "ta1700000000"}, record.get("account_ids")
     assert record["flags"] == ["third_party_gen"]
     assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
     assert record["entities"]["soc_kw"]["unit"] == "kWh"
@@ -6537,7 +6543,7 @@ def test_sigenergy_automatic_config_opts_in(my_predbat):
     api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
     opt_ins, refreshes = _sig_opt_in_only(api)
     assert run_async(api.automatic_config()) is True
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], opt_ins
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}], opt_ins
     assert refreshes == [1], refreshes
     assert set(api.set_args) == {"car_charging_energy"}, api.set_args
     return False
@@ -6615,12 +6621,14 @@ def test_accept_sigenergy_two_systems(my_predbat):
 
 
 def test_accept_sigenergy_apps_yaml_holds_old_config(my_predbat):
-    """An apps.yaml holding the previous configuration names the system slug, never a serial: its SIGCLOUD slot is kept beside the discovered one, with the hand-slot Warn (spec decision A)."""
+    """An apps.yaml holding the previous configuration names the system slug, never a serial: the slug is the record's account id (match_account_ids), so its SIGCLOUD slot is taken over and the system is one slot, not two."""
     old = _discovery_sigenergy()._legacy_bindings()
     base, api, harness = _sigenergy_site(apps_yaml=old)
     lines = _sig_site_lines(api, harness)
-    assert base.args["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
-    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")]) == 1, lines
+    assert base.args["inverter_type"] == ["SIGCLOUD"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert [line for line in lines if "Inverter slot 0: sigenergy account id ta1700000000 is also configured manually in apps.yaml - discovery is taking over this slot" in line], lines
+    assert not [line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")], lines
+    _assert_sig_matches_legacy(base, api)
     return False
 
 
@@ -8277,7 +8285,7 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
 
     async def mock_send_battery_command(system_id, active_mode, duration_min, charging_power_kw=None, charge_priority_type=None, discharge_priority_type=None):
         """Record the command apply_controls would send."""
-        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw})
+        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw, "priority": charge_priority_type})
         return True
 
     api.send_battery_command = mock_send_battery_command
@@ -8286,8 +8294,12 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
     with patch("sigenergy.datetime", _FixedNow):
         _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
         run_async(api.apply_controls("SIG001"))
-    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "freeze charge is self-consumption, got {}".format(commands)
+    # A charge command at 0kW: self-consumption at 0kW lets the house drain the battery
+    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_CHARGE, "freeze charge is a charge command, got {}".format(commands)
     assert commands[-1]["kw"] == 0, "freeze charge pins the power to 0, got {}".format(commands[-1]["kw"])
+    assert commands[-1]["priority"] == "PV", "freeze charge uses PV priority, got {}".format(commands[-1]["priority"])
+    # The charge window runs to 23:59:59, but the hold is capped so it lapses soon if Predbat stops resending it
+    assert commands[-1]["duration"] == SIGENERGY_HOLD_DURATION_MIN, "freeze charge lasts {} min, got {}".format(SIGENERGY_HOLD_DURATION_MIN, commands[-1]["duration"])
 
     # Target below the current SOC: eco
     api.controls["SIG001"]["charge"]["target_soc"] = 40
@@ -8296,6 +8308,7 @@ def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
         _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
         run_async(api.apply_controls("SIG001"))
     assert commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "eco is self-consumption, got {}".format(commands)
+    assert commands[-1]["duration"] > SIGENERGY_HOLD_DURATION_MIN, "eco is not capped like a hold, got {}".format(commands[-1]["duration"])
     assert commands[-1]["kw"] is None, "eco sends no power figure, got {}".format(commands[-1]["kw"])
 
     # Unknown system: refused
@@ -8400,7 +8413,7 @@ def test_sigenergy_run_first_automatic_config(my_predbat):
     api.fetch_system_list = AsyncMock(return_value=True)
     opt_ins, _ = _sig_opt_in_only(api)
     run_async(api.run(seconds=0, first=True))
-    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], "opted in, got {}".format(opt_ins)
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS, "match_account_ids": True}], "opted in, got {}".format(opt_ins)
     assert api.automatic_config_done is True
     assert "num_inverters" not in api.set_args and "inverter_type" not in api.set_args, "the coordinator writes these, got {}".format(api.set_args)
     return failed

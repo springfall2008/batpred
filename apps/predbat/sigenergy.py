@@ -138,6 +138,8 @@ SIGENERGY_CODE_STATION_INFO_NOT_FOUND_TOP = 13001  # Top-level "station info not
 SIGENERGY_TOKEN_EXPIRY_BUFFER = 600   # refresh token 10 min before expiry
 SIGENERGY_MIN_REQUEST_INTERVAL = 6.0  # enforce ≥10 req/min API limit
 SIGENERGY_POLL_INTERVAL = 300         # realtime data poll every 5 minutes
+SIGENERGY_HOLD_DURATION_MIN = 15      # hold commands lapse after this unless resent (apply_controls resends every ~5 min), so a
+                                      # hold left behind when Predbat stops sending does not keep the battery idle for 12 hours
 SIGENERGY_MQTT_STALE_SECONDS = 300    # an MQTT period reading older than this on arrival is stale - poll REST instead
 # MQTT counts as keeping energy_flow live if a message arrived within this long. Wider than the poll
 # interval because the broker's ~5 min period cadence jitters to ~410s: a 300s window sent REST polls
@@ -2954,7 +2956,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         One record per system, in automatic_config()'s order, keyed by the system's first inverter (or
         AIO) serial with every inverter's serial in serials when there is more than one. The system id is
         not secret, so it is reported in hardware_ids beside the serial and stays readable, as do the
-        entity ids built from it. A system detect_ac_coupled() has found to be AC coupled - third-party PV,
+        entity ids built from it. The system's entity slug (_system_slug(), the last 12 characters of the id,
+        lowercased, as every predbat_sigenergy_<system>_* entity carries it) is its account id, so a slot
+        configured by hand with those entities is taken over (match_account_ids in automatic_config()).
+        A system detect_ac_coupled() has found to be AC coupled - third-party PV,
         no native PV - is battery only; otherwise it is a hybrid with solar and battery.
 
         hybrid is the inverse of detect_ac_coupled(): False when AC coupled, True when the lifetime totals
@@ -2987,6 +2992,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     flags=["third_party_gen"],
                     extra_entities=self._discovery_extra_entities(system_id),
                     hardware_ids=hardware_ids,
+                    account_ids={"system": self._system_slug(system_id)},
                     info={"vendor": "Sigenergy"},
                     ratings=self._discovery_ratings(system_id),
                     entities=self._discovery_entities(system_id),
@@ -3001,7 +3007,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit and
         battery_min_soc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
         the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
-        slots configured by hand in apps.yaml keep their place. No match_account_ids: no record carries an account id.
+        slots configured by hand in apps.yaml keep their place, except one whose entities name a system's slug as a whole word
+        (match_account_ids: the record's account id is that slug), which is the old automatic configuration saved into apps.yaml
+        and is taken over rather than counted twice.
 
         Once opted in it binds car_charging_energy (bind_car_charging_energy(), the car stays with the integration until
         the coordinator gives out car slots) and logs any system still undecided between hybrid and AC coupled.
@@ -3011,7 +3019,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         """
         if not self.automatic or not self.systems:
             return False
-        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS):
+        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS, match_account_ids=True):
             if not self.automatic_unavailable_warned:
                 self.automatic_unavailable_warned = True
                 self.log("Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
@@ -3113,12 +3121,12 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     def _check_manual_sigenergy_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as a Sigenergy inverter beside the systems discovery configures.
 
-        Discovery takes over a hand-written slot only when its entities name a serial of the record (bindings._matches()),
-        and no Sigenergy entity does: the Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names
-        its own integration's entities, and Sigenergy Cloud's are named by the system id's slug. Such a slot may be the
-        same system, counted twice and driven twice until it is removed from apps.yaml; the previous automatic
-        configuration overwrote it. Never taken over (maintainer, 8 Dec 2026). Keep this warning when the rest of the
-        checker is retired.
+        Discovery takes over a hand-written slot whose entities name a serial of the record or the system's slug as a whole
+        word (bindings._matches(): the slug is the record's account id), so one naming Sigenergy Cloud's own
+        predbat_sigenergy_<system>_* entities is taken over and not warned about here. A slot still here names neither: the
+        Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names its own integration's entities. Such a
+        slot may be the same system, counted twice and driven twice until it is removed from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
@@ -3540,6 +3548,31 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     # Control application
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _hold_command():
+        """The battery command that holds the SoC flat: neither charging nor discharging.
+
+        A charge command at 0kW. In charge mode the plant does not discharge the battery, and
+        the 0kW limit stops it charging, so the house is supplied from solar and the grid.
+
+        Self-consumption with chargingPower 0 does not do this, although the API describes
+        chargingPower as "max energy storage charging/discharging power". Measured on a live
+        plant at night, with house load 0.5-2.7kW and no solar, the battery supplied the whole
+        house load with grid import at about 0 throughout. The planned freeze charge then
+        drained the battery a little, Predbat charged it back to the target, and the two
+        alternated every 5-15 minutes. The same plant held flat under this charge command,
+        importing the house load. A charge command with maxPurchasePower 0 does not hold
+        either: with no solar, the plant met the house load from the battery to keep the
+        import at zero.
+
+        Whether surplus solar still charges the battery under this command has not been measured
+        yet; the 0kW limit probably blocks it, so surplus is exported for the length of a hold.
+
+        Returns:
+            (active_mode, charging_power_kw, charge_priority_type).
+        """
+        return SIGENERGY_ACTIVE_MODE_CHARGE, 0, "PV"
+
     @writes
     async def apply_controls(self, system_id):
         """Compute and apply the charge/discharge/eco command for a system.
@@ -3628,10 +3661,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             duration_min = max(1, math.ceil((charge_end_dt - now).total_seconds() / 60))
             effective_target = max(charge_target_soc, reserve_soc)
             if effective_target <= reserve_soc or abs(effective_target - battery_soc_pct) < 1:
-                # Freeze charge — stay at current SOC
+                # Freeze charge — stay at current SOC. See _hold_command() for why this is a
+                # charge command at 0kW rather than self-consumption at 0kW.
                 new_mode = "freeze_charge"
-                active_mode = SIGENERGY_ACTIVE_MODE_SELF
-                charge_power_kw = 0
+                active_mode, charge_power_kw, charge_priority_type = self._hold_command()
             elif effective_target < battery_soc_pct:
                 # Target below current — go to eco
                 new_mode = "eco"
@@ -3664,10 +3697,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 # Charging disabled, discharging still allowed - a plain freeze export.
                 # Self-Consumption Grid is the right mode for it: surplus PV serves the load, then
                 # sells to the grid rather than charging the battery, while the battery still
-                # discharges to serve the house when solar is short. charge_power_kw is
-                # deliberately left None: the API documents it as bidirectional ("max energy
-                # storage charging/discharging power"), so zeroing it here would also stop the
-                # battery serving the house, which is a freeze CHARGE, not a freeze export.
+                # discharges to serve the house when solar is short. charge_power_kw is left None:
+                # a freeze export has no power limit to express.
                 new_mode = "freeze_export"
                 active_mode = SIGENERGY_ACTIVE_MODE_SELF_GRID
             else:
@@ -3679,30 +3710,31 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 # would be wrong for it because that mode lets the battery discharge to serve the
                 # house, which is exactly what the hold forbids.
                 #
-                # Plain self-consumption with the bidirectional power pinned to 0 expresses both
-                # halves at once: no charging from the PV surplus and no discharging to the hold,
-                # the same lever the freeze_charge branch above already uses to hold SoC flat.
+                # The hold command expresses both halves at once: no charging from the PV surplus
+                # and no discharging to the hold, the same command freeze_charge uses.
                 new_mode = "freeze_export_hold"
-                active_mode = SIGENERGY_ACTIVE_MODE_SELF
-                charge_power_kw = 0
+                active_mode, charge_power_kw, charge_priority_type = self._hold_command()
         elif export_rate_w == 0:
             # A discharge hold on its own: "Hold for car" or an iBoost hold in demand. execute.py
             # writes the export rate to 0 for these (no timed pause on SIGCLOUD) and leaves the
             # charge rate at maximum, so plain self-consumption would ignore the hold and let the
-            # battery discharge into the car. Pin the bidirectional power to 0, the same lever as
-            # freeze_charge, so the battery holds its SoC. That also stops surplus PV charging the
-            # battery for the length of the hold - "charge allowed, discharge blocked" has no
-            # expression on this API - which costs far less than draining the battery into a car.
+            # battery discharge into the car. Send the hold command, the same as freeze_charge, so
+            # the battery holds its SoC. That also stops surplus PV charging the battery for the
+            # length of the hold, which costs far less than draining the battery into a car.
             duration_min = 720
             new_mode = "discharge_hold"
-            active_mode = SIGENERGY_ACTIVE_MODE_SELF
-            charge_power_kw = 0
+            active_mode, charge_power_kw, charge_priority_type = self._hold_command()
         else:
             duration_min = 720
             new_mode = "eco"
             active_mode = SIGENERGY_ACTIVE_MODE_SELF
 
         duration_min = min(duration_min, 720)
+        if new_mode in ("freeze_charge", "freeze_export_hold", "discharge_hold"):
+            # The hold command keeps the battery idle and the house on the grid. If Predbat stops
+            # resending it (pod down, controls switched off, MQTT lost) the plant must fall back to
+            # its own self-consumption soon, not stay idle for the rest of the window or 12 hours.
+            duration_min = min(duration_min, SIGENERGY_HOLD_DURATION_MIN)
 
         self.log("SigenergyAPI: Applying mode={} charge_power_kw={}kW duration={}min charge_priority_type={} discharge_priority_type={} to system {}".format(new_mode, "{:.2f}".format(charge_power_kw) if charge_power_kw is not None else "None", duration_min, charge_priority_type, discharge_priority_type, system_id))
 
