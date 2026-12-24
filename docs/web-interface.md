@@ -461,6 +461,10 @@ Open **Theme & UI** from the modern interface's menu to change how it looks. **A
 
 On the modern interface's **Theme & UI** page, choose a **Default page** under **Interface preferences**. Select **Last opened page** to return to the most recent page in this browser, or select a specific page to always start there. **Last opened page** skips **Theme & UI**, **Chat** and plugin pages, but you can still pick **Theme & UI** as your default page. The new choice takes effect the next time you open the interface, not on the current page. The preference is saved automatically in your browser, so different browsers or devices can use different pages. It survives Predbat upgrades, but clearing browser storage resets it to Dashboard. A direct page link always opens the linked page.
 
+### See further ahead on the marginal costs chart
+
+The modern interface's marginal costs chart shows at least the next 12 hours. If you set [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) higher in `apps.yaml`, the chart extends to the last time window in the forecast. The **24h**, **3d** and **7d** buttons change how much history it shows.
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
