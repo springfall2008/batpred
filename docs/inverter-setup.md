@@ -161,10 +161,11 @@ These settings are documented in the appropriate place in the documentation, but
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
 - If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
 - If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in **givtcp_rest**: Predbat then configures the plant through it
-  and keeps its discharge slot 1 right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
+  and keeps the slots it does not use right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
 - If you have a GivEnergy EMS and configure its GivTCP entities in `apps.yaml` yourself (**inverter_type** `GEE`), set **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1.
   The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
-  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too; Predbat does not check those through GivTCP
+  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too, and turn off the EMS's charge, export and discharge slots 2 and above by setting them to 00:00-00:00;
+  Predbat does not check those through GivTCP entities you configure yourself
 - If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml-inverter.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
 - Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries

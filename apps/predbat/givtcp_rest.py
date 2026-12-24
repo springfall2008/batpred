@@ -72,6 +72,14 @@ class InverterRestState:
         self.count_register_writes = 0
 
 
+# Each kind of EMS slot (#6497): the endpoint that writes a slot, and the Timeslots key GivTCP reports its start or end under
+GIVTCP_EMS_SLOTS = {
+    "charge": ("setChargeSlot{}", "EMS_Charge_{}_time_slot_{}"),
+    "discharge": ("setDischargeSlot{}", "EMS_Discharge_{}_time_slot_{}"),
+    "export": ("setExportSlot{}", "Export_{}_time_slot_{}"),
+}
+
+
 def write_accepted(response):
     """
     Whether GivTCP accepted a REST write: HTTP 200, and no failure in the "result" text its write handlers answer with.
@@ -590,11 +598,16 @@ class GivTCPRest:
         """The EMS's charge slot 1 target percent (Control.EMS_Charge_Target_SOC_1), or None when not reported."""
         return self._ems_control_percent("EMS_Charge_Target_SOC_1")
 
-    def ems_discharge_slot1(self):
-        """The EMS's discharge slot 1 window as reported, (start, end) in HH:MM:SS, or None when either end is not reported as a time."""
+    def ems_slots(self):
+        """The EMS's charge, discharge and export slots 1-3 as reported, {(kind, slot): (start, end)} in HH:MM. One with either end not reported as a time is left out."""
         timeslots = (self.inverter.rest_data or {}).get("Timeslots") or {}
-        window = (timeslots.get("EMS_Discharge_start_time_slot_1"), timeslots.get("EMS_Discharge_end_time_slot_1"))
-        return window if all(isinstance(value, str) and ":" in value for value in window) else None
+        slots = {}
+        for kind, (_, name) in GIVTCP_EMS_SLOTS.items():
+            for slot in (1, 2, 3):
+                window = tuple(timeslots.get(name.format(end, slot)) for end in ("start", "end"))
+                if all(isinstance(value, str) and ":" in value for value in window):
+                    slots[(kind, slot)] = tuple(value[:5] for value in window)
+        return slots
 
     def ems_reserve(self):
         """The EMS's discharge slot 1 target percent, the floor it discharges to (Control.EMS_Discharge_Target_SOC_1), or None when not reported."""
@@ -1217,6 +1230,11 @@ class GivTCPRest:
         Only the times are sent: GivTCP leaves the slot's target, the EMS's reserve, alone without a dischargeToPercent.
         """
         return await self._set_ems_slot("setDischargeSlot1", "EMS_Discharge_start_time_slot_1", "EMS_Discharge_end_time_slot_1", start, finish, "discharge slot 1")
+
+    async def clear_ems_slot(self, kind, slot):
+        """Turn off (00:00-00:00) one of the EMS's slots 2 or 3 via REST, kind being charge, discharge or export. Its target is not sent, so stays as it was."""
+        endpoint, name = GIVTCP_EMS_SLOTS[kind]
+        return await self._set_ems_slot(endpoint.format(slot), name.format("start", slot), name.format("end", slot), "00:00:00", "00:00:00", "{} slot {}".format(kind, slot))
 
     async def set_ems_export_slot1(self, start, finish):
         """Program the EMS's export slot 1 window via REST - forced export, Predbat's export window."""

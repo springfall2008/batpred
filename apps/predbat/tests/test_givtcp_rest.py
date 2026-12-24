@@ -158,6 +158,10 @@ WRITE_CASES = {
     "set_ems_export_slot1": (lambda c: c.set_ems_export_slot1("01:00:00", "02:00:00"), "/setExportSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Export_start_time_slot_1": "01:00:00", "Export_end_time_slot_1": "02:00:00"}}, 0),
     # Sent without a dischargeToPercent, which would change the slot's target, the EMS's reserve
     "set_ems_discharge_slot1": (lambda c: c.set_ems_discharge_slot1("00:00:00", "23:59:00"), "/setDischargeSlot1", {"start": "00:00", "finish": "23:59"}, {"timeslots": {"EMS_Discharge_start_time_slot_1": "00:00:00", "EMS_Discharge_end_time_slot_1": "23:59:00"}}, 0),
+    # Turning off a slot Predbat does not use, one of each kind; the times only again, so its target is left as it was
+    "clear_ems_slot charge": (lambda c: c.clear_ems_slot("charge", 2), "/setChargeSlot2", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"EMS_Charge_start_time_slot_2": "00:00:00", "EMS_Charge_end_time_slot_2": "00:00:00"}}, 0),
+    "clear_ems_slot discharge": (lambda c: c.clear_ems_slot("discharge", 3), "/setDischargeSlot3", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"EMS_Discharge_start_time_slot_3": "00:00:00", "EMS_Discharge_end_time_slot_3": "00:00:00"}}, 0),
+    "clear_ems_slot export": (lambda c: c.clear_ems_slot("export", 2), "/setExportSlot2", {"start": "00:00", "finish": "00:00"}, {"timeslots": {"Export_start_time_slot_2": "00:00:00", "Export_end_time_slot_2": "00:00:00"}}, 0),
     # The EMS's reserve is its discharge slot 1 target, which /setDischargeTarget writes and GivTCP caches under this key
     "set_ems_discharge_target": (lambda c: c.set_ems_discharge_target(20), "/setDischargeTarget", {"dischargeToPercent": 20, "slot": 1}, {"control": {"EMS_Discharge_Target_SOC_1": 20}}, 1),
 }

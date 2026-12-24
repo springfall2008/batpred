@@ -4403,6 +4403,10 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     return 0
 
 
+# Where GivTCP reports each kind of EMS slot's start and end
+EMS_SLOT_KEYS = {"charge": "EMS_Charge_{}_time_slot_{}", "discharge": "EMS_Discharge_{}_time_slot_{}", "export": "Export_{}_time_slot_{}"}
+
+
 def _ems_slot_component(automatic=True, control=True, blob=None):
     """An EMS endpoint at the capture's discharge slot 1 (07:00-12:59), with Predbat in control unless control is False; its slot write is recorded and lands."""
     base, component = _make_component(coordinator=True, automatic=automatic)
@@ -4416,7 +4420,13 @@ def _ems_slot_component(automatic=True, control=True, blob=None):
         rest.inverter.rest_data["Timeslots"].update({"EMS_Discharge_start_time_slot_1": start, "EMS_Discharge_end_time_slot_1": finish})
         return True
 
+    async def clear(kind, slot):
+        """A spare slot turned off, as land()."""
+        rest.inverter.rest_data["Timeslots"].update({EMS_SLOT_KEYS[kind].format(end, slot): "00:00:00" for end in ("start", "end")})
+        return True
+
     rest.set_ems_discharge_slot1 = AsyncMock(side_effect=land)
+    rest.clear_ems_slot = AsyncMock(side_effect=clear)
     return base, component, rest
 
 
@@ -4526,6 +4536,90 @@ def test_ems_discharge_slot_failed_write_is_held_off(my_predbat=None):
         assert not poll(timedelta(minutes=59))
         assert poll(timedelta(minutes=1))
     print("PASS: a failed EMS discharge slot 1 write is held off")
+    return 0
+
+
+def test_ems_spare_slots_turned_off(my_predbat=None):
+    """
+    The EMS's charge, discharge and export slots 2 and 3 are turned off: it runs them whatever Predbat's plan (#6497).
+
+    The capture charges at 13:00-15:00 and 22:00-00:00 and discharges at 16:00-21:59 and 00:01-03:59; its export slots are off.
+    """
+
+    def cleared(rest):
+        """The spare slots turned off since the last look, in order."""
+        calls = [call.args for call in rest.clear_ems_slot.call_args_list]
+        rest.clear_ems_slot.reset_mock()
+        return calls
+
+    def poll(component):
+        """One poll after the first."""
+        run_async(component.run(seconds=GIVTCP_POLL_SECONDS, first=False))
+
+    base, component, rest = _ems_slot_component()
+    logged = []
+    component.log = logged.append
+    run_async(component.run(seconds=0, first=True))
+    assert cleared(rest) == [("charge", 2), ("charge", 3), ("discharge", 2), ("discharge", 3)], logged
+    assert any("charge slot 2" in line and "13:00-15:00" in line for line in logged), "the owner's window must be in the log: {}".format(logged)
+    poll(component)
+    assert cleared(rest) == [], "slots already off are left alone"
+    rest.inverter.rest_data["Timeslots"]["Export_end_time_slot_3"] = "19:00:00"
+    poll(component)
+    assert cleared(rest) == [("export", 3)]
+
+    # Not without control of the windows, nor over a slot not reported as a time
+    base, component, rest = _ems_slot_component()
+    base.set_read_only = True
+    run_async(component.run(seconds=0, first=True))
+    assert cleared(rest) == [], "written while read only"
+    blob = _ems_blob()
+    blob["Timeslots"].update({"EMS_Charge_start_time_slot_2": None, "EMS_Charge_end_time_slot_3": "unknown"})
+    base, component, rest = _ems_slot_component(blob=blob)
+    run_async(component.run(seconds=0, first=True))
+    assert cleared(rest) == [("discharge", 2), ("discharge", 3)]
+
+    # The discharge slots wait for discharge slot 1 to span the day, or the plant would have none to discharge in
+    clock = {"now": datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)}
+    with patch.object(GivTCPComponent, "now_utc_exact", new_callable=PropertyMock, side_effect=lambda: clock["now"]):
+        base, component, rest = _ems_slot_component()
+        land = rest.set_ems_discharge_slot1.side_effect
+        rest.set_ems_discharge_slot1.side_effect = AsyncMock(return_value=False)
+        run_async(component.run(seconds=0, first=True))
+        assert cleared(rest) == [], "a refusal ends the poll's writes"
+        poll(component)
+        assert cleared(rest) == [("charge", 2), ("charge", 3)], "discharge slots cleared before slot 1 spans the day"
+        rest.set_ems_discharge_slot1.side_effect = land
+        clock["now"] += timedelta(hours=1)
+        poll(component)
+        assert cleared(rest) == [("discharge", 2), ("discharge", 3)]
+
+        # A slot that cannot be turned off is held off on its own, and one failed ladder is enough for a poll
+        base, component, rest = _ems_slot_component()
+        clear = rest.clear_ems_slot.side_effect
+
+        async def refuse_charge_2(kind, slot):
+            """GivTCP refusing one slot only."""
+            return False if (kind, slot) == ("charge", 2) else await clear(kind, slot)
+
+        rest.clear_ems_slot.side_effect = refuse_charge_2
+        logged = []
+        component.log = logged.append
+        run_async(component.run(seconds=0, first=True))
+        assert cleared(rest) == [("charge", 2)]
+        assert any(line.startswith("Warn:") and "charge slot 2" in line and "again in 1 hour" in line for line in logged), logged
+        poll(component)
+        assert cleared(rest) == [("charge", 3), ("discharge", 2), ("discharge", 3)]
+        clock["now"] += timedelta(minutes=59)
+        poll(component)
+        assert cleared(rest) == []
+        clock["now"] += timedelta(minutes=1)
+        poll(component)
+        assert cleared(rest) == [("charge", 2)]
+        clock["now"] += timedelta(minutes=119)
+        poll(component)
+        assert cleared(rest) == [], "the second refusal is held off for two hours"
+    print("PASS: the EMS's spare slots are turned off")
     return 0
 
 
@@ -4732,6 +4826,7 @@ def test_givtcp_component(my_predbat=None):
         ("ems_discharge_slot", test_ems_discharge_slot_put_back_to_the_whole_day, "EMS discharge slot 1 put back to 00:00-23:59"),
         ("ems_discharge_slot_control", test_ems_discharge_slot_left_alone_when_not_in_control, "EMS discharge slot 1 only written while Predbat controls that EMS"),
         ("ems_discharge_slot_hold", test_ems_discharge_slot_failed_write_is_held_off, "failed EMS discharge slot 1 write held off, doubling to a day"),
+        ("ems_spare_slots", test_ems_spare_slots_turned_off, "EMS slots 2 and 3 turned off, as Predbat only uses slot 1"),
         ("ems_checker", test_ems_is_not_compared_with_the_previous_configuration, "EMS not compared with the previous configuration"),
     ]
 

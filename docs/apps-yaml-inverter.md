@@ -1317,11 +1317,14 @@ EMS shares the work between the batteries.
   GivTCP Predbat logs a warning and keeps the reserve in that entity without sending it, so reserve hold and Freeze Charge
   have no effect until you upgrade.
 - The EMS only lets the batteries cover the house inside its discharge slot 1, so Predbat keeps that slot's times at 00:00 to
-  23:59. It checks them each time it reads the EMS (every minute) and puts them back if they have changed, while it is
-  controlling the charge or export windows and is not read only. If the EMS does not take the change, Predbat logs a warning
+  23:59.
+- Predbat uses only slot 1, and the EMS would run any other slot that is set on its own schedule, whatever the plan. So Predbat
+  turns off the EMS's charge, export and discharge slots 2 and 3 by setting their start and end times to 00:00. It logs the
+  times each slot had, so note them if you may want them back. GivTCP has no control for slot 4: if your EMS has one, turn it
+  off in the GivEnergy app or portal.
+- Predbat checks these slots each time it reads the EMS (every minute) and puts them right if they have changed, while it is
+  controlling the charge or export windows and is not read only. If the EMS does not take a change, Predbat logs a warning
   and tries again after an hour, then less often, up to once a day; set the slot by hand if the warning keeps coming back.
-- Predbat uses only slot 1, so turn off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end
-  times to 00:00, as for GivEnergy Cloud. Left set, the EMS charges and discharges in them on its own schedule, whatever the plan.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
   **grid_power** and **load_power** are the site's, from the EMS.
 - **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so
