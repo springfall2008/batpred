@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
+import './InverterRefresh.css'
+
 /** How long the note stays, which covers Predbat reading the inverter and the next power flow poll. */
 const REQUESTED_MS = 20_000
 
@@ -32,9 +34,8 @@ export default function InverterRefresh() {
 
   return (
     <div className="inverter-refresh">
-      <span role="status" className={error ? 'is-error' : undefined}>
-        {error ? `Unable to refresh: ${error}` : state === 'requested' ? 'Refresh requested. New readings will appear shortly.' : ''}
-      </span>
+      {error && <span role="alert" className="is-error">Unable to refresh: {error}</span>}
+      <span role="status">{state === 'requested' ? 'Refresh requested. New readings will appear shortly.' : ''}</span>
       <button type="button" disabled={state !== 'idle'} onClick={() => void refresh()} title="Read the inverter now instead of waiting for the next scheduled read">
         <FontAwesomeIcon icon={faRotate} aria-hidden="true" />
         Refresh

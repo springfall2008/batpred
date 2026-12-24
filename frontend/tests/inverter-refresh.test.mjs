@@ -14,7 +14,8 @@ function setup(fetch) {
     hooks.begin()
     const tree = InverterRefresh()
     hooks.flush()
-    return { button: nodes(tree).find(node => node.type === 'button'), status: text(nodes(tree).find(node => node.props?.role === 'status')) }
+    const said = role => text(nodes(tree).find(node => node.props?.role === role))
+    return { button: nodes(tree).find(node => node.type === 'button'), status: said('status'), alert: said('alert') }
   }
   return { render, timers, hooks }
 }
@@ -31,6 +32,7 @@ test('refresh asks Predbat to read the inverter once, and says so without claimi
   await settle()
   assert.deepEqual(calls, [['../inverter_refresh', 'POST']])
   assert.match(render().status, /Refresh requested/)
+  assert.equal(render().alert, '')
   assert.equal(render().button.props.disabled, true)
   // The note goes, and the button comes back, once new readings have had time to arrive
   timers.findLast(timer => !timer.cleared).run()
@@ -47,7 +49,8 @@ test('a failed refresh shows why and can be tried again', async () => {
     const { render } = setup(fetch)
     render().button.props.onClick()
     await settle()
-    assert.match(render().status, reason)
+    assert.match(render().alert, reason)
+    assert.equal(render().status, '')
     assert.equal(render().button.props.disabled, false)
   }
 })
