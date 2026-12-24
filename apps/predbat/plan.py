@@ -5226,10 +5226,11 @@ class Plan:
                             window_end_target = self.export_window_best[window_n_target]["end"]
                             is_combined = False
                             if export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and (window_length_target + window_length) <= orig_length_target:
-                                # Full combine
+                                # Full combine - the merged window does the work of both, so it needs the
+                                # deeper target. A shallower one stops it short of what they exported (#6633)
                                 limit_new = pack_export_limit(EXPORT_MODE_IDLE)
                                 start_new = window_start_orig
-                                limit_target_new = export_limit
+                                limit_target_new = min(export_limit, export_limit_target, key=export_limit_sort_key)
                                 start_target_new = window_end_target - (window_length + window_length_target)
                                 is_combined = True
                             elif export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and window_length_target < orig_length_target:
