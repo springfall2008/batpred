@@ -15,6 +15,7 @@ GraphQL schema notes (validated against live EDF/E.ON APIs):
 
 import aiohttp
 import asyncio
+import re
 import types as _types
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -275,6 +276,7 @@ KRAKEN_PROPERTIES_QUERY = """{{
   }}
 }}"""
 KRAKEN_FLEXTRAS_HOURS_URL = "https://www.edfenergy.com/support/energyhub/api/weekend-saver/v1/{account_id}/{property_id}/ui/hours"
+KRAKEN_FLEXTRAS_EVENTS_URL = "https://www.edfenergy.com/support/energyhub/api/energy-events/v1/{account_id}/{property_id}/ui/free-energy-events"
 KRAKEN_FLEXTRAS_REFRESH_MINUTES = 30
 # Booked slot times are UK wall-clock, although the booking call labels them UTC.
 KRAKEN_FLEXTRAS_TZ = ZoneInfo("Europe/London")
@@ -340,6 +342,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # account that is not on Flextras is asked once per refresh period rather than every cycle.
         self.flextras_property_id = None
         self.flextras_sessions = []
+        self.flextras_event_sessions = {}
         self.flextras_fetched_at = None
         # What the supplier actually billed, half-hour by half-hour, published as sensor.predbat_billing
         self.billing = BillingReader(self, "kraken", f"billing_{account_id}")
@@ -1301,6 +1304,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         self.flextras_property_id = data.get("flextras_property_id")
         if isinstance(data.get("flextras_sessions"), list):
             self.flextras_sessions = data.get("flextras_sessions")
+        if isinstance(data.get("flextras_event_sessions"), dict):
+            self.flextras_event_sessions = data["flextras_event_sessions"]
         self.flextras_fetched_at = data.get("flextras_fetched_at")
 
         if self.current_tariff:
@@ -1334,6 +1339,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             "dispatch_fetched_at": self.dispatch_fetched_at,
             "flextras_property_id": self.flextras_property_id,
             "flextras_sessions": self.flextras_sessions,
+            "flextras_event_sessions": self.flextras_event_sessions,
             "flextras_fetched_at": self.flextras_fetched_at,
         }
         await self.storage.save("kraken", self._cache_filename(), cache, format="yaml", expiry=datetime.now(timezone.utc) + timedelta(days=7))
@@ -1692,6 +1698,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                     end += timedelta(days=1)
                 windows.append((start, end))
 
+        return KrakenAPI._join_flextras_windows(windows)
+
+    @staticmethod
+    def _join_flextras_windows(windows):
+        """Join overlapping and adjacent UTC windows before publishing free rates."""
         merged = []
         for start, end in sorted(windows):
             if merged and start <= merged[-1][1]:
@@ -1729,8 +1740,8 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                 return str(prop["id"])
         return None
 
-    async def _async_get_flextras_screen(self):
-        """GET the Flextras hours screen, looking up the property id first if it is not known yet.
+    async def _async_get_flextras_screen(self, url_template=KRAKEN_FLEXTRAS_HOURS_URL):
+        """GET an EDF Flextras screen, looking up the property id first if it is unknown.
 
         Returns (status, body): body is the decoded JSON for a 200, otherwise the response text so
         a caller can show what EDF said. status is None when no request could be made (no property
@@ -1745,7 +1756,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         if not token_ok or not self.access_token:
             return None, None
 
-        url = KRAKEN_FLEXTRAS_HOURS_URL.format(account_id=self.account_id, property_id=self.flextras_property_id)
+        url = url_template.format(account_id=self.account_id, property_id=self.flextras_property_id)
         headers = {"Authorization": self.access_token, "Accept": "application/json"}
         try:
             self.requests_total += 1
@@ -1782,6 +1793,66 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
             self.log("Warn: Kraken: Flextras hours screen not recognised, keeping the booked hours already held")
         return booked
 
+    def _merge_flextras_events(self, body, now):
+        """Track the separate EDF events screen by event ID; disappearance is not cancellation.
+
+        The locked banner and status are documented by the captured fixture in
+        HomeAssistant-EDFEnergy commit 87e61e72; its hours screen is a different endpoint.
+        """
+        keep_after = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        for event_id, window in list(self.flextras_event_sessions.items()):
+            try:
+                start, end = str2time(window["start"]), str2time(window["end"])
+                if start < end and end >= keep_after:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                pass
+            del self.flextras_event_sessions[event_id]
+
+        if not isinstance(body, dict) or body.get("active") is not True or not isinstance(body.get("components"), list):
+            return
+        meta = body.get("meta")
+        listed = meta.get("energyEvents") if isinstance(meta, dict) else None
+        by_id = {event["id"]: event.get("availableSlots") for event in listed if isinstance(event, dict) and isinstance(event.get("id"), str)} if isinstance(listed, list) else {}
+        for banner in body["components"]:
+            if not isinstance(banner, dict) or banner.get("status") != "SUCCESS" or not str(banner.get("type", "")).startswith("FREE_EVENT_"):
+                continue
+            event_id, props = banner.get("energyEventId"), banner.get("props")
+            if not isinstance(event_id, str) or not event_id or not isinstance(props, dict):
+                continue
+            status, selected = props.get("bookingStatus"), props.get("selectedId")
+            slots = by_id.get(event_id)
+            if status is None and selected is None and isinstance(slots, list) and slots and all(isinstance(slot, dict) and slot.get("status") == "AVAILABLE" for slot in slots):
+                previous = self.flextras_event_sessions.get(event_id)
+                if previous and str2time(previous["start"]) > now:
+                    del self.flextras_event_sessions[event_id]
+                continue
+            if status not in ("LOCKED", "BOOKED") or not isinstance(selected, str):
+                continue
+            match = re.fullmatch(r"SLOT-" + re.escape(event_id) + r"-(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})", selected)
+            if not match:
+                continue
+            # LOCKED is explicit confirmation even without metadata. For a move, require
+            # the replacement to be listed and selected, not just a stale banner selection.
+            if status == "BOOKED" and not (isinstance(slots, list) and any(isinstance(slot, dict) and slot.get("slotId") == selected and slot.get("status") == "SELECTED" for slot in slots)):
+                continue
+            day, start_hour, end_hour = match.groups()
+            if start_hour == end_hour:
+                continue
+            start = self._flextras_slot_utc(day, start_hour + ":00")
+            end = self._flextras_slot_utc(day, end_hour + ":00")
+            if start is None or end is None:
+                continue
+            if end_hour == "00":
+                end = (end.astimezone(KRAKEN_FLEXTRAS_TZ) + timedelta(days=1)).astimezone(timezone.utc)
+            if end > start and end >= keep_after:
+                self.flextras_event_sessions[event_id] = {"start": start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT)}
+
+    async def async_fetch_flextras_events(self):
+        """Read one-off EDF energy events independently of ordinary booked hours."""
+        status, body = await self._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
+        return body if status == 200 else None
+
     def _publish_free_electricity_sensor(self):
         """Publish the Flextras sessions as a free electricity sensor and wire octopus_free_electricity.
 
@@ -1792,7 +1863,13 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         now = datetime.now(timezone.utc)
         events = []
         active = False
-        for session in self.flextras_sessions:
+        windows = []
+        for session in [*self.flextras_sessions, *self.flextras_event_sessions.values()]:
+            try:
+                windows.append((str2time(session["start"]), str2time(session["end"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+        for session in self._join_flextras_windows(windows):
             events.append({"start": session["start"], "end": session["end"], "code": "flextras_" + session["start"][:16], "rate": 0})
             try:
                 if str2time(session["start"]) <= now < str2time(session["end"]):
@@ -2014,7 +2091,11 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
                     self.log(f"Kraken: Flextras booked free hours: {booked}")
                 self.flextras_sessions = self._merge_flextras_sessions(booked)
                 flextras_refreshed = True
-        if self.provider == "edf" and (flextras_refreshed or (first and self.flextras_sessions)):
+            had_events = bool(self.flextras_event_sessions)
+            event_screen = await self.async_fetch_flextras_events()
+            self._merge_flextras_events(event_screen, datetime.now(timezone.utc))
+            flextras_refreshed = flextras_refreshed or had_events or bool(self.flextras_event_sessions)
+        if self.provider == "edf" and (flextras_refreshed or (first and (self.flextras_sessions or self.flextras_event_sessions))):
             self._publish_free_electricity_sensor()
 
         # Wire import into fetch.py once tariff is discovered (retries until successful)

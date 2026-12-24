@@ -80,6 +80,7 @@ def make_kraken_api(provider="edf", account_id="A-TEST123", auth_method="api_key
     # Not on Flextras by default, so run() tests never reach edfenergy.com; Flextras tests
     # delete this to get the real method back.
     api.async_fetch_flextras_hours = AsyncMock(return_value=None)
+    api.async_fetch_flextras_events = AsyncMock(return_value=None)
     return api
 
 
@@ -3148,6 +3149,60 @@ def _flextras_api():
     return api
 
 
+def test_flextras_locked_event_screen():
+    """Separate EDF event screen: a captured locked banner has no slot metadata."""
+    api = _flextras_api()
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": "SLOT-christmas-2026-12-26-08-16"}}
+    body = {"active": True, "components": [banner], "meta": {"energyEvents": []}}
+    expected = {"start": "2026-12-26T08:00:00+0000", "end": "2026-12-26T16:00:00+0000"}
+    now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api._merge_flextras_events({"active": True, "components": []}, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api.flextras_sessions = [expected]
+    api._publish_free_electricity_sensor()
+    assert len(api.dashboard_item.call_args.kwargs["attributes"]["events"]) == 1
+    banner["props"]["selectedId"] = "unreadable"
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {"christmas": expected}
+    api.flextras_event_sessions = {}
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+    banner["props"]["selectedId"] = "SLOT-christmas-2027-07-01-16-00"
+    api._merge_flextras_events({"active": True, "components": [banner]}, now)
+    assert api.flextras_event_sessions["christmas"] == {"start": "2027-07-01T15:00:00+0000", "end": "2027-07-01T23:00:00+0000"}
+    moved = "SLOT-christmas-2026-12-25-00-08"
+    banner["props"] = {"bookingStatus": "BOOKED", "selectedId": moved}
+    slot = {"slotId": moved, "status": "SELECTED"}
+    body["meta"]["energyEvents"] = [{"id": "christmas", "availableSlots": [slot]}]
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions["christmas"]["start"] == "2026-12-25T00:00:00+0000"
+    banner["props"] = {}
+    slot["status"] = "AVAILABLE"
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+    api._merge_flextras_events(body, now)
+    assert api.flextras_event_sessions == {}
+
+
+def test_flextras_locked_event_publishes_on_cold_start():
+    """A failed ordinary-hours fetch does not prevent a confirmed event reaching 0p rates."""
+    api = _flextras_api()
+    from kraken import KRAKEN_FLEXTRAS_EVENTS_URL
+
+    booked_day = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
+    banner = {"type": "FREE_EVENT_CHRISTMAS", "status": "SUCCESS", "energyEventId": "christmas", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-christmas-{booked_day}-08-16"}}
+    body = {"active": True, "components": [banner]}
+    del api.async_fetch_flextras_events
+    api._async_get_flextras_screen = AsyncMock(side_effect=[(503, "unavailable"), (200, body)])
+    asyncio.run(api.run(120, False))
+    assert api._async_get_flextras_screen.await_args_list[-1].args == (KRAKEN_FLEXTRAS_EVENTS_URL,)
+    events = api.dashboard_item.call_args_list
+    rates = [call.kwargs["attributes"]["events"] for call in events if call.kwargs.get("attributes", {}).get("friendly_name") == "EDF Flextras Free Hours"]
+    assert len(rates) == 1 and len(rates[0]) == 1 and rates[0][0]["rate"] == 0
+
+
 def test_flextras_parse_joins_adjacent_hours_and_keeps_gaps():
     """Back-to-back hours become one window; hours with a gap between them stay separate."""
     from kraken import KrakenAPI
@@ -3389,6 +3444,7 @@ def test_flextras_cache_round_trip():
     storage = attach_fake_storage(api)
     api.flextras_property_id = "12345"
     api.flextras_sessions = [{"start": "2030-01-05T09:00:00+0000", "end": "2030-01-05T10:00:00+0000"}]
+    api.flextras_event_sessions = {"christmas": {"start": "2030-12-26T08:00:00+0000", "end": "2030-12-26T16:00:00+0000"}}
     api.flextras_fetched_at = datetime.now()
     asyncio.run(api.save_kraken_cache())
 
@@ -3400,6 +3456,7 @@ def test_flextras_cache_round_trip():
 
     assert restored.flextras_property_id == "12345"
     assert restored.flextras_sessions == api.flextras_sessions
+    assert restored.flextras_event_sessions == api.flextras_event_sessions
     restored.async_fetch_flextras_hours.assert_not_called()
     restored.set_arg.assert_any_call("octopus_free_electricity", restored.get_entity_name("sensor", "free_electricity"))
 
