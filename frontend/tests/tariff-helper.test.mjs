@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { test } from 'node:test'
 
-import ts from 'typescript'
+import { runTs } from './load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/utils/tariffHelper.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-const module = { exports: {} }
-vm.runInNewContext(compiled, { module, exports: module.exports })
+const loaded = runTs(source)
 
 const settings = [
   { name: 'combine_charge_slots', value: true },
@@ -20,7 +17,7 @@ const settings = [
 test('tariff helper detects dynamic pricing and suggests preserving individual price peaks', () => {
   const start = Date.parse('2026-09-24T12:00:00Z')
   const series = (values) => Object.fromEntries(values.map((value, index) => [new Date(start + index * 1800000).toISOString(), value]))
-  const analysis = module.exports.analyseTariff(settings, {
+  const analysis = loaded.analyseTariff(settings, {
     generated_at: new Date(start).toISOString(),
     series: { import: series([-2, 4, 11, 18, 25, 31, 16, 7]), export: series([4, 4, 5, 14]) }
   })
@@ -36,7 +33,7 @@ test('tariff helper detects dynamic pricing and suggests preserving individual p
 
 test('tariff helper does not make export suggestions without export-rate data', () => {
   const stamp = '2026-09-24T12:00:00Z'
-  const analysis = module.exports.analyseTariff(settings, {
+  const analysis = loaded.analyseTariff(settings, {
     generated_at: stamp,
     series: { import: { [stamp]: 10, '2026-09-24T12:30:00Z': 30 }, export: {} }
   })
@@ -45,7 +42,7 @@ test('tariff helper does not make export suggestions without export-rate data', 
 })
 
 test('tariff helper carries a flat export rate into the analysis window', () => {
-  const analysis = module.exports.analyseTariff(settings, {
+  const analysis = loaded.analyseTariff(settings, {
     generated_at: '2026-09-27T08:55:00+01:00',
     currency_unit: 'p',
     series: {

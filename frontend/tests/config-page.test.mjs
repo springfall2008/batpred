@@ -3,10 +3,12 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { loadTs, runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ConfigPage.tsx', import.meta.url), 'utf8')
+const numberInput = loadTs(new URL('../src/utils/numberInput.ts', import.meta.url))
 const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
 function configPage(onUpdatePendingChange = () => {}) {
@@ -22,16 +24,14 @@ function configPage(onUpdatePendingChange = () => {}) {
     useMemo(callback) { return callback() },
     useEffect(effect) { if (!tree) effects.push(effect) }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, Error, URLSearchParams,
-    fetch(url) { return new Promise(resolve => requests.push({ url, resolve })) },
+  const exported = runTs(source, {
+    Error, URLSearchParams,
+    fetch(url, options) { return new Promise(resolve => requests.push({ url, body: String(options?.body ?? ''), resolve })) },
     require(specifier) {
       if (specifier === 'react') return hooks
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/Popup')) return { default: () => null }
+      if (specifier.endsWith('/numberInput')) return numberInput
       if (specifier.endsWith('/configGroups')) return { CONFIG_GROUPS: ['System'], configGroup: () => 'System' }
       if (specifier.endsWith('/tariffHelper')) return { analyseTariff: () => ({ profile: 'Test tariff', importMin: 1, importMax: 2, exportMin: null, suggestions: [] }) }
       return require(specifier)
@@ -40,7 +40,7 @@ function configPage(onUpdatePendingChange = () => {}) {
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => {
     cursor = 0
-    tree = module.exports.default({ onUpdatePendingChange })
+    tree = exported.default({ onUpdatePendingChange })
     effects.splice(0).forEach(effect => effect())
     return nodes(tree)
   }
@@ -53,6 +53,12 @@ function configPage(onUpdatePendingChange = () => {}) {
     refresh() { render().find(node => node.type === 'button').props.onClick(); render() },
     search(value) { render().find(node => node.props.type === 'search').props.onChange({ target: { value } }); render() },
     select(name, value) { render().find(node => node.type === 'select' && node.props.name === name).props.onChange({ target: { value } }); render() },
+    type(name, value) {
+      const input = { value }
+      render().find(node => node.type === 'input' && node.props.name === name).props.onBlur({ target: input })
+      render()
+      return input.value
+    },
     async respond(index, data, status = 200) {
       requests[index].resolve({ ok: status === 200, status, json: async () => data })
       await new Promise(resolve => setImmediate(resolve))
@@ -85,6 +91,50 @@ test('switch labels match the displayed boolean values for enabled and disabled 
   await page.respond(1, {})
   const switches = page.nodes().filter(node => node.type === 'label' && node.props.className === 'config-switch')
   assert.deepEqual(switches.map(node => node.props.children[2].props.children), ['true', 'false'])
+})
+
+test('a blank or out-of-range number is not saved and the old value returns', async () => {
+  const page = configPage()
+  const number = { name: 'keep', friendly_name: 'Keep', entity: 'input_number.keep', type: 'input_number', value: 2, default: 0, min: 1, max: 8, step: 0.1 }
+  const zero = { ...number, name: 'zero', entity: 'input_number.zero', value: 0, min: 0 }
+  const free = { ...number, name: 'free', entity: 'input_number.free', min: null, max: null }
+  await page.respond(0, { items: [number, zero, free] })
+  await page.respond(1, {})
+  for (const rejected of ['', '0.5', '9']) {
+    assert.equal(page.type('keep', rejected), '2')
+    assert.match(page.text(), /Not saved\. Enter a number of at least 1 and at most 8\./)
+  }
+  assert.equal(page.type('zero', ''), '0')
+  assert.equal(page.type('free', ''), '2')
+  assert.match(page.text(), /Not saved\. Enter a number\./)
+  assert.equal(page.type('keep', '2'), '2')
+  assert.doesNotMatch(page.text(), /Not saved/)
+  assert.equal(page.requests.length, 2)
+
+  page.type('zero', '3.5')
+  assert.equal(page.requests[2].body, 'input_number__zero=3.5')
+  await page.respond(2, {})
+  page.type('zero', '0')
+  assert.equal(page.requests[3].body, 'input_number__zero=0')
+})
+
+test('a number Predbat refuses goes back to the old value, and two saves are tracked apart', async () => {
+  const page = configPage()
+  const number = { name: 'keep', friendly_name: 'Keep', entity: 'input_number.keep', type: 'input_number', value: 2, default: 0, min: 0, max: 10, step: 0.1 }
+  const other = { ...number, name: 'other', entity: 'input_number.other' }
+  await page.respond(0, { items: [number, other] })
+  await page.respond(1, {})
+  const box = name => page.nodes().find(node => node.type === 'input' && node.props.name === name).props
+  const keep = { value: '9' }
+  box('keep').onBlur({ target: keep })
+  box('other').onBlur({ target: { value: '4' } })
+  assert.deepEqual([box('keep').disabled, box('other').disabled], [true, true])
+  await page.respond(3, {})
+  assert.deepEqual([box('keep').disabled, box('other').disabled], [true, false])
+  await page.respond(2, null, 500)
+  assert.equal(box('keep').disabled, false)
+  assert.equal(keep.value, '2')
+  assert.match(page.text(), /HTTP 500/)
 })
 
 test('the update selector shows pending immediately and clears it on success or failure', async () => {

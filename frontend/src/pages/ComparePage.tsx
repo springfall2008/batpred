@@ -21,6 +21,8 @@ import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { formatChartTimestamp } from '../utils/chartZoom'
+import { pollWhileVisible } from '../utils/polling'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 
 import './ComparePage.css'
 
@@ -74,11 +76,13 @@ function value(value: number | null, suffix = '') {
 
 function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const themeRevision = useThemeRevision()
 
   useEffect(() => {
     if (!canvasRef.current) return
     const styles = getComputedStyle(document.documentElement)
     const textColour = styles.getPropertyValue('--color-text-secondary').trim() || '#4b5563'
+    const actualColour = styles.getPropertyValue('--color-text').trim() || '#111827'
     const gridColour = styles.getPropertyValue('--color-border').trim() || '#e5e7eb'
     const datasets: ChartDataset<'bar' | 'line', ChartPoint[]>[] = data.tariffs
       .map((tariff, index) => ({
@@ -94,7 +98,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
       .filter((dataset) => dataset.data.length)
 
     if (!rolling) {
-      datasets.push({ type: 'line', label: 'Actual', data: toChartPoints(data.actual), borderColor: '#111827', backgroundColor: '#111827', borderWidth: 2, pointRadius: 2, cubicInterpolationMode: 'monotone' })
+      datasets.push({ type: 'line', label: 'Actual', data: toChartPoints(data.actual), borderColor: actualColour, backgroundColor: actualColour, borderWidth: 2, pointRadius: 2, cubicInterpolationMode: 'monotone' })
       if (Object.keys(data.actual_no_car).length) {
         datasets.push({ type: 'line', label: 'Actual without car', data: toChartPoints(data.actual_no_car), borderColor: '#64748b', backgroundColor: '#64748b', borderWidth: 2, borderDash: [5, 4], pointRadius: 2, cubicInterpolationMode: 'monotone' })
       }
@@ -111,13 +115,14 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
         interaction: { intersect: false, mode: 'index' },
         plugins: {
           legend: { labels: { color: textColour, usePointStyle: true, padding: 22 } },
-          tooltip: { callbacks: { label: (context) => `${context.dataset.label}: ${formatMajorCurrency(context.parsed.y ?? 0, data.currency_symbol, data.currency_code)}` } }
+          tooltip: { callbacks: { title: (items) => formatChartTimestamp(items[0]?.parsed.x, { weekday: 'short', day: 'numeric', month: 'short' }, 'UTC'), label: (context) => `${context.dataset.label}: ${formatMajorCurrency(context.parsed.y ?? 0, data.currency_symbol, data.currency_code)}` } }
         },
         scales: {
           x: {
             type: 'linear',
             grid: { color: gridColour },
-            ticks: { color: textColour, callback: (tick) => formatChartTimestamp(tick, { day: 'numeric', month: 'short' }) }
+            // Points are YYYY-MM-DD day keys, which parse as UTC midnight, so read the date back in UTC
+            ticks: { color: textColour, callback: (tick) => formatChartTimestamp(tick, { day: 'numeric', month: 'short' }, 'UTC') }
           },
           y: {
             grid: { color: gridColour },
@@ -128,7 +133,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
     }
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [data, rolling])
+  }, [data, rolling, themeRevision])
 
   return <div className="compare-chart"><canvas ref={canvasRef} role="img" aria-label={rolling ? '7-day rolling average tariff cost comparison' : 'Daily true cost comparison of tariffs and actual costs'} /></div>
 }
@@ -152,10 +157,10 @@ export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoun
 
   useEffect(() => {
     const initialTimer = window.setTimeout(load, 0)
-    const timer = window.setInterval(load, data?.active ? 5000 : 5 * 60 * 1000)
+    const stopPolling = pollWhileVisible(load, data?.active ? 5000 : 5 * 60 * 1000)
     return () => {
       window.clearTimeout(initialTimer)
-      window.clearInterval(timer)
+      stopPolling()
     }
   }, [data?.active, load])
 

@@ -160,6 +160,12 @@ These settings are documented in the appropriate place in the documentation, but
 - If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml-inverter.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
 - If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
+- If you have a GivEnergy EMS, the simplest setup is to list the EMS's own GivTCP endpoint in **givtcp_rest**: Predbat then configures the plant through it
+  and keeps the slots it does not use right by itself, see [GivEnergy EMS through GivTCP](apps-yaml-inverter.md#givenergy-ems-through-givtcp)
+- If you have a GivEnergy EMS and configure its GivTCP entities in `apps.yaml` yourself (**inverter_type** `GEE`), set **idle_start_time** and **idle_end_time** to the EMS's discharge slot 1.
+  The battery cannot discharge outside that slot, so Predbat keeps it at 00:00-23:59 while it is in control and not read only. Without these two settings, set the slot to 00:00-23:59 by hand.
+  Leave each battery inverter's own charge slot 1 and discharge slot 1 at 00:00-23:59 too, and turn off the EMS's charge, export and discharge slots 2 and above by setting them to 00:00-00:00;
+  Predbat does not check those through GivTCP entities you configure yourself
 - If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml-inverter.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
 - Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
@@ -199,7 +205,10 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
     - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
-- As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
+- Predbat only uses slot 1, and the EMS would run any other slot that is set on its own schedule, so Predbat turns off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end times to 00:00.
+  It does this while it is not read only: all three kinds in Control charge & discharge mode, and only the charge and discharge slots in Control charge mode, where export is left to you.
+  Predbat logs the times each slot had, so note them if you may want them back. Check once in the GivEnergy portal that the slots are off, and set them to 00:00 by hand if they are not or if the log warns that one could not be turned off.
+  Predbat re-reads these slots only every 7 days (every 10 minutes with **ge_cloud_poll_settings**), so if you set one again in the portal, turn it off there too
 - On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.
 - Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:
     - the charge slot 1 window and its **Charge SOC % Limit 1** (the charge target),

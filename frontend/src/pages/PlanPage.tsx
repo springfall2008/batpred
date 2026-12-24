@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import PlanBillingSummary from '../components/PlanBillingSummary'
 import PlanSummary from '../components/PlanSummary'
 import PlanTable from '../components/PlanTable'
 import PlanVisual from '../components/PlanVisual'
@@ -153,6 +154,8 @@ export default function PlanPage({
       ) : selectedPlan ? (
         <>
           <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
+
+          {view === 'yesterday' && <PlanBillingSummary plan={selectedPlan} />}
 
           <PlanTable
             plan={selectedPlan}
