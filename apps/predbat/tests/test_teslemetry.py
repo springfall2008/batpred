@@ -5,6 +5,7 @@
 # -----------------------------------------------------------------------------
 """Unit tests for the TeslemetryAPI component (Tesla Powerwall via Teslemetry)."""
 
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
@@ -82,6 +83,14 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.mock_responses = {}
         self.requests_made = []
         self._last_sent = {}
+        self.api_stop = False
+        self.component_loop = None
+        self._assert_request = 0
+        self._assert_requested_at = None
+        self._assert_lock = asyncio.Lock()
+        self._mode_changed_at = None
+        self._hold_lift = None
+        self._charged_since_hold = False
         self.schedule = copy.deepcopy(DEFAULT_SCHEDULE)
         self.pending_schedule = copy.deepcopy(DEFAULT_SCHEDULE)
         self.schedule_loaded = False
@@ -2796,8 +2805,14 @@ def test_teslemetry_assert_device_state_dedupes_repeat():
     assert len(api.requests_made) == first_count
 
 
-def test_teslemetry_apply_schedule_asserts_immediately():
-    """Committing a schedule mid-window asserts the device state without waiting for the next run cycle."""
+def settle_commits(api):
+    """Let the latest commit's settle wait run out, as it does on the component's own loop a few seconds after the commit."""
+    with patch("asyncio.sleep", AsyncMock()):
+        run_async(api._assert_when_settled(api._assert_request))
+
+
+def test_teslemetry_apply_schedule_asserts_once_settled():
+    """Committing a schedule mid-window asserts the device state once the commits settle, without waiting for the next run cycle."""
     api = MockTeslemetryAPI()
     api.register_control_entities()
     command_ok_responses(api)
@@ -2805,6 +2820,8 @@ def test_teslemetry_apply_schedule_asserts_immediately():
     api.get_minutes_now = lambda: 2 * 60
     api.pending_schedule["charge"] = {"start_time": "01:00:00", "end_time": "05:00:00", "soc": 90, "enable": 1}
     run_async(api.switch_event("switch.predbat_teslemetry_schedule_write", "turn_on"))
+    assert api.requests_made == [], "nothing is sent until the commit has settled"
+    settle_commits(api)
     posts = [(req[1], req[2]) for req in api.requests_made if req[0] == "POST"]
     assert ("/api/1/energy_sites/123456/operation", {"default_real_mode": "backup"}) in posts
     assert ("/api/1/energy_sites/123456/backup", {"backup_reserve_percent": 90}) in posts
@@ -4598,7 +4615,7 @@ def test_teslemetry_automatic_config_opts_in():
     api = _teslemetry_read()
     opt_ins, refreshes, writes = _tesla_recording_opt_in(api)
     assert run_async(api.automatic_config()) is True
-    assert opt_ins == [{"keep_user_settings": TESLEMETRY_KEEP_USER_SETTINGS}], opt_ins
+    assert opt_ins == [{"keep_user_settings": TESLEMETRY_KEEP_USER_SETTINGS, "match_own_entities": True}], opt_ins
     assert refreshes == [1], refreshes
     assert writes == [], writes
     print("  ✓ opts in and writes nothing itself")
@@ -4680,14 +4697,17 @@ def test_accept_teslemetry_site():
 
 
 def test_accept_teslemetry_apps_yaml_holds_old_config():
-    """An apps.yaml holding the previous configuration is a hand-written TESLA slot naming no serial: kept beside the discovered Powerwall, with the hand-slot Warn (spec decision A)."""
+    """An apps.yaml holding the previous configuration names no serial, but binds Teslemetry's own predbat_teslemetry_* entities: taken over (match_own_entities), so the Powerwall is one slot, not two."""
     old = _teslemetry_read()._legacy_bindings()
     base, api, harness = _teslemetry_site(apps_yaml=old)
     lines = _tesla_site_lines(api, harness)
-    assert base.args["inverter_type"] == ["TESLA", "TESLA"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["inverter_type"] == ["TESLA"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    takeover = [line for line in lines if "Inverter slot 0: teslemetry inverter with entity number.predbat_teslemetry_schedule_charge_soc is also configured manually" in line and "discovery is taking over this slot" in line]
+    assert takeover, lines
     hand = [line for line in lines if line.startswith("Warn: Teslemetry: inverter slot 0 is configured by hand as TESLA")]
-    assert len(hand) == 1 and "almost certainly the same Powerwall" in hand[0] and "remove that slot from apps.yaml" in hand[0], lines
-    print("  ✓ accept an apps.yaml holding the old configuration: kept, one Warn")
+    assert not hand, hand
+    _assert_tesla_matches_legacy(base, api)
+    print("  ✓ accept an apps.yaml holding the old configuration: taken over, one slot")
 
 
 def test_accept_teslemetry_user_values_win():
@@ -4968,7 +4988,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_assert_device_state_posts_commands()
     test_teslemetry_set_grid_import_export_single_post_and_coherent()
     test_teslemetry_assert_device_state_dedupes_repeat()
-    test_teslemetry_apply_schedule_asserts_immediately()
+    test_teslemetry_apply_schedule_asserts_once_settled()
     test_teslemetry_run_asserts_schedule_each_cycle()
     test_teslemetry_run_skips_assert_when_read_only()
     test_teslemetry_run_skips_assert_without_soc()

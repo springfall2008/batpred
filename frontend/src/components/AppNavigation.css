@@ -276,6 +276,15 @@
   }
 }
 
+.navigation-item-button {
+  width: 100%;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .navigation-item.is-active {
   background: var(--color-charge);
   color: var(--color-semantic-contrast);
@@ -517,8 +526,12 @@
 /* Use the drawer whenever the full top menu would run out of room. */
 @media (width < 1080px) {
   /*
-     * Fixed header at the top of the mobile dashboard.
+     * Fixed header at the top of the mobile dashboard. Full-height pages subtract its height.
      */
+  :root {
+    --mobile-app-header-height: 52px;
+  }
+
   .mobile-app-header {
     position: sticky;
     top: 0;
@@ -526,11 +539,11 @@
     display: flex;
     align-items: center;
     gap: 1.625rem;
-    min-height: 52px;
+    height: var(--mobile-app-header-height);
     padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(1rem, env(safe-area-inset-left));
-    border-bottom: 1px solid var(--color-border);
     background: var(--color-surface);
-    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.05);
+    /* Draw the bottom border as a shadow so the bar stays exactly --mobile-app-header-height tall. */
+    box-shadow: 0 1px 0 var(--color-border), 0 1px 5px rgba(0, 0, 0, 0.05);
   }
 
   .mobile-app-header .mobile-menu-button {
@@ -542,6 +555,17 @@
   .mobile-app-header strong {
     font-size: 0.9rem;
     color: var(--color-text);
+  }
+
+  /* Phones in the HA app already have HA's own bar above this one */
+  @media (max-width: 700px) {
+    :root {
+      --mobile-app-header-height: 44px;
+    }
+
+    .mobile-app-header {
+      padding-block: 0;
+    }
   }
 
   /*
@@ -690,57 +714,6 @@
   overflow-wrap: anywhere;
 }
 
-.navigation-theme-button {
-  min-height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  padding: 0.4rem 0.55rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-bg);
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.navigation-footer-actions {
-  display: flex;
-  gap: 0.4rem;
-}
-
-.navigation-layout-button {
-  min-height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  padding: 0.4rem 0.55rem;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--color-bg);
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .navigation-layout-button:hover,
-  .navigation-theme-button:hover {
-    border-color: var(--color-text-muted);
-    color: var(--color-text);
-  }
-}
-
 /* ------------------------------------------------------------
  * Collapsed sidebar footer
  * ------------------------------------------------------------ */
@@ -759,27 +732,6 @@
   text-overflow: ellipsis;
 }
 
-.app-navigation.is-collapsed .navigation-theme-button {
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-}
-
-.app-navigation.is-collapsed .navigation-footer-actions {
-  flex-direction: column;
-}
-
-.app-navigation.is-collapsed .navigation-layout-button {
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-}
-
-.app-navigation.is-collapsed .navigation-theme-label,
-.app-navigation.is-collapsed .navigation-layout-label {
-  display: none;
-}
-
 /* ------------------------------------------------------------
  * Restore full footer inside the mobile drawer
  * ------------------------------------------------------------ */
@@ -795,26 +747,6 @@
     max-width: none;
   }
 
-  .app-navigation.is-collapsed .navigation-theme-button {
-    width: auto;
-    height: auto;
-    padding: 0.4rem 0.55rem;
-  }
-
-  .app-navigation.is-collapsed .navigation-footer-actions {
-    flex-direction: row;
-  }
-
-  .app-navigation.is-collapsed .navigation-layout-button {
-    width: auto;
-    height: auto;
-    padding: 0.4rem 0.55rem;
-  }
-
-  .app-navigation.is-collapsed .navigation-theme-label,
-  .app-navigation.is-collapsed .navigation-layout-label {
-    display: inline;
-  }
 }
 
 /* ============================================================
@@ -985,26 +917,6 @@
     border-left: 1px solid var(--color-border);
   }
 
-  .app-navigation.is-horizontal .navigation-footer-actions,
-  .app-navigation.is-horizontal.is-collapsed .navigation-footer-actions {
-    flex-direction: row;
-  }
-
-  .app-navigation.is-horizontal .navigation-layout-button,
-  .app-navigation.is-horizontal .navigation-theme-button,
-  .app-navigation.is-horizontal.is-collapsed .navigation-layout-button,
-  .app-navigation.is-horizontal.is-collapsed .navigation-theme-button {
-    width: auto;
-    height: auto;
-    padding: 0.4rem 0.55rem;
-  }
-
-  .app-navigation.is-horizontal .navigation-layout-label,
-  .app-navigation.is-horizontal .navigation-theme-label,
-  .app-navigation.is-horizontal.is-collapsed .navigation-layout-label,
-  .app-navigation.is-horizontal.is-collapsed .navigation-theme-label {
-    display: inline;
-  }
 }
 
 /* ============================================================
@@ -1026,8 +938,6 @@
 }
 
 @media (pointer: coarse) {
-  .navigation-theme-button,
-  .navigation-layout-button,
   .navigation-item,
   .navigation-group-label { min-height: 44px; }
 }

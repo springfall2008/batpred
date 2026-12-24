@@ -5,6 +5,8 @@ import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid
 
 import ComponentDiscovery from '../components/ComponentDiscovery'
 import ComponentEditor from '../components/ComponentEditor'
+import { pollWhileVisible } from '../utils/polling'
+import { withSessionStorage } from '../utils/uiNavigation'
 
 import './ComponentsPage.css'
 
@@ -41,7 +43,7 @@ const STATUS_LABELS: Record<ComponentStatus, string> = {
 /** Show component health, edit each component's settings and show what it discovered. */
 export default function ComponentsPage() {
   const [components, setComponents] = useState<ComponentInfo[]>([])
-  const [showDisabled, setShowDisabled] = useState(() => sessionStorage.getItem('showDisabledComponents') === 'true')
+  const [showDisabled, setShowDisabled] = useState(() => withSessionStorage((storage) => storage.getItem('showDisabledComponents') === 'true', false))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [restarting, setRestarting] = useState('')
@@ -66,13 +68,12 @@ export default function ComponentsPage() {
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- initial API load
     load()
-    const timer = window.setInterval(load, 60000)
-    return () => window.clearInterval(timer)
+    return pollWhileVisible(load, 60000)
   }, [load])
 
   function updateShowDisabled(checked: boolean) {
     setShowDisabled(checked)
-    sessionStorage.setItem('showDisabledComponents', String(checked))
+    withSessionStorage((storage) => storage.setItem('showDisabledComponents', String(checked)), undefined)
   }
 
   async function restart(component: ComponentInfo) {

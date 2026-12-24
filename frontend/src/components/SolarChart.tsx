@@ -1,3 +1,5 @@
+import Popup from './Popup'
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -9,14 +11,14 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { SolarChartData } from '../types/charts'
+import { chartNowMarker } from '../utils/chartNowMarker'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import { useStoredState } from '../hooks/useStoredState'
-import { pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { latestValueAt, pointsInWindow, toChartPoints, type ChartPoint } from '../utils/batteryChart'
 import { combineSolarForecast, getSolarChartWindow, getSolarPowerWindow, peakSolarPower, solarAccuracy, sumDailyCumulative } from '../utils/solarChart'
 
 import './BatteryChart.css'
@@ -25,6 +27,7 @@ Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, T
 
 type SolarChartProps = {
   data: SolarChartData
+  timezone?: string
 }
 
 type ComparisonKey = 'raw' | 'range'
@@ -98,13 +101,9 @@ function SolarLegend({ item }: { item: SolarLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
-}
-
-function latestValueAt(points: ChartPoint[], at: number): number | null {
-  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
 }
 
 function formatPower(value: number | null): string {
@@ -124,47 +123,14 @@ function formatPercentage(value: number | null): string {
   return value === null ? '—' : `${value.toFixed(0)}%`
 }
 
-function makeSolarOverlayPlugin(now: number, nowColour: string): Plugin<'line'> {
-  return {
-    id: 'predbat-solar-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, Math.max(0, nowPixel - chartArea.left), chartArea.bottom - chartArea.top)
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.strokeStyle = nowColour
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
-
 /** Render measured solar power and Predbat's current and historical forecasts. */
-export default function SolarChart({ data }: SolarChartProps) {
+export default function SolarChart({ data, timezone }: SolarChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [view, setView] = useStoredState<SolarView>('predbat-chart-solar-view', 'power', ['power', 'accuracy'])
   const [powerDays, setPowerDays] = useStoredState<number>('predbat-chart-solar-power-range', 1, [1, 3, 7])
   const [accuracyDays, setAccuracyDays] = useStoredState<number>('predbat-chart-solar-accuracy-range', 7, [1, 3, 7])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set(['raw', 'range']))
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const days = view === 'power' ? powerDays : accuracyDays
   const generatedAt = Date.parse(data.generated_at)
   const allPoints = useMemo(() => ({
@@ -183,30 +149,27 @@ export default function SolarChart({ data }: SolarChartProps) {
     [allPoints.forecast]
   )
   const powerWindow = useMemo(
-    () => getSolarPowerWindow(data.generated_at, powerDays, forecastEnd),
-    [data.generated_at, forecastEnd, powerDays]
+    () => getSolarPowerWindow(data.generated_at, powerDays, forecastEnd, timezone),
+    [data.generated_at, forecastEnd, powerDays, timezone]
   )
   const window = useMemo(
-    () => view === 'power' ? powerWindow : getSolarChartWindow(data.generated_at, days),
-    [data.generated_at, days, powerWindow, view]
+    () => view === 'power' ? powerWindow : getSolarChartWindow(data.generated_at, days, timezone),
+    [data.generated_at, days, powerWindow, timezone, view]
   )
-  const actualPoints = pointsInWindow(allPoints.actual, window)
-  const calibratedPoints = pointsInWindow(
-    combineSolarForecast(allPoints.calibratedHistory, allPoints.calibrated, generatedAt),
-    window
-  )
-  const rawPoints = pointsInWindow(
-    combineSolarForecast(allPoints.forecastHistory, allPoints.forecast, generatedAt),
-    window
-  )
-  const lowPoints = pointsInWindow(allPoints.low, window)
-  const highPoints = pointsInWindow(allPoints.high, window)
-  const energyActualPoints = pointsInWindow(allPoints.energyActual, window)
-  const energyForecastPoints = pointsInWindow(allPoints.energyForecast, window)
+  // Memoised because the chart effect depends on them: new arrays on each render would rebuild the chart every time.
+  const { actualPoints, calibratedPoints, rawPoints, lowPoints, highPoints, energyActualPoints, energyForecastPoints } = useMemo(() => ({
+    actualPoints: pointsInWindow(allPoints.actual, window),
+    calibratedPoints: pointsInWindow(combineSolarForecast(allPoints.calibratedHistory, allPoints.calibrated, generatedAt), window),
+    rawPoints: pointsInWindow(combineSolarForecast(allPoints.forecastHistory, allPoints.forecast, generatedAt), window),
+    lowPoints: pointsInWindow(allPoints.low, window),
+    highPoints: pointsInWindow(allPoints.high, window),
+    energyActualPoints: pointsInWindow(allPoints.energyActual, window),
+    energyForecastPoints: pointsInWindow(allPoints.energyForecast, window)
+  }), [allPoints, generatedAt, window])
   const currentActual = latestValueAt(allPoints.actual, generatedAt)
   const currentForecast = latestValueAt(allPoints.calibrated, generatedAt)
-  const energyActualInView = sumDailyCumulative(energyActualPoints)
-  const energyForecastInView = sumDailyCumulative(energyForecastPoints)
+  const energyActualInView = sumDailyCumulative(energyActualPoints, timezone)
+  const energyForecastInView = sumDailyCumulative(energyForecastPoints, timezone)
   const accuracy = solarAccuracy(energyActualInView, energyForecastInView)
   const comparisonAvailability: Record<ComparisonKey, boolean> = {
     raw: rawPoints.length > 0,
@@ -221,11 +184,6 @@ export default function SolarChart({ data }: SolarChartProps) {
     }
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -247,7 +205,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Forecast energy',
@@ -257,7 +215,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             borderWidth: 3,
             borderDash: [6, 4],
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
       : [
@@ -268,7 +226,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: actualColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           },
           {
             label: 'Calibrated forecast',
@@ -277,7 +235,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             backgroundColor: forecastColour,
             borderWidth: 3,
             pointRadius: 0,
-            tension: 0.2
+            cubicInterpolationMode: 'monotone'
           }
         ]
 
@@ -290,7 +248,7 @@ export default function SolarChart({ data }: SolarChartProps) {
         borderWidth: 1.5,
         borderDash: [6, 4],
         pointRadius: 0,
-        tension: 0.2
+        cubicInterpolationMode: 'monotone'
       })
     }
     if (view === 'power' && comparisons.has('range') && comparisonAvailability.range) {
@@ -303,7 +261,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         },
         {
           label: 'Upper estimate',
@@ -313,7 +271,7 @@ export default function SolarChart({ data }: SolarChartProps) {
           borderWidth: 1.5,
           borderDash: [3, 4],
           pointRadius: 0,
-          tension: 0.2
+          cubicInterpolationMode: 'monotone'
         }
       )
     }
@@ -321,7 +279,7 @@ export default function SolarChart({ data }: SolarChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makeSolarOverlayPlugin(generatedAt, nowColour)],
+      plugins: [chartNowMarker('predbat-solar-overlays', generatedAt, nowColour)],
       options: {
         animation: false,
         responsive: true,
@@ -341,7 +299,7 @@ export default function SolarChart({ data }: SolarChartProps) {
               callback(value) {
                 return formatChartTimestamp(value, days === 1
                   ? { hour: '2-digit', minute: '2-digit' }
-                  : { weekday: 'short', day: 'numeric', hour: '2-digit' })
+                  : { weekday: 'short', day: 'numeric', hour: '2-digit' }, timezone)
               }
             }
           },
@@ -356,13 +314,13 @@ export default function SolarChart({ data }: SolarChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, timezone)
               },
               label(item) {
                 return `${item.dataset.label}: ${Number(item.parsed.y).toFixed(2)} ${view === 'accuracy' ? 'kWh' : 'kW'}`
@@ -375,7 +333,7 @@ export default function SolarChart({ data }: SolarChartProps) {
 
     const chart = new Chart(canvasRef.current, configuration)
     return () => chart.destroy()
-  }, [actualPoints, calibratedPoints, comparisonAvailability.range, comparisonAvailability.raw, comparisons, days, energyActualPoints, energyForecastPoints, generatedAt, highPoints, lowPoints, rawPoints, themeRevision, view, window])
+  }, [actualPoints, calibratedPoints, comparisonAvailability.range, comparisonAvailability.raw, comparisons, days, energyActualPoints, energyForecastPoints, generatedAt, highPoints, lowPoints, rawPoints, themeRevision, timezone, view, window])
 
   function toggleComparison(key: ComparisonKey) {
     setComparisons((current) => {
@@ -444,7 +402,7 @@ export default function SolarChart({ data }: SolarChartProps) {
             <div>
               <span className="battery-chart-summary-help" tabIndex={0}>
                 Forecast achieved in view
-                <span className="battery-chart-help-popup" role="tooltip">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</span>
+                <Popup className="battery-chart-help-popup">Total actual energy in the selected days as a percentage of the total calibrated forecast for the same period.</Popup>
               </span>
               <strong>{formatPercentage(accuracy.achieved)}</strong>
             </div>

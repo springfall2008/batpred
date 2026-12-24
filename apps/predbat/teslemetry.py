@@ -209,6 +209,19 @@ HOLD_STATE_MAX_AGE_SECONDS = 30 * 60
 # from there, downwards only (see soc_estimate); past this many seconds without a fresh reading the estimate stops projecting, so a feed that has
 # stopped updating cannot run it away.
 SOC_ESTIMATE_HORIZON_SECONDS = 10 * 60
+# Predbat's commits and reserve writes are asserted only once none has arrived for this long, so a state that is
+# replaced a second or two later never reaches the device. Predbat disables a charge window before it moves it, and
+# on the first cycle after a restart; sent as they came, those were a self_consumption mode write with an autonomous
+# one 1-2 seconds behind it, and the Powerwall sometimes kept the first and discharged into the car (GH#6925).
+COMMIT_SETTLE_SECONDS = 5
+# site_info is re-read this long after a mode change, to catch a Powerwall that accepted the write and did not act on it
+MODE_READBACK_SECONDS = 60
+# A hold that starts just after a charge is asked for at the last percentage_charged, which can be several minutes of
+# charging behind. The reserve is raised once for what the battery took in since (_update_hold_lift), but only for a
+# request within this many percent of the level worked out: any further below it is a reserve setting, not a hold.
+HOLD_LIFT_MAX_PERCENT = 5
+# The raised reserve is dropped after this long if Predbat has not written its own from a newer reading by then
+HOLD_LIFT_SECONDS = 15 * 60
 
 OPTIONS_TIME_FULL = ["{:02d}:{:02d}:00".format(hour, minute) for hour in range(24) for minute in range(60)]
 
@@ -299,6 +312,14 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.soc_max_real = False  # True once soc_max is published from a real device value (not the estimate).
         self.reset_soc_estimate()
         self._last_sent = {}
+        # Commits waiting to be asserted (_request_assert): a count that says which is the latest, and when it was made
+        self._assert_request = 0
+        self._assert_requested_at = None
+        self._assert_lock = asyncio.Lock()
+        self._mode_changed_at = None  # When a new operation mode was last sent, until it has been read back
+        # The reserve raised at the start of a hold that follows a charge, as (percent, when), and whether a charge has run since the last hold
+        self._hold_lift = None
+        self._charged_since_hold = False
         self._device_drift = {}  # Setting -> (Predbat's value, device's value) last seen differing, see _accept_device_value
         self.automatic = automatic
         self.automatic_done = False
@@ -558,6 +579,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.soc_poll_time = None
         self.soc_power_w = 0.0
         self.soc_energy_kwh = 0.0
+        self.soc_with_charge_energy_kwh = 0.0
         self.soc_max_kwh = None
 
     def _soc_efficiency(self, name):
@@ -593,17 +615,23 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         the old draw over that half poll would put the estimate below the level it is held at, so the next hold
         reserve (the SoC rounded down) would drop and the hold would slide 1% at a time. An unchanged reading adds
         the previous sample's energy since the last poll. The first reading has no previous poll, so it is as of now.
+
+        soc_with_charge_energy_kwh is the same sum for soc_with_charge(), taking the sample that leaves less in the battery out of
+        the two either side of each interval, so a charge that stopped part way through one is not counted for all of it.
         """
         if raw_percent is None:
             return
         raw_percent = float(raw_percent)
         power_w = float(battery_power_w or 0)
+        cautious_power_w = power_w if self.soc_poll_time is None else max(power_w, self.soc_power_w)
         if self.soc_raw is None or raw_percent != self.soc_raw:
             self.soc_raw = raw_percent
             self.soc_raw_time = now if self.soc_poll_time is None else (self.soc_poll_time + now) / 2.0
             self.soc_energy_kwh = self._soc_energy_kwh(power_w, self.soc_raw_time, now)
+            self.soc_with_charge_energy_kwh = self._soc_energy_kwh(cautious_power_w, self.soc_raw_time, now)
         else:
             self.soc_energy_kwh += self._soc_energy_kwh(self.soc_power_w, self.soc_poll_time, now)
+            self.soc_with_charge_energy_kwh += self._soc_energy_kwh(cautious_power_w, self.soc_poll_time, now)
         self.soc_poll_time = now
         self.soc_power_w = power_w
 
@@ -615,13 +643,34 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         an estimate above the real SoC would put a hold's reserve above it, which a Powerwall meets from the grid, and
         that charge would push the estimate and the next reserve higher still (the ratchet PR #5823 fixed). Without a
         known pack size the raw reading is returned.
+
+        Nor does it go below the backup reserve the Powerwall was last sent, when the reading was above it, as that is
+        where the battery stops. Projecting the discharge on past it made the next hold reserve lower, the battery
+        discharged to that, and a hold with a large load slid 1-2% every cycle (GH#6925).
         """
         if self.soc_raw is None:
             return None
         if not self.soc_max_kwh:
             return round(self.soc_raw, 2)
         energy = max(self.soc_energy_kwh + self._soc_energy_kwh(self.soc_power_w, self.soc_poll_time, now), 0.0)
-        return round(max(0.0, min(100.0, self.soc_raw - energy / self.soc_max_kwh * 100.0)), 2)
+        lowest = 0.0
+        reserve = self._last_sent.get("backup_reserve")
+        if reserve is not None and reserve <= min(self.soc_raw, SIGNAL_MAX_SETTABLE_RESERVE):
+            lowest = float(reserve)
+        return round(max(lowest, min(100.0, self.soc_raw - energy / self.soc_max_kwh * 100.0)), 2)
+
+    def soc_with_charge(self, now):
+        """The SoC percent at epoch seconds now with charging since the last fresh reading counted, or None if it cannot be worked out.
+
+        Unlike soc_estimate() it can be above the last reading, so it must never feed a repeated reserve write: that is
+        the ratchet described there. It is for the one-off raise at the start of a hold (_update_hold_lift). It leans
+        low - charging counts only up to the last poll, as the battery may have stopped at any time since, and
+        discharging up to now - but it is an estimate, and can be a fraction of a percent above the real SoC.
+        """
+        if self.soc_raw is None or not self.soc_max_kwh:
+            return None
+        energy = self.soc_with_charge_energy_kwh + self._soc_energy_kwh(max(self.soc_power_w, 0.0), self.soc_poll_time, now)
+        return max(0.0, min(100.0, self.soc_raw - energy / self.soc_max_kwh * 100.0))
 
     def refresh_soc(self):
         """Move last_soc and the published soc sensor on to the current estimate, keeping the raw reading as attributes.
@@ -1101,6 +1150,11 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             # recheck rather than every cycle, and the forced re-assert still bounds any drift.
             self._last_site_info_check = seconds
             self._boot_recheck_done = True
+            self._mode_changed_at = None
+            await self.recheck_site_info()
+        elif self._mode_changed_at is not None and not 0 <= self._wall_clock().timestamp() - self._mode_changed_at < MODE_READBACK_SECONDS:
+            # A mode the Powerwall did not take is re-sent by this cycle's assert, not up to an hour later (GH#6925)
+            self._mode_changed_at = None
             await self.recheck_site_info()
         if not self.schedule_loaded:
             await self.load_schedule()
@@ -1126,7 +1180,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             self.automatic_done = bool(await self.automatic_config())
         # The estimate moves on every cycle, not only on a live poll, so the scheduler and Predbat see it change each minute
         self.refresh_soc()
-        if self.schedule_loaded and self.last_soc is not None and not self._is_read_only():
+        if self.schedule_loaded and self.last_soc is not None and not self._is_read_only() and not self._commit_settling():
             # Scheduler emulator: the Powerwall has no native scheduler, so translate the committed
             # windows into device commands each cycle. Failures are logged and self-retry via the
             # dedupe cache; they do not fail the run() data path.
@@ -1142,18 +1196,19 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             # (CHARGE_STALL_SECONDS). It clears the dedupe cache rather than forcing, so a write that fails stays
             # uncached and only it is retried next cycle; the attempt is recorded whatever the outcome, so the
             # whole tuple goes out again only after CHARGE_STALL_RETRY_SECONDS.
+            #
+            # A cycle that lands while Predbat is part way through its commits asserts nothing: _assert_when_settled()
+            # does so within seconds.
             minutes_now = self.get_minutes_now()
             force = (seconds - self._last_forced_assert) >= FORCED_ASSERT_SECONDS
             stalled = self.charge_stalled(minutes_now, self.last_soc, seconds)
             if stalled and not force:
                 for key in CHARGE_STALL_RESEND_KEYS:
                     self._last_sent.pop(key, None)
-            tariff_ok = await self.sync_tariff(force=force)
-            asserted = await self.assert_device_state(self.evaluate_schedule(minutes_now, self.last_soc), force=force)
-            await self.save_hold_state()
-            if force and asserted and tariff_ok:
+            asserted = await self._assert_schedule(force=force)
+            if force and asserted:
                 self._last_forced_assert = seconds
-            if self._charge_stall_since is not None and (stalled or (force and asserted and tariff_ok)):
+            if self._charge_stall_since is not None and (stalled or (force and asserted)):
                 self._charge_stall_resent_at = seconds
         return success
 
@@ -1275,6 +1330,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             self._end_hold()
             target = int(charge.get("soc", 100))
             grid = soc < target
+            self._charged_since_hold = self._charged_since_hold or grid
             return {"export_rule": "pv_only", "grid_charging": grid, "reserve": target, "mode": "backup"}
         if self.in_window(minutes_now, discharge):
             self._end_hold()
@@ -1282,7 +1338,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             if soc > target:
                 return {"export_rule": "battery_ok", "grid_charging": False, "reserve": target, "mode": "autonomous"}
             return {"export_rule": "pv_only", "grid_charging": False, "reserve": target, "mode": "self_consumption"}
-        reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="idle")
+        reserve, band_grid = self._settable_reserve(self._idle_reserve(), soc, kind="idle")
         return {"export_rule": "pv_only", "grid_charging": True if band_grid is None else band_grid, "reserve": reserve, "mode": "self_consumption"}
 
     def _settable_reserve(self, percent, soc, kind):
@@ -1345,6 +1401,39 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         if self._hold_topping_up:
             return SIGNAL_HOLD_RESERVE, True
         return SIGNAL_MAX_SETTABLE_RESERVE, False
+
+    def _update_hold_lift(self, previous, reserve):
+        """On a reserve write, raise the reserve asked of the device if it starts a hold just after a charge (GH#6925).
+
+        Predbat holds at the published SoC rounded down, and that never moves above the last percentage_charged. After
+        a charge it can be about 3% behind, and the battery would discharge that much, into the car, before the reserve
+        stopped it. So the first hold after a charge uses soc_with_charge(), rounded down, where that is higher.
+
+        Only the first: any later write clears the raise and cannot make another until a charge has run, so energy a
+        Powerwall draws from the grid to meet a reserve can never push the reserve up (the ratchet PR #5823 fixed).
+        Not above SIGNAL_MAX_SETTABLE_RESERVE, where _settable_reserve() works out the hold. The schedule entity keeps
+        the value Predbat wrote, which is what it checks its write against.
+        """
+        self._hold_lift = None
+        now = self._wall_clock().timestamp()
+        soc = self.soc_with_charge(now)
+        if not self._charged_since_hold or soc is None or reserve <= previous or reserve < int(soc) - HOLD_LIFT_MAX_PERCENT:
+            return
+        self._charged_since_hold = False
+        lifted = min(int(soc), SIGNAL_MAX_SETTABLE_RESERVE)
+        if lifted > reserve:
+            self._hold_lift = (lifted, now)
+            self.log("Info: Teslemetry holding at {}% rather than the {}% asked for, as the battery has charged since Tesla last reported {}%".format(lifted, reserve, round(self.soc_raw, 1)))
+
+    def _idle_reserve(self):
+        """The reserve for the idle state: the one Predbat asked for, or the raised one while _update_hold_lift()'s applies."""
+        reserve = int(self.schedule.get("reserve", 20))
+        if self._hold_lift is not None:
+            lifted, since = self._hold_lift
+            if 0 <= self._wall_clock().timestamp() - since < HOLD_LIFT_SECONDS:
+                return max(reserve, lifted)
+            self._hold_lift = None
+        return reserve
 
     def _end_hold(self):
         """Forget the hold _settable_reserve() was keeping, marking the saved copy for clearing if there was one."""
@@ -1437,13 +1526,14 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
                 reserve, band_grid = self._settable_reserve(hold, soc, kind="target:{}".format(target))
                 return {"export_rule": "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "autonomous"}
             # Charging: grid charging on for the tariff's cheap band to act on, at the reserve Predbat asked for
+            self._charged_since_hold = True
             reserve, _ = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="charging")
             return {"export_rule": "pv_only", "grid_charging": True, "reserve": reserve, "mode": "autonomous"}
         if export_band:
             reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="export")
             target = int(discharge.get("soc", 10))
             return {"export_rule": "battery_ok" if soc > target else "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "autonomous"}
-        reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="idle")
+        reserve, band_grid = self._settable_reserve(self._idle_reserve(), soc, kind="idle")
         grid_charging = bool(band_grid)
         mode = "autonomous" if charge_window else "self_consumption"
         return {"export_rule": "pv_only", "grid_charging": grid_charging, "reserve": reserve, "mode": mode}
@@ -1486,15 +1576,58 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
 
     @writes
     async def apply_schedule(self):
-        """Commit the pending schedule atomically, persist it, and assert the device state immediately rather than waiting up to 60s for the next run cycle."""
+        """Commit the pending schedule atomically, persist it, and have the device state asserted once Predbat's commits settle, rather than up to 60s later on the next run cycle."""
         self.schedule = copy.deepcopy(self.pending_schedule)
         await self.save_schedule()
         self.publish_schedule_entities()
-        self.refresh_soc()
-        if self.last_soc is not None and not self._is_read_only():
-            await self.sync_tariff()
-            await self.assert_device_state(self.evaluate_schedule(self.get_minutes_now(), self.last_soc))
+        self._request_assert()
+
+    def _request_assert(self):
+        """Ask for the schedule to be asserted COMMIT_SETTLE_SECONDS from now, unless another commit replaces it first.
+
+        The wait runs on the component's own loop: a commit arrives on the thread that pressed the button, which must
+        not be held up, and whose loop may not outlive the call. With no loop running the next run() cycle asserts it.
+        """
+        self._assert_request += 1
+        self._assert_requested_at = self._wall_clock().timestamp()
+        loop = self.component_loop
+        if loop is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._assert_when_settled(self._assert_request), loop)
+
+    def _commit_settling(self):
+        """Whether a commit was made so recently that another may be about to replace it."""
+        return self._assert_requested_at is not None and 0 <= self._wall_clock().timestamp() - self._assert_requested_at < COMMIT_SETTLE_SECONDS
+
+    @writes
+    async def _assert_when_settled(self, request):
+        """Assert the committed schedule after COMMIT_SETTLE_SECONDS, if request is still the latest one.
+
+        Nothing awaits this, so a failure is logged here; the next run() cycle asserts the same state again.
+        """
+        await self.sleep(COMMIT_SETTLE_SECONDS)
+        if request != self._assert_request or self.api_stop:
+            return
+        self._assert_requested_at = None
+        try:
+            self.refresh_soc()
+            if self.last_soc is not None and not self._is_read_only():
+                await self._assert_schedule()
+        except Exception as e:
+            self.log("Warn: Teslemetry failed to assert the committed schedule, will retry on the next cycle: {}".format(e))
+
+    @writes
+    async def _assert_schedule(self, force=False):
+        """Send the tariff and device tuple for the committed schedule now, returning True if every write succeeded.
+
+        Both are worked out before the first request goes out, so a commit that arrives during one is left to its own
+        assert. The lock keeps run()'s assert and a settled commit's from interleaving their writes.
+        """
+        async with self._assert_lock:
+            desired = self.evaluate_schedule(self.get_minutes_now(), self.last_soc)
+            tariff_ok = await self.sync_tariff(force=force)
+            asserted = await self.assert_device_state(desired, force=force)
             await self.save_hold_state()
+        return asserted and tariff_ok
 
     async def save_schedule(self):
         """Persist the committed schedule via the Storage component (no-op when storage is unavailable)."""
@@ -1539,6 +1672,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         when nothing has changed. run() uses this on a FORCED_ASSERT_SECONDS timer to correct a device that
         has silently drifted while still reporting the desired state (GH#5157).
         """
+        previous_mode = self._last_sent.get("operation_mode")
         results = {}
         results["grid_import_export"] = await self.set_grid_import_export(desired["export_rule"], desired["grid_charging"], force=force)
         results["reserve"] = await self.set_backup_reserve(desired["reserve"], force=force)
@@ -1550,6 +1684,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             self.publish_control(self.entity("backup_reserve", domain="number"), int(desired["reserve"]))
         if results["mode"]:
             self.publish_control(self.entity("operation_mode", domain="select"), desired["mode"])
+            if desired["mode"] != previous_mode:
+                self._mode_changed_at = self._wall_clock().timestamp()
         if not all(results.values()):
             self.log("Warn: Teslemetry device-state assert incomplete: {}".format({key: value for key, value in results.items() if not value}))
         return all(results.values())
@@ -1697,15 +1833,17 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         Teslemetry writes no inverter binding itself: it opts in keeping the user's apps.yaml value for the settings the
         previous configuration bound with overwrite=False (TESLEMETRY_KEEP_USER_SETTINGS, GH#5275), and the coordinator
         binds what the record names. Inverter slots configured by hand in apps.yaml keep their place - including a TESLA
-        slot left over from a template, which check_automatic_config() warns about. No match_account_ids: the energy
-        site id is an account id, but the entities are predbat_teslemetry_* and do not carry it.
+        slot left over from a template, which check_automatic_config() warns about - except one that binds any of the
+        record's own predbat_teslemetry_* entities (match_own_entities): that is the old automatic configuration saved into
+        apps.yaml, and is taken over rather than counted twice. No match_account_ids: the energy site id is an account id,
+        but the entities are predbat_teslemetry_* and do not carry it.
 
         run() calls this once site_info is read and soc_max is published. Returns True once opted in, so run() stops
         asking; False with automatic off, or when there is no coordinator (logged once). Never raises.
         """
         if not self.automatic:
             return False
-        if self.allow_automatic_config(keep_user_settings=TESLEMETRY_KEEP_USER_SETTINGS):
+        if self.allow_automatic_config(keep_user_settings=TESLEMETRY_KEEP_USER_SETTINGS, match_own_entities=True):
             self.log("Info: Teslemetry: discovery configures the Powerwall from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
@@ -1796,12 +1934,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
     def _check_manual_tesla_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as TESLA beside the Powerwall discovery configures.
 
-        Discovery takes over a hand-written slot only when its entities name a serial or account id of the record
-        (bindings._matches()), and no Tesla entity does: the HA Tesla templates (templates/tesla_powerwall.yaml,
-        templates/teslemetry_local.yaml) name the integration's entities, and Teslemetry's own are predbat_teslemetry_*.
-        Teslemetry drives one site, so such a slot is almost certainly the same Powerwall, counted twice and driven
-        twice until it is removed from apps.yaml; the previous automatic configuration overwrote it. Never taken over
-        (maintainer, 8 Dec 2026). Keep this warning when the rest of the checker is retired.
+        No Tesla entity names a serial or account id of the record, so discovery takes over a hand-written slot only when
+        it binds one of Teslemetry's own predbat_teslemetry_* entities (match_own_entities, bindings._matches()); such a
+        slot is not warned about here. A slot still here names the HA Tesla integration's entities instead (the templates
+        templates/tesla_powerwall.yaml, templates/teslemetry_local.yaml). Teslemetry drives one site, so it is almost
+        certainly the same Powerwall, counted twice and driven twice until it is removed from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
@@ -1883,7 +2021,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
     async def schedule_event(self, entity_id, value):
         """Stage a schedule entity write into pending_schedule; the write switch commits it.
 
-        Reserve applies immediately (fox parity) since it is not part of window atomicity.
+        Reserve needs no write switch (fox parity) since it is not part of window atomicity; like a commit it is asserted
+        once Predbat's writes settle.
         Invalid times fall back to 00:00:00 and non-numeric SOC/reserve values are rejected.
         """
         if entity_id.endswith("_schedule_write"):
@@ -1897,10 +2036,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             except (ValueError, TypeError):
                 self.log("Warn: Teslemetry invalid schedule reserve value {}".format(value))
                 return
+            self._update_hold_lift(int(self.schedule.get("reserve", 20)), reserve)
             self.pending_schedule["reserve"] = reserve
             self.schedule["reserve"] = reserve
             await self.save_schedule()
             self.publish_schedule_entities()
+            self._request_assert()
             return
         direction = None
         if "_schedule_charge_" in entity_id:
