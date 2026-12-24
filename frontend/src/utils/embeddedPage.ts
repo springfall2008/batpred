@@ -12,7 +12,7 @@ export const APPS_CONTROL_IDS = {
 } as const
 
 /** Modern theme variables copied into an embedded page so its colours follow the shell. */
-const THEME_VARIABLES = ['--color-bg', '--color-surface', '--color-text', '--color-text-muted', '--color-border', '--color-charge', '--color-danger', '--focus-ring']
+const THEME_VARIABLES = ['--color-bg', '--color-surface', '--color-text', '--color-text-muted', '--color-border', '--color-charge', '--color-semantic-contrast', '--color-danger', '--focus-ring']
 
 /** Hide the classic menu bar, follow the shell's light or dark theme and add the page's own styles once. */
 export function styleEmbeddedDocument(frameDocument: Document, styleId: string, css: string) {

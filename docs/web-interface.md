@@ -631,7 +631,9 @@ On the modern Config page a number is saved when you leave its box. If the box i
 
 ### Plan Timeline
 
-The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period.
+The modern Plan page shows a timeline of Predbat's planned actions (charge, export, demand and so on) above the plan table. Select an action to see its details: the target and predicted SoC, the import and export rates, its duration, and the solar generation forecast for that period. Every other row of the table is lightly shaded, so a slot is easier to follow across the columns.
+
+If an override can't be saved after you have closed its menu or box, the reason appears at the bottom of the page with the slot's time. Click anywhere to dismiss it.
 
 For an export, freeze export or held export action, the details also show what the export is worth:
 

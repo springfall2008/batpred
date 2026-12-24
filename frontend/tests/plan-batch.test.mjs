@@ -39,6 +39,7 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
     ...(now && { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [now])) } } }),
     window: {},
     document: {
+      hasFocus: () => true,
       querySelector: (selector) => selector === '.plan-action-menu' ? page.menu : selector.includes(':focus-visible') || page.openTip ? {} : null,
       addEventListener: (type, listener) => listeners[type]?.add(listener),
       removeEventListener: (type, listener) => listeners[type]?.delete(listener)
@@ -146,7 +147,6 @@ test('a batch cannot start while a save is running, as that save would end it', 
   assert.equal(table.menuItem('Batch select').props.disabled, true)
   assert.equal(table.menuItem('Select period').props.disabled, true)
   await new Promise((resolve) => setImmediate(resolve))
-  table.openMenu(2)
   assert.equal(table.menuItem('Batch select').props.disabled, false)
 })
 
@@ -316,5 +316,30 @@ test('closing a slot menu with Escape, a save or a failed save returns focus to 
     await close[how](table)
     assert.deepEqual(focused, ['button'], `${how}, success ${success}`)
     assert.equal(table.byClass('plan-action-menu').length, success ? 0 : 1)
+    if (!success) assert.equal(table.byClass('plan-action-menu')[0].props.role, 'group')
+  }
+})
+
+test('a slot save that ends while another slot\'s menu is open leaves that menu and its focus alone', async () => {
+  for (const success of [true, false]) {
+    let finish
+    const focused = []
+    const menu = (slot) => ({ parentElement: { querySelector: () => ({ focus: () => focused.push(slot) }) } })
+    const table = planTable({ rows, reply: () => new Promise((resolve) => { finish = resolve }) })
+    table.openMenu(1)
+    const first = table.page.menu = menu(1)
+    table.menuItem('Charge').props.onClick()
+    table.openMenu(2)
+    // Closing a menu takes it off the page
+    first.parentElement = null
+    table.page.menu = menu(2)
+    finish({ success, message: 'No' })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(focused, [], `success ${success}`)
+    assert.equal(table.byClass('plan-action')[2].props['aria-expanded'], true)
+    // The error names its own slot, and stays out of the menu that is open now
+    const error = table.find((node) => node.props?.role === 'alert')
+    assert.equal(error.length, success ? 0 : 1)
+    if (!success) assert.match(error[0].props.className, /plan-save-error/)
   }
 })

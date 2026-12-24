@@ -33,7 +33,7 @@
 .compare-table-card tr.is-best { background: color-mix(in srgb, var(--color-success) 7%, transparent); }
 .compare-badges { display: flex; gap: .3rem; }
 .compare-badges b, .compare-badges i, .compare-plans summary span { padding: .18rem .38rem; border-radius: 999px; background: color-mix(in srgb, var(--color-success) 16%, transparent); color: var(--color-success-text); font-size: .75rem; font-style: normal; }
-.compare-badges i { background: color-mix(in srgb, var(--color-current) 14%, transparent); color: var(--color-current); }
+.compare-badges i { background: color-mix(in srgb, var(--color-current) 14%, transparent); color: var(--color-charge-text); }
 .compare-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .compare-charts article { min-width: 0; padding: 1rem; }
 .compare-charts h2 { color: var(--color-text); font-size: .95rem; }

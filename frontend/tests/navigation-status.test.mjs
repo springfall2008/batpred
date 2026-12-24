@@ -108,15 +108,20 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   const listeners = new Map()
   const wide = { matches: false, addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener: type => listeners.delete(type) }
   const document = {
-    body: { style: { overflow: '' } },
+    documentElement: { style: { overflow: '' } },
     querySelector: selector => element(selector),
-    querySelectorAll: () => behind,
-    addEventListener: (type, listener) => listeners.set(type, listener),
-    removeEventListener: type => listeners.delete(type)
+    querySelectorAll: () => behind
   }
+  const window = {
+    matchMedia: () => wide,
+    // Only a capture listener on the window comes before the page's own Escape handlers
+    addEventListener: (type, listener, capture) => { if (capture) listeners.set(type, listener) },
+    removeEventListener: (type, _listener, capture) => { if (capture) listeners.delete(type) }
+  }
+  let stopped = 0
+  const press = key => listeners.get('keydown')({ key, stopPropagation() { stopped += 1 } })
   const { default: Navigation } = loadTs(new URL('../src/components/AppNavigation.tsx', import.meta.url), {
-    URLSearchParams, document,
-    window: { matchMedia: () => wide },
+    URLSearchParams, document, window,
     // flushSync renders before it returns
     mocks: { react: hooks.react, 'react-dom': { flushSync: update => { update(); render() } }, '.png': {}, RestartDialog: { default: () => null } }
   })
@@ -130,7 +135,7 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
   const inert = () => behind.map(item => item.inert)
 
   for (const close of [
-    () => listeners.get('keydown')({ key: 'Escape' }),
+    () => press('Escape'),
     () => listeners.get('change')(),
     () => click('navigation-mobile-close'),
     () => click('navigation-backdrop')
@@ -139,17 +144,34 @@ test('the open phone menu holds focus, and closing it hands the page and focus b
     click('mobile-menu-button')
     render()
     assert.deepEqual(inert(), [true, true, true])
-    assert.equal(document.body.style.overflow, 'hidden')
-    listeners.get('keydown')({ key: 'a' })
+    assert.equal(document.documentElement.style.overflow, 'hidden')
+    press('a')
     render()
     assert.deepEqual(focused, ['.navigation-mobile-close'])
     close()
     render()
     assert.deepEqual(inert(), [false, false, false])
-    assert.equal(document.body.style.overflow, '')
+    assert.equal(document.documentElement.style.overflow, '')
     assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
     assert.equal(listeners.size, 0)
   }
+  // Escape belongs to the menu alone: the page behind may have a batch selection or a half-typed value to lose
+  assert.equal(stopped, 1)
+
+  // Restarting closes the menu before its dialog opens, so the dialog can hand focus back
+  focused.length = 0
+  click('mobile-menu-button')
+  const restart = nodes(render()).find(node => node.props?.className === 'navigation-item navigation-item-button')
+  restart.props.onClick({ currentTarget: { closest: () => assert.fail('the phone menu has no dropdown to close') } })
+  assert.deepEqual(inert(), [false, false, false])
+  assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
+
+  // In the top bar the dropdown closes instead, after its heading has taken the focus
+  const steps = []
+  nodes(render()).find(node => node.props?.className === 'navigation-item navigation-item-button').props.onClick({
+    currentTarget: { closest: () => ({ querySelector: selector => ({ focus: () => steps.push(selector) }), removeAttribute: name => steps.push(name) }) }
+  })
+  assert.deepEqual(steps, ['summary', 'open'])
 
   // The navigation handler runs straight after the link's own, and moves focus into the page
   click('mobile-menu-button')

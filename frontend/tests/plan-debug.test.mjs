@@ -473,7 +473,7 @@ for (const [cell, action, expected, blankMessage] of [
     let ok = false, open = false, submitted = 0
     const { default: PlanTable } = loadTs(new URL('../src/components/PlanTable.tsx', import.meta.url), {
       mocks: { react, 'react-dom': { flushSync: run => run() } },
-      FormData, document: { addEventListener() {}, removeEventListener() {} },
+      FormData, document: { hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
       fetch: async (url, { body }) => { posts.push([url, body.get('action'), body.get('rate')]); return { ok, status: ok ? 200 : 500, json: async () => ({ success: ok }) } }
     })
     const table = PlanTable({ plan, overrides, debugEnabled: false, onOverrideSubmitted: () => { submitted++ } })
@@ -498,6 +498,9 @@ for (const [cell, action, expected, blankMessage] of [
     assert.ok(text(render()('form')).includes(blankMessage))
     await submit(expected)
     assert.match(text(render()('form')), /Unable to update .*: HTTP 500/)
+    const alert = nodes(render()('form')).find(node => node.props?.role === 'alert')
+    assert.ok(alert.props.id)
+    assert.equal(render()('input').props['aria-describedby'], alert.props.id)
     assert.equal(submitted, 0)
     ok = true
     await submit(expected)
