@@ -202,7 +202,9 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
     - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
-- As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
+- Predbat only uses slot 1, and the EMS would run any other slot that is set on its own schedule, so Predbat turns off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end times to 00:00.
+  It does this in the Control charge and Control charge & discharge modes, while it is not read only, and logs the times each slot had, so note them if you may want them back. It re-reads these slots only every 7 days
+  (every 10 minutes with **ge_cloud_poll_settings**), so if you set one again in the GivEnergy portal, turn it off there too. If the log warns that a slot could not be turned off, set it to 00:00 by hand
 - On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.
 - Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:
     - the charge slot 1 window and its **Charge SOC % Limit 1** (the charge target),

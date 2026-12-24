@@ -145,6 +145,11 @@ EMS_SLOT_FULL_DAY_END = "23:59"
 EMS_SLOT_FAMILIES = ("ac_charge_1", "dc_discharge_1")
 # The EMS's own discharge slot 1, which must span the whole day as well: Predbat does not use it as an idle window
 EMS_DISCHARGE_SLOT_1 = {"discharge_start_time_slot_1": EMS_SLOT_FULL_DAY_START, "discharge_end_time_slot_1": EMS_SLOT_FULL_DAY_END}
+# The EMS's slots Predbat does not use, turned off: the EMS runs whatever is set in them, on its own schedule and to their own
+# targets, whatever Predbat's plan
+EMS_SPARE_SLOT_KINDS = ("charge", "discharge", "export")
+EMS_SPARE_SLOTS = (2, 3, 4)
+EMS_SLOT_OFF = "00:00"
 # What a battery inverter under an EMS is held at besides its slot 1 windows: eco off, and its AC charge upper limit at 100%
 # with the limit switched off (the EMS's charge target is the limit). Predbat writes only its rates.
 EMS_LEAF_SETTINGS = {
@@ -985,6 +990,34 @@ def find_ems_slot_overrides(registers):
     return {ha_name: value for ha_name, value, _ in find_ems_slot_repairs(registers).values()}
 
 
+def find_ems_spare_slots(registers):
+    """
+    Return the EMS's charge, discharge and export slots 2-4 that are not off (00:00-00:00), keyed (kind, slot), each as
+    ((start register key, start time), (end register key, end time)). A slot with either time not read is left out.
+    """
+    times = {}
+    for key, entry in registers.items():
+        if isinstance(entry, dict):
+            value = normalise_register_time(entry.get("value", None))
+            if value is not None:
+                times[regname_to_ha(entry.get("name", None) or "")] = (key, value)
+    slots = {}
+    for kind in EMS_SPARE_SLOT_KINDS:
+        for slot in EMS_SPARE_SLOTS:
+            window = tuple(times.get("{}_{}_time_slot_{}".format(kind, end, slot)) for end in ("start", "end"))
+            if all(window) and any(value != EMS_SLOT_OFF for _, value in window):
+                slots[(kind, slot)] = window
+    return slots
+
+
+def ems_discharge_slot_whole_day(registers):
+    """
+    Whether the EMS's own discharge slot 1 is reported and spans the whole day
+    """
+    names = {regname_to_ha(entry.get("name", None) or "") for entry in registers.values() if isinstance(entry, dict) and normalise_register_time(entry.get("value", None)) is not None}
+    return names.issuperset(EMS_DISCHARGE_SLOT_1) and not find_ems_slot_repairs(registers, ems=True)
+
+
 def find_ems_leaf_setting_repairs(registers):
     """
     Return a battery inverter's registers that are not what it is held at under an EMS (EMS_LEAF_SETTINGS), keyed by
@@ -1207,6 +1240,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # {device: {register key: {"until": datetime, "seconds": int}}} for slot 1 repair writes that failed, so
         # a register GivEnergy keeps refusing is retried with a growing backoff rather than on every settings cycle
         self.ems_repair_backoff = {}
+        # {EMS: {(kind, slot): {"until": datetime, "seconds": int}}}, the same for a spare slot that could not be turned off
+        self.ems_spare_slot_hold = {}
         # {device: when its GivEnergy status was first seen at Error}, cleared once the status leaves Error, kept in storage
         self.inverter_error_since = {}
         self.inverter_error_restored = False
@@ -2072,7 +2107,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         Put an EMS site back to the state the EMS needs: a battery inverter's own charge and DC discharge slot 1 to the
         whole day (00:00-23:59), its eco off and its AC charge upper limit at 100% and off, and the EMS's own
-        discharge slot 1 to the whole day.
+        discharge slot 1 to the whole day and its slots 2-4 off (clear_ems_spare_slots()).
 
         A battery inverter's slot 1 window shorter than the day overrides the EMS and can stop the battery
         charging or discharging early (check_ems_inverter_slots reports it), and the EMS's discharge slot 1 bars
@@ -2119,7 +2154,78 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 self.log("GECloud: Warn: Failed to set {} for {}, will try again in {} minutes".format(ha_name, device, seconds // 60))
         if not backoff:
             self.ems_repair_backoff.pop(device, None)
+        if is_ems and await self.clear_ems_spare_slots(device, registers):
+            changed = True
         return changed
+
+    @writes
+    async def clear_ems_spare_slots(self, device, registers):
+        """
+        Turn off (00:00-00:00) the EMS's charge, discharge and export slots 2-4: Predbat drives slot 1 only, and the EMS
+        runs any other slot that is set on its own schedule, so it would charge from the grid or export against the plan.
+
+        Called by repair_ems_baseline(), so only while Predbat is in control and not read only; and not while Predbat
+        controls neither window (Monitor and Control SoC only), as the EMS's own schedule is then what runs the plant.
+        The discharge slots wait until discharge slot 1 spans the whole day, as the plant can only discharge inside one.
+
+        A slot's start and end are separate writes, and between them the slot runs from midnight to its end, or from its
+        start to midnight. The one that keeps now outside that goes first, and is put back when the other is refused, so a
+        refusal never leaves a longer slot than the owner's. The slot is then held off as in repair_ems_baseline().
+        Returns True when a slot was turned off.
+        """
+        base = getattr(self, "base", None)
+        if not (getattr(base, "set_charge_window", False) or getattr(base, "set_export_window", False)):
+            return False
+        slots = find_ems_spare_slots(registers)
+        holds = {slot: hold for slot, hold in self.ems_spare_slot_hold.get(device, {}).items() if slot in slots}
+        now = self.now_utc_exact
+        changed = False
+        for (kind, slot), ((start_key, start), (end_key, end)) in slots.items():
+            hold = holds.get((kind, slot))
+            if hold and now < hold["until"]:
+                continue
+            if kind == "discharge" and not ems_discharge_slot_whole_day(registers):
+                continue
+            if self.device_held(device):
+                break
+            self.log("GECloud: Turning off EMS {} {} slot {}, which Predbat does not use, previous window was {}-{}".format(device, kind, slot, start, end))
+            order = [(start_key, start), (end_key, end)]
+            if now.strftime("%H:%M") < start:
+                order.reverse()
+            written = []
+            for key, value in order:
+                if value == EMS_SLOT_OFF:
+                    continue
+                if not await self.write_ems_slot_time(device, registers, key, EMS_SLOT_OFF):
+                    break
+                written.append((key, value))
+            else:
+                holds.pop((kind, slot), None)
+                changed = True
+                continue
+            for key, value in written:
+                if not await self.write_ems_slot_time(device, registers, key, value):
+                    self.log("GECloud: Warn: EMS {} {} slot {} is left half changed, set it to 00:00-00:00 by hand".format(device, kind, slot))
+            seconds = min(hold["seconds"] * 2, EMS_REPAIR_BACKOFF_MAX_SECONDS) if hold else EMS_REPAIR_BACKOFF_SECONDS
+            holds[(kind, slot)] = {"until": now + timedelta(seconds=seconds), "seconds": seconds}
+            self.log("GECloud: Warn: Failed to turn off EMS {} {} slot {}, will try again in {} minutes - the EMS will run it until then".format(device, kind, slot, seconds // 60))
+        if holds:
+            self.ems_spare_slot_hold[device] = holds
+        else:
+            self.ems_spare_slot_hold.pop(device, None)
+        return changed
+
+    @writes
+    async def write_ems_slot_time(self, device, registers, key, value):
+        """
+        Write one of the EMS's slot times and publish it; whether it was taken
+        """
+        result = await self.async_write_inverter_setting(device, key, value)
+        if not result or "value" not in result:
+            return False
+        registers[key]["value"] = result["value"]
+        await self.publish_registers(device, registers, select_key=key)
+        return True
 
     async def track_inverter_error(self, device, status):
         """
@@ -3588,6 +3694,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             self.load_read_at,
             self.inverter_error_since,
             self.ems_repair_backoff,
+            self.ems_spare_slot_hold,
         )
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:
