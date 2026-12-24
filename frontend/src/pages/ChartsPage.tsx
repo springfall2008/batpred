@@ -157,7 +157,7 @@ export default function ChartsPage({ plan, loadMlEnabled, predheatEnabled, onLoa
       {data?.ready && data.chart === 'cost' && <CostChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'rates' && <RatesChart data={data} plan={plan} />}
       {data?.ready && data.chart === 'inday' && <InDayChart data={data} timezone={plan.timezone} />}
-      {data?.ready && data.chart === 'solar' && <SolarChart data={data} />}
+      {data?.ready && data.chart === 'solar' && <SolarChart data={data} timezone={plan.timezone} />}
       {data?.ready && data.chart === 'savings' && <SavingsChart data={data} />}
       {data?.ready && data.chart === 'degradation' && <BatteryDegradationChart data={data} />}
       {data?.ready && data.chart === 'marginal' && <MarginalCostsChart data={data} timezone={plan.timezone} />}

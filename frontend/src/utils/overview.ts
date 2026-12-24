@@ -1,6 +1,7 @@
 import type { PlanRow } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { getEffectivePlanState, hasCarHoldBeforeExport } from './plan'
+import { planDateKey } from './planTime'
 
 export type OverviewAction = {
   label: string
@@ -94,6 +95,13 @@ export function getOverviewActions(rows: PlanRow[], now = new Date()): { current
       limit: Number.isNaN(parsedLimit) ? null : parsedLimit
     }
   }
+}
+
+/** Fixed pseudo-random spread from 0 to 1 (no Math.random), so the rain and wind don't reshuffle on every render. */
+export function rainSpread(index: number, salt: number): number {
+  let hash = Math.imul(index ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b)
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
+  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296
 }
 
 /** Select the matching transparent house render without changing its dimensions. */
@@ -200,16 +208,14 @@ export interface WeatherForecast {
   precipitation_unit?: string
 }
 
-const localDateKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-
 /**
  * Pick the Solar & Weather card's slots: six two-hourly steps from the current hour, and four days from today.
- * today is the daily entry for today's local date, or null when the provider has none (its first day may be tomorrow).
+ * today is the daily entry for today's date in the plan's time zone, or null when the provider has none (its first day may be tomorrow).
  */
-export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date()): { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null } {
+export function getOverviewForecast(forecast: WeatherForecast, now: Date = new Date(), timezone?: string): { hours: ForecastItem[]; days: ForecastItem[]; today: ForecastItem | null } {
   const hourAgo = now.getTime() - 3600000
   const hours = forecast.hourly.filter((item) => new Date(item.datetime).getTime() > hourAgo).filter((_, index) => index % 2 === 0).slice(0, 6)
-  const firstToday = forecast.daily.findIndex((item) => localDateKey(new Date(item.datetime)) === localDateKey(now))
+  const firstToday = forecast.daily.findIndex((item) => planDateKey(item.datetime, timezone) === planDateKey(now, timezone))
   const days = forecast.daily.slice(Math.max(firstToday, 0), Math.max(firstToday, 0) + 4)
   return { hours, days, today: firstToday >= 0 ? forecast.daily[firstToday] : null }
 }
@@ -231,6 +237,31 @@ export function formatCarStatus(status: string | null, charging: boolean): strin
   if (normalised.includes('connect') || normalised.includes('plug') || normalised.includes('waiting') || normalised.includes('paused')) return 'Connected'
 
   return status.replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+}
+
+/** Whether any car is plugged in, for showing the car on the house. A car whose state is unknown counts as plugged in, so a missing reading never hides it. */
+export function isCarPluggedIn(car: PowerFlowData['car']): boolean {
+  if (car.charging) return true
+  const cars: NonNullable<typeof car.cars> = car.cars?.length ? car.cars : [car]
+  return cars.some(({ status, charging, plugged }) => {
+    if (charging || typeof plugged === 'boolean') return charging || plugged
+    // Chargers following OCPP read "Available" with no car connected
+    return formatCarStatus(status, false) !== 'Unplugged' && status?.trim().toLowerCase() !== 'available'
+  })
+}
+
+/** The scene to show: the one without the car while "Only display car when plugged in" is on and no car is plugged in. */
+export function pickCarScene(carScene: string, noCarScene: string, onlyWhenPluggedIn: boolean, car: PowerFlowData['car'], customImages: string[]): string {
+  if (!onlyWhenPluggedIn || isCarPluggedIn(car)) return carScene
+  // Someone who has only uploaded the scene with the car keeps it, rather than seeing the original house while it is away
+  return customImages.includes(carScene) && !customImages.includes(noCarScene) ? carScene : noCarScene
+}
+
+/** Whether a cat is sunning itself on the car: about one hour in four while it's sunny and above 10°C. */
+export function isCatOnCar(sceneKey: string, weather: PowerFlowData['weather'], now: Date): boolean {
+  if (!sceneKey.startsWith('day-car') || weather?.state !== 'sunny' || weather.temperature === null) return false
+  if (weather.temperature <= (weather.temperature_unit.toUpperCase().includes('F') ? 50 : 10)) return false
+  return rainSpread(Math.floor(now.getTime() / 3600000), 9) < 0.25
 }
 
 const WEATHER_LABELS: Record<string, string> = {
@@ -343,11 +374,12 @@ export function getOverviewRainAngle(weather: OverviewWindWeather, latitude: num
 
 const RAIN_SPEED_SLOW = 0.55
 const RAIN_SPEED_FAST = 0.6875
+const DOWNPOUR_BOOST = 1.25
 
 /**
  * How fast the Overview rain falls, as a fraction of the referenced CodePen's speed. It follows this hour's
  * forecast rainfall: 55% at 1 mm/h or less rising to 68.75% at 4 mm/h or more. Without a forecast amount a
- * downpour (pouring or a storm) gets the fast end and other rain the slow end.
+ * downpour (pouring or a storm) gets the fast end and other rain the slow end. A downpour then falls 25% faster still.
  */
 export function getOverviewRainSpeed(heavy: boolean, forecast: WeatherForecast | null, now: Date = new Date()): number {
   const hour = forecast?.hourly.find((item) => {
@@ -355,7 +387,8 @@ export function getOverviewRainSpeed(heavy: boolean, forecast: WeatherForecast |
     return start <= now.getTime() && now.getTime() < start + 3600000
   })
   const amount = hour?.precipitation
-  if (typeof amount !== 'number') return heavy ? RAIN_SPEED_FAST : RAIN_SPEED_SLOW
+  const boost = heavy ? DOWNPOUR_BOOST : 1
+  if (typeof amount !== 'number') return boost * (heavy ? RAIN_SPEED_FAST : RAIN_SPEED_SLOW)
   const mmPerHour = forecast?.precipitation_unit === 'in' ? amount * 25.4 : amount
-  return RAIN_SPEED_SLOW + Math.min(1, Math.max(0, (mmPerHour - 1) / 3)) * (RAIN_SPEED_FAST - RAIN_SPEED_SLOW)
+  return boost * (RAIN_SPEED_SLOW + Math.min(1, Math.max(0, (mmPerHour - 1) / 3)) * (RAIN_SPEED_FAST - RAIN_SPEED_SLOW))
 }

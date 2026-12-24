@@ -1975,6 +1975,15 @@ CONFIG_ITEMS = [
         "default": 0.7,
     },
     {
+        "name": "heat_pump",
+        "friendly_name": "Heat pump",
+        "description": "Whether your home is heated by a heat pump, so the load forecast follows the outside temperature. Auto works it out from your past load and, for now, only reports what it finds.",
+        "type": "select",
+        "options": ["auto", "yes", "no"],
+        "icon": "mdi:heat-pump",
+        "default": "auto",
+    },
+    {
         "name": "forecast_plan_hours",
         "friendly_name": "Plan forecast hours",
         "description": "Sets the minimum number of future hours Predbat considers when constructing and optimising the plan.",

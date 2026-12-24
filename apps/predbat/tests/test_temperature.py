@@ -22,6 +22,7 @@ Tests all major functionality including:
 - HA timestamp format conversion
 """
 
+from components import Components
 from temperature import TemperatureAPI
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -771,6 +772,67 @@ def _test_run_disabled(my_predbat=None):
     return run_test()
 
 
+def _test_run_follows_heat_pump(my_predbat=None):
+    """With temperature_enable not set the feed follows the heat pump setting, and it always obeys temperature_enable when it is set"""
+    failed = 0
+    for enable, heat_pump, want in ((None, "yes", True), (None, True, True), (None, "auto", False), (None, "no", False), (False, "yes", False), (True, "no", True), (True, "auto", True)):
+        settings = {"temperature_enable": enable, "heat_pump": heat_pump}
+        temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")
+        temp_api.get_arg = lambda arg, default=None, **kwargs: default if settings.get(arg) is None else settings[arg]
+        with patch.object(temp_api, "fetch_temperature_data", new_callable=AsyncMock, return_value={"hourly": {}}) as fetch:
+            result = asyncio.run(temp_api.run(seconds=0, first=True))
+            if not result or fetch.called != want or (temp_api.build_discovery() is not None) != want:
+                print("    ERROR: temperature_enable {} with heat_pump {} should {}fetch".format(enable, heat_pump, "" if want else "not "))
+                failed = 1
+
+    # Choosing yes later starts it on the next cycle, not the next hour, and only once
+    settings = {"heat_pump": "auto"}
+    temp_api = MockTemperatureAPI(temperature_latitude=51.5, temperature_longitude=-0.1, temperature_url="http://example.com/api")
+    temp_api.get_arg = lambda arg, default=None, **kwargs: settings.get(arg, default)
+    with patch.object(temp_api, "fetch_temperature_data", new_callable=AsyncMock, return_value={"hourly": {}}) as fetch:
+        counts = []
+        for seconds, heat_pump in ((0, "auto"), (60, "auto"), (120, "yes"), (180, "yes"), (240, "auto"), (3600, "auto")):
+            settings["heat_pump"] = heat_pump
+            asyncio.run(temp_api.run(seconds=seconds, first=seconds == 0))
+            counts.append(fetch.call_count)
+        if counts != [0, 0, 1, 1, 1, 1]:
+            print("    ERROR: the feed should start as soon as yes is chosen and stop after, got fetches {}".format(counts))
+            failed = 1
+
+    # A feed nobody asked for by name must not fail Predbat's health check when it has no location or no answer
+    for enable, healthy in ((None, True), (True, False)):
+        settings = {"temperature_enable": enable, "heat_pump": "yes"}
+        temp_api = MockTemperatureAPI(temperature_latitude=None, temperature_longitude=None, temperature_url="http://example.com/api")
+        temp_api.get_arg = lambda arg, default=None, **kwargs: default if settings.get(arg) is None else settings[arg]
+        asyncio.run(temp_api.run(seconds=0, first=True))
+        if (temp_api._last_updated_time is not None) != healthy or temp_api.dashboard_items:
+            print("    ERROR: with no location and temperature_enable {} it should {}count as healthy".format(enable, "" if healthy else "not "))
+            failed = 1
+    return failed
+
+
+def _test_registry_default(my_predbat):
+    """The component is built unless temperature_enable is false, so that choosing a heat pump later can start it"""
+    failed = 0
+    before = my_predbat.args.get("temperature_enable")
+    had = "temperature_enable" in my_predbat.args
+    try:
+        for value, want in ((None, True), (True, True), (False, False)):
+            my_predbat.args.pop("temperature_enable", None)
+            if value is not None:
+                my_predbat.args["temperature_enable"] = value
+            components = Components(my_predbat)
+            components.initialize(only="temperature", phase=1)
+            if (components.get_component("temperature") is not None) != want:
+                print("    ERROR: temperature_enable {} should {}build the component".format(value, "" if want else "not "))
+                failed = 1
+    finally:
+        my_predbat.args.pop("temperature_enable", None)
+        if had:
+            my_predbat.args["temperature_enable"] = before
+    return failed
+
+
 def _test_run_first_fetch(my_predbat=None):
     """Test run method on first run (first=True)"""
 
@@ -1330,6 +1392,8 @@ def test_temperature(my_predbat=None):
         ("fetch_no_coords", _test_fetch_temperature_data_missing_coordinates, "fetch_temperature_data missing coordinates"),
         ("fetch_backoff", _test_fetch_temperature_data_exponential_backoff, "fetch_temperature_data exponential backoff"),
         ("run_disabled", _test_run_disabled, "run method when disabled"),
+        ("run_follows_heat_pump", _test_run_follows_heat_pump, "feed follows the heat pump setting"),
+        ("registry_default", _test_registry_default, "component is built unless switched off"),
         ("run_first", _test_run_first_fetch, "run method on first run"),
         ("run_hourly", _test_run_hourly_interval, "run method at hourly interval"),
         ("run_between_hours", _test_run_no_fetch_between_hours, "run method between hourly intervals"),
