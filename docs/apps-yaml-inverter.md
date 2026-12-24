@@ -1155,8 +1155,8 @@ or
 - **pause_mode** - GivEnergy pause mode register (if present)
 - **pause_start_time** - scheduled pause start time (only if supported by your inverter)
 - **pause_end_time** - scheduled pause start time (only if supported by your inverter)
-- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
-- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
+- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the start time of the EMS's discharge slot 1, which Predbat keeps at 00:00 while it is in control and not read only
+- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the end time of the EMS's discharge slot 1, which Predbat keeps at 23:59 while it is in control and not read only
 
 If you are using REST control the configuration items should still be kept as not all controls work with REST.
 
@@ -1297,11 +1297,56 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
 - A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
   inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
-  GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
-  EMS yet; the log says so.
+  GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead unless the EMS's own GivTCP
+  endpoint is in `givtcp_rest` (see below); the log then says `givtcp does not report the EMS itself`.
 - A GivEnergy Gateway in front of two or more AIOs is configured as one inverter, through the Gateway, and an AIO endpoint behind it
   is left alone. A Gateway in front of a single AIO cannot control it: the AIO's own endpoint is used, and if you have not listed one
   in `givtcp_rest` Predbat warns you to add it.
+- A GivEnergy EMS endpoint (GivTCP reports its `Invertor_Type` as `Ems`) is configured as one inverter of type `GEE` for the whole
+  plant, and the battery inverters' own endpoints, if you list them too, are left alone. See [GivEnergy EMS through GivTCP](#givenergy-ems-through-givtcp).
+
+#### GivEnergy EMS through GivTCP
+
+Put the EMS's GivTCP REST URL in `givtcp_rest` (with the GivTCP add-on, the `/REST1`-style URL of the EMS). You can list the battery
+inverters' own endpoints as well, or leave them out: either way Predbat drives the plant through the EMS, as one inverter, and the
+EMS shares the work between the batteries.
+
+- The charge window and **charge_limit** are the EMS's charge slot 1 and its target, and the export window is its export slot 1.
+  They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`
+  and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
+- **reserve** is the target of the EMS's discharge slot 1, the level the EMS discharges the batteries down to, published as
+  `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Writing it needs GivTCP 3.6.12 or later: with an older
+  GivTCP Predbat logs a warning and keeps the reserve in that entity without sending it, so reserve hold and Freeze Charge
+  have no effect until you upgrade.
+- The EMS only lets the batteries cover the house inside its discharge slot 1, so Predbat keeps that slot's times at 00:00 to
+  23:59.
+- Predbat uses only slot 1, and the EMS would run any other slot that is set on its own schedule, whatever the plan. So Predbat
+  turns off the EMS's charge, export and discharge slots 2 and 3 by setting their start and end times to 00:00. It logs the
+  times each slot had, so note them if you may want them back. GivTCP has no control for slot 4: if your EMS has one, turn it
+  off in the GivEnergy app or portal.
+- Predbat checks these slots each time it reads the EMS (every minute) and puts them right if they have changed, while it is
+  controlling the charge or export windows and is not read only. In Control charge mode it leaves the export slots to you. If
+  the EMS does not take a change, Predbat logs a warning and tries again after an hour, then less often, up to once a day; set
+  the slot by hand if the warning keeps coming back.
+- **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
+  **grid_power** and **load_power** are the site's, from the EMS.
+- **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so
+  `sensor.predbat_givtcp_<n>_load_today` is worked out from the others: import - export + solar + battery discharge - battery charge.
+  Around midnight it reads 0 until all of the EMS's counters have reset, so a counter that resets late is not counted as load.
+- An EMS does not report its battery size. Set **soc_max** in `apps.yaml` to the total of all the batteries behind it, and
+  **battery_rate_max** if you want it: Predbat keeps what you set for the EMS's inverter. If **soc_max** is one battery
+  inverter's own `battery_capacity_kwh` sensor, as in an `apps.yaml` made from an older GivTCP template, Predbat logs a
+  warning asking you to change it.
+- An EMS has no charge or discharge rate control. `number.predbat_givtcp_<n>_charge_rate` and `_discharge_rate` hold the
+  rates Predbat sets without sending them anywhere, so the EMS does not limit a rate on Predbat's behalf. They start at,
+  and are capped by, your **battery_rate_max**.
+- With `givtcp_automatic` on (the default), Predbat binds **reserve**, **charge_rate** and **discharge_rate** to those
+  entities and clears **charge_limit_enable** and **discharge_target_soc**, which the EMS does not have, so a value from an
+  older template cannot drive a battery inverter behind the EMS.
+- Leave each battery inverter's own slot 1 covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so that it never
+  overrides the EMS.
+
+This was built from one EMS's `/readData` capture and has not yet been tested on EMS hardware: please report how it behaves.
 
 Note that Predbat will always retrieve inverter information via REST, this configuration only applies to how Predbat controls the inverter.
 
