@@ -3537,7 +3537,7 @@ APPS_SCHEMA = {
     "load_power_fill_enable": {"type": "boolean", "description": "Uses live load power to fill gaps in recent household-load history before forecasting."},
     "load_history_fill_enable": {"type": "boolean", "description": "Fills the days before your load_today sensor's history starts from Predbat's own predbat.load_energy_h0 history (default true)."},
     "load_ml_enable": {"type": "boolean", "description": "Enables Predbat's machine-learning load forecast in addition to the normal weighted historical model."},
-    "load_ml_retrain_interval_hours": {"type": "integer", "min": 1, "max": 48, "description": "Hours between ML load model training cycles, 1 to 48 (default 6). Predictions still update every 30 minutes."},
+    "load_ml_retrain_interval_hours": {"type": "integer", "min": 1, "max": 48, "description": "Hours between ML load model training cycles, 1 to 48 (default 2). Predictions still update every 30 minutes."},
     "gateway_device_id": {"type": "string", "empty": False, "description": "Stable Home Assistant device identifier used by Predbat Gateway discovery and entity registration."},
     "gateway_mqtt_host": {"type": "string", "empty": False, "description": "MQTT broker hostname used by Predbat Gateway."},
     "gateway_mqtt_port": {"type": "integer", "zero": False, "description": "MQTT broker port used by Predbat Gateway."},

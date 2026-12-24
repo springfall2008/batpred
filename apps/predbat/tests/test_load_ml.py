@@ -1164,7 +1164,7 @@ def _test_component_retrain_interval():
     async def run_test():
         """Check defaults, configured bounds, clamping and the independent prediction timer."""
         key = "load_ml_retrain_interval_hours"
-        for args, expected_hours in (({}, 6), ({key: 2}, 2), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
+        for args, expected_hours in (({}, 2), ({key: 6}, 6), ({key: 24}, 24), ({key: 1}, 1), ({key: 48}, 48), ({key: 0}, 1), ({key: -1}, 1), ({key: 49}, 48)):
             base = MockBase(config_root=None, load_ml_enable=True, load_ml_database_days=0, load_today=["sensor.load_today"], **args)
             base.log = Mock()
             base.prediction_started = False
@@ -1366,7 +1366,7 @@ def _test_component_run_data_merge():
 
         # ── Run 3 (first=False, seconds=PREDICTION_INTERVAL_SECONDS) ─────────────
         # last_train_time = 30 min ago (set in mock_do_training to component.now_utc of Run 2).
-        # retrain_age_seconds = 30*60 = 1800 < default interval (21600) -> should_train=False.
+        # retrain_age_seconds = 30*60 = 1800 < default interval (7200) -> should_train=False.
         # seconds % PREDICTION_INTERVAL_SECONDS == 0 -> should_fetch=True.
         # Expect: fetch+predict+save only, no training.
         component._fetch_load_data = AsyncMock(return_value=(fetch_data_3, 7, 3.0, None, None, None, None))
