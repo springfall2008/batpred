@@ -15,6 +15,15 @@ test('the Christmas decorations are up from 1 to 31 December every year', () => 
   }
 })
 
+test('the second moon is up on 4 May only', () => {
+  for (const year of [2027, 2030]) {
+    assert.equal(getDecorationSeason(new Date(year, 4, 3, 23, 59, 59)), null)
+    assert.equal(getDecorationSeason(new Date(year, 4, 4)), 'two-moons')
+    assert.equal(getDecorationSeason(new Date(year, 4, 4, 23, 59, 59)), 'two-moons')
+    assert.equal(getDecorationSeason(new Date(year, 4, 5)), null)
+  }
+})
+
 test('the Halloween decorations are up from 27 to 31 October every year', () => {
   for (const year of [2026, 2027, 2030]) {
     assert.equal(getDecorationSeason(new Date(year, 9, 26, 23, 59, 59)), null)
@@ -59,5 +68,6 @@ test('only the built-in house is decorated, and only while the switch is on', as
   const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
   assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
   assert.match(page, /<ChristmasDecorations\b/)
+  assert.match(page, /season === 'two-moons' && <img className="overview-red-moon"/)
   assert.match(page, /season === 'halloween' && <img className="overview-halloween"/)
 })
