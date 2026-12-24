@@ -594,9 +594,11 @@ class Inverter(BatteryCurve):
         # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
         # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
         # (the component rounds some values that args would accept, and reads the setting only when it starts). While the
-        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
+        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept.
+        # It does not apply when the battery power, which the monitor judges, comes from GivTCP: an EMS (GEE) it drives is
+        # read every minute, even with GE Cloud running beside it
         reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
-        if reading_component:
+        if reading_component and "givtcp_" not in str(self.base.get_arg("battery_power", None, indirect=False, index=self.id)):
             components = getattr(self.base, "components", None)
             component = components.get_component(reading_component) if components else None
             if component:
