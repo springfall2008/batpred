@@ -1323,8 +1323,9 @@ EMS shares the work between the batteries.
   times each slot had, so note them if you may want them back. GivTCP has no control for slot 4: if your EMS has one, turn it
   off in the GivEnergy app or portal.
 - Predbat checks these slots each time it reads the EMS (every minute) and puts them right if they have changed, while it is
-  controlling the charge or export windows and is not read only. If the EMS does not take a change, Predbat logs a warning
-  and tries again after an hour, then less often, up to once a day; set the slot by hand if the warning keeps coming back.
+  controlling the charge or export windows and is not read only. In Control charge mode it leaves the export slots to you. If
+  the EMS does not take a change, Predbat logs a warning and tries again after an hour, then less often, up to once a day; set
+  the slot by hand if the warning keeps coming back.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
   **grid_power** and **load_power** are the site's, from the EMS.
 - **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so

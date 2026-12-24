@@ -4573,6 +4573,15 @@ def test_ems_spare_slots_turned_off(my_predbat=None):
     base.set_read_only = True
     run_async(component.run(seconds=0, first=True))
     assert cleared(rest) == [], "written while read only"
+    # Only the kinds Predbat controls: in Control charge mode the export slots are the owner's. The discharge slots go with
+    # either, as the reserve does
+    for charge, export, expected in ((True, False, ["charge", "discharge"]), (False, True, ["discharge", "export"])):
+        blob = _ems_blob()
+        blob["Timeslots"].update({"Export_start_time_slot_2": "17:00:00", "Export_end_time_slot_2": "19:00:00"})
+        base, component, rest = _ems_slot_component(blob=blob)
+        base.set_charge_window, base.set_export_window = charge, export
+        run_async(component.run(seconds=0, first=True))
+        assert sorted({kind for kind, _ in cleared(rest)}) == expected, "charge {} export {}".format(charge, export)
     blob = _ems_blob()
     blob["Timeslots"].update({"EMS_Charge_start_time_slot_2": None, "EMS_Charge_end_time_slot_3": "unknown"})
     base, component, rest = _ems_slot_component(blob=blob)

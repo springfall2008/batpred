@@ -1738,11 +1738,8 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         """
         Whether Predbat is controlling the plant through EMS endpoint n: in charge of the charge or export window, not read
         only, and with a setting bound to one of the EMS's own controls, by discovery or by hand.
-
-        The base's attributes are read rather than the settings, as an Axle event forces read only through the attribute.
-        Before Predbat has read its settings they say read only, or are not there, so nothing is written.
         """
-        if getattr(self.base, "set_read_only", True) or not (getattr(self.base, "set_charge_window", False) or getattr(self.base, "set_export_window", False)):
+        if not (self.charge_window_controlled or self.export_window_controlled):
             return False
         for setting, control in GIVTCP_EMS_CONTROL_SETTINGS.items():
             configured = self._configured_value(setting)
@@ -1758,8 +1755,10 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         The plant cannot discharge outside discharge slot 1, so a shorter one - set by hand, or left by a Predbat before
         v10.0.1 that wrote it as an idle window - leaves the house on the grid. Predbat never uses it as a window, only its
         target as the reserve. The EMS runs a slot 2 or 3 that is set on its own schedule and to its own target, so it would
-        charge from the grid or export against the plan. The discharge slots go off only once discharge slot 1 spans the
-        day, or the plant would be left no slot to discharge in.
+        charge from the grid or export against the plan. A charge slot goes off only while Predbat controls the charge window
+        and an export slot only while it controls the export window: in Control charge mode it leaves export to the owner. The
+        discharge slots go with either, as the reserve does, once discharge slot 1 spans the day, or the plant would be left
+        no slot to discharge in.
 
         A slot GivTCP does not report is left alone. A write that does not land is held off for EMS_REPAIR_BACKOFF_SECONDS,
         doubling to EMS_REPAIR_BACKOFF_MAX_SECONDS, until the slot reads right. It also ends the poll's writes, as it has
@@ -1768,12 +1767,13 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         rest = self.rest[n]
         if not rest.is_ems() or not self._ems_driven(n):
             return
+        controlled = {"charge": self.charge_window_controlled, "discharge": True, "export": self.export_window_controlled}
         holds = self.ems_slot_hold.setdefault(n, {})
         for (kind, slot), wanted in GIVTCP_EMS_HELD_SLOTS.items():
             # Read each time round, as every write brings a new snapshot
             slots = rest.ems_slots()
             window = slots.get((kind, slot))
-            if window is None:
+            if window is None or not controlled[kind]:
                 continue
             if window == wanted:
                 holds.pop((kind, slot), None)
