@@ -1,12 +1,21 @@
 name: queue bot review
-# Add BOT_REVIEW to a PR the first time it is ready for review - opened as a non-draft,
-# or moved out of draft - so the triage daemon picks it up for /pr-review.
+# Queue a PR for the triage daemon's /pr-review by adding BOT_REVIEW. After each review the
+# daemon tags the PR with the verdict, REVIEW_GREEN, REVIEW_AMBER or REVIEW_RED, and removes
+# BOT_REVIEW.
 #
-# Once per PR: the daemon removes BOT_REVIEW after reviewing, so "does it carry the label
-# now" can't tell a reviewed PR from a new one. Instead skip any PR whose event history
-# shows BOT_REVIEW was ever added (by this workflow, the daemon, or by hand). Flipping a
-# PR back to draft and ready again therefore does nothing; adding the label by hand still
-# re-queues it as before.
+# - opened / ready_for_review: queue it unless it already carries a verdict label, which
+#   means its current head has been reviewed. Moving a reviewed PR to draft and back
+#   therefore does nothing.
+# - synchronize (new commits pushed): the verdict no longer describes the code, so strip
+#   any verdict label at once. Then add BOT_REVIEW_PENDING, not BOT_REVIEW: the daemon swaps
+#   it for BOT_REVIEW once the PR has had no push for an hour, so a burst of pushes is
+#   reviewed once, after it settles (promote_quiet_pending_reviews() in the daemon). Waiting
+#   here instead, in a job that sleeps until the next push cancels it, would hold one of the
+#   repository's concurrent runners for an hour per push and queue real CI behind it.
+#
+# Never queued: a draft (it is queued when marked ready), or a PR parked with BOT_FAILED (a
+# maintainer removes BOT_FAILED and adds BOT_REVIEW to retry). Adding BOT_REVIEW by hand
+# still queues any PR at once.
 #
 # pull_request_target so fork PRs get a token that can write labels. This workflow never
 # checks out or runs the PR's code, which is what keeps pull_request_target safe here.
@@ -15,23 +24,69 @@ on:
     types:
       - opened
       - ready_for_review
+      - synchronize
 
 permissions:
   issues: write
   pull-requests: write
 
+# One run per PR at a time, so a burst of pushes can't interleave the label edits.
+concurrency:
+  group: bot-review-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   label:
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Add BOT_REVIEW unless it has been applied before
+      - name: Clear a stale verdict and queue a review
         run: |
-          applied=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/events" \
-            --jq '.[] | select(.event == "labeled" and .label.name == "BOT_REVIEW") | .id')
-          if [ -n "$applied" ]; then
-            echo "BOT_REVIEW has been applied to #$PR_NUMBER before; not adding it again"
+          set -euo pipefail
+          verdicts="REVIEW_GREEN REVIEW_AMBER REVIEW_RED"
+          labels=$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name')
+          has() { grep -qxF "$1" <<<"$labels"; }
+
+          if [ "$ACTION" = "synchronize" ]; then
+            for verdict in $verdicts; do
+              if has "$verdict"; then
+                gh pr edit "$PR_NUMBER" --remove-label "$verdict"
+                echo "Removed $verdict: new commits were pushed since that review"
+              fi
+            done
+          else
+            for verdict in $verdicts; do
+              if has "$verdict"; then
+                echo "#$PR_NUMBER already carries $verdict for its current head; not queuing a review"
+                exit 0
+              fi
+            done
+          fi
+
+          if [ "$DRAFT" = "true" ]; then
+            echo "#$PR_NUMBER is a draft; it is queued when marked ready for review"
+            exit 0
+          fi
+          if has BOT_FAILED; then
+            echo "#$PR_NUMBER is parked with BOT_FAILED; remove it and add BOT_REVIEW to retry"
+            exit 0
+          fi
+          if [ "$ACTION" = "synchronize" ]; then
+            if has BOT_REVIEW_PENDING; then
+              echo "#$PR_NUMBER is already waiting for its pushes to settle"
+              exit 0
+            fi
+            # The daemon creates this label at startup; create it here too in case it has not run since.
+            gh pr edit "$PR_NUMBER" --add-label BOT_REVIEW_PENDING || {
+              gh label create BOT_REVIEW_PENDING --color c5def5 --force \
+                --description "New commits pushed: triage bot re-reviews once the PR has had no push for an hour"
+              gh pr edit "$PR_NUMBER" --add-label BOT_REVIEW_PENDING
+            }
+            echo "#$PR_NUMBER will be reviewed once it has had no push for an hour"
+            exit 0
+          fi
+          if has BOT_REVIEW; then
+            echo "#$PR_NUMBER is already queued"
             exit 0
           fi
           gh pr edit "$PR_NUMBER" --add-label BOT_REVIEW
@@ -39,3 +94,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          DRAFT: ${{ github.event.pull_request.draft }}

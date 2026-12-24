@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import tempfile
+from unittest.mock import patch
 
 from ruamel.yaml import YAML
 
@@ -150,6 +151,24 @@ def run_web_apps_edit_tests(my_predbat):
         if "# Tariffs to compare against the current one" not in raw:
             print("  ERROR: expected the apps.yaml comment to survive the round trip, got:\n{}".format(raw))
             failed += 1
+
+        # ---------------------------------------------------------------------
+        print("Test: a save that fails part-way leaves apps.yaml and the live args alone, and a good one is backed up")
+        web_interface = _reset_fixture(my_predbat)
+        with open("apps.yaml", "r") as handle:
+            before = handle.read()
+        with patch("utils.os.fsync", side_effect=OSError(28, "No space left on device")):
+            result = _post_changes(web_interface, {"compare_list[1]": _delete("compare_list[1]")})
+        with open("apps.yaml", "r") as handle:
+            after = handle.read()
+        if result.get("success") or after != before or len(web_interface.args["compare_list"]) != 3:
+            print("  ERROR: expected a failed save to change nothing, got: {}".format(result))
+            failed += 1
+        _post_changes(web_interface, {"compare_list[1]": _delete("compare_list[1]")})
+        with open("apps.yaml.backup", "r") as handle:
+            if handle.read() != before:
+                print("  ERROR: expected the previous apps.yaml in apps.yaml.backup")
+                failed += 1
 
         # ---------------------------------------------------------------------
         print("Test: a successful batch apply invalidates the log redaction pattern cache (GH#5053)")

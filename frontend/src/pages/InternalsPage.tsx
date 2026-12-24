@@ -141,7 +141,8 @@ export default function InternalsPage() {
             <tbody>
               {filteredMembers.map((member) => (
                 <tr className={member.expandable ? 'is-expandable' : ''} key={member.path} onClick={() => member.expandable && loadObject(member.path)}>
-                  <td>{member.expandable && <FontAwesomeIcon icon={faChevronRight} />}<strong>{member.key}</strong></td>
+                  {/* The row handles the click; the button lets the keyboard reach it */}
+                  <td>{member.expandable ? <button type="button" className="internals-expand"><FontAwesomeIcon icon={faChevronRight} /><strong>{member.key}</strong></button> : <strong>{member.key}</strong>}</td>
                   <td><span>{member.type}{member.size !== undefined ? ` · ${member.size}` : ''}</span></td>
                   <td><code>{String(member.value ?? 'None')}</code></td>
                 </tr>

@@ -12,7 +12,7 @@
 Keep the "Battery SoC symbols" legend in docs/predbat-plan-card.md consistent with the symbols the
 HTML plan actually puts on the SoC % cell (issue #6037).
 
-The legend listed only the three trend arrows, so the weather alert triangle and the manual SoC
+The legend listed only the three trend arrows, so the weather alert icon and the manual SoC
 markers had no explanation and users had to ask what they meant (#6037, and #4107 before it).
 """
 
@@ -26,7 +26,7 @@ REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file
 OUTPUT_PATH = os.path.join(REPO_ROOT, "apps", "predbat", "output.py")
 PLAN_CARD_PATH = os.path.join(REPO_ROOT, "docs", "predbat-plan-card.md")
 
-# soc_sym = "&rarr;" (the trend arrow) or soc_sym = "&#9888; " + soc_sym (a marker in front of it)
+# soc_sym = "&rarr;" (the trend arrow) or soc_sym = "&#127785; " + soc_sym (a marker in front of it)
 SOC_SYM_ASSIGN_RE = re.compile(r'soc_sym\s*=\s*"(&[#a-zA-Z0-9]+;)')
 # Each legend line is "- <symbol> - <meaning>"
 LEGEND_LINE_RE = re.compile(r"^- (&[#a-zA-Z0-9]+;) - ", re.M)
@@ -95,6 +95,15 @@ def _check_zero_ceiling_marker(my_predbat):
         failed = True
     if "&#11015;" in rows_by_slot.get(other_slot, {}).get("soc_sym", ""):
         print("ERROR: slot {} has no manual SoC max but its soc_sym '{}' has &#11015;".format(other_slot, rows_by_slot.get(other_slot, {}).get("soc_sym")))
+        failed = True
+    my_predbat.alert_active_keep = {ceiling_slot: 40}
+    rows_by_slot = {row["slot_minute"]: row for row in _render_plan_rows(my_predbat, pv_step, load_step)}
+    my_predbat.alert_active_keep = {}
+    if not rows_by_slot[ceiling_slot]["alert"] or "&#127785;" not in rows_by_slot[ceiling_slot]["soc_sym"]:
+        print("ERROR: weather alert slot is missing its cloud-bolt marker")
+        failed = True
+    if rows_by_slot[other_slot]["alert"]:
+        print("ERROR: slot without a weather alert is marked as alerted")
         failed = True
     return failed
 

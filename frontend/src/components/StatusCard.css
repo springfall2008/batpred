@@ -193,10 +193,16 @@
   color: var(--color-text-muted);
 }
 
+.status-card-detail strong.is-error {
+  color: var(--color-danger);
+}
+
 .status-card-select {
   min-height: 32px;
-  width: 100%;
-  max-width: 240px;
+  /* As wide as the longest mode name, but never wider than its column. */
+  align-self: flex-start;
+  width: auto;
+  max-width: 100%;
   padding: 0.45rem 0.6rem;
   color: var(--color-text);
   background: var(--color-surface);
@@ -279,15 +285,24 @@
     gap: 1rem 0;
   }
 
-  .status-card-detail:nth-child(odd) {
-    padding-left: 0;
-    padding-right: 1rem;
+  /* Mode has the first row to itself, then Plan generated and Config share the next */
+  .status-card-detail:first-child {
+    grid-column: 1 / -1;
+    padding-right: 0;
+  }
+
+  .status-card-detail:nth-child(2) {
+    order: 1;
+    padding-right: 0;
+  }
+
+  .status-card-detail:last-child {
+    padding: 0 1rem 0 0;
     border-left: none;
   }
 
-  .status-card-detail:nth-child(even) {
-    padding-left: 1rem;
-    padding-right: 0;
+  .status-card-select {
+    width: 100%;
   }
 
   .status-card-controls {
@@ -318,16 +333,6 @@
   .status-card {
     padding: 0.5rem;
     margin: 0.5rem;
-  }
-
-  .status-card-details {
-    grid-template-columns: 1fr;
-    gap: 1rem 0;
-  }
-
-  .status-card-detail + .status-card-detail {
-    padding-left: 0;
-    border-left: none;
   }
 }
 

@@ -465,8 +465,13 @@ def standby_line(entry, bindings):
         return "Coordinator: inverter slot {}: {} is reported by {} ({}) and {} ({}) - configured from {}".format(
             slot, serial, entry["active_source"], active.get("connection") or "-", entry["source"], entry.get("connection") or "-", entry["active_source"]
         )
-    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {} cannot drive it as {} yet".format(
-        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], entry["source"], entry["active_composition"]
+    if entry["active_composition"] == "ems":
+        # The source may well drive an EMS, once it is given the EMS as well as the inverters behind it (GivTCP: its endpoint in givtcp_rest)
+        reason = "as {} does not report the EMS itself".format(entry["source"])
+    else:
+        reason = "{} cannot drive it as {} yet".format(entry["source"], entry["active_composition"])
+    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {}".format(
+        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], reason
     )
 
 
@@ -537,7 +542,7 @@ class Coordinator:
         if changed:
             self.apply_hybrid()
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=(), match_account_ids=False, match_own_entities=False):
         """Opt a component in to automatic configuration by the coordinator; returns True, as the coordinator will configure it.
 
         The options are stored under the component's name and a pass runs at once. skip_settings are left exactly
@@ -547,7 +552,9 @@ class Coordinator:
         apps.yaml gives. match_account_ids is for a component whose entities are named by an account id (a SolaX plant,
         an Enphase site) rather than a serial: an inverter slot configured by hand that names one of its records' account
         ids is taken over, as one naming the serial is. Off by default, so a component's account_ids never take a slot over
-        unless it says they name its entities.
+        unless it says they name its entities. match_own_entities is for a component whose entities carry no serial or account
+        id at all (Teslemetry's predbat_teslemetry_*): an inverter slot configured by hand that binds one of the entity ids its
+        record binds is taken over, as only that component publishes them. Off by default.
         """
         options = {
             "skip_settings": frozenset(skip_settings or ()),
@@ -555,11 +562,18 @@ class Coordinator:
             "include_pv_only": bool(include_pv_only),
             "reset_settings": frozenset(reset_settings or ()),
             "match_account_ids": bool(match_account_ids),
+            "match_own_entities": bool(match_own_entities),
         }
         with self.lock:
             self.automatic[component_name] = options
         self.configure()
         return True
+
+    def automatic_skip_settings(self, component_name):
+        """The skip_settings held for a component that has opted in, or None when it has not (see allow_automatic())."""
+        with self.lock:
+            options = self.automatic.get(component_name)
+            return None if options is None else options["skip_settings"]
 
     def configure(self):
         """One automatic configuration pass: build the bindings, replay what differs into args, then check. Never raises.

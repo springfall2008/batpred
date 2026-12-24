@@ -260,8 +260,8 @@ def _test_partner_swaps_batched_first_pass_kept(my_predbat):
 
 def _test_full_combine(my_predbat):
     """A trimmed target that still has room for the whole partner absorbs it (Full combine): the partner
-    turns off and goes back to its original start, and the target takes the partner's limit and grows
-    back from its own end by both lengths.
+    turns off and goes back to its original start, and the target takes the deeper of the two limits and
+    grows back from its own end by both lengths.
 
     The target is trimmed to 10 minutes from a 60 minute original (start_orig), and the partner exports
     for 30 minutes, so 10 + 30 <= 60 and neither the Partial combine nor the Swap branch applies."""
@@ -279,7 +279,7 @@ def _test_full_combine(my_predbat):
         print("ERROR: full combine should turn the partner off at its original start {}, got limit {} start {}".format(now, my_predbat.export_limits_best[0], partner["start"]))
         failed = True
     if my_predbat.export_limits_best[1] != EXPORT_FULL or target["start"] != now + 90 - 40:
-        print("ERROR: full combine should give the target the partner's limit {} from {} (its end less both lengths), got limit {} start {}".format(EXPORT_FULL, now + 50, my_predbat.export_limits_best[1], target["start"]))
+        print("ERROR: full combine should give the target the deeper limit {} from {} (its end less both lengths), got limit {} start {}".format(EXPORT_FULL, now + 50, my_predbat.export_limits_best[1], target["start"]))
         failed = True
     return failed
 
@@ -653,6 +653,32 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
     return failed
 
 
+def _test_full_combine_keeps_deeper_target(my_predbat):
+    """A full combine gives the merged window the deeper of the two export targets, whichever window it
+    came from (#6633). Always taking the earlier window's target left the merged window unable to
+    discharge below a shallow one, so a merge that was kept lost most of the later export.
+
+    Both windows export for 30 minutes and the later one was trimmed from 60 (start_orig), so it has
+    room for the whole of the earlier one."""
+    failed = False
+    now = my_predbat.minutes_now
+    shallow = pack_export_limit(EXPORT_MODE_TARGET, 78)
+    deep = pack_export_limit(EXPORT_MODE_TARGET, 13)
+    for partner_limit, target_limit in ((shallow, deep), (deep, shallow)):
+        export_window_best = [
+            {"start": now, "end": now + 30, "average": 15.0},
+            {"start": now + 60, "end": now + 90, "average": 15.0, "start_orig": now + 30},
+        ]
+        setup_swap_export(my_predbat, export_window_best, export_limits_best=[partner_limit, target_limit])
+        my_predbat.optimise_swap_export(0, len(export_window_best))
+
+        starts = [window["start"] for window in my_predbat.export_window_best]
+        if my_predbat.export_limits_best != [EXPORT_OFF, deep] or starts != [now, now + 30]:
+            print("ERROR: full combine of {} into {} should leave limits {} starting {}, got limits {} starting {}".format(partner_limit, target_limit, [EXPORT_OFF, deep], [now, now + 30], my_predbat.export_limits_best, starts))
+            failed = True
+    return failed
+
+
 def _test_swap_export_manual_target_is_skipped(my_predbat):
     """A target whose start is a manual export override is pinned in place: the pass skips it outright,
     so the export an identically shaped earlier window would otherwise take never moves. The same two
@@ -851,6 +877,7 @@ def run_optimise_swap_export_tests(my_predbat):
     # Full combine: a trimmed target with room for the whole partner absorbs it
     # ---------------------------------------------------------------------------------------------
     failed |= _test_full_combine(my_predbat)
+    failed |= _test_full_combine_keeps_deeper_target(my_predbat)
 
     # ---------------------------------------------------------------------------------------------
     # Manual override pins the target: the pass never moves an export the user pinned by hand
