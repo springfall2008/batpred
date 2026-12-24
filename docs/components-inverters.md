@@ -133,6 +133,19 @@ download stops too. While it waits it cannot read or control the inverter, and a
 and not sent. Any other HTTP 429, or one in the first hour after midnight, is treated as a short-term limit: Predbat pauses
 its calls for a minute, doubling each time it is refused again up to an hour.
 
+A restart does not start all this again. Predbat keeps the list of inverters and EV chargers, their device info, each
+inverter's last status and any pause in its calls in storage, and starts from them:
+
+- **It does not read the device list again.** Predbat checks the list every 6 hours, and straight after starting if the saved
+  one is older than that, so an inverter or EV charger you have just added can take up to 6 hours to appear even if you restart.
+- **It keeps to a pause that is still running.** Predbat makes no calls until the pause ends. Meanwhile it configures the
+  inverter and plans from the last battery reading, as it would have if it had not been restarted.
+- **It does not plan without a battery reading.** If GivEnergy refuses calls and the last reading is too old to use, Predbat
+  waits and tries again rather than treating the battery as empty.
+
+The saved details are only used with the GivEnergy key or connection they were saved with. If you change it, Predbat reads
+everything again. Your key itself is not saved with them.
+
 Predbat reads the inverter's status one minute before each `ge_cloud_status_poll_minutes` boundary, so a fresh reading is
 in hand as each half-hour slot starts. EV charger control is still checked every 5 minutes.
 
@@ -176,7 +189,7 @@ Other inverters still have eco turned off for an export.
 
 The live data is budgeted the same way: the inverter status (power flows, SoC), meter totals and EV charger data are polled
 every 5 minutes, in step with Predbat's 5 minute plan, and the device info (battery size, charge rate, model and battery
-health) at startup, whenever the hardware changes, and otherwise once a day.
+health) whenever the hardware changes and otherwise once a day, however often Predbat restarts.
 
 The inverter's own status as GivEnergy reports it is published as `sensor.predbat_gecloud_<serial>_status`, e.g. `Normal`.
 An inverter in `Error` can stop charging and discharging altogether, so if it stays at `Error` for 30 minutes the component

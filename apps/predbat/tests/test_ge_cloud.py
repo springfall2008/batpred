@@ -111,6 +111,13 @@ class MockGECloudDirect(GECloudDirect):
         self.rate_limit_seconds = 0
         self.rate_limit_since = None
         self.rate_limit_reported = False
+        self.rate_limit_status = None
+        self.rate_limit_restored = False
+        # Nothing saved for a restart yet, as initialize() leaves it
+        self.device_list_read_at = None
+        self.evc_list_read = False
+        self.saved_state = {}
+        self.credentials_seen = set()
         self.settings_read_stamps = {}
         self.info_stamp = {}
         self.settings_read_reason = ""
