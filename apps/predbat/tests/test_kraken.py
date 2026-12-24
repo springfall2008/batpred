@@ -4023,6 +4023,44 @@ def test_kraken_flextras_fetch_status_paths():
     assert "screen not recognised" in logged, logged
 
 
+def test_kraken_flextras_events_failure_reasons_logged():
+    """The events screen logs why it could not be read: the HTTP status once per change, and an unrecognised body."""
+
+    def fetch(status, body):
+        """Run one events fetch against a canned response, returning its result and the lines it logged."""
+        api._async_get_flextras_screen = AsyncMock(return_value=(status, body))
+        api.log.reset_mock()
+        result = asyncio.run(api.async_fetch_flextras_events())
+        return result, [str(c.args[0]) for c in api.log.call_args_list]
+
+    api = make_kraken_api(provider="edf")
+    del api.async_fetch_flextras_events  # the harness mocks it; this test drives the real method
+    good = {"active": True, "components": []}
+
+    result, logged = fetch(503, "private-response-text")
+    assert result is None
+    assert len(logged) == 1 and "events" in logged[0] and "HTTP 503" in logged[0], logged
+    assert "private-response-text" not in logged[0], logged
+    assert fetch(503, "down") == (None, []), "an unchanged status is logged once, not every refresh"
+    result, logged = fetch(401, "denied")
+    assert result is None and len(logged) == 1 and "HTTP 401" in logged[0], logged
+
+    assert fetch(200, good) == (good, [])
+    assert fetch(200, {"active": False, "components": []}) == ({"active": False, "components": []}, []), "no event on offer is normal"
+    assert fetch(200, {"active": False}) == ({"active": False}, []), "an inactive screen need not list components"
+    result, logged = fetch(503, "down")
+    assert result is None and len(logged) == 1, "a failure after a good read is logged again"
+
+    # A failed request has already been logged by the shared helper
+    assert fetch(None, None) == (None, [])
+    for body in (["nope"], {"error": "private-response-text"}):
+        result, logged = fetch(200, body)
+        assert result is None
+        assert len(logged) == 1 and "events screen not recognised" in logged[0], logged
+        assert "private-response-text" not in logged[0], logged
+    assert api.flextras_last_status is None, "the events screen must not disturb the hours screen's status"
+
+
 def test_kraken_free_electricity_sensor_active_and_malformed():
     """The free electricity sensor is on while a booked hour is running; an unreadable hour is skipped."""
     from const import TIME_FORMAT

@@ -347,6 +347,7 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         # What the supplier actually billed, half-hour by half-hour, published as sensor.predbat_billing
         self.billing = BillingReader(self, "kraken", f"billing_{account_id}")
         self.flextras_last_status = None
+        self.flextras_events_last_status = None
         # Whether this process has bound octopus_free_electricity to the Flextras sensor - what the discovery
         # programme record follows (build_discovery()). Never persisted: the binding itself is per process.
         self.flextras_bound = False
@@ -1858,12 +1859,26 @@ class KrakenAPI(ComponentBase, _AUTH_BASE):
         if removed:
             self.log(f"Kraken: Flextras events removed {removed} future booking(s) after EDF no longer confirmed them")
         if pending:
-            self.log(f"Kraken: Flextras events retaining {len(pending)} known booking(s) because the response was incomplete")
+            self.log(f"Kraken: Flextras events retaining {len(pending)} known booking(s) that EDF's response neither confirmed nor cancelled")
 
     async def async_fetch_flextras_events(self):
-        """Read one-off EDF energy events independently of ordinary booked hours."""
+        """Read one-off EDF energy events independently of ordinary booked hours, or None if they could not be read.
+
+        A non-200 is logged when the status changes, not every refresh, as for the hours screen.
+        """
         status, body = await self._async_get_flextras_screen(KRAKEN_FLEXTRAS_EVENTS_URL)
-        return body if status == 200 else None
+        if status is None:
+            return None
+        last_status, self.flextras_events_last_status = self.flextras_events_last_status, status
+        if status != 200:
+            if status != last_status:
+                self.log(f"Kraken: Flextras events not available (HTTP {status}) - no new event bookings will be read")
+            return None
+        # An inactive screen is EDF having no event on offer, whether or not it lists any components
+        if not isinstance(body, dict) or (body.get("active") is not False and not isinstance(body.get("components"), list)):
+            self.log("Warn: Kraken: Flextras events screen not recognised, keeping the event bookings already held")
+            return None
+        return body
 
     def _publish_free_electricity_sensor(self):
         """Publish the Flextras sessions as a free electricity sensor and wire octopus_free_electricity.
