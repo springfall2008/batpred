@@ -1,3 +1,4 @@
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -9,11 +10,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { RatesChartData, RatesChartSeries } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -94,81 +95,12 @@ function formatRateValue(value: number | null, currencyUnit: string): string {
   return value === null ? '—' : formatRate(value, currencyUnit)
 }
 
-function makeRatesOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  nowColour: string,
-  zeroColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-rates-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = Math.min(Math.max(scales.x.getPixelForValue(now), chartArea.left), chartArea.right)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      plan.rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = plan.rows[index + 1] ? Date.parse(plan.rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-        const state = row.state.toLowerCase()
-
-        if (bandEnd <= bandStart || (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp'))) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const zeroPixel = scales.y.getPixelForValue(0)
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      if (zeroPixel >= chartArea.top && zeroPixel <= chartArea.bottom) {
-        ctx.save()
-        ctx.strokeStyle = zeroColour
-        ctx.lineWidth = 1.5
-        ctx.beginPath()
-        ctx.moveTo(chartArea.left, zeroPixel)
-        ctx.lineTo(chartArea.right, zeroPixel)
-        ctx.stroke()
-        ctx.restore()
-      }
-
-      ctx.save()
-      ctx.strokeStyle = nowColour
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
-
 /** Render forecast import/export tariffs and optional measured average rates. */
 export default function RatesChart({ data, plan }: RatesChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-rates-range', 24, [12, 24, 48])
   const [comparisons, setComparisons] = useState<Set<ComparisonKey>>(new Set())
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
     () => getChartWindow(data.generated_at, forecastHours),
@@ -191,11 +123,6 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     actual_today: hasSeriesData(data.series.actual_today, window)
   }), [data.series, window])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -250,7 +177,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makeRatesOverlayPlugin(plan, window.start, window.end, generatedAt, nowColour, textColour)],
+      plugins: chartPlanOverlay(plan, { ...window, now: generatedAt, nowColour, zeroColour: textColour }),
       options: {
         animation: false,
         responsive: true,
@@ -272,7 +199,7 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -291,13 +218,13 @@ export default function RatesChart({ data, plan }: RatesChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, plan.timezone)
               },
               label(item) {
                 return `${item.dataset.label}: ${formatRate(Number(item.parsed.y), data.currency_unit)}`

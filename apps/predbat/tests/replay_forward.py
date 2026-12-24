@@ -775,6 +775,8 @@ def apply_run(my_predbat, prev, run):
     my_predbat.pv_forecast_minute90_signatures = None
     if run.get("inday"):
         my_predbat.load_inday_adjustment = float(run["inday"]) / 100.0
+    # A run whose state line has no carry was planned with the factor applied flat to the rest of the day
+    my_predbat.load_inday_carry = 0.0
     # calculate_plan recomputes the load divergence from the load history, which the replay can only rebuild
     # at the log's 5-minute resolution - smoother than the live 1-minute history, so it comes out different.
     # Use the logged value instead; it is rounded to 2 dp of the fraction exactly as get_load_divergence returns it.
@@ -1268,6 +1270,8 @@ def apply_logged_state(my_predbat, state):
         my_predbat.soc_max = state["soc_max"]
     if state.get("inday") is not None:
         my_predbat.load_inday_adjustment = state["inday"]
+    if state.get("inday_carry") is not None:
+        my_predbat.load_inday_carry = state["inday_carry"]
     if state.get("cost_today") is not None:
         my_predbat.cost_today_sofar = state["cost_today"]
     # The rates the inverter is running at now, which the prediction starts from (Predbat may have throttled them)

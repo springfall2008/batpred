@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Filler,
@@ -9,11 +10,11 @@ import {
   PointElement,
   Tooltip,
   type ChartConfiguration,
-  type ChartDataset,
-  type Plugin
+  type ChartDataset
 } from 'chart.js'
 
 import type { PowerChartData } from '../types/charts'
+import { chartPlanOverlay } from '../utils/chartPlanOverlay'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -86,70 +87,6 @@ function maximum(points: ChartPoint[]): number | null {
   return points.length ? Math.max(...points.map((point) => point.y)) : null
 }
 
-function makePowerOverlayPlugin(
-  plan: Plan,
-  start: number,
-  end: number,
-  now: number,
-  nowColour: string,
-  zeroColour: string
-): Plugin<'line'> {
-  return {
-    id: 'predbat-power-overlays',
-    beforeDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.07)'
-      ctx.fillRect(chartArea.left, chartArea.top, nowPixel - chartArea.left, chartArea.bottom - chartArea.top)
-
-      plan.rows.forEach((row, index) => {
-        const rowStart = Date.parse(row.time)
-        const nextStart = plan.rows[index + 1] ? Date.parse(plan.rows[index + 1].time) : rowStart + 30 * 60 * 1000
-        const bandStart = Math.max(rowStart, start)
-        const bandEnd = Math.min(nextStart, end)
-        const state = row.state.toLowerCase()
-
-        if (bandEnd <= bandStart || (!state.includes('chrg') && !state.includes('charge') && !state.includes('exp'))) {
-          return
-        }
-
-        ctx.fillStyle = state.includes('exp') ? 'rgba(124, 58, 237, 0.08)' : 'rgba(37, 99, 235, 0.08)'
-        const left = scales.x.getPixelForValue(bandStart)
-        const right = scales.x.getPixelForValue(bandEnd)
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      })
-      ctx.restore()
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea, scales } = chart
-      const zero = scales.y.getPixelForValue(0)
-      const nowPixel = scales.x.getPixelForValue(now)
-
-      ctx.save()
-      ctx.strokeStyle = zeroColour
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.moveTo(chartArea.left, zero)
-      ctx.lineTo(chartArea.right, zero)
-      ctx.stroke()
-
-      ctx.strokeStyle = nowColour
-      ctx.setLineDash([5, 4])
-      ctx.beginPath()
-      ctx.moveTo(nowPixel, chartArea.top)
-      ctx.lineTo(nowPixel, chartArea.bottom)
-      ctx.stroke()
-      ctx.setLineDash([])
-      ctx.fillStyle = nowColour
-      ctx.font = '600 11px sans-serif'
-      ctx.fillText('Now', nowPixel + 5, chartArea.top + 13)
-      ctx.restore()
-    }
-  }
-}
-
 function powerDirection(key: PowerSeriesKey, value: number): string {
   if (key === 'battery') {
     return value < 0 ? 'charging' : value > 0 ? 'discharging' : 'idle'
@@ -170,7 +107,7 @@ function powerDirection(key: PowerSeriesKey, value: number): string {
 export default function PowerChart({ data, plan }: PowerChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [forecastHours, setForecastHours] = useStoredState<number>('predbat-chart-power-range', 24, [12, 24, 48])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const window = useMemo(
     () => getPowerChartWindow(data.generated_at, forecastHours),
@@ -187,11 +124,6 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
   const hasIBoost = points.iboost.some((point) => point.y > 0)
   const gridPeaks = gridPowerPeaks(points.grid)
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {
@@ -220,13 +152,13 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
       backgroundColor: colours[item.key],
       borderWidth: item.key === 'solar' || item.key === 'load' ? 3 : 2,
       pointRadius: 0,
-      tension: 0.2
+      cubicInterpolationMode: 'monotone'
     }))
 
     const configuration: ChartConfiguration<'line', ChartPoint[]> = {
       type: 'line',
       data: { datasets },
-      plugins: [makePowerOverlayPlugin(plan, window.start, window.end, generatedAt, nowColour, textColour)],
+      plugins: chartPlanOverlay(plan, { ...window, now: generatedAt, nowColour, zeroColour: textColour }),
       options: {
         animation: false,
         responsive: true,
@@ -248,7 +180,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                })
+                }, plan.timezone)
               }
             }
           },
@@ -267,13 +199,13 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
           tooltip: {
             callbacks: {
               title(items) {
-                return new Intl.DateTimeFormat(undefined, {
+                return formatChartTimestamp(items[0]?.parsed.x, {
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
-                }).format(Number(items[0]?.parsed.x))
+                }, plan.timezone)
               },
               label(item) {
                 const key = visibleItems[item.datasetIndex]?.key ?? 'load'

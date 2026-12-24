@@ -17,12 +17,12 @@ type StatusCardProps = {
 
   active: boolean
   readOnly: boolean
-  debugEnabled: boolean
+  statusNotify: boolean
 
   onModeChange: (value: string) => void
   onActiveChange: (value: boolean) => void
   onReadOnlyChange: (value: boolean) => void
-  onDebugChange: (value: boolean) => void
+  onStatusNotifyChange: (value: boolean) => void
   onUpdate: () => void
 }
 
@@ -82,11 +82,11 @@ function StatusCard({
   configOk,
   active,
   readOnly,
-  debugEnabled,
+  statusNotify,
   onModeChange,
   onActiveChange,
   onReadOnlyChange,
-  onDebugChange,
+  onStatusNotifyChange,
   onUpdate
 }: StatusCardProps) {
   const statusHealth = getStatusHealth(status)
@@ -154,9 +154,7 @@ function StatusCard({
         <div className="status-card-detail">
           <span>Config</span>
 
-          <strong className={configOk ? 'config-ok' : 'config-error'}>
-            {configOk ? 'OK' : 'Error'}
-          </strong>
+          <strong className={configOk ? undefined : 'is-error'}>{configOk ? 'OK' : 'Error'}</strong>
         </div>
 
         {/* Last update */}
@@ -165,7 +163,6 @@ function StatusCard({
 
           <strong>{formatTimeAgo(lastUpdated)}</strong>
         </div>
-
       </div>
 
       {/* Interactive controls */}
@@ -208,22 +205,20 @@ function StatusCard({
           </label>
         </div>
 
-        {/* Debug output */}
+        {/* Phone notifications when Predbat changes state */}
         <div className="status-control-row">
           <div className="status-control-text">
-            <span className="status-control-label">Debug</span>
+            <span className="status-control-label">Status Notify</span>
 
-            <span className="status-control-description">
-              {debugEnabled ? 'Enabled' : 'Disabled'}
-            </span>
+            <span className="status-control-description">{statusNotify ? 'Enabled' : 'Disabled'}</span>
           </div>
 
           <label className="toggle-switch">
             <input
               type="checkbox"
-              aria-label="Debug"
-              checked={debugEnabled}
-              onChange={(event) => onDebugChange(event.target.checked)}
+              aria-label="Status Notify"
+              checked={statusNotify}
+              onChange={(event) => onStatusNotifyChange(event.target.checked)}
             />
             <span className="toggle-slider" />
           </label>

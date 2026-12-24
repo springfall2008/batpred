@@ -30,6 +30,7 @@ SAVED = (
     "soc_kw",
     "soc_max",
     "load_inday_adjustment",
+    "load_inday_carry",
     "cost_today_sofar",
     "load_minutes_now",
     "import_today_now",
@@ -364,6 +365,7 @@ def test_state_logged(my_predbat):
     my_predbat.soc_kw = 4.104
     my_predbat.soc_max = 18.08
     my_predbat.load_inday_adjustment = 0.8347826086956521
+    my_predbat.load_inday_carry = 0.123456789
     my_predbat.cost_today_sofar = 54.2213
     my_predbat.load_minutes_now = 3.09
     my_predbat.import_today_now = 17.05
@@ -377,7 +379,7 @@ def test_state_logged(my_predbat):
     # Not on a 5-minute step: the exact clock is what the line is for (#6158)
     my_predbat.now_utc_real = my_predbat.midnight_utc + timedelta(minutes=1203, seconds=10.25)
     lines = capture(my_predbat, my_predbat.log_replay_state)
-    expected = "Replay input: state soc_kw 4.104 soc_max 18.08 inday 0.8347826086956521 cost_today 54.2213 load_today 3.09 import_today 17.05 export_today 7.64 pv_today None charge_rate_now {!r} discharge_rate_now 0.09625 battery_temperature 24.0 iboost_today 1.25 load_forecast_only 1.0 now_real {!r}".format(25 / 60000.0, my_predbat.now_utc_real.timestamp())
+    expected = "Replay input: state soc_kw 4.104 soc_max 18.08 inday 0.8347826086956521 inday_carry 0.123456789 cost_today 54.2213 load_today 3.09 import_today 17.05 export_today 7.64 pv_today None charge_rate_now {!r} discharge_rate_now 0.09625 battery_temperature 24.0 iboost_today 1.25 load_forecast_only 1.0 now_real {!r}".format(25 / 60000.0, my_predbat.now_utc_real.timestamp())
     if lines != [expected]:
         print("ERROR: state line wrong:\n  got      {}\n  expected {}".format(lines, expected))
         return 1
