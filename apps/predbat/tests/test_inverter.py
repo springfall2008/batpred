@@ -9,11 +9,13 @@
 # pylint: disable=attribute-defined-outside-init
 
 import json
+import io
 import copy
 import yaml
 import os
 import pytz
 from datetime import datetime, timedelta
+from userinterface import DEBUG_YAML_LOADER, dump_debug_yaml
 from utils import calc_percent_limit, is_entity_id
 from tests.test_infra import TestHAInterface, run_async
 from predbat import PredBat
@@ -591,6 +593,17 @@ def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
                     print("ERROR: test_ems_discharge_slot_kept_at_whole_day: {} hours in there should have been {} attempts got {}".format(hours, expected_attempts, attempts))
                     failed = True
             due += hold
+
+        # The hold is in every debug dump, so it has to read back or the dump that reports the failure cannot be replayed
+        stream = io.StringIO()
+        dump_debug_yaml({"ems_discharge_slot_hold": my_predbat.ems_discharge_slot_hold}, stream)
+        try:
+            replayed = yaml.load(stream.getvalue(), Loader=DEBUG_YAML_LOADER)["ems_discharge_slot_hold"]
+        except yaml.YAMLError as exc:
+            replayed = "unreadable: {}".format(exc)
+        if not my_predbat.ems_discharge_slot_hold or replayed != my_predbat.ems_discharge_slot_hold:
+            print("ERROR: test_ems_discharge_slot_kept_at_whole_day: the hold should read back from a debug dump as {} got {}".format(my_predbat.ems_discharge_slot_hold, replayed))
+            failed = True
 
         # Once the slot reads as the whole day the hold is dropped, so a later change is put back at once
         my_predbat.now_utc = start_time + timedelta(hours=due - 0.1)
