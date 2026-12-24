@@ -145,6 +145,7 @@ corruptplans
 cprofile
 cpuset
 CREAT
+creatingwake
 creds
 crosscharge
 ctrdis
@@ -215,6 +216,7 @@ dwindow
 Dykstra
 Dykstra's
 eauth
+EBUSY
 echargingpile
 ECONNRESET
 ecosmart
@@ -257,6 +259,7 @@ entrez
 eonnext
 epod
 epvtoday
+EROFS
 errno
 esac
 ESSAPI
@@ -403,6 +406,7 @@ importtime
 inday
 Indevolt
 indra
+indrav2h
 initfail
 inteless
 INTELLI
@@ -833,6 +837,7 @@ TCWORLD
 tdata
 tdiff
 temperation
+templow
 Teslemetry
 testname
 thirdparty

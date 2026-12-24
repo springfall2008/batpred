@@ -165,7 +165,6 @@ class Prediction(PredictionBatch):
             self.set_export_low_power = base.set_export_low_power
             self.set_charge_window = base.set_charge_window
             self.set_export_window = base.set_export_window
-            self.calculate_export_on_pv = base.calculate_export_on_pv
             self.charge_low_power_margin = base.charge_low_power_margin
             self.low_power_pv_threshold_w = base.low_power_pv_threshold_w
             self.set_charge_low_power_solar_full_rate = base.set_charge_low_power_solar_full_rate
@@ -245,6 +244,7 @@ class Prediction(PredictionBatch):
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
             self.plan_interval_minutes = base.plan_interval_minutes
+            self.export_charge_slot_minutes = base.export_charge_slot_minutes()
             self.charge_scaling10 = base.charge_scaling10
 
             # C++ prediction kernel context (0 = kernel unavailable, Python engine is used)
@@ -761,7 +761,7 @@ class Prediction(PredictionBatch):
         car_load_energy_bypass = 0
 
         # Remove intersecting windows and optimise the data format of the charge/discharge window
-        charge_limit, charge_window = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window)
+        charge_limit, charge_window = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window, self.export_charge_slot_minutes)
         charge_window_optimised = self.find_charge_window_optimised(charge_window, charge_limit)
         export_window_optimised = self.find_charge_window_optimised(export_window, export_limits, is_export=True)
 
@@ -825,7 +825,6 @@ class Prediction(PredictionBatch):
         rate_curves = self.rate_curves
         curve_temperature = None
         charge_rate_curve = discharge_rate_curve = charge_rate_lookup = discharge_rate_lookup = None
-        calculate_export_on_pv = self.calculate_export_on_pv
 
         # For the PV10 case we apply some de-rating to the battery charge rate to be more pessimistic.
         # PV90 is the upside case and gets no de-rate.
@@ -1247,11 +1246,10 @@ class Prediction(PredictionBatch):
                         over_limit = total_inverted - inverter_limit
                         battery_draw = max(battery_draw - over_limit * inverter_loss, 0)
 
-                # If the configuration is to not calculate export on PV then score
-                # against this forced export to prevent it from appearing in the plan
-                if not calculate_export_on_pv and battery_draw > 0:
-                    metric_keep += pv_ac * export_rate * 5  # Give a strong incentive to use PV in this case
-
+                # A forced export while PV is generating is scored like any other export. The calculate_export_on_pv
+                # switch used to add pv_ac * export_rate * 5 here, which grew with the export price, froze the battery
+                # through paid export events and blocked exports that make room ahead of clipping or negative prices,
+                # so the switch and its penalty were removed (GH#6841).
                 if battery_draw < 0:
                     battery_state = "f/"
                 else:

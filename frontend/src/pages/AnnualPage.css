@@ -1,7 +1,7 @@
 .app-content > main:has(> .annual-page) {
   display: flex;
   max-width: none;
-  height: 100dvh;
+  height: var(--page-height);
   margin-block: 0;
   padding: 1.5rem clamp(0.75rem, 2vw, 2rem);
   overflow: hidden;
@@ -39,18 +39,6 @@
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
-}
-
-@media (min-width: 1080px) {
-  .app-shell.navigation-horizontal .app-content > main:has(> .annual-page) {
-    height: calc(100dvh - 56px);
-  }
-}
-
-@media (width < 1080px) {
-  .app-content > main:has(> .annual-page) {
-    height: calc(100dvh - 52px);
-  }
 }
 
 @media (max-width: 700px) {
