@@ -1153,8 +1153,8 @@ or
 - **pause_mode** - GivEnergy pause mode register (if present)
 - **pause_start_time** - scheduled pause start time (only if supported by your inverter)
 - **pause_end_time** - scheduled pause start time (only if supported by your inverter)
-- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
-- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it)
+- **idle_start_time** - start time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the start time of the EMS's discharge slot 1, which Predbat keeps at 00:00
+- **idle_end_time** - end time for idle (Eco) mode, for an inverter with **has_idle_time** (no built-in inverter type uses it). For a GivEnergy EMS (**inverter_type** `GEE`) set up by hand, the end time of the EMS's discharge slot 1, which Predbat keeps at 23:59
 
 If you are using REST control the configuration items should still be kept as not all controls work with REST.
 

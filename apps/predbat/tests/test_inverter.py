@@ -495,6 +495,114 @@ def test_custom_type_respects_configured_time_entity(my_predbat):
     return failed
 
 
+def test_ems_discharge_slot_kept_at_whole_day(my_predbat):
+    """
+    A GivEnergy EMS wired up by hand (GivTCP or GE Local) names the EMS's discharge slot 1 as idle_start_time/idle_end_time.
+
+    That slot has to span the whole day or the plant cannot discharge outside it. Older versions wrote it as an idle
+    window, so ems_discharge_slot_reset() puts it back to 00:00-23:59 and adjust_idle_time() never writes a window there.
+    """
+    failed = False
+    print("Test: test_ems_discharge_slot_kept_at_whole_day")
+    saved_args = copy.deepcopy(my_predbat.args)
+    had_raw = hasattr(my_predbat, "args_from_apps_yaml")
+    saved_raw = copy.deepcopy(getattr(my_predbat, "args_from_apps_yaml", None))
+    items = my_predbat.ha_interface.dummy_items
+    saved_items = dict(items)
+    start_id, end_id = "select.givtcp_ems_discharge_start_time_slot_1", "select.givtcp_ems_discharge_end_time_slot_1"
+
+    def build(start, end, inverter_type="GEE", entities=(start_id, end_id), inverter_id=0):
+        """An inverter whose apps.yaml names these entities as its idle window, holding these times."""
+        apps_yaml = {"idle_start_time": [entities[0]] * 2, "idle_end_time": [entities[1]] * 2, "inverter_type": [inverter_type] * 2}
+        my_predbat.args.update(copy.deepcopy(apps_yaml))
+        my_predbat.args["givtcp_rest"] = None
+        my_predbat.args_from_apps_yaml = copy.deepcopy(apps_yaml)
+        items[entities[0]], items[entities[1]] = start, end
+        inv = Inverter(my_predbat, inverter_id, quiet=True)
+        inv.sleep = lambda seconds: None
+        return inv
+
+    def check(case, expected, entities=(start_id, end_id)):
+        """Report a mismatch in what the EMS slot holds."""
+        got = (items[entities[0]], items[entities[1]])
+        if got != expected:
+            print("ERROR: test_ems_discharge_slot_kept_at_whole_day: {}: the slot should be {} got {}".format(case, expected, got))
+            return True
+        return False
+
+    whole_day = ("00:00:00", "23:59:00")
+    try:
+        # Whatever an older version left behind is put back, for the second inverter sharing the EMS as well
+        for inverter_id in (0, 1):
+            for start, end in (("00:00:00", "00:00:00"), ("12:00:00", "16:00:00"), ("00:00:00", "16:00:00")):
+                build(start, end, inverter_id=inverter_id).ems_discharge_slot_reset()
+                failed |= check("inverter {} left at {}-{}".format(inverter_id, start, end), whole_day)
+
+        # The binding survives the refresh every plan cycle makes, and a rebuild of the object
+        inv = build("00:00:00", "00:00:00")
+        inv.refresh_config()
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.refresh_config()
+        inv.ems_discharge_slot_reset()
+        failed |= check("after a refresh and a rebuild", whole_day)
+
+        # Already the whole day, in either time format: nothing is written
+        for start, end in (whole_day, ("00:00", "23:59")):
+            inv = build(start, end)
+            writes = inv.count_register_writes
+            inv.ems_discharge_slot_reset()
+            failed |= check("already {}-{}".format(start, end), (start, end))
+            if inv.count_register_writes != writes:
+                print("ERROR: test_ems_discharge_slot_kept_at_whole_day: a slot already at {}-{} should not be written".format(start, end))
+                failed = True
+
+        # A slot that cannot be read is left alone until it can
+        for unreadable in ("unavailable", "unknown", None):
+            build(unreadable, unreadable).ems_discharge_slot_reset()
+            failed |= check("unreadable ({})".format(unreadable), (unreadable, unreadable))
+
+        # GE Local gives time entities rather than selects
+        times = ("time.ems_discharge_slot_1_start", "time.ems_discharge_slot_1_end")
+        build("12:00:00", "16:00:00", entities=times).ems_discharge_slot_reset()
+        failed |= check("time entities", whole_day, entities=times)
+
+        # A planned export no longer writes an idle window over it
+        inv = build(*whole_day)
+        inv.adjust_idle_time(charge_start="00:00:00", charge_end="00:00:00", discharge_start="16:00:00", discharge_end="19:00:00")
+        failed |= check("export planned", whole_day)
+
+        # Only an EMS is treated this way: any other type still gets Predbat's own dummies, and its entities are not touched
+        inv = build("12:00:00", "16:00:00", inverter_type="GE")
+        inv.ems_discharge_slot_reset()
+        failed |= check("not an EMS", ("12:00:00", "16:00:00"))
+        if my_predbat.args["idle_start_time"][0] != "sensor.{}_GE_0_idle_start_time".format(my_predbat.prefix):
+            print("ERROR: test_ems_discharge_slot_kept_at_whole_day: a GE inverter should have a dummy idle_start_time, got {}".format(my_predbat.args["idle_start_time"][0]))
+            failed = True
+
+        # An EMS with no idle entities in apps.yaml (GE Cloud) keeps its dummies, which are no EMS slot to reset
+        my_predbat.args["inverter_type"] = ["GEE"]
+        my_predbat.args.pop("idle_start_time")
+        my_predbat.args.pop("idle_end_time")
+        my_predbat.args_from_apps_yaml = {}
+        inv = Inverter(my_predbat, 0, quiet=True)
+        inv.ems_discharge_slot_reset()
+        dummies = tuple("sensor.{}_GEE_0_{}".format(my_predbat.prefix, arg) for arg in ("idle_start_time", "idle_end_time"))
+        for arg, dummy in zip(("idle_start_time", "idle_end_time"), dummies):
+            if my_predbat.args[arg][0] != dummy or my_predbat.get_state_wrapper(dummy) != "00:00:00":
+                print("ERROR: test_ems_discharge_slot_kept_at_whole_day: with nothing in apps.yaml {} should stay the dummy at 00:00:00, got {} at {}".format(arg, my_predbat.args[arg][0], my_predbat.get_state_wrapper(dummy)))
+                failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        if had_raw:
+            my_predbat.args_from_apps_yaml = saved_raw
+        elif hasattr(my_predbat, "args_from_apps_yaml"):
+            del my_predbat.args_from_apps_yaml
+        items.clear()
+        items.update(saved_items)
+    return failed
+
+
 def test_support_feedin_first_is_opt_in():
     """
     support_feedin_first says the inverter's Freeze Export really is a "Feed-in First" mode (load,
@@ -6995,6 +7103,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_support_feedin_first_is_opt_in()
     failed |= test_has_solis_energy_control_is_opt_in()
     failed |= test_custom_type_respects_configured_time_entity(my_predbat)
+    failed |= test_ems_discharge_slot_kept_at_whole_day(my_predbat)
     ha = my_predbat.ha_interface
 
     time_now = my_predbat.now_utc.strftime("%Y-%m-%dT%H:%M:%S%z")

@@ -54,6 +54,9 @@ from utils import services_send_power, calc_percent_limit, compute_window_minute
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
+# The settings that name a hand-wired GivEnergy EMS's discharge slot 1, and the times that make it span the whole day
+EMS_DISCHARGE_SLOT_WHOLE_DAY = {"idle_start_time": "00:00:00", "idle_end_time": "23:59:00"}
+
 # Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
 # inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
 READING_INTERVAL_COMPONENT = {"GEC": "gecloud", "GEE": "gecloud"}
@@ -945,12 +948,14 @@ class Inverter(BatteryCurve):
                     self.create_missing_arg(entity_name, "23:59:00")
                     self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "23:59:00")
 
-        # Create dummy idle time entities
+        # Create dummy idle time entities. A GivEnergy EMS wired up by hand (GivTCP or GE Local) keeps the entities
+        # apps.yaml gives it: they are the EMS's discharge slot 1, which ems_discharge_slot_reset() holds at the whole day
         if not self.inv_has_idle_time:
-            self.create_missing_arg("idle_start_time", "00:00:00")
-            self.create_missing_arg("idle_end_time", "00:00:00")
-            self.base.args["idle_start_time"][self.id] = self.create_entity("idle_start_time", "00:00:00")
-            self.base.args["idle_end_time"][self.id] = self.create_entity("idle_end_time", "00:00:00")
+            for entity_name in EMS_DISCHARGE_SLOT_WHOLE_DAY:
+                # Read before create_missing_arg(), which turns a single value into a list of defaults
+                configured = self.user_configured_entity(entity_name) if self.inverter_type == "GEE" else None
+                self.create_missing_arg(entity_name, "00:00:00")
+                self.base.args[entity_name][self.id] = configured if configured else self.create_entity(entity_name, "00:00:00")
 
     def battery_size_tracking(self):
         # Battery size determination: fused auto-scaling + find_battery_size logic
@@ -3059,10 +3064,43 @@ class Inverter(BatteryCurve):
 
             self.base.log("Inverter {} set force export to {}".format(self.id, force_export))
 
+    def ems_discharge_slot_entities(self):
+        """
+        The entities apps.yaml gives a GivEnergy EMS as idle_start_time/idle_end_time, keyed by setting name.
+
+        They are the EMS's own discharge slot 1. Empty for any other inverter type, for one given an idle window of
+        its own (has_idle_time), and where apps.yaml names none - on GE Cloud, whose component looks after the slot.
+        """
+        if self.inverter_type != "GEE" or self.inv_has_idle_time:
+            return {}
+        entities = {name: self.user_configured_entity(name) for name in EMS_DISCHARGE_SLOT_WHOLE_DAY}
+        return {name: entity_id for name, entity_id in entities.items() if entity_id}
+
+    def ems_discharge_slot_reset(self):
+        """
+        Put the discharge slot 1 of a GivEnergy EMS wired up by hand (GivTCP or GE Local) back to 00:00-23:59.
+
+        The plant cannot discharge outside that slot, and versions before v10.0.1 wrote it as an idle window that
+        could be left at 00:00-00:00. GE Cloud does the same in repair_ems_baseline(). Only called while Predbat is
+        in control. A time that cannot be read is left alone.
+        """
+        for name, entity_id in self.ems_discharge_slot_entities().items():
+            whole_day = EMS_DISCHARGE_SLOT_WHOLE_DAY[name]
+            current = self.base.get_state_wrapper(entity_id)
+            # Compared to the minute, as some entities hold HH:MM and some HH:MM:SS
+            if not isinstance(current, str) or ":" not in current or current[:5] == whole_day[:5]:
+                continue
+            self.base.log("Inverter {} setting EMS discharge slot 1 {} to {}, previous value was {}".format(self.id, entity_id, whole_day, current))
+            self.write_and_poll_option(name, entity_id, whole_day)
+
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         """
         Adjust inverter idle time based on charge/discharge times
         """
+        if self.ems_discharge_slot_entities():
+            # An EMS's discharge slot 1 spans the whole day, it is not an idle window
+            return
+
         if charge_start:
             self.track_charge_start = charge_start
         if charge_end:
