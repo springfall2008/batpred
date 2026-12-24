@@ -33,9 +33,7 @@
 }
 
 .overview-page.is-night.has-two-moons {
-  background:
-    radial-gradient(circle at 50% 46%, rgb(196 74 138 / 62%) 0, rgb(128 48 124 / 45%) 34%, transparent 66%),
-    linear-gradient(160deg, #1d1038 0%, #4a1f5e 45%, #6d2a5f 72%, #1c0f30 100%);
+  background: linear-gradient(180deg, #7a3862 0%, #574466 30%, #45445e 58%, #2a2836 100%);
 }
 
 :root[data-preset='retro'][data-theme='dark'] .overview-page {
@@ -522,12 +520,14 @@
 }
 
 /* High on the left, clear of the lines from the cards; the house comes after it, so stays in front */
-.overview-scene > .overview-red-moon {
+.overview-red-moon {
   position: absolute;
-  top: -5%;
-  left: 7%;
-  width: 15%;
-  filter: drop-shadow(0 0 1.1rem rgb(255 96 72 / 45%));
+  top: 2%;
+  left: 11%;
+  width: 6%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #f5122b;
   pointer-events: none;
 }
 
@@ -1118,8 +1118,6 @@
 }
 
 @media (max-width: 900px) {
-  .overview-scene > .overview-red-moon { top: 2%; }
-
   .overview-page {
     padding: 0.75rem;
   }

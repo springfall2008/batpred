@@ -22,7 +22,6 @@ import RainCanvas from '../components/RainCanvas'
 import cat from '../assets/house/cat.webp'
 import halloweenDay from '../assets/house/halloween-day.webp'
 import halloweenNight from '../assets/house/halloween-night.webp'
-import redMoon from '../assets/house/red-moon.svg'
 import ChristmasDecorations from '../components/ChristmasDecorations'
 import { getDecorationSeason } from '../utils/decorations'
 import { wiCloudy, wiCloudyGusts, wiDayCloudy, wiDaySunny, wiFog, wiHail, wiNightAltCloudy, wiNightClear, wiRain, wiShowers, wiSleet, wiSnow, wiStormShowers, wiStrongWind, wiThunderstorm } from '../components/weatherIcons'
@@ -664,7 +663,7 @@ export default function OverviewPage({ plan, powerFlow: livePowerFlow, updatedAt
 
         <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
           {location && skyBody && skyBody.elevation >= 0 && <SkyBody body={skyBody} latitude={location.latitude} moon={isNight && skyBodies ? { ...skyBodies.moon, ...skyBody } : undefined} />}
-          {season === 'two-moons' && <img className="overview-red-moon" src={redMoon} alt="" />}
+          {season === 'two-moons' && <span className="overview-red-moon" aria-hidden="true" />}
           <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
           {season === 'halloween' && <img className="overview-halloween" src={isNight ? halloweenNight : halloweenDay} alt="" />}
           {season === 'christmas' && <ChristmasDecorations night={isNight} />}

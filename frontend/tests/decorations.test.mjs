@@ -68,6 +68,6 @@ test('only the built-in house is decorated, and only while the switch is on', as
   const page = await readFile(new URL('../src/pages/OverviewPage.tsx', import.meta.url), 'utf8')
   assert.match(page, /options\.decorations\.enabled\s*&&\s*!customImage/)
   assert.match(page, /<ChristmasDecorations\b/)
-  assert.match(page, /season === 'two-moons' && <img className="overview-red-moon"/)
+  assert.match(page, /season === 'two-moons' && <span className="overview-red-moon"/)
   assert.match(page, /season === 'halloween' && <img className="overview-halloween"/)
 })
