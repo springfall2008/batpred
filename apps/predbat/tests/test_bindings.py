@@ -4,7 +4,7 @@
 
 import copy
 
-from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, manual_slots, replay_bindings, slot_map, slot_serials
+from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, limit_messages, manual_slots, replay_bindings, slot_map, slot_serials
 
 
 def test_manual_slot_type_and_control():
@@ -124,6 +124,7 @@ def _src(records, **options):
         "include_pv_only": options.get("include_pv_only", False),
         "reset_settings": frozenset(options.get("reset_settings", ())),
         "match_account_ids": options.get("match_account_ids", False),
+        "match_own_entities": options.get("match_own_entities", False),
     }
 
 
@@ -305,6 +306,86 @@ def test_build_account_id_needs_the_source_option():
     assert not [line for line in w if "taking over" in line], w
     assert all("account_ids" not in entry for entry in b["inverters"]), b["inverters"]
     print("PASS: account-id takeover needs the source option")
+    return 0
+
+
+def _own_src(records, **options):
+    """A gecloud source of records that opts in to slot takeover by its own entities (match_own_entities), as Teslemetry does."""
+    return _src(records, match_own_entities=True, **options)
+
+
+def _own_rec(serial, rate="number.predbat_tesla_charge_rate"):
+    """A cloud record for serial whose entities carry no serial or account id (as Teslemetry's predbat_teslemetry_* do)."""
+    return _rec(serial, {"charge_rate": _rw(rate), "soc_kw": {"entity_id": "sensor.predbat_tesla_soc_kw", "access": "r"}})
+
+
+def test_build_takeover_by_own_entity():
+    """A manual slot binding one of the record's own entities (and no serial) is taken over, warned with the entity, and stays so across passes."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("discovered", "gecloud:gw1111g111", 0)], _layout(b)
+    assert w == ["Inverter slot 0: gecloud inverter with entity number.predbat_tesla_charge_rate is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    assert b["inverters"][0]["own_entities"] == ["number.predbat_tesla_charge_rate", "sensor.predbat_tesla_soc_kw"], b["inverters"][0]
+    results, args = _passes(apps, [_own_src([_own_rec("gw1111g111")])])
+    for again, _, _ in results:
+        assert _layout(again) == [("discovered", "gecloud:gw1111g111", 0)], _layout(again)
+    assert args["num_inverters"] == 1 and args["inverter_type"] == ["GEC"], args
+    print("PASS: takeover by own entity")
+    return 0
+
+
+def test_build_own_entity_needs_the_source_option():
+    """A source that does not opt in to match_own_entities never takes a slot over by entity: the manual slot is kept and the device takes a slot of its own."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    assert all("own_entities" not in entry for entry in b["inverters"]), b["inverters"]
+    print("PASS: own-entity takeover needs the source option")
+    return 0
+
+
+def test_build_own_entity_must_be_the_whole_entry():
+    """An own entity names the device only as a whole entry: a longer entity id that starts with it (another sensor) names nothing."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate_limit", types=["TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: an own entity must be the whole entry")
+    return 0
+
+
+def test_build_own_entity_shared_by_two_records_does_not_match():
+    """An entity two records both bind names neither device, so the manual slot that binds it is left alone."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", types=["TESLA"])
+    records = [_own_rec("aa1111aa11"), _own_rec("bb2222bb22")]
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src(records)], None)
+    assert _layout(b)[0] == ("manual", None, 0), _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: a shared own entity does not match")
+    return 0
+
+
+def test_build_two_own_entity_slots_one_device():
+    """Two manual slots both bind the record's own entities (a saved copy twice): slot 0 is taken over, slot 1 cleared, naming the entity."""
+    apps = _manual_apps("number.predbat_tesla_charge_rate", "number.predbat_tesla_charge_rate", types=["TESLA", "TESLA"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("discovered", "gecloud:gw1111g111", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud inverter with entity number.predbat_tesla_charge_rate is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names entity number.predbat_tesla_charge_rate, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: two own-entity slots are one device")
+    return 0
+
+
+def test_build_own_entity_leaves_other_slots_alone():
+    """A manual slot of another make, binding none of the record's entities, keeps its place; the device takes the next slot."""
+    apps = _manual_apps("number.givtcp_ce1111g111_charge_rate", types=["GE"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_own_src([_own_rec("gw1111g111")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:gw1111g111", 1)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: own entities leave other slots alone")
     return 0
 
 
@@ -1934,9 +2015,145 @@ def test_every_per_inverter_setting_kept_by_default():
     return 0
 
 
+def _limited(serial, limit=45):
+    """A record whose only binding is its inverter's own reserve limit, as a Hanchu record binds it."""
+    entities = {} if limit is None else {"inverter_reserve_max": {"value": limit, "access": "r", "unit": "%"}}
+    return dict(_rec(serial, entities, inverter_type="HANCHU"), device_id="hanchu:" + serial)
+
+
+def _hanchu(*limits, **options):
+    """A source named hanchu with one limited record per limit (h00000, h11111, ...)."""
+    return dict(_src([_limited("h{}".format(str(index) * 5), limit) for index, limit in enumerate(limits)], **options), name="hanchu")
+
+
+def _reserve_passes(apps_yaml, phases):
+    """args["inverter_reserve_max"] after each phase from apps_yaml (a phase is a list of sources), each replayed twice to prove it settles."""
+    args = copy.deepcopy(apps_yaml)
+    bindings, results = None, []
+    for sources in phases:
+        bindings, _ = build_bindings(apps_yaml, args, sources, bindings)
+        _apply(bindings, apps_yaml, args)
+        entries = args.get("inverter_reserve_max")
+        for entry in entries if isinstance(entries, list) else [entries]:
+            assert int(entry) > 0, args  # validate_config() takes no blank entry
+        assert replay_bindings(bindings, apps_yaml, args, lambda *call, **kwargs: None) == [], args
+        results.append(copy.deepcopy(entries))
+    return results
+
+
+def test_reserve_limit_table():
+    """Each row of the design's examples table, by its exact result.
+
+    A list of two source lists is two passes: the Hanchu reports first, so it keeps slot 0 when the GE Cloud inverter follows.
+    """
+    cloud = _src([_rec("ce1111g111", {"charge_rate": _rw("number.ce_rate")})])
+    manual = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    rows = [
+        ({}, [[_hanchu(45)]], [45]),
+        ({"inverter_reserve_max": 98}, [[_hanchu(45)]], [45]),
+        ({"inverter_reserve_max": 30}, [[_hanchu(45)]], [30]),
+        ({}, [[_hanchu(45, 40)]], [45, 40]),
+        ({"inverter_reserve_max": 98}, [[_hanchu(45)], [_hanchu(45), cloud]], [45, 98]),
+        ({}, [[_hanchu(45)], [_hanchu(45), cloud]], [45, 100]),
+        (dict(manual, inverter_reserve_max=98), [[_hanchu(45)]], [98, 45]),
+        (dict(manual, inverter_reserve_max=[90, 30]), [[_hanchu(45)]], [90, 30]),
+        ({"inverter_reserve_max": 98}, [[cloud]], 98),
+    ]
+    for apps, phases, expected in rows:
+        results = _reserve_passes(apps, phases)
+        assert results[-1] == expected, (apps, expected, results)
+    print("PASS: reserve limit examples table")
+    return 0
+
+
+def test_reserve_limit_standby_does_not_count():
+    """The only record with a limit is on standby behind a local endpoint of the same device: apps.yaml is untouched."""
+    local = _src([_group_record("local", "givtcp:ce1111g111", "ce1111g111", entities={"charge_rate": _rw("number.local_rate")})])
+    cloud = _group_record("cloud", "hanchu:ce1111g111", "ce1111g111", entities={"inverter_reserve_max": {"value": 45, "access": "r", "unit": "%"}})
+    sources = [dict(local, name="givtcp"), _group_source("hanchu", cloud)]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [entry["device_id"] for entry in bindings["standby"]] == ["hanchu:ce1111g111"], bindings["standby"]
+    assert _reserve_passes({"inverter_reserve_max": 98}, [sources]) == [98]
+    print("PASS: a standby record's reserve limit does not count")
+    return 0
+
+
+def test_reserve_limit_rises():
+    """The user's value is read from apps.yaml, not from the last pass's result, so an entry rises with the device's limit."""
+    assert _reserve_passes({"inverter_reserve_max": 98}, [[_hanchu(40)], [_hanchu(45)]]) == [[40], [45]]
+    print("PASS: reserve limit rises")
+    return 0
+
+
+def test_reserve_limit_not_a_number():
+    """An apps.yaml value that is not a number cannot be compared: the device's limit is used, with one warning."""
+    for given in ("lots", True, float("nan"), "nan"):
+        apps = {"inverter_reserve_max": given}
+        assert _reserve_passes(apps, [[_hanchu(45)]]) == [[45]], given
+        bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
+        warnings, infos = limit_messages(bindings, apps)
+        assert warnings == ["Inverter slot 0: inverter_reserve_max in apps.yaml is {!r}, which is not a number - using the inverter's own limit 45".format(given)], warnings
+        assert infos == [], infos
+    print("PASS: reserve limit with a value that is not a number")
+    return 0
+
+
+def test_reserve_limit_retained_record():
+    """The Hanchu source reports nothing while another source reports: its inverter keeps its limit."""
+    cloud = _src([_rec("ce1111g111", {"charge_rate": _rw("number.ce_rate")})])
+    results = _reserve_passes({"inverter_reserve_max": 98}, [[_hanchu(45)], [_hanchu(45), cloud], [_hanchu(), cloud]])
+    assert results == [[45], [45, 98], [45, 98]], results
+    print("PASS: reserve limit of a retained record")
+    return 0
+
+
+def test_reserve_limit_text_and_short_list():
+    """Text that is a number compares as one, a lower value is kept as written, and a short list leaves later slots their own limit."""
+    assert _reserve_passes({"inverter_reserve_max": "98"}, [[_hanchu(45)]]) == [[45]]
+    assert _reserve_passes({"inverter_reserve_max": "30"}, [[_hanchu(45)]]) == [["30"]]
+    assert _reserve_passes({"num_inverters": 2, "inverter_reserve_max": [30]}, [[_hanchu(45, 40)]]) == [[30, 40]]
+    print("PASS: reserve limit with text and a short list")
+    return 0
+
+
+def test_reserve_limit_info_only_when_lowered():
+    """The Info is for a user value the limit lowers: one equal to the limit, or below it, is silent."""
+    for given in (45, 30):
+        apps = {"inverter_reserve_max": given}
+        bindings, _ = build_bindings(apps, dict(apps), [_hanchu(45)], None)
+        assert limit_messages(bindings, apps) == ([], []), (given, limit_messages(bindings, apps))
+    print("PASS: reserve limit is silent unless it lowers the user's value")
+    return 0
+
+
+def test_reserve_limit_not_cleared():
+    """A record that stops binding a limit leaves the last value written."""
+    assert _reserve_passes({}, [[_hanchu(45)], [_hanchu(None)]]) == [[45], [45]]
+    print("PASS: reserve limit is not cleared")
+    return 0
+
+
+def test_reserve_limit_never_marks_a_slot_manual():
+    """inverter_reserve_max alone in apps.yaml configures no inverter by hand, so the record takes slot 0."""
+    bindings, _ = build_bindings({"inverter_reserve_max": [98]}, {"inverter_reserve_max": [98]}, [_hanchu(45)], None)
+    assert _layout(bindings) == [("discovered", "hanchu:h00000", 0)], _layout(bindings)
+    assert "inverter_reserve_max" not in BINDING_SETTINGS
+    print("PASS: reserve limit never marks a slot manual")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
+    failures += test_reserve_limit_table()
+    failures += test_reserve_limit_standby_does_not_count()
+    failures += test_reserve_limit_rises()
+    failures += test_reserve_limit_not_a_number()
+    failures += test_reserve_limit_retained_record()
+    failures += test_reserve_limit_text_and_short_list()
+    failures += test_reserve_limit_not_cleared()
+    failures += test_reserve_limit_info_only_when_lowered()
+    failures += test_reserve_limit_never_marks_a_slot_manual()
     failures += test_manual_slot_type_and_control()
     failures += test_manual_slot_type_only()
     failures += test_manual_slot_control_only()
@@ -1974,6 +2191,12 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_account_id_needs_the_source_option()
     failures += test_build_account_id_inside_a_longer_number_does_not_match()
     failures += test_build_two_account_id_slots_one_device()
+    failures += test_build_takeover_by_own_entity()
+    failures += test_build_own_entity_needs_the_source_option()
+    failures += test_build_own_entity_must_be_the_whole_entry()
+    failures += test_build_own_entity_shared_by_two_records_does_not_match()
+    failures += test_build_two_own_entity_slots_one_device()
+    failures += test_build_own_entity_leaves_other_slots_alone()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()
