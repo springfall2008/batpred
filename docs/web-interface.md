@@ -396,6 +396,8 @@ The Components View enables you see the current status of the different [Predbat
 
 You can restart individual Predbat components if required.
 
+Choose a component's **Entities** count to list the entities it provides, with their current states. You can search the list, and each entity links to its history and controls.
+
 Each save first copies the current `apps.yaml` to `apps.yaml.backup`.
 
 #### Editor View
