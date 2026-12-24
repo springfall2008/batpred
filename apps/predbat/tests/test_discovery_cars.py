@@ -15,9 +15,13 @@ from component_base import ComponentBase
 from config import CONFIG_ITEMS
 from coordinator import charger_record, charger_with_stub_car, validate_report
 from fetch import Fetch
+from gecloud import GECloudDirect
 from hypervolt import HypervoltAPI
 from mock_base import CoordinatorHarness, MockBase
+from myenergi import DEVICE_KIND_ZAPPI, MyEnergiAPI, normalise_direct_device
+from tests import test_ge_cloud as ge_stubs
 from tests import test_hypervolt as hypervolt_stubs
+from tests import test_myenergi as myenergi_stubs
 from tests import test_wallbox as wallbox_stubs
 from tests.test_discovery_automatic import _Base, _Components, _record
 from tests.test_infra import run_async
@@ -682,6 +686,82 @@ def test_wallbox_and_hypervolt_end_to_end():
     return 0
 
 
+def _zappi_and_givenergy(order):
+    """A real MyEnergiAPI and GECloudDirect on one base with a real Coordinator, first run in `order`; returns (base, myenergi, gecloud, commands)."""
+    base = MockBase()
+    base.local_tz = wallbox_stubs.CONTROL_TZ
+    # No car plan has been published yet
+    base.car_plan_published = None
+    harness = CoordinatorHarness(base)
+    commands = []
+    zappi = normalise_direct_device(dict(myenergi_stubs.MOCK_DIRECT_ZAPPI, zmo=4), DEVICE_KIND_ZAPPI)
+    myenergi = MyEnergiAPI(base, hub_serial="99887766", api_key="secret-key", zappi_control=True)
+
+    async def fetch_devices():
+        """The one Zappi, Stopped."""
+        return [zappi]
+
+    async def set_mode(device, mode):
+        """Record a mode command."""
+        commands.append(("myenergi", mode))
+
+    myenergi.transport.fetch_devices = fetch_devices
+    myenergi.transport.set_mode = set_mode
+
+    gecloud = GECloudDirect(base, ge_cloud_direct=False, api_key="key", automatic=False, automatic_evc=True, evc_control=True, evc_direct=True)
+    _, evc_commands = ge_stubs._stub_run(gecloud, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+
+    async def send(uuid, command, params):
+        """Record a charger command."""
+        commands.append(("gecloud", command))
+        return {"success": True}
+
+    gecloud.async_send_evc_command = send
+    components = {"myenergi": myenergi, "gecloud": gecloud}
+    for name, component in components.items():
+        component.component_name = name
+        component.local_tz = wallbox_stubs.CONTROL_TZ
+        harness.register(name, component)
+    for name in order:
+        assert run_async(components[name].run(0, True)) is True
+    return base, myenergi, gecloud, commands
+
+
+def test_zappi_and_givenergy_end_to_end():
+    """In either start order both chargers are in every list at their own numbers, and each is started only in its own car's window."""
+    zappi = "predbat_myenergi_zappi_12345678"
+    evc = "predbat_gecloud_evc100_evc"
+    for order in (("myenergi", "gecloud"), ("gecloud", "myenergi")):
+        base, myenergi, gecloud, commands = _zappi_and_givenergy(order)
+        assert base.args["car_charging_planned"] == ["binary_sensor.{}_car_connected".format(evc), "sensor.{}_plug_status".format(zappi)], (order, base.args)
+        assert base.args["car_charging_plugged"] == ["binary_sensor.{}_car_plugged".format(evc), "binary_sensor.{}_plugged".format(zappi)], (order, base.args)
+        assert base.args["car_charging_energy"] == ["sensor.{}_energy_active_import_register".format(evc), "sensor.{}_session_energy".format(zappi)], (order, base.args)
+        power = ["sensor.{}_power_active_import".format(evc), "sensor.{}_power".format(zappi)]
+        assert base.args["car_charging_power"] == power and base.args["car_charging_now"] == power, (order, base.args)
+        assert base.args["num_cars"] == 2, base.args
+
+        def starts():
+            """The start commands one control tick of each sends."""
+            commands.clear()
+            run_async(myenergi.charger_control_tick(wallbox_stubs.CONTROL_NOW))
+            run_async(gecloud.charger_control_tick(wallbox_stubs.CONTROL_NOW))
+            return [command for command in commands if command[1] in ("Fast", "start-charge")]
+
+        # A plan from before the numbers were given is not acted on
+        _publish_plans(base, 0)
+        assert starts() == [] and commands == [], order
+
+        # Car 0 is the GivEnergy charger: it alone is started
+        base.car_plan_published = base.now_utc + timedelta(minutes=1)
+        assert starts() == [("gecloud", "start-charge")], (order, commands)
+
+        # Car 1 is the Zappi: it alone is started
+        _publish_plans(base, 1)
+        assert starts() == [("myenergi", "Fast")], (order, commands)
+    print("PASS: Zappi and GivEnergy end to end")
+    return 0
+
+
 def test_num_cars_left_out(my_predbat):
     """num_cars left out of apps.yaml is no car until one is wired: a car setting naming a sensor counts one, whoever wrote it."""
     args, errors, num_cars = dict(my_predbat.args), dict(my_predbat.arg_errors), my_predbat.num_cars
@@ -823,6 +903,7 @@ def run_discovery_cars_tests(my_predbat=None):
     failures += test_car_plan_published_is_cycle_start(my_predbat)
     failures += test_docs_hand_wired_example()
     failures += test_wallbox_and_hypervolt_end_to_end()
+    failures += test_zappi_and_givenergy_end_to_end()
     failures += test_num_cars_left_out(my_predbat)
     failures += test_wired_car_counted_before_settings_are_registered(my_predbat)
     failures += test_start_up_order_gives_no_false_advice()

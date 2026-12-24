@@ -76,7 +76,7 @@ Use this if you have a separate PV-only inverter alongside your battery inverter
 
 - **ge_cloud_automatic_evc** - Optional, defaults to false. When set to `true`, any GivEnergy EV charger on your account is wired into
 Predbat's car planning, so **car_charging_energy**, **car_charging_planned** and **num_cars** need no `apps.yaml` entries of your own.
-Chargers are taken in serial order, so charger N is car N, and this happens whether or not you have a GivEnergy battery.
+Your GivEnergy chargers are taken in serial number order, alongside any Hypervolt, myenergi and Wallbox chargers (GivEnergy Cloud first, then Hypervolt, myenergi and Wallbox), and this happens whether or not you have a GivEnergy battery.
 Everything else about your car - **car_charging_battery_size**, **car_charging_limit** and **car_charging_soc** - still comes from
 `apps.yaml` as usual.
 This is a separate setting from **ge_cloud_automatic** because it registers a car and changes **num_cars**, so turning on inverter
@@ -84,7 +84,7 @@ auto-configuration does not silently change your car setup. The charger's own en
 See [Components - GivEnergy Cloud Direct](components-inverters.md#ev-chargers-gecloud) for the entities this publishes.
 
 - **ge_cloud_evc_control** - Optional, defaults to false. When set to `true`, Predbat starts and stops your GivEnergy EV charger from its
-car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Charger N follows car N. Needs **ge_cloud_automatic_evc**,
+car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Each charger follows its own car. Needs **ge_cloud_automatic_evc**,
 since it is that setting which maps each charger to a car.
 A `switch.predbat_gecloud_evc_control` entity appears when control is on, on by default, so you can hand the charger back without editing
 `apps.yaml`; releasing sends a start command if Predbat had stopped the charger, so a car is never left unable to charge.

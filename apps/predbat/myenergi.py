@@ -34,7 +34,7 @@ import aiohttp
 
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
-from mock_base import MockBase
+from mock_base import CoordinatorHarness, MockBase
 from oauth_mixin import OAuthMixin
 from predbat_metrics import record_api_call
 from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
@@ -815,7 +815,7 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         self._auto_configured = False
         # Device liveness (#6117): when each Zappi was last seen online, when each device was last seen at all, the
         # time of the last poll those were judged against, the live Zappi device_ids and the Eddi device_id the inputs
-        # were last wired from, and the Zappis already logged as left out, so the reason is logged once per change
+        # were last configured from, and the Zappis already logged as left out, so the reason is logged once per change
         self.zappi_offline_grace = ZAPPI_OFFLINE_GRACE_SECONDS
         self.zappi_last_online = {}
         self.device_last_seen = {}
@@ -823,10 +823,9 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         self.polled_device_ids = None
         self.zappi_liveness_time = None
         self.wired_zappi_ids = None
-        # The Zappi ids charge control last drove, in car order, so a renumber can clear what was kept per car number
-        self.control_zappi_ids = None
         self.wired_eddi_id = None
         self.zappi_offline_logged = set()
+        self.no_coordinator_warned = False
         # Persistence of zappi_last_online: whether it has been read back yet, and the online set and time it was last saved at
         self.zappi_liveness_loaded = False
         self.zappi_liveness_saved_online = None
@@ -860,15 +859,18 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         """Return the entity name prefix for a device, e.g. predbat_myenergi_zappi_12345678."""
         return "{}_myenergi_{}_{}".format(self.prefix, device.kind, device.serial)
 
+    def discovery_device_id(self, device):
+        """A Zappi's device_id in the discovery report, by its hardware serial."""
+        return "myenergi:{}".format(device.serial)
+
     def build_discovery(self):
         """Describe each Zappi, and the car it charges, for the discovery catalogue.
 
-        One charger record per Zappi in controlled_zappis() order - the car order automatic_config()
-        and charge control use - keyed "myenergi:{serial}" by the hardware serial, so the direct and
-        cloud transports (whose device_ids differ) give the same identity. myenergi knows nothing about
-        the vehicle, so each car is a stub. The entities are the four automatic_config() binds per Zappi,
-        filtered to those Home Assistant has seen; car_charging_now is left out because it only re-binds
-        the power sensor.
+        One charger record per Zappi in controlled_zappis() order, which the coordinator numbers the cars by,
+        keyed "myenergi:{serial}" by the hardware serial, so the direct and cloud transports (whose device_ids
+        differ) give the same identity. myenergi knows nothing about the vehicle, so each car is a stub. The
+        entities are the four the coordinator writes the car settings from (car_charging_now follows the power
+        sensor). Their names are fixed by the serial, so none is left out for not having been published yet.
 
         Not reported: the cloud alias (a user-chosen name) and the hub serial, which nothing here
         needs. A Zappi's serial is reported even on an install with no hub, where it doubles as the
@@ -885,39 +887,39 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         cars = []
         for device in zappis:
             prefix = self.entity_prefix(device)
-            descriptors = {
+            entities = {
                 "car_charging_planned": {"entity_id": "sensor.{}_plug_status".format(prefix), "domain": "sensor", "access": "r"},
                 "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
                 "car_charging_energy": {"entity_id": "sensor.{}_session_energy".format(prefix), "domain": "sensor", "access": "r"},
                 "car_charging_power": {"entity_id": "sensor.{}_power".format(prefix), "domain": "sensor", "access": "r"},
             }
-            serial = str(device.serial)
             charger, car = charger_with_stub_car(
-                "myenergi:{}".format(serial),
-                hardware_ids={"serial": serial},
+                self.discovery_device_id(device),
+                hardware_ids={"serial": str(device.serial)},
                 info={"vendor": "myenergi", "model": DEVICE_KIND_ZAPPI},
-                entities=self.discovery_entities(descriptors),
+                entities=entities,
+                connection="cloud",
             )
             chargers.append(charger)
             cars.append(car)
-        # Both switches gate the Zappi wiring in automatic_config(), so both decide whether these were bound
+        # Both switches gate the Zappis in automatic_config(), so both decide whether they are configured
         return {"automatic": bool(self.automatic and self.automatic_zappi), "chargers": chargers, "cars": cars}
 
     def automatic_config(self):
-        """Wire the device sensors into Predbat's load and car planning inputs.
+        """Configure the Zappis as car chargers and the Eddi as the iboost energy sensor.
 
-        Zappi charging energy is subtracted from house load as car charging, so it
-        goes to car_charging_energy - as a list, because minute_data_import_export
-        accepts one and sums the entities. The matching plug status sensors go to
-        car_charging_planned, which is indexed per car, so entry N is the Nth Zappi;
-        without it Predbat falls back to the car_charging_threshold heuristic, because
-        the regex the apps.yaml templates ship targets the third-party ha-myenergi
-        integration's entity names rather than the ones this component publishes. The
-        _plugged binary sensors go to car_charging_plugged, in the same order, for the
-        manual car SoC's reset on unplug (see plugged_state()). Eddi diverted energy
-        feeds iboost_energy_today.
+        The Zappis are handed to the discovery coordinator, which writes the car settings and num_cars from every
+        integration's chargers. car_charging_energy is what car_charging_hold subtracts from house load, and the plug
+        status sensor becomes car_charging_planned; without it Predbat falls back to the car_charging_threshold
+        heuristic, because the regex the apps.yaml templates ship targets the third-party ha-myenergi integration's
+        entity names rather than the ones this component publishes. The power sensor also becomes car_charging_now,
+        which counts a car as charging from CAR_CHARGING_NOW_POWER_W, so Octopus Intelligent slot confirmation and
+        the battery hold for the car see a Zappi drawing power - boosting included. A car_charging_now the user set
+        in apps.yaml is kept. The report is filed first, so the coordinator has the Zappis when it opts them in.
 
-        These sensors are session-scoped and reset to zero when a session ends. That is
+        Eddi diverted energy feeds iboost_energy_today, which is written here and needs no coordinator.
+
+        The Zappi and Eddi energy sensors are session-scoped and reset to zero when a session ends. That is
         handled: get_from_incrementing() clamps negative deltas to zero for the
         per-minute subtraction, and the daily totals go through minute_data_load()'s
         clean_incrementing_reverse(), which rebases the series on a reset. The residual
@@ -928,57 +930,30 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         first. That loss is in the shared cumulative series, so it affects
         car_charging_energy and iboost_today alike. Documented in docs/components-chargers.md.
 
-        The Zappi live power sensors go to car_charging_power, which is display-only: it feeds
-        the web power flow diagram and the predbat.car_charging_power sensor, never the plan.
-        The same sensors go to car_charging_now, which counts a car as charging from
-        CAR_CHARGING_NOW_POWER_W, so Octopus Intelligent slot confirmation and the battery hold
-        for the car see a Zappi drawing power - boosting included. Only its live state is read,
-        so a car_charging_now the user set in apps.yaml is kept rather than replaced.
-
         The two halves are gated separately: a Zappi is an EV charger and an Eddi is a hot
-        water diverter, so automatic_zappi off leaves the Eddi wiring in place while
+        water diverter, so automatic_zappi off leaves the Eddi in place while
         contributing no car inputs, and automatic_eddi off does the reverse, for an account
         that owns only one of the two things it does.
 
-        Only live Zappis are wired (controlled_zappis()), and run() calls this again whenever
+        Only live Zappis are configured (controlled_zappis()), and run() calls this again whenever
         that list or the Eddi pick (wired_eddi()) changes, so a Zappi that dies or comes back,
-        or an Eddi added later, re-wires without a restart. When the last live Zappi or the
-        Eddi goes, its keys are left on what they were rather than cleared, since another
+        or an Eddi added later, is picked up without a restart. When the last live Zappi or the
+        Eddi goes, its settings are left on what they were rather than cleared, since another
         value may since have been set for them.
         """
-        zappi_energy_entities = []
-        zappi_power_entities = []
-        zappi_plug_entities = []
-        zappi_plugged_entities = []
-        eddi_entity = None
-        # The live Zappis only, in controlled_zappis() order, so charge control and these per-car lists agree on
-        # which Zappi is which car, and a dead unit still on the account does not take one (#6117)
-        wired_zappis = self.controlled_zappis() if self.automatic_zappi else []
-        for device in wired_zappis:
-            prefix = self.entity_prefix(device)
-            zappi_energy_entities.append("sensor.{}_session_energy".format(prefix))
-            zappi_power_entities.append("sensor.{}_power".format(prefix))
-            zappi_plug_entities.append("sensor.{}_plug_status".format(prefix))
-            zappi_plugged_entities.append("binary_sensor.{}_plugged".format(prefix))
-        self.wired_zappi_ids = [device.device_id for device in wired_zappis]
+        zappis = self.controlled_zappis() if self.automatic_zappi else []
+        self.wired_zappi_ids = [device.device_id for device in zappis]
         eddi = self.wired_eddi()
         self.wired_eddi_id = eddi.device_id if eddi else None
+
+        if zappis:
+            self.refresh_discovery()
+            self.charger_control_discovery = self.allow_automatic_charger_config(keep_user_settings=("car_charging_now",))
+            if not self.charger_control_discovery and not self.no_coordinator_warned:
+                self.no_coordinator_warned = True
+                self.log("Warn: myenergi: automatic configuration needs the discovery coordinator, which is not available - no charger is configured")
         if eddi:
             eddi_entity = "sensor.{}_session_energy".format(self.entity_prefix(eddi))
-
-        if zappi_energy_entities:
-            self.log("Info: myenergi: setting car_charging_energy to {}".format(zappi_energy_entities))
-            self.set_arg_auto("car_charging_energy", zappi_energy_entities)
-            self.log("Info: myenergi: setting car_charging_planned to {}".format(zappi_plug_entities))
-            self.set_arg_auto("car_charging_planned", zappi_plug_entities)
-            # The cable alone, for the manual car SoC's reset on unplug - unavailable when the plug state is not known
-            self.log("Info: myenergi: setting car_charging_plugged to {}".format(zappi_plugged_entities))
-            self.set_arg_auto("car_charging_plugged", zappi_plugged_entities)
-            self.log("Info: myenergi: setting car_charging_power to {}".format(zappi_power_entities))
-            self.set_arg_auto("car_charging_power", zappi_power_entities)
-            self.log("Info: myenergi: setting car_charging_now to {}".format(zappi_power_entities))
-            self.set_arg_auto("car_charging_now", zappi_power_entities, overwrite=False)
-        if eddi_entity:
             self.log("Info: myenergi: setting iboost_energy_today to {}".format(eddi_entity))
             self.set_arg_auto("iboost_energy_today", eddi_entity)
 
@@ -1007,10 +982,8 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         self.log("Info: myenergi: Predbat-led Zappi charge control enabled")
 
     def controlled_zappis(self):
-        """The live Zappis to drive, in serial order, so Zappi N is the same car as auto-config's Nth.
+        """The live Zappis to drive, in serial order, which is the order they are reported to discovery.
 
-        automatic_config() wires car_charging_energy and car_charging_planned as per-car
-        lists in this same order, so the two cannot disagree about which Zappi is which car.
         A dead or removed Zappi still listed on the account is left out (see zappi_is_live()),
         or it would take a car - car 0 when its serial sorts first (#6117).
         """
@@ -1085,9 +1058,9 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
                 self.log("Warn: myenergi: Zappi {} is offline (myenergi lists it but it reports no plug state or is flagged offline), leaving it out of the car inputs and charge control".format(device.serial))
 
     def wiring_changed(self):
-        """Has what automatic_config() would wire changed since it last ran - a Zappi died, came back or was added, or the Eddi pick moved.
+        """Has what automatic_config() would configure changed since it last ran - a Zappi died, came back or was added, or the Eddi pick moved.
 
-        Each half only counts while it is switched on, so a Zappi change cannot re-wire for a user with automatic_zappi
+        Each half only counts while it is switched on, so a Zappi change cannot re-run it for a user with automatic_zappi
         off, nor an Eddi change for one with automatic_eddi off.
         """
         if self.wired_zappi_ids is None:
@@ -1097,28 +1070,13 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         eddi_changed = self.automatic_eddi and (eddi.device_id if eddi else None) != self.wired_eddi_id
         return bool(zappis_changed or eddi_changed)
 
-    def forget_renumbered_cars(self):
-        """Clear what charge control keeps per car number for each car whose Zappi changed this poll.
-
-        charger_control_octopus_cars and charger_control_discovery_since are keyed by car number, not by Zappi,
-        so when a Zappi drops out or comes back and the cars renumber, the Zappi now behind a car would otherwise
-        inherit the last one's "left alone" reason - its own reason never logged - and its discovery wait clock.
-        Cars whose Zappi did not move keep theirs. The plan windows are left alone: they are re-read from the
-        car's slot sensor every cycle, and follow the new numbering once Predbat next publishes the car plans.
-        """
-        zappi_ids = [device.device_id for device in self.controlled_zappis()]
-        previous = self.control_zappi_ids
-        self.control_zappi_ids = zappi_ids
-        if previous is None or previous == zappi_ids:
-            return
-        for cache in (self.charger_control_octopus_cars, self.charger_control_discovery_since):
-            for car_n in list(cache):
-                if car_n >= len(zappi_ids) or car_n >= len(previous) or zappi_ids[car_n] != previous[car_n]:
-                    del cache[car_n]
-
     def charger_control_chargers(self):
-        """The Zappis to drive, in car order - see controlled_zappis()."""
+        """The Zappis to drive, in serial order - see controlled_zappis()."""
         return [(device.device_id, device) for device in self.controlled_zappis()]
+
+    def charger_control_device_id(self, key, handle):
+        """The Zappi's device_id as build_discovery() reports it."""
+        return self.discovery_device_id(handle)
 
     def plugged_state(self, device):
         """
@@ -1299,7 +1257,7 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
     def charger_control_can_force_hold(self, device):
         """Can a Zappi be force-held off for a slot cancelled for an export: set Stopped, with automatic configuration on.
 
-        Automatic configuration is what makes Zappi N car N, as for Predbat-led control, so without it a slot
+        Automatic configuration is what gives each Zappi its car, as for Predbat-led control, so without it a slot
         cancelled for one car could hold off a Zappi another car is on.
         """
         return bool(self.automatic and self.automatic_zappi)
@@ -1402,7 +1360,6 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
                 self.devices = self.update_device_liveness(devices, now)
                 await self.save_zappi_liveness(now)
                 self.log_zappi_liveness()
-                self.forget_renumbered_cars()
                 if first:
                     # Before the first publish: the switch has to carry its restored state
                     # from the start, or a restart with control switched off would show it
@@ -1415,7 +1372,7 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
                     self.automatic_config()
                     self._auto_configured = True
                 elif self.automatic and self.wiring_changed():
-                    # Wiring otherwise only happens once per process (#4648), so without this a Zappi that dies
+                    # Configuration otherwise only happens once per process (#4648), so without this a Zappi that dies
                     # mid-session would keep its car, and a Zappi or Eddi brought back or added would get none until a restart
                     eddi = self.wired_eddi()
                     self.log(
@@ -1615,7 +1572,11 @@ async def run_myenergi_cli(args):  # pragma: no cover
         "automatic": not args.no_automatic,
         "enable_controls": True,
     }
+    # A real discovery coordinator: the chargers are configured only through it
+    harness = CoordinatorHarness(mock_base)
     component = MyEnergiAPI(mock_base, **arg_dict)
+    component.component_name = "myenergi"
+    harness.register("myenergi", component)
     if not component.transport:
         print("No usable credentials - pass --hub-serial and --api-key, or --token/--token-hash")
         return

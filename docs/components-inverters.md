@@ -247,7 +247,7 @@ Those entities are published whatever your settings say — they are new entitie
 change nothing that already exists.
 
 Setting `ge_cloud_automatic_evc` to `true` additionally wires the chargers into Predbat's
-car planning, in serial order so charger N is car N:
+car planning, alongside any Hypervolt, myenergi and Wallbox chargers. They are numbered GivEnergy Cloud first, then Hypervolt, myenergi and Wallbox, your GivEnergy chargers in serial number order, and the log says which car each charger is:
 
 - **car_charging_energy** — each charger's `_evc_energy_active_import_register`, so
   `car_charging_hold` subtracts the car charging from house load precisely instead of
@@ -264,8 +264,7 @@ car planning, in serial order so charger N is car N:
   not the charge is in a Predbat plan. A charger whose last data point is more than 20 minutes old
   (offline, say) publishes its import power as `unknown` at the next 5 minute poll, so its last
   reading does not keep the battery held. If you have set `car_charging_now` yourself in `apps.yaml`, Predbat keeps yours
-- **num_cars** — raised to the number of chargers if it is currently lower, never reduced,
-  since another component may have registered cars of its own
+- **num_cars** — raised to the number of chargers if it is currently lower, never reduced. A value in `apps.yaml` is a minimum
 
 This is deliberately a separate setting from `ge_cloud_automatic` rather than part of it:
 it registers a car and moves `num_cars`, which would change the plan for existing users
@@ -318,9 +317,9 @@ else clears it.
 
 ### Charger control (gecloud)
 
-With `ge_cloud_evc_control` set to `true`, Predbat drives each charger from its own car's plan: `start-charge` inside a planned charging window, `stop-charge` outside one. Charger N
-follows car N, in the same serial order the automatic configuration uses, so the two cannot
-disagree about which charger is which car.
+With `ge_cloud_evc_control` set to `true`, Predbat drives each charger from its own car's plan: `start-charge` inside a planned charging window, `stop-charge` outside one. Each charger
+follows the car the automatic configuration gave it, and one given a new number is not started
+or stopped until Predbat has made a new plan.
 
 `ge_cloud_automatic_evc` must also be on, since it is that configuration which establishes
 the charger to car mapping. If you set `ge_cloud_evc_control: true` without it, Predbat says so

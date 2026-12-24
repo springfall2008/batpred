@@ -78,6 +78,7 @@ class MockGECloudDirect(GECloudDirect):
         self.evc_status_unknown = set()
         self.evc_start_skipped = set()
         self.automatic_evc = False
+        self.evc_opted_in = False
         # Off, the components.py default when apps.yaml does not mention it
         self.evc_control = False
         self.charger_control_setup("GECloud", "EV charger", "gecloud", "evc_control_state", "evc_control_enabled", switch_prefix="gecloud")
@@ -161,6 +162,7 @@ class MockGECloudDirect(GECloudDirect):
         # As GECloudDirect.initialize() sets them
         self.automatic_check_logged = set()
         self.automatic_unavailable_warned = False
+        self.no_coordinator_warned = False
 
         class MockHAInterface:
             def __init__(self):
@@ -517,6 +519,17 @@ def test_ge_cloud(my_predbat=None):
         ("discovery_evc_skips_unread", _test_build_discovery_evc_skips_unread_charger, "an EV charger with no serial yet is not reported"),
         ("publish_evc_device", _test_publish_evc_device, "Publish EVC device status"),
         ("automatic_config_evc", _test_async_automatic_config_evc, "Automatic config for EV chargers"),
+        ("evc_without_inverter_automatic", _test_evc_without_inverter_automatic, "EV chargers are configured with the inverter configuration off"),
+        ("evc_late_serial", _test_evc_late_serial, "An EV charger whose serial arrives later is configured without a restart"),
+        ("evc_tick_before_register_reads", _test_evc_tick_before_register_reads, "Charger control runs before the register reads"),
+        ("evc_first_tick_waits", _test_evc_first_tick_waits_for_opt_in, "Charger control sends nothing before the chargers are opted in"),
+        ("evc_read_only_release", _test_evc_read_only_release_when_settings_pass_raises, "A held charger is released in read only mode when the settings pass raises"),
+        ("evc_control_off_release_first_tick", _test_evc_control_off_release_on_first_tick, "With control off a held charger is released on the first tick"),
+        ("evc_opt_in_after_429", _test_evc_opt_in_after_rate_limited_pass, "A charger opt-in missed by a 429 is made at the next settings pass"),
+        ("evc_opt_in_after_raise", _test_evc_opt_in_after_raising_pass, "A charger opt-in missed by an exception is made at the next settings pass"),
+        ("evc_new_inverter_registers", _test_evc_new_inverter_waits_for_its_registers, "A new inverter is configured only once its registers are read"),
+        ("evc_control_ids", _test_evc_control_ids_are_reported, "Charger control asks about the ids that are reported"),
+        ("evc_no_coordinator", _test_evc_no_coordinator, "No discovery coordinator: one warning and no car setting"),
         ("evc_control", _test_evc_control, "EV charger control from the car plan"),
         ("givenergy_model_is_hybrid", _test_givenergy_model_is_hybrid, "GivEnergy model name to hybrid"),
         ("hybrid_detection", _test_hybrid_detection, "Records report hybrid from the model; no inverter_hybrid write"),
@@ -5216,6 +5229,8 @@ def _make_rediscovery_ge_cloud(devices, evc_devices=None):
 
     async def automatic_config_evc():
         calls["automatic_evc"] += 1
+        # As the real method records an accepted opt-in
+        ge_cloud.evc_opted_in = True
 
     async def enable_defaults(device, settings):
         calls["defaults"].append(device)
@@ -10824,78 +10839,461 @@ def _test_publish_evc_device(my_predbat):
     return run_async(test())
 
 
+def _real_evc_component(evc_devices=None, args=None, **overrides):
+    """A real GECloudDirect on the shared MockBase with a real discovery Coordinator, holding these EV chargers (uuid -> evc_device entry).
+
+    args are the user's apps.yaml.
+    """
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase(**(args or {}))
+    # Charger control reads the plan's window times in a pytz zone, as in Predbat
+    base.local_tz = pytz.timezone("Europe/London")
+    harness = CoordinatorHarness(base)
+    settings = {"ge_cloud_direct": False, "api_key": "key", "automatic": False, "automatic_evc": True, "evc_direct": True}
+    settings.update(overrides)
+    ge = GECloudDirect(base, **settings)
+    ge.component_name = "gecloud"
+    harness.register("gecloud", ge)
+    ge.log_messages = []
+    ge.log = ge.log_messages.append
+    ge.evc_device_list = list(evc_devices or {})
+    ge.evc_device = copy.deepcopy(evc_devices or {})
+    return ge
+
+
+def _stub_run(ge, devices, evc_devices):
+    """Stub every API call run() makes: the inverters in `devices` and the EV chargers in evc_devices (uuid -> evc_device entry, read afresh each poll).
+
+    Returns (settings writes, EV charger commands).
+    """
+    writes, commands = [], []
+
+    async def benign(*args, **kwargs):
+        return {}
+
+    async def get_devices():
+        return copy.deepcopy(devices)
+
+    async def get_evc_devices(previous=None):
+        return [{"uuid": uuid} for uuid in evc_devices]
+
+    async def get_evc_device(uuid, previous):
+        return copy.deepcopy(evc_devices[uuid])
+
+    async def get_evc_sessions(uuid, previous):
+        return []
+
+    async def get_settings(device, first=False, previous=None):
+        return {}
+
+    async def get_settings_for(serial, previous=None, keys=None, first=False):
+        return previous or {}
+
+    async def enable_defaults(device, settings):
+        writes.append(device)
+
+    async def send(uuid, command, params):
+        commands.append((uuid, command))
+        return {"success": True}
+
+    for name in ("update_account", "update_site", "publish_status", "async_get_inverter_meter", "publish_meter", "publish_info", "publish_site_export_limit", "publish_registers", "async_get_evc_device_data", "publish_evc_data", "publish_evc_device"):
+        setattr(ge, name, benign)
+    ge.async_get_inverter_status = benign
+    ge.async_get_device_info = benign
+    ge.async_get_devices = get_devices
+    ge.async_get_evc_devices = get_evc_devices
+    ge.async_get_evc_device = get_evc_device
+    ge.async_get_evc_sessions = get_evc_sessions
+    ge.async_get_inverter_settings = get_settings
+    ge.read_inverter_settings = get_settings_for
+    ge.enable_default_options = enable_defaults
+    ge.async_send_evc_command = send
+    return writes, commands
+
+
+def _test_evc_without_inverter_automatic(my_predbat):
+    """ge_cloud_automatic off and ge_cloud_automatic_evc on: the charger is configured and no inverter setting is written"""
+
+    async def test():
+        ge = _real_evc_component(ge_cloud_direct=True, automatic=False)
+        _stub_run(ge, _gec_devices(battery=["inv001"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "idle"}})
+        before = set(ge.base.args)
+        assert await ge.run(0, True) is True
+        assert ge.base.args.get("car_charging_planned") == ["binary_sensor.predbat_gecloud_evc100_evc_car_connected"], ge.base.args
+        assert ge.base.args.get("num_cars") == 1, ge.base.args
+        assert set(ge.base.args) - before == {"car_charging_planned", "car_charging_plugged", "car_charging_now", "car_charging_energy", "car_charging_power", "num_cars"}, ge.base.args
+        return 0
+
+    return run_async(test())
+
+
+def _publish_evc_plan_now(ge):
+    """Publish a car 0 plan that holds the present time, newer than any car number given up to now."""
+    now = datetime.now(ge.local_tz)
+    window = {"start": (now - timedelta(hours=1)).strftime("%m-%d %H:%M:%S"), "end": (now + timedelta(hours=1)).strftime("%m-%d %H:%M:%S")}
+    ge.base.set_state_wrapper(EVC_PLAN_SENSOR, "off", {"planned": [window]})
+    ge.base.car_plan_published = ge.base.now_utc + timedelta(minutes=1)
+
+
+def _test_evc_late_serial(my_predbat):
+    """A charger whose serial arrives after start up is configured by the next settings pass, without a restart"""
+
+    async def test():
+        ge = _real_evc_component(evc_control=True)
+        chargers = {"evc-1": {"uuid": "evc-1", "status": "SuspendedEVSE"}}
+        _, commands = _stub_run(ge, {}, chargers)
+        assert await ge.run(0, True) is True
+        assert any("no serial number yet" in message for message in ge.log_messages), ge.log_messages
+        assert "car_charging_planned" not in ge.base.args, ge.base.args
+
+        chargers["evc-1"]["serial_number"] = "EVC100"
+        ge.last_status_poll = None
+        assert await ge.run(600, False) is True
+        assert ge.base.args.get("car_charging_planned") == ["binary_sensor.predbat_gecloud_evc100_evc_car_connected"], ge.base.args
+        assert ge.charger_control_told("evc-1", "evc-1")[0] == 0
+        assert commands == []
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_tick_before_register_reads(my_predbat):
+    """Charger control runs before the inverter registers are read, on the first cycle and on a later settings pass"""
+
+    async def test():
+        ge = _real_evc_component(ge_cloud_direct=True, evc_control=True)
+        _stub_run(ge, _gec_devices(battery=["inv001"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+        order = []
+
+        async def get_settings(device, first=False, previous=None):
+            """Record a register read."""
+            order.append("read")
+            return copy.deepcopy(GEC_FULL_REGISTERS)
+
+        async def tick(now):
+            """Record a control tick."""
+            order.append("tick")
+
+        ge.async_get_inverter_settings = get_settings
+        ge.charger_control_tick = tick
+        assert await ge.run(0, True) is True
+        assert order == ["tick", "read"], order
+        # A later settings pass that reads every register again
+        order.clear()
+        ge.settings_read_stamps = {}
+        ge.last_charger_tick = None
+        assert await ge.run(600, False) is True
+        assert order == ["tick", "read"], order
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_first_tick_waits_for_opt_in(my_predbat):
+    """The first control tick runs before the chargers are opted in, and sends nothing by their place in the list"""
+
+    async def test():
+        ge = _real_evc_component(evc_control=True, args={"num_cars": 1})
+        # As Predbat holds it, which charger control counts cars by until the coordinator numbers them
+        ge.base.num_cars = 1
+        _, commands = _stub_run(ge, {}, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+        _publish_evc_plan_now(ge)
+        assert await ge.run(0, True) is True
+        assert commands == [], commands
+        # Once a plan newer than the car number is out, the charger is started
+        _publish_evc_plan_now(ge)
+        ge.base.car_plan_published = ge.base.now_utc + timedelta(minutes=2)
+        ge.last_charger_tick = None
+        assert await ge.run(60, False) is True
+        assert commands == [("evc-1", "start-charge")], commands
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_read_only_release_when_settings_pass_raises(my_predbat):
+    """A charger an earlier session stopped is released in read only mode on the first tick, though the settings pass then raises"""
+
+    async def test():
+        ge = _real_evc_component(ge_cloud_direct=True, evc_control=True)
+        _, commands = _stub_run(ge, _gec_devices(battery=["inv001"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+        saved = {("gecloud", "evc_control_state"): {"evc_control_enabled": True, "held": {"evc-1": False}}}
+
+        class _Storage:
+            """In-memory stand-in for the Storage component."""
+
+            async def save(self, module, key, value, **kwargs):
+                """Record a save."""
+                saved[(module, key)] = value
+
+            async def load(self, module, key):
+                """Return what was saved."""
+                return saved.get((module, key))
+
+        async def get_settings(device, first=False, previous=None):
+            """Fail the settings pass."""
+            raise RuntimeError("settings read failed")
+
+        ge.base.components.register("storage", _Storage())
+        ge.base.args["set_read_only"] = True
+        ge.async_get_inverter_settings = get_settings
+        try:
+            await ge.run(0, True)
+            raise AssertionError("the settings pass should have raised")
+        except RuntimeError:
+            pass
+        assert commands == [("evc-1", "start-charge")], commands
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_control_off_release_on_first_tick(my_predbat):
+    """With control turned off, a charger an earlier session stopped is released on the first tick, whether or not the settings pass raises"""
+
+    async def test():
+        for raises in (False, True):
+            ge = _real_evc_component(ge_cloud_direct=True, evc_control=False)
+            _, commands = _stub_run(ge, _gec_devices(battery=["inv001"]), {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+            saved = {("gecloud", "evc_control_state"): {"evc_control_enabled": True, "held": {"evc-1": False}}}
+
+            class _Storage:
+                """In-memory stand-in for the Storage component."""
+
+                async def save(self, module, key, value, **kwargs):
+                    """Record a save."""
+                    saved[(module, key)] = value
+
+                async def load(self, module, key):
+                    """Return what was saved."""
+                    return saved.get((module, key))
+
+            async def get_settings(device, first=False, previous=None):
+                """Fail the settings pass."""
+                raise RuntimeError("settings read failed")
+
+            ge.base.components.register("storage", _Storage())
+            if raises:
+                ge.async_get_inverter_settings = get_settings
+            try:
+                await ge.run(0, True)
+            except RuntimeError:
+                assert raises
+            assert commands == [("evc-1", "start-charge")], (raises, commands)
+        return 0
+
+    return run_async(test())
+
+
+def _evc_missed_opt_in(skip):
+    """A charger added on a cycle whose settings pass skip(ge) stops is opted in by the next one, with nothing sent in between"""
+
+    async def test():
+        ge = _real_evc_component(ge_cloud_direct=True, evc_control=True, args={"num_cars": 1})
+        # As Predbat holds it, which charger control counts cars by until the coordinator numbers them
+        ge.base.num_cars = 1
+        chargers = {}
+        _, commands = _stub_run(ge, _gec_devices(battery=["inv001"]), chargers)
+        _publish_evc_plan_now(ge)
+        assert await ge.run(0, True) is True
+
+        chargers["evc-1"] = {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}
+        restore = skip(ge)
+        try:
+            await ge.run(DEVICE_REFRESH_SECONDS, False)
+        except RuntimeError:
+            pass
+        assert "car_charging_planned" not in ge.base.args, ge.base.args
+        assert commands == [], commands
+
+        restore()
+        ge.last_charger_tick = None
+        assert await ge.run(DEVICE_REFRESH_SECONDS + 600, False) is True
+        assert ge.base.args.get("car_charging_planned") == ["binary_sensor.predbat_gecloud_evc100_evc_car_connected"], ge.base.args
+        assert commands == [], commands
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_opt_in_after_rate_limited_pass(my_predbat):
+    """The settings pass of the cycle that finds a new charger is skipped by an HTTP 429"""
+
+    def skip(ge):
+        """A 429 hold that starts in the status poll."""
+        original = ge.async_get_inverter_status
+
+        async def status(device, previous):
+            """Start the hold."""
+            ge.rate_limit_until = ge.now_utc_exact + timedelta(hours=1)
+            return {}
+
+        def restore():
+            """End the hold."""
+            ge.async_get_inverter_status = original
+            ge.rate_limit_until = None
+
+        ge.async_get_inverter_status = status
+        return restore
+
+    return _evc_missed_opt_in(skip)
+
+
+def _test_evc_opt_in_after_raising_pass(my_predbat):
+    """The settings pass of the cycle that finds a new charger raises before it reaches the chargers"""
+
+    def skip(ge):
+        """An inverter automatic configuration that raises."""
+
+        async def fail(devices):
+            """Raise."""
+            raise RuntimeError("automatic configuration failed")
+
+        async def succeed(devices):
+            """Do nothing."""
+
+        def restore():
+            """Stop raising."""
+            ge.async_automatic_config = succeed
+
+        ge.automatic = True
+        ge.async_automatic_config = fail
+        return restore
+
+    return _evc_missed_opt_in(skip)
+
+
+def _test_evc_new_inverter_waits_for_its_registers(my_predbat):
+    """A new inverter found on a cycle that then hits an HTTP 429 is not configured until its registers have been read"""
+
+    async def test():
+        ge = _real_evc_component(ge_cloud_direct=True, automatic=True, evc_control=True)
+        devices = _gec_devices(battery=["inv001"])
+        _stub_run(ge, devices, {"evc-1": {"uuid": "evc-1", "serial_number": "EVC100", "status": "SuspendedEVSE"}})
+
+        async def get_settings(device, first=False, previous=None):
+            """Every register of the device."""
+            return copy.deepcopy(GEC_FULL_REGISTERS)
+
+        async def status(device, previous):
+            """Start a 429 hold in the status poll once the second inverter is there."""
+            if len(devices["battery"]) > 1 and limit:
+                ge.rate_limit_until = ge.now_utc_exact + timedelta(hours=1)
+            return {}
+
+        limit = [True]
+        ge.async_get_inverter_settings = get_settings
+        ge.async_get_inverter_status = status
+        assert await ge.run(0, True) is True
+        assert ge.base.args.get("num_inverters") == 1, ge.base.args
+
+        devices.update(_gec_devices(battery=["inv001", "inv002"]))
+        assert await ge.run(DEVICE_REFRESH_SECONDS, False) is True
+        assert ge.base.args.get("num_inverters") == 1, ge.base.args
+
+        limit.clear()
+        ge.rate_limit_until = None
+        ge.last_charger_tick = None
+        assert await ge.run(DEVICE_REFRESH_SECONDS + 600, False) is True
+        assert ge.base.args.get("num_inverters") == 2, ge.base.args
+        for setting in ("charge_rate", "scheduled_charge_enable", "reserve", "charge_limit"):
+            assert None not in ge.base.args[setting], (setting, ge.base.args[setting])
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_control_ids_are_reported(my_predbat):
+    """Every id control asks the coordinator about is one the report holds"""
+    ge = _evc_discovery_ge({"evc-1": {"uuid": "evc-1", "serial_number": "EV2244G123"}, "evc-2": {"uuid": "evc-2", "serial_number": "EV1100"}, "evc-3": {"uuid": "evc-3"}}, publish=False)
+    ge.evc_device["evc-3"] = {"uuid": "evc-3"}
+    report = ge.build_discovery()
+    assert [ge.charger_control_device_id(key, handle) for key, handle in ge.charger_control_chargers()] == [charger["device_id"] for charger in report["chargers"]], report
+    assert ge.charger_control_device_id("evc-3", "evc-3") is None
+    assert [charger["connection"] for charger in report["chargers"]] == ["cloud", "cloud"], report
+    return 0
+
+
+def _test_evc_no_coordinator(my_predbat):
+    """With no discovery coordinator no car setting is written and one warning is logged, not counted as an error"""
+
+    async def test():
+        ge = _real_evc_component({"evc-1": {"uuid": "evc-1", "serial_number": "EVC100"}})
+        ge.base.components = None
+        await ge.async_automatic_config_evc()
+        await ge.async_automatic_config_evc()
+        warning = "Warn: GECloud: automatic configuration needs the discovery coordinator, which is not available - no charger is configured"
+        assert ge.log_messages.count(warning) == 1, ge.log_messages
+        assert ge.charger_control_discovery is False and not ge.base.had_errors
+        assert not [key for key in ge.base.args if key.startswith("car_") or key == "num_cars"], ge.base.args
+        return 0
+
+    return run_async(test())
+
+
 def _test_async_automatic_config_evc(my_predbat):
     """Test automatic configuration of Predbat car charging inputs from GE Cloud EV chargers"""
 
     async def test():
-        ge = MockGECloudDirect()
-
         # Test 1: two chargers wire both car keys, ordered by serial so charger N is car N
-        ge.config_args = {}
-        ge.evc_device_list = ["evc-002", "evc-001"]
-        ge.evc_device = {
-            "evc-001": {"serial_number": "EVC200", "status": "charging"},
+        two = {
             "evc-002": {"serial_number": "EVC100", "status": "idle"},
+            "evc-001": {"serial_number": "EVC200", "status": "charging"},
         }
+        ge = _real_evc_component(two)
 
         await ge.async_automatic_config_evc()
 
-        assert ge.config_args.get("car_charging_energy") == [
+        assert ge.base.args.get("car_charging_energy") == [
             "sensor.predbat_gecloud_evc100_evc_energy_active_import_register",
             "sensor.predbat_gecloud_evc200_evc_energy_active_import_register",
-        ], "car_charging_energy should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_energy"))
-        assert ge.config_args.get("car_charging_planned") == [
+        ], "car_charging_energy should list both chargers in serial order, got {}".format(ge.base.args.get("car_charging_energy"))
+        assert ge.base.args.get("car_charging_planned") == [
             "binary_sensor.predbat_gecloud_evc100_evc_car_connected",
             "binary_sensor.predbat_gecloud_evc200_evc_car_connected",
-        ], "car_charging_planned should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_planned"))
-        assert ge.config_args.get("car_charging_plugged") == [
+        ], "car_charging_planned should list both chargers in serial order, got {}".format(ge.base.args.get("car_charging_planned"))
+        assert ge.base.args.get("car_charging_plugged") == [
             "binary_sensor.predbat_gecloud_evc100_evc_car_plugged",
             "binary_sensor.predbat_gecloud_evc200_evc_car_plugged",
-        ], "car_charging_plugged should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_plugged"))
+        ], "car_charging_plugged should list both chargers in serial order, got {}".format(ge.base.args.get("car_charging_plugged"))
         # Display-only live power, wired in the same serial order so it describes the same chargers
-        assert ge.config_args.get("car_charging_power") == [
+        assert ge.base.args.get("car_charging_power") == [
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
-        ], "car_charging_power should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_power"))
+        ], "car_charging_power should list both chargers in serial order, got {}".format(ge.base.args.get("car_charging_power"))
         # The charger's import power is the car_charging_now evidence, as for Ohme, Zappi, Wallbox and Hypervolt,
         # so a car seen charging holds the battery even when Predbat does not plan or start the charger
-        assert ge.config_args.get("car_charging_now") == [
+        assert ge.base.args.get("car_charging_now") == [
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
-        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.config_args.get("car_charging_now"))
-        assert ge.config_args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
+        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.base.args.get("car_charging_now"))
+        assert ge.base.args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
 
         # Test 1b: a car_charging_now the user wrote in apps.yaml is kept
-        ge.config_args = {"car_charging_now": ["binary_sensor.my_car_charging"]}
-        ge.base.args_from_apps_yaml = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        ge = _real_evc_component(two, args={"car_charging_now": ["binary_sensor.my_car_charging"]})
         await ge.async_automatic_config_evc()
-        assert ge.config_args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.config_args.get("car_charging_now"))
-        ge.base.args_from_apps_yaml = {}
-
+        assert ge.base.args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.base.args.get("car_charging_now"))
         # Test 2: an existing larger num_cars is left alone - another component may own those cars
-        ge.config_args = {"num_cars": 3}
+        ge = _real_evc_component(two, args={"num_cars": 3})
         await ge.async_automatic_config_evc()
-        assert ge.config_args.get("num_cars") == 3, "num_cars should not be reduced to the charger count"
+        assert ge.base.args.get("num_cars") == 3, "num_cars should not be reduced to the charger count"
 
         # Test 3: no chargers configures nothing at all
-        ge.config_args = {}
-        ge.evc_device_list = []
-        ge.evc_device = {}
+        ge = _real_evc_component()
         await ge.async_automatic_config_evc()
-        assert ge.config_args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
-        assert ge.config_args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
-        assert ge.config_args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
-        assert ge.config_args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
-        assert ge.config_args.get("num_cars") is None, "num_cars should be left alone with no chargers"
+        assert ge.base.args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
+        assert ge.base.args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
+        assert ge.base.args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
+        assert ge.base.args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
+        assert ge.base.args.get("num_cars") is None, "num_cars should be left alone with no chargers"
 
         # Test 4: a charger whose serial has not been read yet is skipped rather than
         # publishing an entity name with a hole in it
-        ge.config_args = {}
-        ge.evc_device_list = ["evc-001", "evc-003"]
-        ge.evc_device = {"evc-001": {"serial_number": "EVC100"}, "evc-003": {"serial_number": None}}
+        ge = _real_evc_component({"evc-001": {"serial_number": "EVC100"}, "evc-003": {"serial_number": None}})
         await ge.async_automatic_config_evc()
-        assert ge.config_args.get("car_charging_energy") == ["sensor.predbat_gecloud_evc100_evc_energy_active_import_register"], "A charger with no serial should be skipped"
-        assert ge.config_args.get("num_cars") == 1, "num_cars should count only the chargers actually wired"
+        assert ge.base.args.get("car_charging_energy") == ["sensor.predbat_gecloud_evc100_evc_energy_active_import_register"], "A charger with no serial should be skipped"
+        assert ge.base.args.get("num_cars") == 1, "num_cars should count only the chargers actually wired"
 
         return 0
 
