@@ -3236,7 +3236,18 @@ def test_flextras_unrecognised_event_status_keeps_booking():
     assert api.flextras_event_sessions == held
     logged = str(api.log.call_args_list)
     assert "unrecognised booking status" in logged
-    assert "CONFIRMED" not in logged and "christmas" not in logged and selected_id not in logged
+    assert "CONFIRMED" in logged, "the log names the status EDF sent, or a new one cannot be supported"
+    assert "christmas" not in logged and selected_id not in logged
+
+    # Only a short text status is quoted: anything else could carry account data
+    for odd_status, private in (({"account": "PRIVATE_ACCOUNT_MARKER"}, "PRIVATE_ACCOUNT_MARKER"), ("X" * 200, "X" * 41)):
+        banner["props"]["bookingStatus"] = odd_status
+        api.log.reset_mock()
+        api._merge_flextras_events(body, now)
+        assert api.flextras_event_sessions == held
+        logged = str(api.log.call_args_list)
+        assert "unrecognised booking status" in logged and private not in logged, logged
+    banner["props"]["bookingStatus"] = "CONFIRMED"
 
     # Without a held booking an unrecognised status is not enough to start pricing hours at 0p
     api.flextras_event_sessions = {}
@@ -3269,15 +3280,17 @@ def test_flextras_event_whole_day_and_zero_length_slots():
 
 
 def test_flextras_events_replay_tool():
-    """The --flextras replay reports the events screen as well as the hours screen."""
+    """The --flextras replay shows EDF's raw events response and the bookings read from it, with the account and property ids masked."""
     from kraken import KRAKEN_FLEXTRAS_EVENTS_URL, print_flextras_events
 
     day = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
     banner = {"type": "FREE_EVENT_TEST", "status": "SUCCESS", "energyEventId": "test", "props": {"bookingStatus": "LOCKED", "selectedId": f"SLOT-test-{day}-08-16"}}
     for response, expected in (
-        ((200, {"active": True, "components": [banner], "account": "PRIVATE_ACCOUNT_MARKER"}), f"{day}T"),
+        ((200, {"active": True, "components": [banner], "account": "A-TEST123"}), f"0p): {day}T"),
+        ((200, {"active": True, "components": [banner], "path": "/A-TEST123/12345/ui"}), f"SLOT-test-{day}-08-16"),
         ((200, {"active": False}), "No event bookings"),
-        ((503, "PRIVATE_ACCOUNT_MARKER"), "HTTP 503"),
+        ((503, "no account A-TEST123 property 12345"), "HTTP 503"),
+        ((503, "no account A-TEST123 property 12345"), "no account <account> property <property>"),
         ((None, None), "No request was made"),
     ):
         api = _flextras_api()
@@ -3287,7 +3300,7 @@ def test_flextras_events_replay_tool():
             asyncio.run(print_flextras_events(api))
         output = "\n".join(str(call.args[0]) for call in printed.call_args_list)
         assert expected in output, output
-        assert "12345" not in output and "PRIVATE_ACCOUNT_MARKER" not in output and "SLOT-test-" not in output, output
+        assert "12345" not in output and "A-TEST123" not in output, output
         assert api._async_get_flextras_screen.await_args.args == (KRAKEN_FLEXTRAS_EVENTS_URL,)
 
 
