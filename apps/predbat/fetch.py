@@ -44,6 +44,8 @@ from utils import (
 )
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
+from car_bindings import hand_wired_note
+from heating_load import normalise_setting
 from const import (
     MINUTE_WATT,
     PREDICT_STEP,
@@ -93,6 +95,9 @@ import re
 BATTERY_TEMPERATURE_HISTORY_DAYS = 2
 # A battery temperature history reading exactly 0 for this long is taken as a dead sensor (GH#6193)
 BATTERY_TEMPERATURE_STUCK_MINUTES = 24 * 60
+
+# The settings that say a car is there to plan for (Fetch.count_wired_car())
+CAR_WIRING_SETTINGS = ("car_charging_planned", "car_charging_now", "octopus_intelligent_slot")
 
 # Car state that changes at run time and that the plan reads (the rest is configuration, which a debug yaml holds)
 REPLAY_CAR_FIELDS = (
@@ -2284,6 +2289,10 @@ class Fetch:
 
         if save:
             self.log_replay_load_forecast()
+            try:
+                self.publish_heating_adjustment()
+            except Exception as e:
+                self.log("Warn: Heating load: failed to publish the adjustment: {}".format(e))
 
         # Load today vs actual
         if self.load_minutes:
@@ -2450,6 +2459,17 @@ class Fetch:
                 return False
             return is_entity_id(value) if entity else True
         return value is not None and not entity
+
+    def car_soc_percent(self, car_n):
+        """
+        The level car car_n's car_charging_soc gives, in percent, or 0 when it has none.
+
+        As in car_arg_configured(), a single value is car 0's, not every car's. An API override applies to its own car, with or without an entry.
+        """
+        overridden = any((override.get("index") or 0) == car_n for override in self.get_manual_api("car_charging_soc"))
+        if not overridden and not self.car_arg_configured("car_charging_soc", car_n):
+            return 0.0
+        return self.get_arg("car_charging_soc", 0.0, index=car_n)
 
     def car_manual_soc_config(self):
         """
@@ -2816,7 +2836,7 @@ class Fetch:
             if car_n < len(self.car_charging_manual_soc) and self.car_charging_manual_soc[car_n]:
                 self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
             else:
-                self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
 
         # Get octopus intelligent slot configuration - could be single value or list for multiple cars
         entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2951,7 +2971,7 @@ class Fetch:
                     self.car_charging_battery_size[car_n] = size
                     # Recalculate car SoC now that battery size has been updated from Octopus data
                     if car_n < len(self.car_charging_manual_soc) and not self.car_charging_manual_soc[car_n]:
-                        self.car_charging_soc[car_n] = (self.get_arg("car_charging_soc", 0.0, index=car_n) * self.car_charging_battery_size[car_n]) / 100.0
+                        self.car_charging_soc[car_n] = (self.car_soc_percent(car_n) * self.car_charging_battery_size[car_n]) / 100.0
                     elif car_n < len(self.car_charging_manual_soc):
                         # Clamped again to Octopus's battery size, which can be larger than the configured one
                         self.car_charging_soc[car_n] = self.car_manual_soc_kwh(car_n)
@@ -4672,7 +4692,7 @@ class Fetch:
                 if cap > 0:
                     self.car_charging_max_rate_held[car_n] = cap
             self.car_charging_max_rate_saved = {str(car_n): cap for car_n, cap in self.car_charging_max_rate_held.items()}
-        num_cars = min(self.get_arg("num_cars", 1), PREDBAT_MAX_CARS)
+        num_cars = min(self.get_arg("num_cars", 0), PREDBAT_MAX_CARS)
         self.car_charging_max_rate = [self.car_max_rate_cap(car_n) for car_n in range(max(num_cars, 1))]
 
     def battery_rate_grid_update(self, inverter, discharge):
@@ -5060,6 +5080,24 @@ class Fetch:
         min_buckets = LOAD_FORECAST_RECORDED_MIN_MINUTES // PREDICT_STEP
         return {state: totals[state] / counts[state] for state in totals if counts[state] >= min_buckets}
 
+    def load_history_day_weight(self, day_dow, history_dow, days_back):
+        """
+        Weight a past day's load has in the weighted-bucket forecast of a day, before any holiday matching.
+
+        Args:
+            day_dow, history_dow: weekday (0 Monday - 6 Sunday) of the day forecast and of the past day
+            days_back: how many days before the day forecast the past day is
+        """
+        if history_dow == day_dow:
+            weekday_factor = 1.0
+        elif (history_dow >= 5) == (day_dow >= 5):
+            # Both weekend or both weekday
+            weekday_factor = 0.7
+        else:
+            weekday_factor = 0.5
+        # Age: 0.9 for yesterday, reducing by 0.03 per day down to a floor of 0.1
+        return weekday_factor * max(0.1, 0.9 - (days_back - 1) * 0.03)
+
     def compute_load_forecast_history(self, now_utc):
         """
         Build a forward load estimate from all available history (up to LOAD_FORECAST_HISTORY_MAX_DAYS days)
@@ -5093,6 +5131,9 @@ class Fetch:
         established install is unaffected. Today's elapsed slots read today's own load, which keeps the in-day
         adjustment neutral rather than letting it scale up a forecast that is already built from today.
 
+        In a home heated by electricity each day is then moved with its outside temperature, today's elapsed slots
+        included so that the in-day adjustment does not count the cold a second time (see heating_load.py).
+
         Returns a cumulative-from-midnight kWh dict (same format as the ML load forecast), or {} if no data.
         """
         if not self.load_minutes:
@@ -5116,17 +5157,8 @@ class Fetch:
         day_age_weight = {}
         for d in range(1, num_days + 1):
             hist_dow = (now_utc - timedelta(days=d)).weekday()
-            if hist_dow == today_dow:
-                weekday_factor = 1.0
-            elif (hist_dow >= 5) == (today_dow >= 5):
-                # Both weekend or both weekday
-                weekday_factor = 0.7
-            else:
-                weekday_factor = 0.5
-            # Age: 0.9 for yesterday (d=1), reducing by 0.03 per day down to a floor of 0.1
-            age_factor = max(0.1, 0.9 - (d - 1) * 0.03)
-            day_age_weight[d] = age_factor
-            day_static_weight[d] = weekday_factor * age_factor
+            day_age_weight[d] = self.load_history_day_weight(today_dow, today_dow, d)
+            day_static_weight[d] = self.load_history_day_weight(today_dow, hist_dow, d)
 
         # Build the per-step (5-minute) weighted-average estimate, keyed by minute-from-midnight, across the
         # whole horizon from midnight today through the end of the plan so the resulting array is genuinely
@@ -5138,6 +5170,7 @@ class Fetch:
         average_slots = 0
         recorded_average = None  # built on first use - only slots no previous day covers need it
         base_step = self.base_load * PREDICT_STEP / 60.0
+        history_weights = {d: 0.0 for d in range(1, num_days + 1)}  # how much each day counts in the slots outside holidays
         for minute_absolute in range(0, horizon_end, PREDICT_STEP):
             tod = minute_absolute % (24 * 60)  # time of day of this slot
             # Holiday state of the day this slot falls on, not of today. holiday_days_left counts whole days
@@ -5148,6 +5181,8 @@ class Fetch:
             match_weight = 0.0
             all_total = 0.0
             all_weight = 0.0
+            match_days = []
+            all_days = []
             for d in range(1, num_days + 1):
                 # Sample d whole days ago at this slot's time of day. Counting in whole days from today keeps
                 # each day distinct and handles midnight crossings (the slot may be tomorrow or later).
@@ -5158,10 +5193,16 @@ class Fetch:
                 sample, holiday_active = bucket
                 all_total += sample * day_static_weight[d]
                 all_weight += day_static_weight[d]
+                all_days.append(d)
                 if holiday_active == slot_holiday:
                     weight = day_age_weight[d] if slot_holiday else day_static_weight[d]
                     match_total += sample * weight
                     match_weight += weight
+                    match_days.append(d)
+            if not slot_holiday:
+                # As the forecast below does, fall back to every day when none was outside a holiday
+                for d in match_days or all_days:
+                    history_weights[d] += day_static_weight[d]
             if all_weight == 0 and tod <= self.minutes_now:
                 # No previous day recorded this time of day, but today already has (new install, batpred#5548).
                 # A time of day still ahead of us today would be a future minute, so it is never read.
@@ -5206,6 +5247,9 @@ class Fetch:
             return {}
         if today_slots or average_slots:
             self.log("Load forecast: no previous-day history for some times of day, {} slots filled from today's load at the same time and {} from the average of all recorded load".format(today_slots, average_slots))
+
+        # Move each day with its outside temperature in homes heated by electricity
+        per_step = self.heating_correct_forecast(now_utc, per_step, history_weights, num_days, holiday_minutes, max_holiday_index)
 
         # Convert per-step kWh buckets into a cumulative-from-midnight dict, filling every minute by linear
         # interpolation across each 5-minute span so get_from_incrementing(..., backwards=False) reproduces
@@ -5433,6 +5477,25 @@ class Fetch:
             self.log("Site import limit configured: {:.0f} W".format(limit_w))
         return limit_w / MINUTE_WATT
 
+    def count_wired_car(self):
+        """
+        Set num_cars to 1 when nothing has set it and a setting a car is planned from names a sensor.
+
+        A missing num_cars is no car. The integrations that find cars raise it themselves, but one wired in apps.yaml has
+        nothing to count it: often a sensor the shipped re: patterns matched (a Zappi, or an Octopus Intelligent slot).
+        A pattern that has matched nothing is no car. Run every cycle, as an integration can wire a car after start up.
+        """
+        if self.args.get("num_cars") is not None:
+            return
+        for setting in CAR_WIRING_SETTINGS:
+            value = self.args.get(setting)
+            for entry in value if isinstance(value, list) else [value]:
+                if is_entity_id(entry) and not entry.startswith("re:"):
+                    # setdefault, as an integration may be setting it on its own thread
+                    self.args.setdefault("num_cars", 1)
+                    self.log("Info: num_cars is not set in apps.yaml, counting one car as {} is set to {}".format(setting, entry))
+                    return
+
     def fetch_config_options(self):
         """
         Fetch all the configuration options
@@ -5443,7 +5506,8 @@ class Fetch:
         self.previous_status = self.get_state_wrapper(self.prefix + ".status")
         forecast_hours = max(self.get_arg("forecast_hours", 48), 24)
 
-        self.num_cars = self.get_arg("num_cars", 1)
+        self.count_wired_car()
+        self.num_cars = self.get_arg("num_cars", 0)
         if self.num_cars > PREDBAT_MAX_CARS:
             self.log("Warn: num_cars {} exceeds the {} cars Predbat supports - clamping to {}".format(self.num_cars, PREDBAT_MAX_CARS, PREDBAT_MAX_CARS))
             self.record_status("Warn: num_cars {} clamped to the maximum of {} supported cars".format(self.num_cars, PREDBAT_MAX_CARS), had_errors=True)
@@ -5456,6 +5520,7 @@ class Fetch:
         # Days previous
         self.holiday_days_left = self.get_arg("holiday_days_left")
         self.holiday_load_scaling = self.get_arg("holiday_load_scaling", 0.7)
+        self.heat_pump = normalise_setting(self.get_arg("heat_pump", "auto"))
         self.load_forecast_only = self.get_arg("load_forecast_only", False)
 
         self.days_previous = self.get_arg("days_previous", [7])
@@ -5804,6 +5869,8 @@ class Fetch:
           usually written - the shipped templates have one - and one that matched nothing removed nothing, so it
           is no load to move.
         - Replaced but nothing judged dropped: the usual "auto-discovery wins" note.
+        - When the discovery coordinator kept entries for cars wired by hand, those are read by place, so an entry
+          before them must be replaced with the discovered sensor and never deleted, and both messages say so.
         - Otherwise, more entries than num_cars means some are no car's and are only removed while
           car_charging_hold is on. A second charger for one car lands here too, so that is information.
 
@@ -5826,8 +5893,28 @@ class Fetch:
         replaced = "car_charging_energy" in (getattr(self, "apps_yaml_overridden", None) or set())
         dropped = [entry for entry in entries if named(entry) and entry not in live] if replaced else []
         extra = [entry for entry in entries[self.num_cars :] if named(entry)]
+        coordinator = getattr(getattr(self, "components", None), "coordinator", None)
+        chargers = coordinator.hand_wired_after("car_charging_energy") if coordinator and replaced else None
+        # (the entry in a discovered charger's place, that charger's own sensor)
+        swaps = [(old, new) for old, new in zip(raw[:chargers], live) if old in dropped] if chargers and isinstance(raw, list) else []
         message = None
-        if dropped:
+        if swaps:
+            one = len(dropped) == 1
+            others = [entry for entry in dropped if entry not in [old for old, _ in swaps]]
+            message = (
+                "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
+                "Do not delete {}, as your later entries for the cars you wired up by hand are kept by their place in the list: in apps.yaml put {}. "
+                "If {} another load (a heat pump or hot water tank, say), also add it to load_exclude_energy{}".format(
+                    dropped,
+                    live,
+                    "it is" if one else "they are",
+                    "it" if len(swaps) == 1 else "them",
+                    " and ".join("{} in place of {}".format(new, old) for old, new in swaps),
+                    "it is" if len(swaps) == 1 else "either is" if len(swaps) == 2 else "any is",
+                    ". {} can be deleted, or moved to load_exclude_energy if it is another load".format(others) if others else "",
+                )
+            )
+        elif dropped:
             one = len(dropped) == 1
             message = (
                 "Warn: apps.yaml lists {} in car_charging_energy but auto-discovery has replaced the list with {}, so {} no longer removed from the load history when car_charging_hold is on. "
@@ -5837,7 +5924,11 @@ class Fetch:
             )
         elif replaced:
             # Nothing judged dropped, so the usual note ComponentBase leaves to this check
-            message = "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            message = (
+                hand_wired_note("car_charging_energy", chargers)
+                if chargers is not None
+                else "Note: apps.yaml sets 'car_charging_energy: {}' but auto-discovery is using '{}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message".format(raw, live)
+            )
         elif extra:
             message = (
                 "Info: apps.yaml lists {} car_charging_energy entries but num_cars is {}, so {} {} not used for any car, only removed from the load history while car_charging_hold is on. "

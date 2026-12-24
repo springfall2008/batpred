@@ -4,6 +4,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowUpRightFromSquare, faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { filterEntities, formatEntityState, type EntityState, type EntitySummary } from '../utils/entities'
+import { useStoredState } from '../hooks/useStoredState'
 import './EntitiesPage.css'
 
 const SHOW_ALL_KEY = 'predbat-entities-show-all'
@@ -13,7 +14,8 @@ export default function EntitiesPage() {
   const [entities, setEntities] = useState<EntitySummary[]>([])
   const [states, setStates] = useState<Record<string, EntityState>>({})
   const [search, setSearch] = useState('')
-  const [showAll, setShowAll] = useState(() => localStorage.getItem(SHOW_ALL_KEY) === 'true')
+  const [showAllSetting, setShowAllSetting] = useStoredState<'true' | 'false'>(SHOW_ALL_KEY, 'false', ['true', 'false'])
+  const showAll = showAllSetting === 'true'
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -51,9 +53,7 @@ export default function EntitiesPage() {
   }, [entities, search, states])
 
   function toggleShowAll() {
-    const next = !showAll
-    setShowAll(next)
-    localStorage.setItem(SHOW_ALL_KEY, String(next))
+    setShowAllSetting(showAll ? 'false' : 'true')
   }
 
   return (
