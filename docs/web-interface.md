@@ -134,7 +134,7 @@ In the modern interface, click a slot's action instead of its time. **Batch sele
 
 Further details of the columns, what they show, the colour coding, etc can be found in the [Predbat plan card documentation](predbat-plan-card.md#understanding-the-predbat-plan).
 
-Where your car paid a different import rate from the house in a slot, the modern interface's 'History' view shows the car's rate, with a car icon, under the house rate in the Import column. This can happen on Intelligent Octopus Go once the day's cheap car charging allowance is used up.
+Where your car paid a different import rate from the house in a slot, the modern interface shows the car's rate, with a car icon, under the house rate in the Import column. It does so in the 'Yesterday + today' view of 'History' and in the plans on the [Compare view](#compare-view). An older day picked from the day buttons shows only the house rate, as Predbat doesn't rebuild that day's car charging slots. The rates can differ on Intelligent Octopus Go once the day's cheap car charging allowance is used up.
 
 In the modern interface, hover over a slot's PV, load, SOC, cost or total to see what it would be in the plan's [pessimistic and optimistic scenarios](customisation.md#expected-pessimistic-and-optimistic-scenarios). On a touch screen, tap the value instead; the load values can't be shown there, as a tap on the load opens its override. A value that is the same in every scenario shows nothing. Only the current plan has scenarios, so the 'History' and 'Compare' views don't show them.
 
