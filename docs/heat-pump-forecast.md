@@ -237,7 +237,7 @@ The card editor reports that it can't show this card in the visual editor; edit 
 ## Charting the forecast against what was used
 
 With the [ApexCharts card](https://github.com/RomRider/apexcharts-card) you can compare yesterday's and today's day-ahead forecast, hour by hour, with what the heat pump used, and the outdoor temperature on a second axis.
-The header shows today's energy so far, used against forecast, for the hours completed. Each figure takes the colour of its series: orange for what was used, blue for the forecast, and grey for the outdoor temperature (dashed where it is forecast).
+The header shows today's energy so far, used against forecast, up to now. Each figure takes the colour of its series: orange for what was used, blue for the forecast, and grey for the outdoor temperature (dashed where it is forecast).
 Replace `sensor.ashp_energy_today` with your `heat_pump_energy` sensor:
 
 ```yaml
@@ -283,7 +283,7 @@ series:
     statistics:
       type: change
       period: hour
-      align: start
+      align: middle
     show:
       in_header: false
   - entity: sensor.predbat_heat_pump_forecast
@@ -306,17 +306,22 @@ series:
     name: Used today
     color: "#e67e22"
     float_precision: 1
+    unit: "\u00a0kWh"
     yaxis_id: energy
     statistics:
       type: change
-      period: day
-      align: start
+      period: 5minute
+    group_by:
+      func: sum
+      duration: 1d
+    transform: "return x === 0 ? 1e-6 : x;"
     show:
       in_chart: false
   - entity: sensor.predbat_heat_pump_forecast
     name: Forecast so far
     color: "#2e86de"
     float_precision: 1
+    unit: "\u00a0kWh"
     yaxis_id: energy
     show:
       in_chart: false
@@ -324,7 +329,9 @@ series:
       const d = new Date();
       const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
       const hours = (entity.attributes.forecast_hourly || {})[key] || [];
-      return [[Date.now(), hours.slice(0, d.getHours()).reduce((a, b) => a + b, 0)]];
+      const done = hours.slice(0, d.getHours()).reduce((a, b) => a + b, 0);
+      const part = (hours[d.getHours()] || 0) * d.getMinutes() / 60;
+      return [[Date.now(), done + part || 1e-6]];
   - entity: sensor.predbat_temperature
     name: Temperature
     type: line

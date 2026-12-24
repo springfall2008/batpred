@@ -471,6 +471,26 @@ def _test_hourly_targets(my_predbat):
     return failed
 
 
+def _test_runs_at_new_day(my_predbat):
+    """Between the 30-minute runs the component waits, except that it runs as soon as a new day starts."""
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = _make_base(history_days=30, storage=make_test_storage(my_predbat, tmpdir))
+        component = MockHeatPumpForecast(base)
+        _archive_for(component)
+        asyncio.run(component.run(0, True))
+        calls = []
+        component.update_recent = lambda today, days: calls.append(today)
+        asyncio.run(component.run(5, False))
+        failed = _check(failed, not calls, "a run 5 seconds later on the same day should wait")
+        base.now_utc = base.now_utc + timedelta(days=1)
+        asyncio.run(component.run(10, False))
+        failed = _check(failed, len(calls) == 1, "the first call on a new day should run, got {} runs".format(len(calls)))
+        asyncio.run(component.run(15, False))
+        failed = _check(failed, len(calls) == 1, "the next call on that day should wait again, got {} runs".format(len(calls)))
+    return failed
+
+
 def _test_fetch_wiring(my_predbat):
     """fetch.py: the meter is excluded only while the forecast is on, and the published forecast is read back rebased to now and added with the named loads."""
     failed = 0
@@ -547,6 +567,7 @@ def run_heat_pump_component_tests(my_predbat):
         ("local_offset", lambda: _test_local_offset()),
         ("local_temperature_sensor", lambda: _test_local_temperature_sensor(my_predbat)),
         ("hourly_targets", lambda: _test_hourly_targets(my_predbat)),
+        ("runs_at_new_day", lambda: _test_runs_at_new_day(my_predbat)),
         ("fetch_wiring", lambda: _test_fetch_wiring(my_predbat)),
     ):
         print("  Running heat_pump_component {}...".format(name))

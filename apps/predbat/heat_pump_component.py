@@ -188,6 +188,7 @@ class HeatPumpForecast(ComponentBase):
         self.local_temp_entity = heat_pump_outdoor_temperature if isinstance(heat_pump_outdoor_temperature, str) and heat_pump_outdoor_temperature.startswith("sensor.") else None
         self.offset = (None, None, 0)
         self.local_bootstrapped = False
+        self.last_run_day = None
         self.shadow = bool(heat_pump_forecast_shadow)
         self.energy_entities = [entity for entity in heat_pump_meters(heat_pump_energy, load_exclude_energy) if entity.startswith("sensor.")]
         self.table = {}
@@ -539,14 +540,14 @@ class HeatPumpForecast(ComponentBase):
         self.dashboard_item("sensor." + self.prefix + "_heat_pump_forecast", state=dp2(rest_of_today), attributes=attributes, app="heat_pump")
 
     async def run(self, seconds, first):
-        """Main loop: refresh the table and the forecast every 30 minutes."""
+        """Main loop: refresh the table and the forecast every 30 minutes, and as soon as a new day starts."""
         if not self.enabled or not self.energy_entities:
             self.update_success_timestamp()
             return True
-        if not first and seconds % RUN_EVERY_SECONDS != 0:
+        today = self.midnight_utc.date()
+        if not first and seconds % RUN_EVERY_SECONDS != 0 and today == self.last_run_day:
             return True
         try:
-            today = self.midnight_utc.date()
             if not self.table_loaded:
                 await self.load_table()
             if not self.bootstrapped:
@@ -583,4 +584,5 @@ class HeatPumpForecast(ComponentBase):
             self.update_success_timestamp()
         except Exception as error:  # pylint: disable=broad-except
             self.log("Warn: HeatPumpForecast: exception in run loop: {}".format(error))
+        self.last_run_day = today
         return True
