@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 
-import { runTs } from './load-ts.mjs'
+import { fakeHooks, loadTs, nodes, runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
@@ -98,4 +98,55 @@ test('default page options come from the internal navigation links', () => {
   assert.equal(options.find(option => option.value === 'theme').label, 'Theme & UI')
   assert.ok(!values.includes('chat'), 'chat may be hidden from the menu, so it is never a start page')
   assert.equal(new Set(values).size, values.length)
+})
+
+test('the open phone menu holds focus, and closing it hands the page and focus back', () => {
+  const hooks = fakeHooks()
+  const focused = []
+  const element = name => ({ inert: false, focus() { focused.push(name) } })
+  const behind = [element('skip link'), element('header'), element('content')]
+  const listeners = new Map()
+  const wide = { matches: false, addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener: type => listeners.delete(type) }
+  const document = {
+    body: { style: { overflow: '' } },
+    querySelector: selector => element(selector),
+    querySelectorAll: () => behind,
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: type => listeners.delete(type)
+  }
+  const { default: Navigation } = loadTs(new URL('../src/components/AppNavigation.tsx', import.meta.url), {
+    URLSearchParams, document,
+    window: { matchMedia: () => wide },
+    mocks: { react: hooks.react, '.png': {}, RestartDialog: { default: () => null } }
+  })
+  const render = () => {
+    hooks.begin()
+    const tree = Navigation({ currentPage: 'dash', collapsed: false, layout: 'horizontal', onCollapsedChange() {}, planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '' })
+    hooks.flush()
+    return tree
+  }
+  const click = name => nodes(render()).find(node => node.props?.className === name).props.onClick()
+  const inert = () => behind.map(item => item.inert)
+
+  for (const close of [
+    () => listeners.get('keydown')({ key: 'Escape' }),
+    () => listeners.get('change')(),
+    () => click('navigation-mobile-close'),
+    () => click('navigation-backdrop')
+  ]) {
+    focused.length = 0
+    click('mobile-menu-button')
+    render()
+    assert.deepEqual(inert(), [true, true, true])
+    assert.equal(document.body.style.overflow, 'hidden')
+    listeners.get('keydown')({ key: 'a' })
+    render()
+    assert.deepEqual(focused, ['.navigation-mobile-close'])
+    close()
+    render()
+    assert.deepEqual(inert(), [false, false, false])
+    assert.equal(document.body.style.overflow, '')
+    assert.deepEqual(focused, ['.navigation-mobile-close', '.mobile-menu-button'])
+    assert.equal(listeners.size, 0)
+  }
 })

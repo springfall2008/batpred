@@ -108,7 +108,7 @@
 
 .plan-row.is-current .plan-now-label {
   background: var(--color-current);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 /*

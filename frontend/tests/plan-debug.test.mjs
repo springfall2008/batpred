@@ -541,7 +541,9 @@ test('a past slot is described by its explanation instead of being disabled', ()
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
   assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*popover="manual" role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
-  assert.match(html, /aria-haspopup="menu"/)
+  // A later slot's box is a group of ordinary buttons, so it must not promise a menu's arrow keys
+  assert.doesNotMatch(html, /aria-haspopup/)
+  assert.match(html, /class="plan-action [^>]*aria-expanded="false"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
 

@@ -77,7 +77,7 @@
 .browse-file-manager .file-selected,
 .browse-file-manager .active-list-item {
   background: var(--color-current);
-  color: white;
+  color: var(--color-semantic-contrast);
 }
 
 .browse-file-preview {

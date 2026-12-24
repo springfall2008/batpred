@@ -113,6 +113,7 @@
   --color-success-text: #4ade80;
   --color-warning-text: #fbbf24;
   --color-danger: #f87171;
+  --color-current: #60a5fa;
   --color-primary: var(--color-current);
   --color-car: #fbbf24;
   --color-semantic-contrast: #111827;

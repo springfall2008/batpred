@@ -248,6 +248,13 @@ type CellEditorOptions = {
   subject: string
 }
 
+/** Closing a box drops keyboard focus to the page, so give it back to the button that opened it. */
+function returnFocus(control?: Element | null) {
+  const active = document.activeElement
+  // Saving disables the box's buttons, which has already dropped focus to the page
+  if (active === document.body || control?.contains(active)) control?.querySelector('button')?.focus({ preventScroll: true })
+}
+
 /** Open, close and save behaviour shared by the rate, load and target boxes. */
 function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverrideSubmitted, subject }: CellEditorOptions) {
   const [value, setValue] = useState('')
@@ -272,6 +279,7 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        returnFocus(controlRef.current)
         onClose()
       }
     }
@@ -325,7 +333,10 @@ function useCellEditor({ row, timezone, isPast, open, onToggle, onClose, onOverr
       }
 
       // onClose() closes whichever box is open, and another may have been opened during the save
-      if (openRef.current) onClose()
+      if (openRef.current) {
+        returnFocus(controlRef.current)
+        onClose()
+      }
 
       /*
        * App immediately refreshes status.
@@ -1344,6 +1355,7 @@ export default function PlanTable({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        returnFocus(document.querySelector('.plan-action-menu')?.parentElement)
         closeMenu()
       }
     }
@@ -1401,6 +1413,7 @@ export default function PlanTable({
         throw new Error(result.message || `HTTP ${response.status}`)
       }
 
+      returnFocus(document.querySelector('.plan-action-menu')?.parentElement)
       setOpenOverrideTime(null)
       // Null when this save came from a slot's own menu, which must not end a batch started since
       if (batch) setSlotBatch(null)
@@ -1798,7 +1811,7 @@ export default function PlanTable({
                           aria-pressed={pickable ? batchSelected : undefined}
                           aria-disabled={tooFarAhead || undefined}
                           aria-expanded={pickable || (isPast && !actionSheetLayout && !menuOpen) ? undefined : menuOpen}
-                          aria-haspopup={pickable ? undefined : isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-haspopup={isPast && !pickable && (actionSheetLayout || menuOpen) ? 'dialog' : undefined}
                           aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
@@ -1884,8 +1897,8 @@ export default function PlanTable({
                           <div
                             ref={constrainActionMenu}
                             className="plan-action-menu"
-                            role={isPast ? 'dialog' : 'menu'}
-                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
+                            role={isPast ? 'dialog' : 'group'}
+                            aria-label={`${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} ${isPast ? 'explanation' : 'override'}`}
                           >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
@@ -1904,7 +1917,6 @@ export default function PlanTable({
                                     <button
                                       key={option.action}
                                       type="button"
-                                      role="menuitem"
                                       className={selected ? 'is-selected' : ''}
                                       disabled={saving}
                                       onClick={() => {
@@ -1934,7 +1946,6 @@ export default function PlanTable({
 
                                     <button
                                       type="button"
-                                      role="menuitem"
                                       className="plan-action-menu-clear"
                                       disabled={saving}
                                       onClick={() => {
@@ -1963,12 +1974,12 @@ export default function PlanTable({
                                   <>
                                     <div className="plan-action-menu-divider" />
 
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
+                                    <button type="button" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], false)}>
                                       <FontAwesomeIcon icon={faListCheck} className="plan-action-menu-icon" />
                                       <span>Batch select</span>
                                     </button>
 
-                                    <button type="button" role="menuitem" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
+                                    <button type="button" disabled={savingOverrideTime !== null} onClick={() => startBatch(starts[index], true)}>
                                       <FontAwesomeIcon icon={faArrowsUpDown} className="plan-action-menu-icon" />
                                       <span>Select period</span>
                                     </button>

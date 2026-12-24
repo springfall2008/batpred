@@ -5,21 +5,30 @@ import { test } from 'node:test'
 import { fakeHooks, runTs, settle } from './load-ts.mjs'
 
 const table = fs.readFileSync(new URL('../src/components/PlanTable.tsx', import.meta.url), 'utf8')
-const source = table.match(/function useCellEditor[\s\S]*?\n\}\n/)[0]
+const source = table.match(/function returnFocus[\s\S]*?\n\}\n/)[0] + table.match(/function useCellEditor[\s\S]*?\n\}\n/)[0]
 
 function cell(isPast = false) {
   const hooks = fakeHooks()
+  const keyListeners = new Set()
+  const body = {}
+  const document = {
+    body, activeElement: body,
+    addEventListener: (type, listener) => { if (type === 'keydown') keyListeners.add(listener) },
+    removeEventListener: (_type, listener) => keyListeners.delete(listener)
+  }
   const calls = []
   let reply
   const { useCellEditor } = runTs(`${source}\nexport { useCellEditor }`, {
     ...hooks.react, Error, String,
     flushSync: callback => callback(),
-    document: { addEventListener() {}, removeEventListener() {} },
+    document,
     buildOverrideForm: () => new FormData(),
     fetch: () => new Promise(resolve => { reply = () => resolve({ ok: true, json: async () => ({ success: true }) }) })
   })
   return {
     calls,
+    document,
+    escape: () => keyListeners.forEach(listener => listener({ key: 'Escape' })),
     render(open) {
       hooks.begin()
       const editor = useCellEditor({ row: { time: '' }, isPast, open, onToggle: () => calls.push('toggle'), onClose: () => calls.push('close'), onOverrideSubmitted: () => calls.push('submitted'), subject: 'rate' })
@@ -50,4 +59,28 @@ test('a slot in the past cannot be opened for editing', () => {
   const future = cell()
   future.render(false).toggleEditor(5)
   assert.deepEqual(future.calls, ['toggle'])
+})
+
+test('closing a box returns focus to the button that opened it, unless focus has moved elsewhere', async () => {
+  const input = {}, elsewhere = {}
+  const open = focused => {
+    const box = cell()
+    const editor = box.render(true)
+    editor.controlRef.current = { contains: element => element === input, querySelector: () => ({ focus: () => box.calls.push('focus') }) }
+    box.document.activeElement = focused ?? box.document.body
+    return { ...box, editor }
+  }
+  const typing = open(input)
+  typing.escape()
+  assert.deepEqual(typing.calls, ['focus', 'close'])
+
+  const moved = open(elsewhere)
+  moved.escape()
+  assert.deepEqual(moved.calls, ['close'])
+
+  // Saving disables the box, which drops focus to the page
+  const saved = open()
+  void saved.editor.sendOverride('Set Import', 5)
+  await saved.reply()
+  assert.deepEqual(saved.calls, ['focus', 'close', 'submitted'])
 })

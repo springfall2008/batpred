@@ -587,6 +587,13 @@ function App() {
     </div>
   ) : null
 
+  const pageLabel = currentPage === 'plugin'
+    ? pluginPages.find((page) => page.id === new URLSearchParams(window.location.search).get('id'))?.title
+    : currentPage === 'chat' ? 'Chat' : defaultPageOptions.find((option) => option.value === currentPage)?.label
+  useEffect(() => {
+    document.title = pageLabel ? `${pageLabel} | Predbat` : 'Predbat'
+  }, [pageLabel])
+
   const statusCard = statusData && (
     <StatusCard
       status={statusData.status}

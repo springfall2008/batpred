@@ -85,12 +85,12 @@ function planTable({ rows, overrides = {}, readOnly = false, reply, now }) {
     error: () => text(table.find((node) => node.props?.role === 'alert')),
     pick: (row, shiftKey = false) => table.byClass('plan-row')[row].props.onClickCapture({ stopPropagation() {}, shiftKey }),
     openMenu: (row) => table.byClass('plan-action')[row].props.onClick({ detail: 1 }),
-    menuItem: (label) => table.find((node) => node.props?.role === 'menuitem' && text(node) === label)[0],
+    menuItem: (label) => search(table.byClass('plan-action-menu')[0], (node) => node.type === 'button' && text(node) === label)[0],
     start(row, label = 'Batch select') {
       table.openMenu(row)
       table.menuItem(label).props.onClick()
     },
-    button: (label) => table.find((node) => node.type === 'button' && text(node) === label && node.props.role !== 'menuitem').at(-1),
+    button: (label) => search(table.bar(), (node) => node.type === 'button' && text(node) === label)[0],
     press() {
       table.find(() => false)
       pressListeners.forEach((listener) => listener({}))

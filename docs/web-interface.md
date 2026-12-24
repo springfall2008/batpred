@@ -461,6 +461,13 @@ Open **Theme & UI** from the modern interface's menu to change how it looks. **A
 
 On the modern interface's **Theme & UI** page, choose a **Default page** under **Interface preferences**. Select **Last opened page** to return to the most recent page in this browser, or select a specific page to always start there. **Last opened page** skips **Theme & UI**, **Chat** and plugin pages, but you can still pick **Theme & UI** as your default page. The new choice takes effect the next time you open the interface, not on the current page. The preference is saved automatically in your browser, so different browsers or devices can use different pages. It survives Predbat upgrades, but clearing browser storage resets it to Dashboard. A direct page link always opens the linked page.
 
+### Keyboard, screen reader and high-contrast use
+
+- On a phone or narrow window, the menu keeps the keyboard inside it while it is open. Press Escape, or choose the close button, to return to the button that opened it.
+- On the Plan page, Tab moves through the choices in a slot's action, rate, load or target box. Escape closes the box and returns to the button that opened it.
+- The browser tab names the page that is open, such as **Plan | Predbat**.
+- Switches and selected buttons follow your system's colours when a high-contrast mode is on, such as Contrast themes in Windows.
+
 ### Restart Predbat and use the Debug panel
 
 To restart Predbat, open the **System** menu and select **Restart Predbat**. Predbat asks you to confirm before it restarts.
