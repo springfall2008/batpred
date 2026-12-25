@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { loadTs } from './load-ts.mjs'
@@ -112,6 +113,12 @@ test('Chat: a turn builds the transcript, and a retry throws away the half reply
   assert.equal(chat.isThinking(play([['user', { text: 'Hi' }], ['confirm', { call_id: 'c1' }]])), false)
 })
 
+test('Apps: a setting Predbat rejected can be changed', () => {
+  // The likeliest error is a wrong sensor name, which this page is the easiest place to correct
+  const page = readFileSync(new URL('../src/pages/AppsPage.tsx', import.meta.url), 'utf8')
+  assert.match(page, /<AppsValue [^>]*actions=\{section\.id === 'unmatched' \? undefined : actions\}/)
+})
+
 test('Chat: a stored conversation shows tool results, and approvals a restart lost', () => {
   const entries = chat.chatEntries({
     messages: [
@@ -124,6 +131,23 @@ test('Chat: a stored conversation shows tool results, and approvals a restart lo
   })
   same(entries.map(({ kind, status, approval }) => [kind, status ?? '', approval ?? '']), [['user', '', ''], ['tool', 'error', 'approved'], ['tool', 'running', ''], ['approval', 'unanswered', ''], ['error', '', '']])
   same(entries[1].args, { a: 1 })
+})
+
+test('Chat: an approval loaded while it waits leaves no stray tool call once answered', () => {
+  const call = (id) => ({ id, function: { name: 'set_config', arguments: '{}' } })
+  const stored = {
+    messages: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: '', tool_calls: [call('t1'), call('t2')] }],
+    approvals: [{ call_id: 'c1', tool_call_id: 't1', name: 'set_config', status: 'pending' }]
+  }
+  const play = (events) => events.reduce((entries, [type, data]) => chat.applyChatEvent(entries, type, data), chat.chatEntries(stored)).map(({ kind, id, status, approval }) => [kind, id ?? '', status ?? '', approval ?? ''])
+  const second = [['tool_start', { call_id: 't2', name: 'set_config' }], ['tool_end', { call_id: 't2', ok: true }]]
+
+  // t2 is stored too, and must not be added again when its turn comes
+  same(play([]), [['user', '', '', ''], ['approval', 'c1', 'pending', ''], ['tool', 't2', 'running', '']])
+  same(play([['confirm_result', { call_id: 'c1', approved: true }], ['tool_start', { call_id: 't1', name: 'set_config' }], ['tool_end', { call_id: 't1', ok: true }], ...second]),
+    [['user', '', '', ''], ['approval', 'c1', 'approved', ''], ['tool', 't2', 'ok', ''], ['tool', 't1', 'ok', 'approved']])
+  same(play([['confirm_result', { call_id: 'c1', approved: false }], ...second]),
+    [['user', '', '', ''], ['approval', 'c1', 'rejected', ''], ['tool', 't2', 'ok', '']])
 })
 
 test('Chat: a reply cannot bring HTML, pictures or unsafe links', () => {

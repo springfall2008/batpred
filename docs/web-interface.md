@@ -404,7 +404,7 @@ Further details of the `apps.yaml` error can be found in the [Predbat Log](#log-
 
 In the modern interface the settings are grouped as they are on the [Config View](#config-view), with your [tariffs to compare](compare.md) in a section of their own.
 The filter finds a setting by its name, description or value. Each value that names a Home Assistant entity shows its current state, and editing one offers your entities as you type.
-Passwords and API keys show as **Hidden** until you press **Edit**. Any settings Predbat does not recognise are listed at the end, which helps to spot a misspelt name.
+Passwords and API keys show as **Hidden** until you press **Edit**. You can also change a setting listed as an error, such as a wrong sensor name; one that needs a list or group instead of a single value has to be corrected in the [editor](#editor-view). Any settings Predbat does not recognise are listed at the end, which helps to spot a misspelt name.
 
 #### Config View
 

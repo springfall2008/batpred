@@ -133,8 +133,6 @@ export default function AppsPage() {
               {section.settings.map((node) => {
                 const name = node.key ?? node.path
                 const problem = data.errors[name]
-                // A setting Predbat rejected may have the wrong shape, so it is fixed in the editor
-                const editable = section.id !== 'unmatched' && !problem
                 return (
                   <div className={`apps-setting ${problem ? 'has-error' : ''} ${changes[node.path] ? 'is-changed' : ''} ${section.id === 'tariff-comparison' ? 'is-tariffs' : ''}`} key={name}>
                     <div className="apps-setting-name">
@@ -142,7 +140,7 @@ export default function AppsPage() {
                       <small>{descriptions[name] || (section.id === 'unmatched' ? '' : 'Custom apps.yaml option.')}</small>
                       {problem && <span className="config-item-error">{problem}</span>}
                     </div>
-                    <AppsValue node={node} label={name} changes={changes} actions={editable ? actions : undefined} />
+                    <AppsValue node={node} label={name} changes={changes} actions={section.id === 'unmatched' ? undefined : actions} />
                   </div>
                 )
               })}
