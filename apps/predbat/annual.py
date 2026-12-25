@@ -554,6 +554,8 @@ def config_warnings(config):
 # construction time; nothing here talks to Home Assistant. timezone is quoted since it
 # is interpolated raw into YAML and a value containing ':' or '#' would otherwise be
 # invalid or reparsed as something other than a plain string.
+# num_cars sizes the per-car settings: prepare_sample() plans one car on the days one charges,
+# and with none declared here every such day failed to plan.
 MINIMAL_APPS_YAML = """pred_bat:
   module: predbat
   class: PredBat
@@ -563,6 +565,7 @@ MINIMAL_APPS_YAML = """pred_bat:
   - '£'
   - 'p'
   threads: 0
+  num_cars: 1
   db_enable: false
   db_mirror_ha: false
   db_primary: false
