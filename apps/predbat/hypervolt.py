@@ -1268,6 +1268,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.control_state_loaded = True
         if not isinstance(saved, dict):
             return
+        self.price_charge.restore(saved)
         if "control_enabled" in saved:
             self.charger_control_enabled = bool(saved["control_enabled"])
         if isinstance(saved.get("released"), list):
@@ -1285,6 +1286,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         # As charger_control_save() writes them, and only while there is one, so the document is unchanged otherwise
         force_state = self.force_hold_state()
         state.update(force_state)
+        if self.price_charge.owner:
+            state["price_charge"] = dict(self.price_charge.owner)
         try:
             saved = await self.storage.save(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE, state)
         except Exception as exc:  # pylint: disable=broad-except
@@ -1332,6 +1335,30 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         attribute, so its own flag is read as well.
         """
         return bool(self.get_arg("set_read_only", False)) or bool(getattr(self.base, "set_read_only_axle", False))
+
+    async def price_save(self):
+        """Use Hypervolt's own state document with the previous release state."""
+        return self.control_state_loaded and await self.save_control_state()
+
+    def price_snapshot(self, charger):
+        """Require an explicit pilot reading before releasing a stopped Hypervolt."""
+        if plugged_state(charger) != "on" or charger.release_state not in ("released", "default"):
+            return None
+        return dict(start=charger.release_state == "released", active=charger.release_state == "default", busy=charger.charging or charger.power_w > 0)
+
+    @writes
+    async def price_start(self, charger):
+        """Allow the plugged-in car to charge."""
+        await self.send_command(charger, release_command(True))
+
+    @writes
+    async def price_restore(self, charger, prior):
+        """Reapply the previous stop when the charger next answers."""
+        if is_stale(charger, time.time()):
+            return False
+        if charger.release_state == "default":
+            await self.send_command(charger, release_command(False))
+        return True
 
     def charger_control_chargers(self):
         """The chargers in car order, keyed by charger id."""

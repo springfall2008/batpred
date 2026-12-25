@@ -997,6 +997,30 @@ class WallboxAPI(ComponentBase, CarChargerControl):
             # Owed by a force hold restored alongside, whose hand-back goes on to send it
             self.force_schedule_pending.update(str(charger_id) for charger_id in force_schedule)
 
+    def price_poll_seconds(self):
+        """Allow for the configured Wallbox polling interval."""
+        return self.poll_seconds
+
+    def price_snapshot(self, charger):
+        """Only an explicitly paused Wallbox can be resumed directly."""
+        return dict(start=charger.paused, active=charger.charging, busy=charger.charging or charger.power_w > 0)
+
+    @writes
+    async def price_start(self, charger):
+        """Resume the paused transaction."""
+        await self.transport.resume(self.api_id(charger))
+
+    @writes
+    async def price_restore(self, charger, prior):
+        """Restore the pause only if the charger is still charging."""
+        if self.charger_control_unplugged(charger):
+            return True
+        if not self.charger_control_connected(charger):
+            return False
+        if charger.charging:
+            await self.transport.pause(self.api_id(charger))
+        return True
+
     def charger_control_chargers(self):
         """The chargers that have been read, in car order."""
         return [(charger.charger_id, charger) for charger in self.ordered_chargers()]

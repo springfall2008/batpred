@@ -420,6 +420,32 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         except (KeyError, TypeError):
             return None
 
+    def price_snapshot(self, client):
+        """Do not approve pending cars or change the target of an already charging car."""
+        if not client.serial or client.status not in (ChargerStatus.PLUGGED_IN, ChargerStatus.PAUSED, ChargerStatus.CHARGING):
+            return None
+        mode = self.charger_mode()
+        if mode is None:
+            return None
+        active = mode is ChargerMode.MAX_CHARGE
+        return dict(start=not active, active=active, busy=active or client.status is ChargerStatus.CHARGING or client.power.watts > 0, paused=mode is ChargerMode.PAUSED, target=self.charger_target())
+
+    @writes
+    async def price_start(self, client):
+        """Temporarily use the charger Max Charge command."""
+        await client.async_max_charge(True)
+
+    @writes
+    async def price_restore(self, client, prior):
+        """Restore the pre-charge target and any pause after leaving Max Charge."""
+        if self.charger_mode() is ChargerMode.MAX_CHARGE:
+            await client.async_max_charge(False)
+            if prior["target"] is not None:
+                await client.async_set_target(target_percent=prior["target"])
+            if prior["paused"]:
+                await client.async_pause_charge()
+        return True
+
     def charger_control_chargers(self):
         """The one Ohme charger on the account, which follows car 0."""
         return [(self.client.serial or "ohme", self.client)]

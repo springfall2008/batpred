@@ -14,9 +14,11 @@ once; a component supplies only what is specific to its charger.
 
 from datetime import datetime, timedelta, timezone
 import threading
+import math
+import json
 
 from component_base import writes
-from const import FORCE_HOLD_LEAD_MINUTES
+from const import FORCE_HOLD_LEAD_MINUTES, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR
 from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware
 
 
@@ -80,6 +82,212 @@ class ChargerControlDeferred(Exception):
     For a charger that has not been heard from, say. Unlike a failure it is not reported: the
     charger stays held and the release is tried again next cycle.
     """
+
+
+def _ev_timestamp(value):
+    """Read an absolute supplier time without guessing the local time zone."""
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing timezone")
+    return stamp.timestamp()
+
+
+class PriceTariff:
+    """Supplier checks shared by Hub and direct chargers."""
+
+    @staticmethod
+    def cheap(api, now, threshold, spans):
+        """Check a booked credit or the explicit import tariff at one instant."""
+        if any(_ev_timestamp(s["start"]) <= now < _ev_timestamp(s["end"]) for s in spans):
+            return threshold >= 0
+        # The optimizer also includes smart dispatch discounts and forecast
+        # repetitions. Neither establishes the price of an Octopus Boost.
+        rates = api.tariffs["import"].get("data") or []
+        matches = [r["value_inc_vat"] for r in rates if r.get("valid_from") and _ev_timestamp(r["valid_from"]) <= now and (not r.get("valid_to") or now < _ev_timestamp(r["valid_to"]))]
+        return bool(matches) and all(type(rate) in (float, int) and math.isfinite(rate) and rate <= threshold for rate in matches)
+
+    @staticmethod
+    async def supplier(api, device, action):
+        """Submit one supplier command on the Octopus component loop."""
+        mutation = "mutation { updateBoostCharge(input: {deviceId: %s, action: %s}) { id } }" % (json.dumps(device), action)
+        data = await api.on_component_loop(api.async_graphql_query(mutation, "price-boost-" + action.lower(), returns_data=False), timeout=15, what="Price Boost request")
+        return bool(data and (data.get("updateBoostCharge") or {}).get("id"))
+
+    @staticmethod
+    async def state(api, device):
+        """Read live SmartFlex status before taking or releasing control."""
+        query = "query { devices(accountNumber: %s, deviceId: %s) { id status { currentState isSuspended } } }" % (json.dumps(api.account_id), json.dumps(device))
+        data = await api.on_component_loop(api.async_graphql_query(query, "price-boost-state"), timeout=12, what="Price Boost state")
+        for row in (data or {}).get("devices") or []:
+            if row["id"] == device and row["status"].get("isSuspended") is False:
+                return row["status"]["currentState"]
+        return None
+
+
+class DirectPriceCharge(PriceTariff):
+    """Use one explicitly selected direct charger, independently of the ordinary schedule."""
+
+    def __init__(self, provider):
+        """Keep charger ownership separate from schedule and export holds."""
+        self.provider = provider
+        self.owner = None
+        self.previous = None
+        self.window = None
+        self.blocked = False
+        self.resume_at = None
+
+    def budget(self, component, now, spans, period):
+        """Reserve one poll plus command latency at 24 kW of whole-home import before starting another interval."""
+        previous = self.previous
+        try:
+            entities = component.get_arg("import_today", None, indirect=False)
+            if isinstance(entities, str):
+                entities = [entities]
+            if not entities or not isinstance(entities, list):
+                return False
+            total = 0
+            stamps = []
+            for entity in entities:
+                raw = component.get_state_wrapper(entity, raw=True)
+                stamp = _ev_timestamp(raw["last_changed"])
+                value = float(component.get_state_wrapper(entity, required_unit="kWh"))
+                if not 0 <= now - stamp <= period + 60 or not math.isfinite(value) or value < 0:
+                    return False
+                stamps.append(stamp)
+                total += value
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+        self.previous = (min(stamps), max(stamps), total)
+        for span in spans:
+            start, end = _ev_timestamp(span["start"]), _ev_timestamp(span["end"])
+            if not start <= now < end:
+                continue
+            if end - start != 3600:
+                return False
+            if not self.window or self.window[0] != start:
+                baseline = self.previous if max(stamps) <= start else previous
+                if not baseline or not start - period - 60 <= baseline[0] <= baseline[1] <= start:
+                    return False
+                self.window = (start, baseline[2])
+            if previous and (total < previous[2] or min(stamps) < previous[0]):
+                self.window = (start, None)
+            initial = self.window[1]
+            reserve = 24 * (min(end, now + period + 30) - min(stamps)) / 3600
+            if initial is None or total < initial:
+                return False
+            if total - initial >= 15.5 - reserve:
+                if self.owner:
+                    self.resume_at = end
+                return False
+            return True
+        return True
+
+    async def release(self, component, api, chargers):
+        """Cancel only our supplier request, or restore only the charger we changed."""
+        saved = self.owner
+        if saved["supplier"]:
+            if not saved.get("finished") and (not api or not await self.supplier(api, saved["device"], "CANCEL")):
+                return
+        else:
+            handle = chargers.get(saved["key"])
+            if handle is None or not await component.price_restore(handle, saved["prior"]):
+                return
+        self.owner = None
+        self.blocked = True
+        await component.price_save()
+        component.log("Info: {} price charging ended".format(self.provider))
+
+    def restore(self, document):
+        """Recover an outstanding release before considering another start."""
+        saved = document.get("price_charge")
+        if isinstance(saved, dict) and {"supplier", "device", "key", "prior", "started"} <= saved.keys():
+            self.owner = dict(saved, ending=True)
+
+    async def eligible(self, component, api, chargers, now, threshold):
+        """Choose the supplier or the physical charger from a live, unsuspended Octopus response."""
+        if type(threshold) not in (int, float) or not -100 <= threshold <= 100 or not api or len(chargers) != 1:
+            return None
+        if not api.is_intelligent_go_tariff(api.tariffs["import"]["tariffCode"]) or len(api.intelligent_devices) != 1:
+            return None
+        device, info = next(iter(api.intelligent_devices.items()))
+        if info.get("is_charger") is not False or info.get("status") != "LIVE" or info.get("suspended") is not False:
+            return None
+        key, handle = next(iter(chargers.items()))
+        period = component.price_poll_seconds()
+        spans = api.billing_credit_events()
+        budget = self.budget(component, now, spans, period) if spans else True
+        if self.resume_at is not None and now >= self.resume_at:
+            self.blocked = False
+            self.resume_at = None
+        if not self.cheap(api, now, threshold, spans):
+            self.blocked = False
+            return None
+        if self.blocked or not budget or not self.cheap(api, now + period + 30, threshold, spans):
+            return None
+        if any(_ev_timestamp(slot["start"]) <= now + period + 30 and now < _ev_timestamp(slot["end"]) and slot.get("source") not in ("BOOST", "bump-charge") for slot in info.get("planned_dispatches", [])):
+            return None
+        if not component.charger_control_connected(handle):
+            return None
+        prior = component.price_snapshot(handle)
+        if prior is None:
+            return None
+        if self.owner:
+            if key != self.owner["key"] or device != self.owner["device"]:
+                return None
+            if self.owner["supplier"] and now - self.owner["started"] < 120:
+                return self.owner
+        elif prior["busy"]:
+            return None
+        state = await self.state(api, device)
+        if self.owner:
+            if self.owner["supplier"]:
+                if state and state != "BOOSTING":
+                    self.owner["finished"] = True
+                return self.owner if state == "BOOSTING" else None
+            return self.owner if state == "SMART_CONTROL_NOT_AVAILABLE" and prior["active"] else None
+        if state not in ("SMART_CONTROL_CAPABLE", "SMART_CONTROL_NOT_AVAILABLE"):
+            return None
+        if state == "SMART_CONTROL_NOT_AVAILABLE" and not prior["start"]:
+            return None
+        return dict(key=key, device=device, supplier=state == "SMART_CONTROL_CAPABLE", prior=prior, started=now)
+
+    async def tick(self, component, now, threshold):
+        """Persist the original mode before a write, including a write whose response might be lost."""
+        storage = component.storage
+        if not storage or component.charger_control_read_only_now():
+            return
+        if threshold is None and not self.owner:
+            return
+        api = component.base.components.get_component("octopus")
+        chargers = {str(key): handle for key, handle in component.charger_control_chargers()}
+        candidate = None
+        if not (self.owner and self.owner.get("ending")) and not component.charger_control_force_holds and not component.charger_control_guest and not component.charger_control_state and not component.charger_control_active:
+            try:
+                if component.base.predbat_mode in PREDBAT_MODE_OPTIONS and component.base.predbat_mode != PREDBAT_MODE_OPTIONS[PREDBAT_MODE_MONITOR]:
+                    candidate = await self.eligible(component, api, chargers, now.timestamp(), threshold)
+            except (KeyError, AttributeError, TypeError, ValueError, OSError, TimeoutError) as error:
+                component.log("Warn: Price charging unavailable ({})".format(type(error).__name__))
+        if component.charger_control_read_only_now():
+            return
+        if self.owner:
+            if not candidate:
+                self.owner["ending"] = True
+                await self.release(component, api, chargers)
+            return
+        if not candidate:
+            return
+        candidate["ending"] = True
+        self.owner = candidate
+        if not await component.price_save():
+            self.owner = None
+            return
+        if candidate["supplier"]:
+            if not await self.supplier(api, candidate["device"], "BOOST"):
+                return
+        else:
+            await component.price_start(chargers[candidate["key"]])
+        candidate["ending"] = False
+        component.log("Info: {} price charging requested".format(self.provider))
 
 
 class CarChargerControl:
@@ -210,6 +418,7 @@ class CarChargerControl:
         # driver is known cannot keep restarting the clock of another still waiting
         self.charger_control_discovery_since = {}
         self.charger_control_switch_prefix = switch_prefix
+        self.price_charge = DirectPriceCharge(switch_prefix)
         # Guest charging: deliberately not persisted, so a restart puts Predbat back in charge
         self.charger_control_guest = False
         # When the first control cycle saw guest charging on; the chargers seen empty since, and those
@@ -558,6 +767,8 @@ class CarChargerControl:
         try:
             # Storage reports serialisation and I/O failures by returning False rather than raising
             document = dict(self.charger_control_extra_state())
+            if self.price_charge.owner:
+                document["price_charge"] = dict(self.price_charge.owner)
             document.update({field: self.charger_control_enabled, "held": dict(self.charger_control_state)})
             if self.charger_control_force_holds:
                 # Only while there is one: the whole document is rewritten each save, so leaving it out is no holds,
@@ -601,6 +812,7 @@ class CarChargerControl:
         self.charger_control_loaded = True
         if not isinstance(saved, dict):
             return True
+        self.price_charge.restore(saved)
         if field in saved:
             self.charger_control_enabled = bool(saved[field])
             if not self.charger_control_enabled:
@@ -757,6 +969,28 @@ class CarChargerControl:
             return None
         return slot
 
+    async def price_save(self):
+        """Require a successful control state write before a charge command."""
+        if not self.charger_control_storage or not self.storage:
+            return False
+        await self.charger_control_save()
+        return not self.charger_control_save_pending
+
+    def price_poll_seconds(self):
+        """Direct charging is reconciled once per component poll."""
+        return 60
+
+    @writes
+    async def charger_price_tick(self, now):
+        """Run independently of permanent scheduling. A named integration prevents duplicate commands."""
+        if not self.charger_control_switch_prefix or not self.charger_control_loaded:
+            return
+        target = self.get_arg("car_price_boost_charger", None, indirect=False)
+        threshold = self.get_arg("car_price_boost_pence", None, indirect=False) if target == self.charger_control_switch_prefix else None
+        if threshold is None and not self.price_charge.owner:
+            return
+        await self.price_charge.tick(self, now, threshold)
+
     async def charger_control_tick(self, now):
         """Run one cycle of charger control, releasing rather than just going quiet.
 
@@ -789,6 +1023,7 @@ class CarChargerControl:
                 # also stop every other charger being driven from its plan
                 force_failure = exc
         await self.charger_control_tick_control(now)
+        await self.charger_price_tick(now)
         if force_failure is not None:
             raise force_failure
 
@@ -796,7 +1031,14 @@ class CarChargerControl:
         """Should a component whose Predbat-led control is off still run charger_control_force_tick(): the hold is
         wanted (the switch on, not read only), a hold is still under way and must be handed back, or guest charging
         is on - from a switch left over from when control was on - so the guest's car must reach the planner."""
-        return bool(self.charger_control_force_holds) or self.charger_control_force_hold_wanted() or bool(self.charger_control_guest)
+        price = self.price_charge
+        return (
+            bool(self.charger_control_force_holds)
+            or self.charger_control_force_hold_wanted()
+            or bool(self.charger_control_guest)
+            or bool(price.owner)
+            or (price.provider in ("hypervolt", "ohme") and self.get_arg("car_price_boost_charger", None, indirect=False) == price.provider)
+        )
 
     async def charger_control_force_tick(self, now):
         """Run only the force hold part of a cycle, for a component that does not tick while Predbat-led control is off.
@@ -817,6 +1059,7 @@ class CarChargerControl:
                 self.charger_control_set_guest(False, why)
         if self.charger_control_loaded:
             await self.charger_control_force_hold_tick(now)
+            await self.charger_price_tick(now)
 
     async def charger_control_tick_control(self, now):
         """The Predbat-led part of a cycle: release while control is off or handed back, otherwise drive from the plan."""

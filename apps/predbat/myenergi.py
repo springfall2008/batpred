@@ -1070,6 +1070,31 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         eddi_changed = self.automatic_eddi and (eddi.device_id if eddi else None) != self.wired_eddi_id
         return bool(zappis_changed or eddi_changed)
 
+    def price_poll_seconds(self):
+        """Price decisions follow the configured Zappi polling interval."""
+        return self.poll_seconds
+
+    def price_snapshot(self, device):
+        """Require a positive pilot reading, excluding unknown, fault and manual Boost."""
+        if not self.enable_controls or not self.automatic_zappi or not device.online or self.plugged_state(device) != "on" or device.mode not in ZAPPI_MODE_TO_CLOUD or device.boost_active:
+            return None
+        fast = device.mode == ZAPPI_MODE_CHARGING
+        return dict(start=not fast, active=fast, busy=fast or device.power_w > 0, mode=device.mode)
+
+    @writes
+    async def price_start(self, device):
+        """Offer power immediately, independent of solar generation."""
+        await self.transport.set_mode(device, ZAPPI_MODE_CHARGING)
+
+    @writes
+    async def price_restore(self, device, prior):
+        """Leave a manual mode change alone and retry offline devices."""
+        if not self.enable_controls or not self.charger_control_connected(device) or not device.online:
+            return False
+        if device.mode == ZAPPI_MODE_CHARGING:
+            await self.transport.set_mode(device, prior["mode"])
+        return True
+
     def charger_control_chargers(self):
         """The Zappis to drive, in serial order - see controlled_zappis()."""
         return [(device.device_id, device) for device in self.controlled_zappis()]

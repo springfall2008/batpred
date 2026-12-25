@@ -338,13 +338,11 @@ If the log gives that one charger two car numbers, one as `gateway` and one as `
 
 `car_charging_now` is wired to the charger's charging sensor, which is on while the car is drawing power (OCPP status `Charging`), so Predbat holds the house battery for the car while it charges. A car that stays connected once it is full or paused (`SuspendedEV`) does not hold the battery. It never adds a charging slot, so it cannot hold a session open against the window boundaries `gateway_evc_control` enforces.
 
-### Price-triggered Boost for Intelligent Octopus Go
+## Price-triggered Boost for Intelligent Octopus Go
 
-Use this option if Octopus controls the vehicle directly and you have one single-phase Hub charger. You need the Octopus API integration, an open charging session with the vehicle waiting, and a Hub that reports the current limit and whole-home grid import. Clear any recurring charger schedule first. Predbat can change the charger's current profile.
+Use this option with one vehicle controlled by Octopus, one compatible charger and the Octopus API integration. Leave permanent Predbat charger control off. Choose **one** of the following configurations under your existing Predbat entry in `apps.yaml`. Omit the price setting to turn this feature off.
 
-A plugged-in cable alone is insufficient. If Octopus reports the registered vehicle as unavailable, Predbat skips the Boost. The Hub cannot verify which car is plugged in. Disable this option before a guest uses the charger, as any Boost request goes to the registered vehicle.
-
-To request a temporary Octopus Boost when import costs **4p/kWh or less**, add these settings under your existing Predbat entry in `apps.yaml`:
+For a single-phase Hub charger that reports current limits and whole-home import, clear any recurring charger schedule first. To charge at **4p/kWh or less**, use:
 
 ```yaml
   gateway_evc_automatic: true
@@ -352,11 +350,30 @@ To request a temporary Octopus Boost when import costs **4p/kWh or less**, add t
   gateway_price_boost_pence: 4
 ```
 
-Omit `gateway_price_boost_pence` to disable this feature. Zero includes free and negative prices. A smart dispatch discount alone does not qualify. Predbat checks the supplier tariff each minute and requests cancellation ahead of the end of the cheap period. It leaves existing smart dispatches and manual Boost sessions alone when deciding whether to start.
+For a direct charger integration, enable its automatic configuration and write access. For example, for a Zappi:
 
-Each joined Weekend Happy Hour counts as 0p/kWh. Predbat uses cumulative home import and current demand to adjust the car's current, targeting 15.5 kWh of total import within each 16 kWh allowance. It skips a capped hour if it missed the opening meter reading. This target cannot guarantee the billed amount. Household demand, meter differences and delays can cause extra charges.
+```yaml
+  car_price_boost_charger: myenergi
+  car_price_boost_pence: 4
+```
 
-If connectivity drops, Predbat stops running or you switch to read-only mode during a Boost, check the vehicle and Octopus app. You may need to cancel the Boost manually and check the charger current limit.
+Use unquoted prices in p/kWh. Zero includes free and negative prices. A smart dispatch discount alone does not qualify. Predbat checks the supplier tariff on each control poll and aims to finish ahead of the price rise.
+
+When Octopus reports the registered vehicle ready, Predbat requests a temporary Octopus Boost. When Octopus explicitly reports that vehicle unavailable and the charger reports a car plugged in, Predbat can control the charger directly. **Any connected car can charge, including a guest's car.** A failed Octopus lookup never authorises a start. Predbat leaves existing charges drawing power alone. The vehicle can still refuse power because of its own schedule or charge limit.
+
+The Hub starts a transaction from Preparing. If a transaction is paused at zero watts, it can attempt one stop and restart. For direct integrations, these are the supported options:
+
+| `car_price_boost_charger` | Action when the registered vehicle is unavailable | At the end |
+| --- | --- | --- |
+| `myenergi` | Set a connected Zappi to Fast | Restore the previous mode |
+| `ohme` | Enable Max Charge | Disable Max Charge and restore the target and any pause |
+| `wallbox` | Resume a paused Wallbox | Pause it if still charging |
+| `hypervolt` | Allow a stopped Hypervolt to charge | Restore the stop |
+| `gecloud` | Start a waiting GivEnergy Cloud charger | Stop the transaction |
+
+Each joined Weekend Happy Hour counts as 0p/kWh. Predbat targets 15.5 kWh of whole-home grid import within each 16 kWh allowance. The Hub adjusts current. Direct integrations use the cumulative `import_today` sensor or list of sensors in kWh. They stop early to reserve the energy that 24 kW of household import could use over the next poll and 30 seconds of command latency. Missing, stale or reset meter readings can prevent charging for the hour.
+
+The target cannot guarantee the billed amount. Household demand, meter differences and delays can cause extra charges. If connectivity drops, Predbat stops running or you switch to read-only mode during a charge, check the charger and Octopus app. You may need to stop the charge manually and restore the previous settings.
 
 ## Predbat starting and stopping your charger
 

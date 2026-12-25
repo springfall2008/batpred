@@ -1,6 +1,8 @@
 """Price-triggered vehicle Boost with fake Octopus and real Hub protobufs."""
 
 import unittest
+from datetime import datetime, timedelta, timezone
+from car_charger_control import DirectPriceCharge
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from gateway import GatewayMQTT, PriceBoost, _ev_timestamp, pb
@@ -134,14 +136,189 @@ class PriceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(call.kwargs["returns_data"])
 
     async def test_plugged_but_vehicle_unavailable(self):
-        """An open Hub session cannot identify a guest or override a disconnected vehicle."""
+        """One restart for a paused vehicle, then local control without a supplier mutation."""
         self.events = [HOUR]
         self.state = "SMART_CONTROL_NOT_AVAILABLE"
-        self.assertTrue(self.ev.session_active)
         await self.tick()
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "RemoteStopTransaction"})
+        self.ev.session_active = False
+        self.ev.status = "Preparing"
+        await self.tick(seconds=60)
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "RemoteStartTransaction", "id_tag": "predbat"})
+        self.ev.session_active = True
+        self.ev.status = "Charging"
+        self.ev.power_w = 7000
+        self.ev.session_secs = 59
+        await self.tick(seconds=60)
+        self.assertEqual(self.hub._send_ev_command.await_count, 2)
+        self.ev.session_secs += 60
+        await self.tick(None, 60)
+        self.hub._send_ev_command.assert_awaited_with("c", {"action": "RemoteStopTransaction"})
         self.assertEqual(self.actions, [])
+
+    async def test_guest_without_session(self):
+        """An idle plugged-in guest gets one local start. A different transaction is never stopped."""
+        self.ev.session_active = False
+        self.ev.status = "Preparing"
+        for state in (None, "BOOSTING", "SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS"):
+            self.state = state
+            await self.tick()
         self.hub._send_ev_command.assert_not_called()
-        self.assertIsNone(self.ctrl.owner)
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        await self.tick()
+        self.hub._send_ev_command.assert_awaited_once_with("c", {"action": "RemoteStartTransaction", "id_tag": "predbat"})
+        self.ev.session_active = True
+        self.ev.session_secs = 10
+        await self.tick(None, 300)
+        self.assertEqual(self.hub._send_ev_command.await_count, 1)
+        self.assertEqual(self.actions, [])
+
+    async def test_guest_cannot_override_charge(self):
+        """No local takeover of an active charge or an unplugged connector."""
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        self.ev.status = "Charging"
+        self.ev.power_w = 7100
+        await self.tick()
+        self.ev.status = "Available"
+        self.ev.session_active = False
+        self.ev.power_w = 0
+        await self.tick()
+        self.hub._send_ev_command.assert_not_called()
+
+    def direct(self, provider, driver, handle):
+        """Bind actual provider methods to fake transports."""
+        component = SimpleNamespace(
+            price_save=AsyncMock(return_value=True),
+            storage=self.storage,
+            base=SimpleNamespace(predbat_mode="Control charge", components=SimpleNamespace(get_component=lambda name: self.api)),
+            charger_control_read_only_now=lambda: False,
+            charger_control_force_holds={},
+            charger_control_guest=False,
+            charger_control_state={},
+            charger_control_active=False,
+            charger_control_chargers=lambda: [("c", handle)],
+            charger_control_connected=lambda obj: True,
+            price_poll_seconds=lambda: 60,
+            log=lambda message: None,
+            now_utc_exact=datetime.fromtimestamp(self.now, timezone.utc),
+        )
+        for name in ("price_snapshot", "price_start", "price_restore"):
+            setattr(component, name, getattr(driver, name).__get__(component))
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        self.direct_ctrl = DirectPriceCharge(provider)
+        return component
+
+    async def test_zappi_budget_and_mode(self):
+        """Restore Eco+ before the import budget runs out, including other appliances."""
+        from myenergi import MyEnergiAPI
+
+        ev = SimpleNamespace(online=True, mode="Eco+", power_w=0, boost_active=False)
+        component = self.direct("myenergi", MyEnergiAPI, ev)
+        component.enable_controls = component.automatic_zappi = True
+        component.plugged_state = lambda obj: "on"
+        component.transport = SimpleNamespace(set_mode=AsyncMock())
+        component.get_arg = lambda *args, **kwargs: ["sensor.import"]
+        self.events = [HOUR]
+        now = component.now_utc_exact
+        component.get_state_wrapper = lambda entity, raw=False, **kwargs: {"last_changed": now.isoformat()} if raw else 5
+        await self.direct_ctrl.tick(component, now, 0)
+        component.transport.set_mode.assert_awaited_once_with(ev, "Fast")
+        ev.mode = "Fast"
+        now += timedelta(seconds=60)
+        component.get_state_wrapper = lambda entity, raw=False, **kwargs: {"last_changed": now.isoformat()} if raw else 20
+        await self.direct_ctrl.tick(component, now, 0)
+        component.transport.set_mode.assert_awaited_with(ev, "Eco+")
+        ev.mode = "Eco+"
+        self.events.append({"start": END, "end": "2026-12-25T13:00:00Z"})
+        now = component.now_utc_exact + timedelta(hours=1)
+        await self.direct_ctrl.tick(component, now, 0)
+        component.transport.set_mode.assert_awaited_with(ev, "Fast")
+        self.assertEqual(self.actions, [])
+
+    async def test_wallbox_price(self):
+        """A paused Wallbox is resumed and paused again."""
+        from wallbox import WallboxAPI
+
+        ev = SimpleNamespace(paused=True, charging=False, power_w=0)
+        component = self.direct("wallbox", WallboxAPI, ev)
+        component.charger_control_unplugged = lambda obj: False
+        component.api_id = lambda obj: "w"
+        component.transport = SimpleNamespace(resume=AsyncMock(), pause=AsyncMock())
+        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        component.transport.resume.assert_awaited_once_with("w")
+        ev.charging = True
+        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        component.transport.pause.assert_awaited_once_with("w")
+
+    async def test_hypervolt_price(self):
+        """A stopped Hypervolt is released then stopped again."""
+        from hypervolt import HypervoltAPI, release_command
+        import time
+
+        ev = SimpleNamespace(pilot_status="B", release_state="released", charging=False, power_w=0, last_message=time.time())
+        component = self.direct("hypervolt", HypervoltAPI, ev)
+        component.send_command = AsyncMock()
+        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        component.send_command.assert_awaited_once_with(ev, release_command(True))
+        ev.release_state = "default"
+        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        component.send_command.assert_awaited_with(ev, release_command(False))
+
+    async def test_ohme_price(self):
+        """An Ohme temporarily in Max Charge gets its target restored."""
+        from ohme import OhmeAPI, ChargerMode, ChargerStatus
+
+        ev = SimpleNamespace(serial="ohme", status=ChargerStatus.PLUGGED_IN, power=SimpleNamespace(watts=0), async_max_charge=AsyncMock(), async_set_target=AsyncMock())
+        component = self.direct("ohme", OhmeAPI, ev)
+        component.charger_mode = lambda: ChargerMode.SMART_CHARGE
+        component.charger_target = lambda: 75
+        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        ev.async_max_charge.assert_awaited_once_with(True)
+        component.charger_mode = lambda: ChargerMode.MAX_CHARGE
+        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        ev.async_max_charge.assert_awaited_with(False)
+        ev.async_set_target.assert_awaited_once_with(target_percent=75)
+
+    async def test_gecloud_price(self):
+        """Start and stop only a freshly polled GE Cloud charger."""
+        from gecloud import GECloudDirect
+
+        component = self.direct("gecloud", GECloudDirect, "id")
+        component.evc_status_polled_at = {"id": component.now_utc_exact}
+        component.evc_status_current = lambda uuid: True
+        component.evc_device = {"id": {"status": "Preparing"}}
+        component.charger_control_send = AsyncMock()
+        await self.direct_ctrl.tick(component, component.now_utc_exact, 4)
+        component.charger_control_send.assert_awaited_once_with("id", True, 0)
+        component.evc_device["id"]["status"] = "Charging"
+        await self.direct_ctrl.tick(component, component.now_utc_exact, None)
+        component.charger_control_send.assert_awaited_with("id", False, 0)
+
+    async def test_direct_refusals(self):
+        """No start for ambiguous, missing meter, busy, offline or unknown supplier state."""
+        from wallbox import WallboxAPI
+
+        ev = SimpleNamespace(paused=True, charging=False, power_w=0)
+        component = self.direct("wallbox", WallboxAPI, ev)
+        component.price_start = AsyncMock()
+        now = component.now_utc_exact
+        component.get_arg = lambda *args, **kwargs: None
+        self.events = [HOUR]
+        await self.direct_ctrl.tick(component, now, 4)
+        self.events = []
+        self.state = None
+        await self.direct_ctrl.tick(component, now, 4)
+        self.state = "SMART_CONTROL_NOT_AVAILABLE"
+        ev.power_w = 1000
+        await self.direct_ctrl.tick(component, now, 4)
+        ev.power_w = 0
+        component.charger_control_connected = lambda obj: False
+        await self.direct_ctrl.tick(component, now, 4)
+        component.charger_control_connected = lambda obj: True
+        component.charger_control_chargers = lambda: [("a", ev), ("b", ev)]
+        await self.direct_ctrl.tick(component, now, 4)
+        component.price_start.assert_not_called()
+        self.assertEqual(self.actions, [])
 
     async def test_threshold_and_price_change(self):
         """Check threshold and price change."""
