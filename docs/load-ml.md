@@ -592,14 +592,15 @@ The model file is independent and does not need to be deleted at the same time, 
 The history can hold days that were stored wrongly, for example with car charging left in, a load that wasn't excluded yet, or a sensor with the wrong scale.
 Once those days are older than Home Assistant's own history they can't be read again and corrected, so they stay for up to `load_ml_database_days`.
 
-**select.predbat_load_ml_reset** repairs or resets the history and model without deleting any files. Choose an option in Home Assistant, on the Predbat web interface, or from an automation with the `select.select_option` action.
+**select.predbat_load_ml_reset** repairs or resets the history and model without you having to delete any files. Choose an option in Home Assistant, on the Predbat web interface, or from an automation with the `select.select_option` action.
 Predbat acts on it once, within about a minute or when any training already in progress ends, then sets the select back to **Off**. What was done is in the Predbat log.
+Listing or removing days also sends a notification to your `notify_devices`. Both say how many days of Home Assistant's history could be read, which decides which days count as older than it.
 
 | Option | What it does |
 | --- | --- |
 | **Off** | Nothing. Choosing it withdraws an option that Predbat has not acted on yet |
 | **Retrain from scratch** | Discards the model and keeps the history |
-| **List unusual days** | Lists the days that **Remove unusual days** would remove, in the log and as a notification to your `notify_devices`. Nothing is removed |
+| **List unusual days** | Lists the days that **Remove unusual days** would remove. Nothing is removed |
 | **Remove unusual days** | Removes the stored load of the days that look wrong, then retrains from scratch, as the old model has learnt from them |
 | **Remove days older than HA's history** | Keeps only the days that can still be read from Home Assistant, then retrains from scratch |
 | **Reset history and model** | Discards everything, the same as deleting both files, then starts again with the days that can still be read from Home Assistant |
@@ -611,10 +612,10 @@ Until the new model is trained, your last ML forecast stays in use. If training 
 
 **What counts as unusual**: Each day is compared with the typical (median) level across all the stored days, and is unusual when either:
 
-- the load in any hour is more than 5 kWh above the typical load for that hour of the day, or
+- the load in any hour is more than 3 kWh above the typical load for that hour of the day, or
 - the day's total is more than 10 kWh above the typical daily total
 
-Where your load normally varies a lot from day to day, the margins are larger: 4 times the usual spread, if that is more than 5 kWh or 10 kWh.
+Where your load normally varies a lot from day to day, the margins are larger: 4 times the usual spread, if that is more than 3 kWh or 10 kWh.
 At least 7 days of data are needed to say what is typical.
 
 Some limits to know about:
@@ -622,9 +623,13 @@ Some limits to know about:
 - Use **List unusual days** first and check that you recognise the days as faulty. A real one-off, such as a day with many guests or very cold weather, can be listed too
 - Days that are too low are not looked for, only days that are too high
 - If most of your stored days are wrong in the same way, then that looks typical and they are not found. Use **Remove days older than HA's history** or **Reset history and model** instead
-- Slow car charging, such as a 3-pin plug at 2.3 kW, is only found if it adds enough to the day's total
+- Slow car charging is not found hour by hour. A granny charger (a 3-pin plug, at about 2.3 kW), or anything else under about 3 kW, looks like normal household use such as a cooker.
+  It is only found when a long session takes the day's total more than 10 kWh above a typical day
+- **List unusual days** shows what **Remove unusual days** would remove. If you know that bad days are stored but they aren't listed, use **Reset history and model** (or **Remove days older than HA's history**) to clear them
 - Days still inside Home Assistant's history are not removed, as Predbat reads them again with every fetch. If any of them are unusual the log lists them separately: they will be corrected by themselves once the sensor or setting is right
 - Training also skips the 24 hours after a removed day, as it needs a full day of load before each point it learns from
+- **Remove days older than HA's history** goes by how far back Home Assistant's history could be read at that moment. If that is more than a day less than Predbat's last normal read, then some of the history was probably missed, for example because Home Assistant had just restarted.
+  Nothing is removed, and the log and notification say to try again later. They say the same if you choose it before Predbat's first full read after starting, which can take about half an hour
 - `load_ml_max_days_history` limits how far back Predbat reads, so days beyond it count as older than Home Assistant's history even if your recorder keeps them
 
 ---

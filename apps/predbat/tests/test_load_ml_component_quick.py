@@ -54,9 +54,13 @@ def test_load_ml_component_quick(my_predbat=None):
         ("reset_list_unusual", _test_reset_list_unusual, "List unusual days reports and notifies but changes nothing"),
         ("reset_remove_unusual", _test_reset_remove_unusual, "Remove unusual days drops only the faulty stored days, for good"),
         ("reset_remove_old", _test_reset_remove_old, "Remove days older than HA's history trims every channel"),
+        ("reset_short_read", _test_reset_short_read, "Remove days older than HA's history does nothing when its fetch came back short"),
+        ("reset_fetches_once", _test_reset_fetches_once, "an option that has read the history isn't followed by a second read"),
         ("reset_all", _test_reset_all, "Reset history and model leaves only what is fetched again"),
         ("reset_nothing_to_do", _test_reset_nothing_to_do, "the reset options leave the model alone when nothing is removed or the history can't be read"),
         ("unusual_days_few_days", _test_unusual_days_few_days, "no day is unusual until there are enough days to say what is typical"),
+        ("unusual_days_slow_charger", _test_unusual_days_slow_charger, "two hours of 3.6 kW car charging on a quiet night is unusual, 2.3 kW and a busy day are not"),
+        ("unusual_days_clock_change", _test_unusual_days_clock_change, "a high hour isn't averaged with its repeat when the clocks go back"),
     ]
 
     failed_tests = []
@@ -480,6 +484,7 @@ def _make_reset_component(name, load=None, recent=None):
     component.model_valid = True
     component.last_train_time = base.now_utc
     component.current_predictions = {0: 1.0}
+    component.normal_history_minutes = HA_MINUTES
     if recent is None:
         recent = {minute: energy for minute, energy in component.load_data.items() if minute < HA_MINUTES}
     component._fetch_load_data = AsyncMock(side_effect=lambda: (dict(recent), 10, 5.0, None, None, None, None))
@@ -592,7 +597,7 @@ def _test_reset_list_unusual():
 
     listed = [message for message in component.base.log_messages if "Unusual day " in message]
     assert len(listed) == 2, listed
-    assert "Mon 2026-11-02" in listed[0] and "because of the day's total" in listed[0], listed
+    assert "Mon 2026-11-02" in listed[0] and "because of 17:00, 18:00, 19:00, 20:00, the day's total" in listed[0], listed
     assert "Fri 2026-10-30" in listed[1] and "45.28 kWh (typical 15.84), 7.36 kWh in the hour from 0" in listed[1], listed
     assert "because of 01:00, 02:00, 03:00, 04:00, the day's total" in listed[1], listed
     kept = [message for message in component.base.log_messages if "still inside Home Assistant's history" in message]
@@ -600,7 +605,8 @@ def _test_reset_list_unusual():
 
     assert len(component.base.notifications) == 1
     notification = component.base.notifications[0]
-    assert notification.startswith("Predbat: Load ML: 2 unusual days in the stored load history\n")
+    assert notification.startswith("Predbat: Load ML: 2 unusual days in the stored load history older than Home Assistant's own (10.0 days)\n")
+    assert any("2 unusual days in the stored load history older than Home Assistant's own (10.0 days)" in message for message in component.base.log_messages)
     assert "2026-11-02" in notification and "2026-10-30" in notification and "2026-10-28" not in notification
 
     # A long list is cut short in the notification only
@@ -617,7 +623,8 @@ def _test_reset_remove_unusual():
     assert {CAR_DAY, SCALED_DAY} <= _stored_days(_saved_load(component))
     _choose(component, "Remove unusual days")
     _assert_retrained(component)
-    assert component.base.notifications == []
+    assert len(component.base.notifications) == 1
+    assert component.base.notifications[0].startswith("Predbat: Load ML: 2 unusual days removed from the stored load history older than Home Assistant's own (10.0 days)\n")
 
     kept = {minute: energy for minute, energy in before.items() if _local_start(minute).date() not in (CAR_DAY, SCALED_DAY)}
     assert component.load_data == kept
@@ -658,6 +665,73 @@ def _test_reset_remove_old():
     assert component.export_rates_data is None
     assert component.load_data_age_days == 9
     assert _saved_load(component) == recent
+    removed = "Removed the days older than Home Assistant's history (10.0 days), leaving 9 of 29 days"
+    assert any(removed in message for message in component.base.log_messages), component.base.log_messages
+    assert component.base.notifications == ["Predbat: Load ML: " + removed]
+
+
+def _test_reset_short_read():
+    """Remove days older than HA's history leaves everything alone when its fetch was over a day short of the last normal one, however often it is chosen."""
+
+    def short_component(normal_days):
+        """A component whose last normal full fetch read this many days, where a fetch now reads 10."""
+        component = _make_reset_component("reset_short_read")
+        component.normal_history_minutes = int(normal_days * 24 * 60)
+        return component
+
+    before = _stored_load()
+    component = short_component(11.5)
+    for _ in range(2):
+        _choose(component, "Remove days older than HA's history")
+        assert component.load_data == before and _saved_load(component) == set(before)
+        _assert_model_kept(component)
+        refused = "Nothing was removed, as only 10.0 days of Home Assistant's history could be read, but the last normal read had 11.5 days. Try again later"
+        assert component.base.log_messages.count("Warn: ML Component: " + refused) == len(component.base.notifications)
+        assert component.base.notifications[-1] == "Predbat: Load ML: " + refused
+    assert len(component.base.notifications) == 2
+
+    # The other two options go ahead, as a day they misjudge is only read again
+    _choose(component, "Remove unusual days")
+    assert not {CAR_DAY, SCALED_DAY} & _stored_days(component.load_data)
+
+    # The recorder's daily purge is not a short read
+    component = short_component(10.9)
+    _choose(component, "Remove days older than HA's history")
+    assert set(component.load_data) == set(range(0, HA_MINUTES, PREDICT_STEP))
+
+    # With no normal full fetch yet there is nothing to compare with: a short one at startup doesn't count, the next one does
+    component = short_component(0)
+    component.startup_fetch_days = 2
+    _run_async(component._do_fetch())
+    component.startup_fetch_days = None
+    _choose(component, "Remove days older than HA's history")
+    assert component.load_data == before and component.normal_history_minutes == 0
+    assert "no normal full read" in component.base.notifications[-1]
+    _run_async(component.run(seconds=1800, first=False))
+    assert component.normal_history_minutes == HA_MINUTES
+    _choose(component, "Remove days older than HA's history")
+    assert set(component.load_data) == set(range(0, HA_MINUTES, PREDICT_STEP))
+
+
+def _test_reset_fetches_once():
+    """An option that reads the history isn't followed by a second read in the same run, but the others still get theirs."""
+    for option in ("List unusual days", "Remove unusual days", "Remove days older than HA's history", "Retrain from scratch", "Reset history and model"):
+        component = _make_reset_component("reset_fetches_once")
+        _choose(component, option)
+        assert component._fetch_load_data.await_count == 1, option
+
+    # On a periodic run too, which still publishes
+    component = _make_reset_component("reset_fetches_once")
+    _run_async(component.select_event(RESET_SELECT, "List unusual days"))
+    _run_async(component.run(seconds=1800, first=False))
+    assert component._fetch_load_data.await_count == 1 and component._publish_entity.call_count == 1
+
+    # A reset clears what an earlier option read, so it is read again
+    component = _make_reset_component("reset_fetches_once")
+    _run_async(component.select_event(RESET_SELECT, "List unusual days"))
+    _choose(component, "Reset history and model")
+    assert component._fetch_load_data.await_count == 2
+    assert set(component.load_data) == set(range(0, HA_MINUTES, PREDICT_STEP))
 
 
 def _test_reset_all():
@@ -712,3 +786,29 @@ def _test_unusual_days_few_days():
     assert any("Fewer than 7 full days" in message for message in component.base.log_messages)
     component = _make_reset_component("unusual_days_few_days", load=_stored_load(9, faulty=(RECENT_CAR_DAY,)))
     assert [day["date"] for day in component._find_unusual_days()] == [RECENT_CAR_DAY]
+
+
+def _test_unusual_days_slow_charger():
+    """Two hours of 3.6 kW car charging on a quiet night is found by its hours alone, but 2.3 kW charging and a busy day are not."""
+    charge_day = date(2026, 10, 29)
+    for rate, expected in ((3.6, [(charge_day, "02:00, 03:00")]), (2.3, [])):
+        load = _stored_load(faulty=())
+        for minute in load:
+            start = _local_start(minute)
+            if start.date() == charge_day and start.hour in (2, 3):
+                load[minute] += rate / 12
+        found = _make_reset_component("unusual_days_slow_charger", load=load)._find_unusual_days()
+        assert [(day["date"], day["reason"]) for day in found] == expected, rate
+
+
+def _test_unusual_days_clock_change():
+    """An hour of 3.8 kW car charging in either of the two 01:00 hours when the clocks go back is found, and a normal such day is not."""
+    clock_day = date(2026, 10, 25)
+    for utc_hour in (0, 1, None):
+        load = _stored_load(faulty=())
+        for minute in load:
+            start = _local_start(minute).astimezone(timezone.utc)
+            if start.date() == clock_day and start.hour == utc_hour:
+                load[minute] += 3.8 / 12
+        found = _make_reset_component("unusual_days_clock_change", load=load)._find_unusual_days()
+        assert [(day["date"], day["reason"]) for day in found] == ([] if utc_hour is None else [(clock_day, "01:00")]), utc_hour

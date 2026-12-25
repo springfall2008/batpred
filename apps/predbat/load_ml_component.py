@@ -48,11 +48,12 @@ RESET_OPTIONS = [RESET_OFF, RESET_RETRAIN, RESET_LIST_UNUSUAL, RESET_REMOVE_UNUS
 
 # A stored day is unusual when an hour of it, or its total, is above the typical (median) value by more than both the
 # floor, so a quiet house isn't over-flagged, and UNUSUAL_SPREADS times the usual day-to-day spread
-UNUSUAL_HOUR_FLOOR_KWH = 5.0  # Above a big family meal, below an hour of 7 kW car charging
+UNUSUAL_HOUR_FLOOR_KWH = 3.0  # Above a cooker or other normal house load, below an hour of 3.6 kW car charging
 UNUSUAL_DAY_FLOOR_KWH = 10.0
 UNUSUAL_SPREADS = 4.0
 UNUSUAL_MIN_DAYS = 7  # Fewer days than this with data for an hour, or fewer full days, is too few to say what is typical
 UNUSUAL_NOTIFY_DAYS = 10  # Most days named in a notification, the log has them all
+SHORT_READ_MINUTES = 24 * 60  # A read this much shorter than the last normal one is missing data, rather than the recorder's daily purge
 STEPS_PER_HOUR = 60 // PREDICT_STEP
 UNUSUAL_MIN_HOUR_STEPS = STEPS_PER_HOUR // 2  # An hour with less data than this is not judged
 UNUSUAL_MIN_DAY_STEPS = 24 * STEPS_PER_HOUR * 9 // 10  # A day with less data than this, such as today, has no say in the typical total
@@ -132,6 +133,8 @@ class LoadMLComponent(ComponentBase):
         self.startup_fetch_days = None
         # Minutes of load history the last successful fetch read from Home Assistant
         self.fetched_history_minutes = 0
+        # The same for the last full fetch not made by the reset select, to tell when one made by it came back short
+        self.normal_history_minutes = 0
         # Options chosen on the reset select, waiting for run() to act on them
         self.reset_requests = deque()
         # The load_exclude_energy sensors last logged as removed, so the line is logged again only when they change
@@ -384,7 +387,12 @@ class LoadMLComponent(ComponentBase):
             self.reset_requests.append(value)
 
     async def _process_reset_requests(self):
-        """Act on every option waiting from the reset select, then return it to Off."""
+        """
+        Act on every option waiting from the reset select, then return it to Off.
+
+        Returns whether the stored data was freshly fetched on the way, so that run() need not read it all again.
+        """
+        self.fetched_history_minutes = 0
         while True:
             try:
                 option = self.reset_requests.popleft()
@@ -396,6 +404,7 @@ class LoadMLComponent(ComponentBase):
             except Exception:
                 self.log("Error: ML Component: '{}' failed: {}".format(option, traceback.format_exc()))
         self._publish_reset_select(RESET_OFF)
+        return self.fetched_history_minutes > 0
 
     async def _do_reset(self, option):
         """
@@ -408,7 +417,7 @@ class LoadMLComponent(ComponentBase):
             # These depend on how far back Home Assistant's history goes, so read all of it
             self.startup_fetch_days = None
             self.fetched_history_minutes = 0
-            await self._do_fetch()
+            await self._do_fetch(for_reset=True)
             if not self.fetched_history_minutes:
                 self.log("Warn: ML Component: '{}' did nothing, as the load history could not be read from Home Assistant".format(option))
                 return
@@ -450,14 +459,36 @@ class LoadMLComponent(ComponentBase):
         self.data_ready = False
         self.last_data_fetch = None
         self.startup_fetch_days = None
+        self.fetched_history_minutes = 0
         self._delete_file(self.database_filepath)
         self.log("ML Component: Discarded the stored history")
 
+    def _notify_reset(self, message):
+        """Notify the user what an option of the reset select did."""
+        self.call_notify("{}: Load ML: {}".format(self.prefix.capitalize(), message))
+
     def _remove_old_history(self):
-        """Drop the history from before the last fetch's, returning whether there was any."""
+        """
+        Drop the history from before the last fetch's, returning whether there was any.
+
+        Nothing is dropped if that fetch reached back less far than the last normal one, as Home Assistant may still hold
+        the days it left out, and days dropped here can't be brought back.
+        """
         limit = self.fetched_history_minutes
+        limit_days = "{:.1f} days".format(limit / (24 * 60))
+        if limit < self.normal_history_minutes - SHORT_READ_MINUTES or not self.normal_history_minutes:
+            if self.normal_history_minutes:
+                reason = "only {} of Home Assistant's history could be read, but the last normal read had {:.1f} days".format(limit_days, self.normal_history_minutes / (24 * 60))
+            else:
+                reason = "{} of Home Assistant's history were read, but there has been no normal full read since Predbat started to check that against".format(limit_days)
+            message = "Nothing was removed, as {}. Try again later".format(reason)
+            self.log("Warn: ML Component: {}".format(message))
+            self._notify_reset(message)
+            return False
         if max(self.load_data) < limit:
-            self.log("ML Component: No stored days are older than Home Assistant's history ({:.1f} days), so nothing was removed".format(limit / (24 * 60)))
+            message = "No stored days are older than Home Assistant's history ({}), so nothing was removed".format(limit_days)
+            self.log("ML Component: {}".format(message))
+            self._notify_reset(message)
             return False
 
         def recent(channel):
@@ -471,7 +502,9 @@ class LoadMLComponent(ComponentBase):
         self.import_rates_data = recent(self.import_rates_data)
         self.export_rates_data = recent(self.export_rates_data)
         self._recompute_age_days()
-        self.log("ML Component: Removed the days older than Home Assistant's history, leaving {} of {} days".format(self.load_data_age_days, old_age_days))
+        message = "Removed the days older than Home Assistant's history ({}), leaving {} of {} days".format(limit_days, self.load_data_age_days, old_age_days)
+        self.log("ML Component: {}".format(message))
+        self._notify_reset(message)
         return True
 
     def _remove_unusual_days(self):
@@ -484,7 +517,7 @@ class LoadMLComponent(ComponentBase):
         return bool(unusual_days)
 
     def _report_unusual_days(self, removing=False):
-        """Log the unusual days that can be removed, and why, and return them. They are also notified, unless being removed."""
+        """Log and notify the unusual days that can be removed, and why, and return them."""
         unusual_days = self._find_unusual_days()
         old_days = [day for day in unusual_days if day["old_minutes"]]
         lines = []
@@ -496,15 +529,16 @@ class LoadMLComponent(ComponentBase):
             )
             self.log("ML Component: {} {}, because of {}".format("Removing unusual day" if removing else "Unusual day", lines[-1], day["reason"]))
 
-        summary = "{} unusual {} {} the stored load history".format(len(old_days) or "No", "day" if len(old_days) == 1 else "days", "removed from" if removing and old_days else "in")
+        summary = "{} unusual {} {} the stored load history older than Home Assistant's own ({:.1f} days)".format(
+            len(old_days) or "No", "day" if len(old_days) == 1 else "days", "removed from" if removing and old_days else "in", self.fetched_history_minutes / (24 * 60)
+        )
         self.log("ML Component: {}".format(summary))
         kept = [day["date"].isoformat() for day in unusual_days if not day["old_minutes"]]
         if kept:
             self.log("Warn: ML Component: These days are also unusual, but are still inside Home Assistant's history and would only be read again. If their load is wrong, check the sensors in apps.yaml: {}".format(", ".join(kept)))
-        if not removing:
-            if len(lines) > UNUSUAL_NOTIFY_DAYS:
-                lines = lines[:UNUSUAL_NOTIFY_DAYS] + ["and {} more, see the log".format(len(lines) - UNUSUAL_NOTIFY_DAYS)]
-            self.call_notify("{}: Load ML: {}".format(self.prefix.capitalize(), "\n".join([summary] + lines)))
+        if len(lines) > UNUSUAL_NOTIFY_DAYS:
+            lines = lines[:UNUSUAL_NOTIFY_DAYS] + ["and {} more, see the log".format(len(lines) - UNUSUAL_NOTIFY_DAYS)]
+        self._notify_reset("\n".join([summary] + lines))
         return old_days
 
     @staticmethod
@@ -522,7 +556,8 @@ class LoadMLComponent(ComponentBase):
         Group the stored load by local calendar day.
 
         Returns:
-            Dict of {date: {"minutes": its load_data keys, "total": kWh, "hours": {hour: kWh}}}, hours with too little data left out
+            Dict of {date: {"minutes": its load_data keys, "total": kWh, "hours": {hour: kWh}}}, hours with too little data left out.
+            The hour that is repeated when the clocks go back has the larger of its two values
         """
         # In UTC, as subtracting from a local time gives the wrong time across a clock change
         now_utc = (self.last_data_fetch or self.now_utc).astimezone(timezone.utc)
@@ -533,10 +568,14 @@ class LoadMLComponent(ComponentBase):
             day = days.setdefault(start.date(), {"minutes": [], "total": 0.0, "hours": {}})
             day["minutes"].append(minute)
             day["total"] += energy
-            day["hours"].setdefault(start.hour, []).append(energy)
+            # The UTC offset keeps the two hours with the same number apart when the clocks go back
+            day["hours"].setdefault((start.hour, start.utcoffset()), []).append(energy)
         for day in days.values():
-            # As a rate, so that the repeated hour when the clocks go back isn't counted twice
-            day["hours"] = {hour: sum(steps) / len(steps) * STEPS_PER_HOUR for hour, steps in day["hours"].items() if len(steps) >= UNUSUAL_MIN_HOUR_STEPS}
+            hours = {}
+            for (hour, _), steps in day["hours"].items():
+                if len(steps) >= UNUSUAL_MIN_HOUR_STEPS:
+                    hours[hour] = max(hours.get(hour, 0.0), sum(steps) / len(steps) * STEPS_PER_HOUR)
+            day["hours"] = hours
         return days
 
     def _find_unusual_days(self):
@@ -939,19 +978,25 @@ class LoadMLComponent(ComponentBase):
         self.last_data_fetch = self.now_utc
         self.data_ready = True
 
-    async def _do_fetch(self):
+    async def _do_fetch(self, for_reset=False):
         """
         Shift the in-memory data to 'now', fetch fresh sensor history and merge the two.
 
         Re-anchors every channel plus the load_minutes_now baseline to the current time,
         so anything computed afterwards (predictions, published entity) uses data that
         belongs to the same moment as self.minutes_now.
+
+        Args:
+            for_reset: True for the reset select's own fetch, which is judged against the depth of the last normal full one
         """
+        normal_full_fetch = not for_reset and not self.startup_fetch_days
         async with self.data_lock:
             self._shift_fetch_data()
             load_data, age_days, load_minutes_now, pv_data, temperature_data, import_rates_data, export_rates_data = await self._fetch_load_data()
             if load_data:
                 self._merge_fetch_data(load_data, age_days, load_minutes_now, pv_data, temperature_data, import_rates_data, export_rates_data)
+                if normal_full_fetch:
+                    self.normal_history_minutes = self.fetched_history_minutes
             else:
                 self.log("Warn: ML Component: Failed to fetch load data, no data was returned.")
         self.log("ML Component: Data fetch completed, load data age {:.1f} days, {} data points".format(self.load_data_age_days, len(self.load_data) if self.load_data else 0))
@@ -1058,8 +1103,9 @@ class LoadMLComponent(ComponentBase):
             return True
 
         # Not on the first run, which loads the saved history they act on
+        already_fetched = False
         if self.reset_requests and not first:
-            await self._process_reset_requests()
+            already_fetched = await self._process_reset_requests()
         elif not self.reset_requests and (first or (seconds % PREDICTION_INTERVAL_SECONDS) == 0):
             # Again every so often, as Home Assistant forgets the select when it restarts
             self._publish_reset_select(RESET_OFF)
@@ -1083,7 +1129,7 @@ class LoadMLComponent(ComponentBase):
             if self.data_ready and self.last_data_fetch and self.load_data_age_days >= max(self.ml_max_days_history, self.ml_min_days):
                 self.startup_fetch_days = max(0, (self.now_utc - self.last_data_fetch).days) + 2
 
-        if should_fetch:
+        if should_fetch and not already_fetched:
             # Shift existing data to keep it anchored to 'minutes ago from now' before fetching new data, so that we can merge them and preserve historical depth even if the fetch returns limited history
             await self._do_fetch()
 
