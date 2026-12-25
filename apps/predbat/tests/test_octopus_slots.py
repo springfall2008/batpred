@@ -333,6 +333,49 @@ def run_charger_schedule_reprice_tests(my_predbat, slot, slot_iog):
         print("ERROR: reprice: Intelligent dispatch should be one unmarked slot at the low rate, got {}".format(expected_iog))
         failed = True
 
+    # A Happy Hour in the middle of a dispatch credits the car too. Both prediction engines read
+    # in_car_slot(): leaving the original rate there adds it back as a premium on top of 0p import.
+    saved_free = my_predbat.octopus_free_slots
+    saved_scaling = my_predbat.load_scaling_dynamic
+    saved_tags = my_predbat.rate_import_replicated
+    try:
+        my_predbat.rate_import_replicated = {}
+        start = my_predbat.midnight_utc + timedelta(minutes=minutes_now + 30)
+        my_predbat.octopus_free_slots = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "rate": 0}]
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.rate_import = current_rates.copy()
+        my_predbat.load_free_slot(my_predbat.octopus_free_slots, my_predbat.rate_import)
+        for dispatch_rate in (4, 30):
+            # Both a cheap dispatch and one beyond the six-hour allowance keep their price either side.
+            my_predbat.car_charging_slots = [[dict(expected_iog[0], average=dispatch_rate, cost=12 * dispatch_rate)]]
+            my_predbat.reprice_charger_schedule_slots()
+            parts = my_predbat.car_charging_slots[0]
+            actual = [(part["start"] - minutes_now, part["end"] - minutes_now, part["kwh"], part["cost"], part["soc"]) for part in parts]
+            expected = [(0, 30, 3, 3 * dispatch_rate, 13), (30, 90, 6, 0, 19), (90, 120, 3, 3 * dispatch_rate, 22)]
+            if actual != expected:
+                print("ERROR: Happy Hour dispatch parts expected {} got {}".format(expected, actual))
+                failed = True
+            for offset, rate in ((29, dispatch_rate), (30, 0), (89, 0), (90, dispatch_rate)):
+                load, rates = in_car_slot(minutes_now + offset, 1, my_predbat.car_charging_slots)
+                if load != [6] or rates != [rate]:
+                    print("ERROR: Happy Hour dispatch at +{} expected 6 kW at {}p, got {} at {}".format(offset, rate, load, rates))
+                    failed = True
+
+        # An unrelated zero price is not a free session. Respect a manual replacement and a
+        # better-than-free price within the session.
+        my_predbat.rate_import[minutes_now] = 0
+        my_predbat.rate_import[minutes_now + 30] = -2
+        my_predbat.rate_import_replicated[minutes_now + 31] = "manual"
+        rates = my_predbat.free_car_rates()
+        if minutes_now in rates or rates.get(minutes_now + 30) != -2 or minutes_now + 31 in rates:
+            print("ERROR: unexpected free car rates for a negative price or override: {}".format(rates))
+            failed = True
+    finally:
+        my_predbat.rate_import_replicated = saved_tags
+        my_predbat.octopus_free_slots = saved_free
+        my_predbat.load_scaling_dynamic = saved_scaling
+        my_predbat.rate_import = current_rates
+
     my_predbat.car_charging_slots = save_slots
     my_predbat.car_charging_soc[0] = save_soc
     my_predbat.car_charging_limit[0] = save_limit

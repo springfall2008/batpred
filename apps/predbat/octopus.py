@@ -4089,16 +4089,8 @@ class Octopus:
         """
         return dispatch_slots_signature([[slot for slot in car_slots if not slot.get("held", False)] for car_slots in octopus_slots], self.now_utc)
 
-    def load_free_slot(self, octopus_free_slots, rate_dict, export=False, rate_replicate=None):
-        """
-        Load octopus free session slot into rate_dict (in place)
-
-        A slot whose start/end cannot be decoded is skipped entirely - it must not
-        re-apply the previous slot's rate over the previous slot's minute range.
-        """
-        if rate_replicate is None:
-            rate_replicate = {}
-
+    def free_slot_ranges(self, octopus_free_slots):
+        """Yield valid Octopus free sessions as absolute minute ranges and rates within the forecast."""
         for octopus_free_slot in octopus_free_slots:
             start = octopus_free_slot["start"]
             end = octopus_free_slot["end"]
@@ -4121,14 +4113,39 @@ class Octopus:
                     end_minutes = min(minutes_to_time(end, self.midnight_utc), self.forecast_minutes + self.minutes_now)
 
                     if start_minutes >= 0 and end_minutes != start_minutes and start_minutes < (self.forecast_minutes + self.minutes_now):
-                        self.log("Setting Octopus free session in range {} - {} export {} rate {}".format(self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
-                        for minute in range(start_minutes, end_minutes):
-                            if export:
-                                rate_dict[minute] = rate
-                            else:
-                                rate_dict[minute] = min(rate, rate_dict[minute])
-                                self.load_scaling_dynamic[minute] = self.load_scaling_free
-                            rate_replicate[minute] = "saving"
+                        yield start_minutes, end_minutes, rate
+
+    def free_car_rates(self):
+        """Only free import sessions credit the car's dispatch price, including charging beyond the IOG cap."""
+        rates = {}
+        for start, end, rate in self.free_slot_ranges(self.octopus_free_slots):
+            if rate <= 0:
+                for minute in range(start, end):
+                    # Use the final import rate, preserving negative prices and respecting later rate overrides.
+                    price = self.rate_import.get(minute)
+                    if price is not None and price <= 0 and not self.saving_rate_overridden(minute):
+                        rates[minute] = price
+        return rates
+
+    def load_free_slot(self, octopus_free_slots, rate_dict, export=False, rate_replicate=None):
+        """
+        Load octopus free session slot into rate_dict (in place)
+
+        A slot whose start/end cannot be decoded is skipped entirely - it must not
+        re-apply the previous slot's rate over the previous slot's minute range.
+        """
+        if rate_replicate is None:
+            rate_replicate = {}
+
+        for start_minutes, end_minutes, rate in self.free_slot_ranges(octopus_free_slots):
+            self.log("Setting Octopus free session in range {} - {} export {} rate {}".format(self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
+            for minute in range(start_minutes, end_minutes):
+                if export:
+                    rate_dict[minute] = rate
+                else:
+                    rate_dict[minute] = min(rate, rate_dict[minute])
+                    self.load_scaling_dynamic[minute] = self.load_scaling_free
+                rate_replicate[minute] = "saving"
 
     def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None, scale_only=False):
         """
@@ -4844,14 +4861,14 @@ class Octopus:
         self.dispatch_unconfirmed_last[car_n] = dedup_key
         self.log("Octopus: Note: car {} dispatch active at {} but the car is not charging - import in this slot may be billed at the full rate, needs reconciling against the bill (GH#5080)".format(car_n, self.time_abs_str(slot)))
 
-    def split_slot_by_rate(self, start_minutes, end_minutes, kwh):
+    def split_slot_by_rate(self, start_minutes, end_minutes, kwh, rates=None):
         """
         Split a car slot wherever the import rate changes, as (start, end, kwh, rate) chunks.
 
-        For a slot billed at the normal tariff rate rather than a dispatch rate - a charger's own
-        schedule (see DISPATCH_SOURCE_CHARGER_SCHEDULE), or a BOOST / bump-charge dispatch
-        (dispatch_billed_off_peak() returns False for both, #6048). Such a session commonly runs for hours and
-        crosses rate bands, so pricing all of it at the rate it starts on would give the car a rate
+        By default use the import tariff for a charger's own schedule (DISPATCH_SOURCE_CHARGER_SCHEDULE)
+        or a BOOST / bump-charge dispatch (dispatch_billed_off_peak() returns False for both, #6048).
+        For Intelligent dispatches overlapping free sessions, pass the car's rates. A slot can run for hours and
+        cross rate bands, so pricing all of it at the rate it starts on would give the car a rate
         of its own that differs from the house rate for the rest of the slot (car_charge_slot_rate()).
         kWh is apportioned to each chunk by its share of the slot's duration.
         """
@@ -4860,9 +4877,11 @@ class Octopus:
             return []
         chunks = []
         chunk_start = start_minutes
-        rate = self.rate_import.get(start_minutes, self.rate_min_base)
+        if rates is None:
+            rates = self.rate_import
+        rate = rates.get(start_minutes, self.rate_min_base)
         for minute in range(start_minutes + 1, end_minutes):
-            minute_rate = self.rate_import.get(minute, rate)
+            minute_rate = rates.get(minute, rate)
             if minute_rate != rate:
                 chunks.append((chunk_start, minute, kwh * (minute - chunk_start) / span, rate))
                 chunk_start = minute
@@ -4877,25 +4896,33 @@ class Octopus:
         load_octopus_slots() runs before the rates are built - the Intelligent dispatches it reads are
         what the rates are built from - so it can only price a slot on the previous cycle's rate_import:
         empty on the first cycle after a restart, a day out on the first after midnight, and behind
-        whenever new rates arrive. An Intelligent slot does not care, it is priced at the dispatch
-        rate. A charger schedule, BOOST or bump-charge slot is priced at the tariff, so each of its slots is split and priced
-        again here, once the rates are known.
+        whenever new rates arrive. A charger schedule, BOOST or bump-charge slot follows the tariff.
+        An Intelligent dispatch keeps its own rate except in a free session: leaving it above the
+        free import rate would make both prediction engines add the difference as an IOG premium.
 
         Done in place rather than by building the slots again, so that what dynamic_load_car_check()
         has cancelled in between stays cancelled.
         """
+        free_rates = self.free_car_rates()
         for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
             slots = self.car_charging_slots[car_n]
-            if not any(slot.get("tariff_rate", False) for slot in slots):
+            if not free_rates and not any(slot.get("tariff_rate", False) for slot in slots):
                 continue
             new_slots = []
             for slot in slots:
                 span = slot["end"] - slot["start"]
-                if not slot.get("tariff_rate", False) or span <= 0:
+                rates = self.rate_import
+                if not slot.get("tariff_rate", False):
+                    minutes = range(slot["start"], slot["end"])
+                    if not slot.get("octopus") or "average" not in slot or free_rates.keys().isdisjoint(minutes):
+                        new_slots.append(slot)
+                        continue
+                    rates = {minute: free_rates.get(minute, slot["average"]) for minute in minutes}
+                if span <= 0:
                     new_slots.append(slot)
                     continue
                 kwh_left = slot["kwh"]
-                for chunk_start, chunk_end, chunk_kwh, rate in self.split_slot_by_rate(slot["start"], slot["end"], slot["kwh"]):
+                for chunk_start, chunk_end, chunk_kwh, rate in self.split_slot_by_rate(slot["start"], slot["end"], slot["kwh"], rates):
                     kwh_left -= chunk_kwh
                     new_slot = slot.copy()
                     new_slot["start"] = chunk_start
