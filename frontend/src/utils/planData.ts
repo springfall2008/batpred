@@ -10,11 +10,5 @@ export function resolvePlanData(response: PlanDataResponse, cached: PlanData | n
 
 /** Query for /api/plan_data that lets Predbat answer "unchanged" when the cached plan is still current. */
 export function planDataQuery(cached: PlanData | null): string {
-  if (!cached?.plan) return ''
-  // Same rule as the server and the classic UI: the newest of the three snapshot timestamps.
-  const newest = [cached.plan.timestamp, cached.yesterday?.timestamp, cached.baseline?.timestamp]
-    .filter((value): value is string => Boolean(value))
-    .reduce<string | null>((latest, value) => latest === null || value > latest ? value : latest, null)
-  if (!newest) return ''
-  return '?' + new URLSearchParams({ newest_timestamp: newest, overrides_hash: cached.overrides_hash ?? '' })
+  return cached?.plan ? '?' + new URLSearchParams({ overrides_hash: cached.overrides_hash }) : ''
 }

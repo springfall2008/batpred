@@ -17,8 +17,10 @@ There are different configuration options that have to be set in Predbat dependi
 
 Start by configuring the car charging settings in `apps.yaml` with the following car-charging related configuration items:
 
-- **num_cars** should be set in `apps.yaml` to the number of cars you want Predbat to plan for.
+- **num_cars** is the number of cars you want Predbat to plan for. With Predbat's GivEnergy Gateway or GivEnergy Cloud EV charger, Hypervolt, myenergi, Ohme or Wallbox integration, discovery manages it for you: it is raised to the number of chargers, and a value in `apps.yaml` is a minimum that is never lowered. If you leave it out, Predbat plans for no car until one is found: a charger or car added by an integration, or one car when **car_charging_planned**, **car_charging_now** or **octopus_intelligent_slot** in `apps.yaml` is set to a sensor. Set it yourself for two or more cars wired up by hand.
 Set to 0 if you don't have an EV or don't want Predbat to plan for your EV charging (and the remaining car sensors in `apps.yaml` can safely be commented out or deleted as they won't be required).<BR>
+To wire up another car by hand, set **num_cars** to include it and put its entry in each car list after the discovered chargers, as in [this example](#adding-a-car-by-hand-beside-a-discovered-charger) - a hand-wired car listed before them is lost or counted twice. A car from Octopus Intelligent or Kraken takes the first number, so with two chargers it may be matched to the wrong one.<BR>
+When a second charger adds a second car, **car_charging_battery_size**, **car_charging_limit** and **car_charging_exclusive** each need one entry per car if you set them; Predbat reports a configuration error if one is short. **car_charging_soc** can be short: a car past the end of the list has no charge level sensor.<BR>
 NB: num_cars must be set correctly regardless of whether you are using Octopus Intelligent Go to control your EV charging or Predbat to control the charging;
 or else Predbat could start discharging your battery when the EV is charging.
 
@@ -31,6 +33,29 @@ If you set this to `false` for each car then it is assumed that the cars can cha
     - true
     - true
 ```
+
+### Adding a car by hand beside a discovered charger
+
+Here a Wallbox charger found by Predbat's own integration is car 0, and a second car is wired up by hand as car 1:
+
+```yaml
+  num_cars: 2
+  car_charging_planned:
+    - binary_sensor.predbat_wallbox_101_connected
+    - binary_sensor.my_charger_connected
+  car_charging_plugged:
+    - binary_sensor.predbat_wallbox_101_plugged
+    - binary_sensor.my_charger_plugged
+  car_charging_now:
+    - sensor.predbat_wallbox_101_power
+    - sensor.my_charger_power
+  car_charging_energy:
+    - sensor.predbat_wallbox_101_session_energy
+    - sensor.my_charger_energy
+```
+
+The first place in each list holds the discovered charger's own entity (`101` is the Wallbox charger's id), and your own car's comes after it. With more than one discovered charger, list them all first, in the order the log gives them (`car 0 is charger ...`).
+Do not list only your own car: its entry would be in the discovered charger's place, and is lost.
 
 ### Turning off Predbat's car planning
 
@@ -363,9 +388,11 @@ For multiple cars, set it to a list with one sensor per car.
 
 ### Multiple Electric Cars
 
-Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan.
+Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan (Ohme, GivEnergy Gateway, GivEnergy Cloud, Hypervolt, myenergi Zappi and Wallbox chargers are [counted for you](#configure-appsyaml-for-your-car-charging)).
 
-- **car_charging_limit**, **car_charging_planned**, **car_charging_battery_size** and **car_charging_soc** must then be a list of values (i.e. 2 entries for 2 cars), and so should **car_charging_now** if you set it
+- **car_charging_limit**, **car_charging_planned** and **car_charging_battery_size** must then be a list of values (i.e. 2 entries for 2 cars), and so should **car_charging_now** if you set it
+
+- **car_charging_soc** is a list in the same car order. Leave out the last cars if they have no charge level sensor. A single sensor that is not in a list is car 0's only
 
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1

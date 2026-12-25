@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import ts from 'typescript'
+
+import { runTs } from './load-ts.mjs'
 
 const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/ChartsPage.tsx', import.meta.url), 'utf8')
@@ -33,11 +33,8 @@ function chartPage() {
       })
     }
   }
-  const module = { exports: {} }
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
-  }).outputText, {
-    module, exports: module.exports, AbortController, DOMException,
+  const loaded = runTs(source, {
+    AbortController, DOMException,
     window: {
       setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id },
       clearTimeout(id) { timers.delete(id) }
@@ -56,7 +53,7 @@ function chartPage() {
   const nodes = (node) => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const render = () => {
     cursor = 0
-    tree = module.exports.default({ plan: {}, loadMlEnabled: false, predheatEnabled: false, onLoadingChange })
+    tree = loaded.default({ plan: {}, loadMlEnabled: false, predheatEnabled: false, onLoadingChange })
     effects.splice(0).forEach((effect) => effect())
     return nodes(tree)
   }
