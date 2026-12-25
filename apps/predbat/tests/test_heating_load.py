@@ -26,15 +26,17 @@ from heating_load import (
     HEATING_RECORDS_MAX,
     clean_cooling_records,
     clean_in_force,
+    clean_records,
     cooling_need_by_day,
-    day_factor,
+    day_extra,
     heating_need_by_day,
-    learn_share,
+    limited_factor,
     normalise_setting,
     share_fit,
     share_learnt,
     share_prior,
     share_prior_other,
+    temperature_by_day,
     temperature_feed_wanted,
     update_detected,
 )
@@ -53,6 +55,27 @@ def check(failed, ok, message):
     return failed
 
 
+def heating_needs(results, local_tz):
+    """An average home's heating need on each local day, from the temperature sensor's results."""
+    return heating_need_by_day(temperature_by_day(results, local_tz))
+
+
+def cooling_needs(results, local_tz):
+    """An average air-conditioned home's cooling need on each local day, from the temperature sensor's results."""
+    return cooling_need_by_day(temperature_by_day(results, local_tz))
+
+
+def learn_share(records, base_today, setting):
+    """The heating (share, probability) of a home with no cooling, from (miss, heating need change) per past day, as heating_learn() learns it."""
+    fit = share_fit([(miss, change, 0.0) for miss, change in records], base_today)
+    return share_learnt(fit, share_prior(setting)[1], share_prior_other("no"))[0]
+
+
+def day_factor(share, need, need_history, raw_total):
+    """The factor one kind alone gives a day's forecast, as heating_day_factors() works it out."""
+    return limited_factor(day_extra(share, need, need_history), raw_total)
+
+
 def near(got, want, tolerance=0.01):
     """True if got is a number within tolerance of want."""
     return got is not None and abs(got - want) <= tolerance
@@ -69,34 +92,34 @@ def _test_need():
     start = datetime(2026, 1, 5, tzinfo=UTC)
     first, second = date(2026, 1, 5), date(2026, 1, 6)
     for temperature, want in ((0, 26.88), (5, 15.09), (10, 5.95), (14, 0.0), (20, 0.0)):
-        need = heating_need_by_day(hourly(start, [temperature] * 48), UTC)
+        need = heating_needs(hourly(start, [temperature] * 48), UTC)
         failed = check(failed, near(need.get(second), want), "two days at {}C should need {} kWh, got {}".format(temperature, want, need.get(second)))
         failed = check(failed, first not in need, "the first day has no day before it, so no need, got {}".format(need.get(first)))
 
     # Buildings hold heat: 0.7 * 0 + 0.3 * 10 = 3C, a COP of 2.99
-    need = heating_need_by_day(hourly(start, [10] * 24 + [0] * 24), UTC)
+    need = heating_needs(hourly(start, [10] * 24 + [0] * 24), UTC)
     failed = check(failed, near(need.get(second), 0.22 * 24 * 11 / 2.99), "a day at 0C after one at 10C should be treated as 3C, got {}".format(need.get(second)))
 
     # 19 values are too few for a day's mean, 20 are enough; a gap also leaves the next day without a day before it
     for count, present in ((19, False), (20, True)):
-        need = heating_need_by_day(hourly(start, [5] * (24 + count)), UTC)
+        need = heating_needs(hourly(start, [5] * (24 + count)), UTC)
         failed = check(failed, (second in need) == present, "a day with {} hourly values should {}have a need".format(count, "" if present else "not "))
     results = hourly(start, [5] * 96)
     for hour in range(24, 32):
         del results[(start + timedelta(hours=hour)).strftime(TIME_FORMAT)]
-    failed = check(failed, sorted(heating_need_by_day(results, UTC)) == [date(2026, 1, 8)], "a day short of values should leave itself and the next day without a need, got {}".format(sorted(heating_need_by_day(results, UTC))))
+    failed = check(failed, sorted(heating_needs(results, UTC)) == [date(2026, 1, 8)], "a day short of values should leave itself and the next day without a need, got {}".format(sorted(heating_needs(results, UTC))))
 
     # 23:00 UTC in June is midnight in London, so these two days start and end an hour before UTC's
     london = pytz.timezone("Europe/London")
-    need = heating_need_by_day(hourly(datetime(2026, 6, 1, 23, 30, tzinfo=UTC), [5] * 48), london)
+    need = heating_needs(hourly(datetime(2026, 6, 1, 23, 30, tzinfo=UTC), [5] * 48), london)
     failed = check(failed, list(need) == [date(2026, 6, 3)] and near(need[date(2026, 6, 3)], 15.09), "hours should be grouped into London days, got {}".format(need))
 
     # Readings that are not numbers, or stamps that are not times, are left out rather than stopping the run
     results = hourly(start, [5] * 48)
     results.update({"junk": 5, (start + timedelta(hours=47)).strftime(TIME_FORMAT): "unavailable", (start + timedelta(hours=46)).strftime(TIME_FORMAT): None})
-    failed = check(failed, near(heating_need_by_day(results, UTC).get(second), 15.09), "bad readings should be left out, got {}".format(heating_need_by_day(results, UTC)))
+    failed = check(failed, near(heating_needs(results, UTC).get(second), 15.09), "bad readings should be left out, got {}".format(heating_needs(results, UTC)))
     for empty in ({}, None, []):
-        failed = check(failed, heating_need_by_day(empty, UTC) == {}, "no temperatures should give no need")
+        failed = check(failed, heating_needs(empty, UTC) == {}, "no temperatures should give no need")
     return failed
 
 
@@ -177,8 +200,8 @@ class MadeUpHome:
         self.temperatures = temperatures or [7 + 5 * math.sin(2 * math.pi * day / 9) for day in range(days)]
         start = datetime(first.year, first.month, first.day, tzinfo=UTC)
         self.results = hourly(start, [value for value in self.temperatures for _ in range(24)])
-        self.need = heating_need_by_day(self.results, UTC)
-        self.cooling_need = cooling_need_by_day(self.results, UTC)
+        self.need = heating_needs(self.results, UTC)
+        self.cooling_need = cooling_needs(self.results, UTC)
         self.daily = [28.8 + share * self.need.get(first + timedelta(days=day), 0.0) + cooling * self.cooling_need.get(first + timedelta(days=day), 0.0) for day in range(days)]
         self.per_minute = [daily / 1440 for daily in self.daily for _ in range(1440)]
 
@@ -452,6 +475,15 @@ def _test_storage():
         p = make_predbat(gas, MemoryStorage(data=junk))
         gas.update(p, 30)
         failed = check(failed, len(p.heating_records) == 5 and not p.heating_detected, "a store of {} should count as empty, got {}".format(junk, sorted(p.heating_records)))
+    # A value far too large would overflow when learning, and so stop every correction
+    for junk in ([1e200, 2.0, 20.0, None], [1.0, 1e200, 20.0, None], [1.0, 2.0, 1e200, None], [1.0, 2.0, -1.0, None], [1.0, 2.0, 20.0, 2.5], [float("nan"), 2.0, 20.0, None], [True, 2.0, 20.0, None], [1.0, 2.0, 20.0, True], [10**400, 2.0, 20.0, None]):
+        failed = check(failed, clean_records({"2026-01-20": junk}) == {}, "a record of {} should not be read".format(junk))
+    for kept in (good, [-10000.0, -1000.0, 10000.0, 2.0], [1, 2, 0, 0]):
+        failed = check(failed, clean_records({"2026-01-20": kept}) == {"2026-01-20": [None if value is None else float(value) for value in kept]}, "a record of {} should be read".format(kept))
+    gas = MadeUpHome(0.0)
+    p = make_predbat(gas, MemoryStorage(data={"records": {"2026-01-20": [1e200, 2.0, 20.0, None]}}))
+    gas.update(p, 30)
+    failed = check(failed, "2026-01-20" not in p.heating_records and len(p.heating_records) == 5 and p.heating_learn_key is not None, "a stored record too large to learn from should be dropped, got {}".format(sorted(p.heating_records)))
     return failed
 
 
@@ -676,7 +708,7 @@ def _test_no_temperatures():
         """One forecast and publish, some minutes after midnight. Returns the status."""
         p.now_utc = p.midnight_utc + timedelta(minutes=minutes)
         p.heating_running = True
-        p.heating_need = heating_need_by_day(dark.results, UTC)
+        p.heating_need = heating_needs(dark.results, UTC)
         return adjustment(p)[1]["status"]
 
     for setting, enable, status, reason in (
@@ -765,16 +797,16 @@ def _test_cooling_need():
     second = date(2026, 7, 7)
     # An EER of 6 less 0.1 a degree, held between 2.5 and 4.5: 4 at 20C, 3.3 at 27C, 2.5 from 35C
     for temperature, want in ((10, 0.0), (18, 0.0), (20, 2.64), (27, 14.4), (35, 35.9), (40, 46.46)):
-        need = cooling_need_by_day(hourly(start, [temperature] * 48), UTC)
+        need = cooling_needs(hourly(start, [temperature] * 48), UTC)
         failed = check(failed, near(need.get(second), want), "two days at {}C should need {} kWh of cooling, got {}".format(temperature, want, need.get(second)))
-        heating = heating_need_by_day(hourly(start, [temperature] * 48), UTC)
+        heating = heating_needs(hourly(start, [temperature] * 48), UTC)
         failed = check(failed, sorted(heating) == sorted(need) and not (heating[second] and need[second]), "a day at {}C should not need both heating and cooling, got {} and {}".format(temperature, heating, need))
 
     # Buildings hold heat: 0.7 * 30 + 0.3 * 20 = 27C
-    need = cooling_need_by_day(hourly(start, [20] * 24 + [30] * 24), UTC)
+    need = cooling_needs(hourly(start, [20] * 24 + [30] * 24), UTC)
     failed = check(failed, near(need.get(second), 14.4), "a day at 30C after one at 20C should be treated as 27C, got {}".format(need.get(second)))
     for empty in ({}, None, []):
-        failed = check(failed, cooling_need_by_day(empty, UTC) == {}, "no temperatures should give no cooling need")
+        failed = check(failed, cooling_needs(empty, UTC) == {}, "no temperatures should give no cooling need")
     return failed
 
 

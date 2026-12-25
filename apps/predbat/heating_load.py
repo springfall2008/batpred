@@ -76,6 +76,8 @@ HEATING_RECORDS_MAX = 120
 HEATING_WARN_AFTER = timedelta(minutes=15)  # Time for the temperatures to arrive before warning that there are none
 HEATING_WARN_EVERY = timedelta(days=1)
 HEATING_REPORT_DAYS = 14  # Records before auto says it has found no heating, and the days its published errors cover
+HEATING_CHANGE_MAX = 1000.0  # kWh. A stored change in the heating need beyond this is not one this wrote
+HEATING_LOAD_MAX = 10000.0  # kWh. Nor is a stored day's forecast load beyond this, or a miss
 COOLING_CHANGE_MAX = 1000.0  # kWh. A stored change in the cooling need beyond this is not one this wrote
 
 
@@ -122,14 +124,14 @@ def cooling_need(temperature):
     return HEATING_LOSS_KW_PER_DEGREE * 24 * max(0.0, temperature - COOLING_START_TEMPERATURE) / eer
 
 
-def heating_need_by_day(results, local_tz):
-    """Heating electricity an average home needs on each local day, as {date: kWh}. See temperature_by_day()."""
-    return {day: heating_need(temperature) for day, temperature in temperature_by_day(results, local_tz).items()}
+def heating_need_by_day(temperatures):
+    """Heating electricity an average home needs on each local day, as {date: kWh}, from temperature_by_day()."""
+    return {day: heating_need(temperature) for day, temperature in temperatures.items()}
 
 
-def cooling_need_by_day(results, local_tz):
-    """Cooling electricity an average air-conditioned home needs on each local day, as {date: kWh}. See temperature_by_day()."""
-    return {day: cooling_need(temperature) for day, temperature in temperature_by_day(results, local_tz).items()}
+def cooling_need_by_day(temperatures):
+    """Cooling electricity an average air-conditioned home needs on each local day, as {date: kWh}, from temperature_by_day()."""
+    return {day: cooling_need(temperature) for day, temperature in temperatures.items()}
 
 
 def share_prior(setting):
@@ -213,22 +215,6 @@ def share_learnt(fit, heat_prior, cool_prior):
     return learnt[0], learnt[1]
 
 
-def learn_share(records, base_today, setting):
-    """
-    Learn how much of an average home's heating need this home's load follows, in a home with no cooling.
-
-    Args:
-        records: list of (miss, need_change) per past day in kWh: how far the load was above the forecast, and the
-            day's heating need less that of the days the forecast was averaged from
-        base_today: today's forecast load in kWh, which sets how small a miss still counts as noise
-        setting: "auto" or "yes", which sets how likely heating is to start with
-
-    Returns (share, probability that the home is heated by electricity).
-    """
-    fit = share_fit([(miss, change, 0.0) for miss, change in records], base_today)
-    return share_learnt(fit, share_prior(setting)[1], share_prior_other("no"))[0]
-
-
 def update_detected(previous, probability):
     """Whether heating is detected: on when it is as likely as not, then off only once it is clearly unlikely."""
     return probability >= (HEATING_DETECT_OFF if previous else HEATING_DETECT_ON)
@@ -249,19 +235,6 @@ def limited_factor(extra, raw_total):
     if raw_total <= 0:
         return 1.0
     return min(max(1.0 + extra / raw_total, HEATING_FACTOR_MIN), HEATING_FACTOR_MAX)
-
-
-def day_factor(share, need, need_history, raw_total):
-    """
-    Factor to apply to one day's forecast load for one kind alone.
-
-    Args:
-        share: the home's learnt share
-        need, need_history: an average home's heating need that day, and over the days the forecast was averaged
-            from, in kWh. None when the temperature is not known
-        raw_total: the day's whole 24-hour forecast before the correction, in kWh
-    """
-    return limited_factor(day_extra(share, need, need_history), raw_total)
 
 
 def normalise_setting(value):
@@ -286,10 +259,14 @@ def clean_records(stored):
         try:
             miss, change, base, share_then = record
             day = str(date.fromisoformat(day))
+            if any(isinstance(value, bool) for value in record):
+                continue
             values = [float(miss), float(change), float(base), None if share_then is None else float(share_then)]
         except (ValueError, TypeError, OverflowError):
             continue
-        if all(value is None or math.isfinite(value) for value in values):
+        # Also not a number is out of range. One far too large would overflow when learning, and so stop every correction
+        in_range = abs(values[0]) <= HEATING_LOAD_MAX and abs(values[1]) <= HEATING_CHANGE_MAX and 0 <= values[2] <= HEATING_LOAD_MAX
+        if in_range and (values[3] is None or 0 <= values[3] <= HEATING_SHARE_STEPS / HEATING_SHARE_STEPS_PER_UNIT):
             records[day] = values
     return records
 
@@ -337,7 +314,7 @@ class HeatingLoad:
         """Set the starting state, before anything has been learnt."""
         self.heat_pump = "auto"
         self.heating_need = {}  # Local date -> an average home's heating need in kWh
-        self.heating_records = {}  # Past day -> [miss, need change, base, share in force that day or None], see learn_share()
+        self.heating_records = {}  # Past day -> [miss, need change, base, share in force that day or None], see share_fit()
         self.heating_share = 0.0
         self.heating_probability = 0.0
         self.heating_detected = False
@@ -384,8 +361,7 @@ class HeatingLoad:
         """
         self.heating_load_store()
         temperatures = temperature_by_day(self.get_state_wrapper("sensor." + self.prefix + "_temperature", attribute="results"), self.local_tz)
-        self.heating_need = {day: heating_need(temperature) for day, temperature in temperatures.items()}
-        self.cooling_need = {day: cooling_need(temperature) for day, temperature in temperatures.items()}
+        self.heating_need, self.cooling_need = heating_need_by_day(temperatures), cooling_need_by_day(temperatures)
         today = now_utc.astimezone(self.local_tz).date()
         # Again the same day only if something it needs has changed: the temperatures or the store arrived, or a setting did.
         # Air conditioning on auto and on no are learnt alike, so a change between them is not one
@@ -466,9 +442,9 @@ class HeatingLoad:
             in_use = self.heating_window_ok() and (setting == "yes" or (setting == "auto" and detected))
             share = learnt if in_use else 0.0
             need_history = self.heating_need_history(today, history_weights, needs)
-            # What the kind does alone, and its kWh before any limit
-            factors = {day: 1.0 if self.holiday_days_left > day else day_factor(share, needs.get(today + timedelta(days=day)), need_history, raw_total) for day, raw_total in raw_totals.items()}
+            # Its kWh before any limit, none on a holiday day, and what the kind does alone
             unlimited = {day: 0.0 if self.holiday_days_left > day else day_extra(share, needs.get(today + timedelta(days=day)), need_history) for day in raw_totals}
+            factors = {day: limited_factor(unlimited[day], raw_total) for day, raw_total in raw_totals.items()}
             applied = in_use and today in needs and need_history is not None and (setting == "yes" or HEATING_AUTO_APPLIES)
             kinds.append([factors, {day: raw_totals[day] * (factor - 1.0) for day, factor in factors.items()}, applied, unlimited])
         applied = [kind for kind in kinds if kind[2]]
