@@ -98,8 +98,7 @@ def pv_calibration_chart_data(base, prefix, local_tz, now_utc):
     says why; without the solar component there are no status rows either.
     """
     result = {"chart": "pv_calibration", "ready": True, "state": None, "rows": [], "description": "", "message": None, "slots": None, "days": None, "bands": None}
-    components = getattr(base, "components", None)
-    solar = components.get_component("solar") if components else None
+    solar = base.components.get_component("solar") if base.components else None
     if solar is None:
         result["message"] = "Solar forecast component is not running, so there is no PV calibration to show."
         return result
